@@ -65,6 +65,7 @@ class MutationTiming:
     kind: str
     ack_ms: float
     visibility_ms: float | None
+    observation_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -338,6 +339,8 @@ def run_stream(
             outcome = operation(index)
         except Exception as exc:
             return Sample(lateness_ms, error=type(exc).__name__)
+        if outcome is not None and outcome.observation_error is not None:
+            return Sample(lateness_ms, error=outcome.observation_error, mutation=outcome)
         return Sample(lateness_ms, 1000 * (time.monotonic() - began), mutation=outcome)
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -356,7 +359,8 @@ def run_stream(
         samples.extend(job.result() for job in pending)
     succeeded = [sample for sample in samples if sample.latency_ms is not None]
     errors = Counter(sample.error for sample in samples if sample.error is not None)
-    mutations = [sample.mutation for sample in succeeded if sample.mutation is not None]
+    # A write can be acknowledged even when its visibility observation failed.
+    mutations = [sample.mutation for sample in samples if sample.mutation is not None]
     return {
         "rate_per_second": rate,
         "duration_seconds": duration,
@@ -444,8 +448,6 @@ def _validate_probe_vectors(corpus: VectorCorpus, args: argparse.Namespace) -> N
     import numpy as np
 
     slot_count = sum(math.ceil(rate * duration) for _, duration, rate in _load_phases(args))
-    if not slot_count:
-        return
     # Corpus and probe vectors are unit-length within float32 normalization error.
     # A tie must be close in every coordinate. Pad the distance bound before pruning.
     distance_squared = 2 * TIE_TOLERANCE + 1e-6
@@ -561,7 +563,7 @@ class MutationLoad:
             self.live.pop(entry_id, None)
             ack = 1000 * (time.monotonic() - began)
             if probe_error is not None:
-                raise probe_error
+                return MutationTiming("delete", ack, None, type(probe_error).__name__)
             if previous is None or not was_visible:
                 return MutationTiming("delete", ack, None)
             prior_sequence, vector = previous
@@ -908,7 +910,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.vectors
             else synthetic_corpus(args.size, args.dimension, args.seed)
         )
-        if not args.prepare_only and (args.duration or args.burst_duration):
+        if not args.prepare_only and args.dimension > 1:
             _progress("Checking the corpus for tied visibility probe vectors")
             began = time.monotonic()
             _validate_probe_vectors(corpus, args)

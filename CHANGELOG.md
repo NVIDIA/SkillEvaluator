@@ -10,8 +10,9 @@ All notable changes to SkillEvaluator are documented in this file.
   into PostgreSQL with pgvector and returns bounded nearest-neighbor candidates
   with provenance. The pilot includes generation rebuild and activation
   commands, same-profile embedding reuse, and an index benchmark with pinned
-  proxy-corpus inputs. The benchmark validates mutation probes before load and
-  tracks acknowledged deletes with unavailable visibility separately.
+  proxy-corpus inputs. The benchmark validates mutation and stale-replay probes,
+  including in recall-only runs, and preserves delete acknowledgements and
+  unavailable visibility when pre-delete probes fail or time out.
 - The local-mode run preflight and `doctor --env-mode local` check the
   installed Claude Code and Codex CLI against the selected models and stop
   before any trial when one is too old. Use `--agent-model AGENT=MODEL` to

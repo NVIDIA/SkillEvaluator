@@ -400,7 +400,7 @@ def test_unused_probe_preflight_does_not_run(tmp_path, monkeypatch, prepare_only
         "--size",
         "2",
         "--dimension",
-        "2",
+        "2" if prepare_only else "1",
         "--queries",
         "1",
         "--k",
@@ -411,6 +411,33 @@ def test_unused_probe_preflight_does_not_run(tmp_path, monkeypatch, prepare_only
     args.extend(["--prepare-only"] if prepare_only else ["--duration", "0", "--burst-duration", "0"])
 
     assert benchmark.main(args) == 0
+
+
+@pytest.mark.parametrize("control", range(5))
+@pytest.mark.parametrize("duration", ["0", "0.01"])
+def test_tied_stale_replay_probe_is_rejected_even_without_load(tmp_path, monkeypatch, capsys, control, duration):
+    np = pytest.importorskip("numpy")
+    from scripts import benchmark_registry_overlap as benchmark
+
+    probes = benchmark._stale_replay_vectors(16, 41)
+    probe = probes[control] if control < 4 else -probes[1]
+    vectors = tmp_path / "vectors.npy"
+    np.save(vectors, np.stack([probe, np.eye(16, dtype=np.float32)[0]]), allow_pickle=False)
+    report = tmp_path / "report.json"
+
+    def unexpected_backend(*_args):
+        pytest.fail("Ambiguous stale-replay control reached the benchmark backend")
+
+    monkeypatch.setattr(benchmark, "_run_backend", unexpected_backend)
+    args = [
+        "--backend", "pgvector", "--postgres-dsn", "fixture",
+        "--vectors", str(vectors), "--size", "2", "--dimension", "16",
+        "--queries", "1", "--k", "1", "--duration", duration, "--burst-duration", "0",
+        "--output", str(report),
+    ]
+    assert benchmark.main(args) == 2
+    assert f"stale replay control {control}: ties a corpus vector" in capsys.readouterr().err
+    assert not report.exists()
 
 
 @pytest.mark.parametrize("stale_control", [False, True])
@@ -660,11 +687,15 @@ def test_predelete_probe_error_does_not_skip_the_scheduled_delete():
     assert mutate(0).kind == "upsert"
     backend.search.side_effect = TimeoutError("pre-delete probe timed out")
 
-    with pytest.raises(TimeoutError, match="pre-delete probe timed out"):
-        mutate(2)
+    report = benchmark.run_stream(
+        lambda _index: mutate(2), start=time.monotonic(), rate=1, duration=1, workers=1
+    )
 
     backend.remove.assert_called_once_with(4, 4)
     assert 4 not in mutate.live
+    assert report["errors"] == {"TimeoutError": 1}
+    assert report["mutation_ack_ms"]["delete"]["count"] == 1
+    assert report["mutation_visibility_unavailable"]["delete"] == 1
 
 
 def test_positive_predelete_probe_after_deadline_still_fails(monkeypatch):
@@ -694,6 +725,24 @@ def test_positive_predelete_probe_after_deadline_still_fails(monkeypatch):
 
     backend.search.side_effect = late_search
     backend.remove.side_effect = remove
-    with pytest.raises(benchmark.VisibilityTimeout):
-        mutate(2)
+    report = benchmark.run_stream(lambda _index: mutate(2), start=0.0, rate=1, duration=1, workers=1)
     backend.remove.assert_called_once_with(4, 4)
+    assert report["completed"] == 0
+    assert report["dropped"] == 0
+    assert report["errors"] == {"VisibilityTimeout": 1}
+    assert report["mutation_ack_ms"]["delete"] == {"count": 1, "p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0}
+    assert report["mutation_visibility_unavailable"] == {"upsert": 0, "delete": 1}
+
+    # Even alongside a timely delete, the unavailable observation must fail the visibility gate.
+    report["mutation_visibility_ms"]["delete"] = {"count": 1, "max": 10.0}
+    searches = {"scheduled": 1, "dropped": 0, "errors": {}, "response_from_schedule_ms": {"p95": 1.0, "p99": 1.0}}
+    result = {
+        "backend": {"planner_uses_ann": True, "ann_indexed_count": 100_000},
+        "recall": {"mean": 1.0, "errors": {}},
+        "stale_replay": {"stale_upsert_after_delete": True},
+        "load": {"steady": {"search": searches, "mutations": report}},
+    }
+    args = SimpleNamespace(size=100_000, dimension=2048, queries=1000, k=10, duration=1800, burst_duration=60)
+    checks = benchmark.qualify_backend(result, args)["checks"]
+    assert checks["steady_delete_visibility"] is False
+    assert checks["steady_mutation_load_completed"] is False

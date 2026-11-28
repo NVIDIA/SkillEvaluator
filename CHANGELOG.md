@@ -33,6 +33,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Local OpenCode trials carry on after a denied permission request instead of
   ending the agent's turn: local mode runs OpenCode without
   `--dangerously-skip-permissions`, so such requests are always rejected.
+- The Tier 3 feedback chat marks its system text (instructions and run
+  evidence) for Anthropic prompt caching on the native Anthropic endpoint, so
+  later turns read the resent evidence from the cache.
 
 ### Fixed
 

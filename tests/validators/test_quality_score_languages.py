@@ -370,6 +370,12 @@ def test_instruction_rules_use_real_markdown_sections_and_keep_legacy_example_cr
         ("## Instructions ##\n\nAn overview appears here.\n", set()),
         ("## Usage ###\n\nAn overview appears here.\n", set()),
         ("## Instructions ##\n\nAn overview appears here.\n\n## Usage\n\nAn overview appears here.\n", set()),
+        ("## Instructions for reviewers\n\nAn overview here.\n\n## Usage\n\nAn overview appears here.\n", set()),
+        ("## Instructions\n\nAn overview appears here.\n\n# Appendix\n\n- Run the report.\n", set()),
+        (
+            "## Instructions\n\nAn overview appears here.\n\n```markdown\n## Example\n- Run the report.\n```\n",
+            {"Instructions lack clear action verbs", "Instructions not in list format"},
+        ),
         (
             "## Instructions ##\n\n- Run the report.\n\n## Instructions\n\nAn overview appears here.\n",
             {"Instructions lack clear action verbs", "Instructions not in list format"},
@@ -385,6 +391,56 @@ def test_legacy_english_instruction_scoring_uses_literal_heading_lines(tmp_path,
 
     assert result.metadata["quality_scores"]["metrics"]["has_instructions"] is True
     assert {finding.message for finding in result.findings if finding.check_name == "quality_efficiency"} == expected
+
+
+@pytest.mark.parametrize(("filename_form", "term_form"), [("NFC", "NFD"), ("NFD", "NFC")])
+def test_reference_names_match_canonical_equivalent_terms(tmp_path: Path, filename_form: str, term_form: str):
+    skill = _write_issue_skill(tmp_path)
+    refs = skill / "references"
+    refs.mkdir()
+    filename = normalize(filename_form, "résumé.md")
+    (refs / filename).write_text("Build report details.\n", encoding="utf-8")
+    term = normalize(term_form, "résumé")
+
+    result = _validate_with(skill, tmp_path, f"efficiency: {{reference_names: {{terms: [{term}]}}}}\n")
+
+    assert any(finding.message.startswith("Non-descriptive filename:") for finding in result.findings)
+
+
+def test_reference_name_length_counts_characters_before_case_folding(tmp_path: Path):
+    skill = _write_issue_skill(tmp_path)
+    refs = skill / "references"
+    refs.mkdir()
+    (refs / "Maß.md").write_text("Build report details.\n", encoding="utf-8")
+
+    result = _validate_with(skill, tmp_path)
+
+    assert "Non-descriptive filename: Maß.md" in [finding.message for finding in result.findings]
+
+
+@pytest.mark.parametrize(
+    ("steps", "deducts"),
+    [
+        ("1) 运行探针。\n2) 执行检查。", False),
+        ("2. 运行探针。\n3. 执行检查。", False),
+        ("+ 运行探针。\n+ 执行检查。", False),
+        ("运行版本 1.2 的探针。", True),
+        ("```\n- 运行探针。\n```", True),
+        ("    - 运行探针。", True),
+    ],
+)
+def test_localized_instruction_format_uses_markdown_lists(tmp_path: Path, steps: str, deducts: bool):
+    skill = _write_localized_skill(
+        tmp_path,
+        name="localized-step-format",
+        description="Use when checking build reports.",
+        body=f"## 使用说明\n\n{steps}\n",
+    )
+
+    result = _validate_with(skill, tmp_path)
+
+    messages = {finding.message for finding in result.findings}
+    assert ("Instructions not in list format" in messages) is deducts
 
 
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
@@ -464,7 +520,14 @@ def test_markdown_section_offsets_keep_unicode_line_separators_in_prose(tmp_path
     assert "Instructions not in list format" not in messages
 
 
-@pytest.mark.parametrize("examples", ["## Examples ##\n\nA worked report.", "## Examples\n\n## 範例\n\n報表範例。"])
+@pytest.mark.parametrize(
+    "examples",
+    [
+        "## Examples ##\n\nA worked report.",
+        "## Examples\n\n## 範例\n\n報表範例。",
+        "## Examples\n\n## Examples\n\nA worked report.",
+    ],
+)
 def test_plain_prose_examples_count_under_recognized_headings(tmp_path, examples):
     skill = _write_localized_skill(
         tmp_path,

@@ -52,7 +52,7 @@ from skillevaluator.utils.structured_data import (
 )
 from skillevaluator.validators.base import ValidatorBase
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
-from skillevaluator.validators.markdown import markdown_atx_sections, markdown_link_targets
+from skillevaluator.validators.markdown import markdown_atx_sections, markdown_has_list, markdown_link_targets
 
 logger = get_logger(__name__)
 
@@ -469,32 +469,34 @@ class QualityScoreValidator(ValidatorBase):
 
         instruction_headings = self.quality_config["efficiency"]["action_verbs"]["headings"]
         example_headings = self.quality_config["correctness"]["examples"]["headings"]
-        sections, literal_sections = markdown_atx_sections(
-            content,
-            (*instruction_headings, *self._list_format_headings, *example_headings),
-            literal_headings=_LEGACY_ENGLISH_INSTRUCTION_HEADINGS,
+        sections = markdown_atx_sections(
+            content, (*instruction_headings, *self._list_format_headings, *example_headings)
         )
-        instruction_sections = sections.copy()
+        qs.has_instructions = any(heading in sections for heading in instruction_headings)
+
+        instruction_sections = {heading: bodies[0] if bodies[0].strip() else "" for heading, bodies in sections.items()}
         for heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS:
-            # A decorated legacy heading still counts as present and keeps its priority,
-            # but deductions use the body of the first literal heading line.
-            if heading in instruction_sections:
-                instruction_sections[heading] = literal_sections.get(heading, "")
+            # Keep the original English heading priority and section boundaries for scoring.
+            if heading in content:
+                body = content.partition(f"\n{heading}\n")[2]
+                instruction_sections[heading] = body.partition("\n## ")[0]
+            else:
+                instruction_sections.pop(heading, None)
         instructions = next(
             (instruction_sections[heading] for heading in instruction_headings if heading in instruction_sections), None
         )
-        list_instructions = next(
+        list_section = next(
             (
-                instruction_sections[heading]
+                (heading, instruction_sections[heading])
                 for heading in self._list_format_headings
                 if heading in instruction_sections
             ),
-            None,
+            ("", ""),
         )
-        self._check_correctness(qs, content, skill_path, frontmatter_data, instructions, sections)
+        self._check_correctness(qs, content, skill_path, frontmatter_data, sections)
         self._check_discoverability(qs, content, frontmatter_data)
         self._check_reliability(qs, content, skill_path)
-        self._check_efficiency(qs, content, lines, skill_path, frontmatter_data, instructions, list_instructions)
+        self._check_efficiency(qs, content, lines, skill_path, frontmatter_data, instructions, list_section)
         self._check_spec_fields(qs, frontmatter_data)
 
         # Convert quality issues into SkillEvaluator Findings
@@ -558,17 +560,12 @@ class QualityScoreValidator(ValidatorBase):
         content: str,
         skill_path: Path,
         frontmatter: dict | None,
-        instructions: str | None,
-        sections: dict[str, str],
+        sections: dict[str, list[str]],
     ) -> None:
         dim = qs.correctness
 
         if frontmatter:
             self._check_frontmatter_correctness(dim, qs, frontmatter)
-
-        # Instructions — presence is enforced by SchemaValidator; quality only
-        # records whether the configured instruction heading was found.
-        qs.has_instructions = instructions is not None
 
         # Type-specific checks
         self._check_type_specific(dim, qs, content, skill_path)
@@ -576,7 +573,7 @@ class QualityScoreValidator(ValidatorBase):
         # Examples — presence of ## Examples heading is enforced by SchemaValidator
         # at MEDIUM. Quality checks for actual example *content* (code fences, etc.).
         examples = self.quality_config["correctness"]["examples"]
-        example_sections = [sections[heading] for heading in examples["headings"] if heading in sections]
+        example_sections = [body for heading in examples["headings"] for body in sections.get(heading, ())]
         qs.has_examples = (
             "```" in content
             or any(marker in content for marker in examples["markers"])
@@ -908,7 +905,7 @@ class QualityScoreValidator(ValidatorBase):
         skill_path: Path,
         _frontmatter: dict | None,
         instructions: str | None,
-        list_instructions: str | None,
+        list_section: tuple[str, str],
     ) -> None:
         dim = qs.efficiency
 
@@ -946,20 +943,23 @@ class QualityScoreValidator(ValidatorBase):
 
         # Instruction clarity
         action_verbs = self.quality_config["efficiency"]["action_verbs"]
-        if instructions and instructions.strip():
+        if instructions:
             self._deduct_unless_any_term(dim, instructions, action_verbs, "warning")
         # The fixed list-format check uses the packaged headings independently of action verbs.
-        if (
-            list_instructions
-            and list_instructions.strip()
-            and not any(marker in list_instructions for marker in ("- ", "1.", "* "))
-        ):
-            dim.deduct(
-                5,
-                "info",
-                "Instructions not in list format",
-                "Use bullet points or numbered steps for clarity",
+        list_heading, list_instructions = list_section
+        if list_instructions:
+            uses_list = (
+                any(marker in list_instructions for marker in ("- ", "1.", "* "))
+                if list_heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS
+                else markdown_has_list(list_instructions)
             )
+            if not uses_list:
+                dim.deduct(
+                    5,
+                    "info",
+                    "Instructions not in list format",
+                    "Use bullet points or numbered steps for clarity",
+                )
 
         # Corporate buzzwords
         self._deduct_if_any_term(dim, content, self.quality_config["efficiency"]["buzzwords"], "info")
@@ -969,15 +969,15 @@ class QualityScoreValidator(ValidatorBase):
         if refs_dir.exists():
             reference_names = self.quality_config["efficiency"]["reference_names"]
             if reference_names["points"]:
-                vague = {term.casefold() for term in reference_names["terms"]}
+                vague = {normalize("NFC", term).casefold() for term in reference_names["terms"]}
                 for ref in refs_dir.glob("*.md"):
-                    stem = ref.stem.casefold()
+                    stem = normalize("NFC", ref.stem)
                     minimum = (
                         reference_names["min_unspaced_chars"]
                         if _UNSPACED_SCRIPT_RE.search(stem)
                         else reference_names["min_chars"]
                     )
-                    if stem.isdigit() or stem in vague or len(stem) < minimum:
+                    if stem.isdigit() or stem.casefold() in vague or len(stem) < minimum:
                         dim.deduct(
                             reference_names["points"],
                             "info",

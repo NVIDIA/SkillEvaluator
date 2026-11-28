@@ -38,15 +38,21 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `quality-check` recognizes English, Russian, and Chinese vocabulary for
   triggers, instructions, examples, error handling, expected headings, and
-  documentation for scripts, APIs, and resources. Common Chinese headings and
-  Russian inflected error terms and procedural verbs are included. Instruction
-  and example detection uses Markdown sections and can change the
-  `has_instructions` and `has_examples` metrics. Chinese terms match in running
-  text, and a script boundary lets terms such as `error` match next to Chinese
-  characters. Configured headings recognize canonically equivalent Unicode
-  spellings. The packaged `quality_config` digest changes. Set
-  `--quality-config` to replace packaged lists, including the new vocabulary
-  and section rules.
+  documentation for scripts, APIs, and resources. The packaged `quality_config`
+  digest changes. The following rules now accept `--quality-config` overrides.
+  - `discoverability` has `trigger_words`, `vague_words`, `person_phrases`,
+    `broad_description`, and `purpose_heading`.
+  - `efficiency` has `action_verbs`, `buzzwords`, and `reference_names`.
+  - `correctness` has `resource_docs`, `lib_resource_docs`, `examples`,
+    `script_docs`, and `api_docs`.
+
+  Markdown section detection can change the `has_instructions` and
+  `has_examples` metrics and recognize example headings such as `##  Examples`
+  that previously lost points. Scoring for `## Instructions` and `## Usage`
+  uses literal heading lines. Scores can also change when
+  Unicode word boundaries alter keyword matches, such as `for` within `forêt`
+  or `error` alongside Chinese characters. Canonically equivalent Unicode
+  text matches in configured terms, headings, and reference filenames.
 - `make lint` checks the whole repository, as CI does, instead of only `src` and `tests`, so a
   lint error in `scripts/` or `ci/` no longer passes the documented local gate and then fails CI.
 - Tier 2 deduplication verdict requests carry the documented output ceiling,

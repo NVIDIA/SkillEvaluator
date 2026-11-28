@@ -14,6 +14,7 @@ from importlib.resources import files
 from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
+from unicodedata import normalize
 
 import yaml
 
@@ -24,7 +25,7 @@ from skillevaluator.utils.structured_data import (
 )
 
 DEFAULT_QUALITY_CONFIG = files("skillevaluator.config").joinpath("quality-default.yaml")
-_ATX_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+_ATX_HEADING_RE = re.compile(r"^(#{1,6})(?![ \t]+#+[ \t]*$)[ \t]+([^\r\n\x00]+?)(?:[ \t]+#+)?[ \t]*$")
 _EXPECTED_HEADER_KEYS = frozenset({"heading", "alternatives", "points", "message", "suggestion"})
 
 
@@ -248,13 +249,14 @@ def _validate_headings(value: object, source: str, location: str) -> list[str]:
     """Validate a list of ATX headings, each normalized like an expected heading."""
     if not isinstance(value, list) or not value:
         raise QualityConfigError(f"{source}: {location} must be a non-empty list")
-    headings: list[str] = []
+    headings: dict[str, str] = {}
     for index, entry in enumerate(value):
         heading = _normalize_heading(entry, source, f"{location}[{index}]")
-        if heading in headings:
+        canonical = normalize("NFC", heading)
+        if canonical in headings:
             raise QualityConfigError(f"{source}: duplicate entry '{heading}' in {location}")
-        headings.append(heading)
-    return headings
+        headings[canonical] = heading
+    return list(headings.values())
 
 
 # A reserved word is matched against a skill name, which allows only letters, digits and hyphens.
@@ -493,11 +495,13 @@ def _load(path: Path | None) -> tuple[QualityConfig, dict]:
             _validate_text(value, source, f"{location}.{field}")
 
         for accepted in (heading, *alternatives):
-            if accepted in seen_headings:
+            canonical = normalize("NFC", accepted)
+            if canonical in seen_headings:
                 raise QualityConfigError(
-                    f"{source}: duplicate heading '{accepted}' in {location} (already listed in {seen_headings[accepted]})"
+                    f"{source}: duplicate heading '{accepted}' in {location} "
+                    f"(already listed in {seen_headings[canonical]})"
                 )
-            seen_headings[accepted] = location
+            seen_headings[canonical] = location
 
         expected_headers.append(
             {

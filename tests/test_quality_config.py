@@ -160,6 +160,10 @@ def test_quality_config_generates_message_and_suggestion_when_omitted(tmp_path: 
             "    message: Missing\n    suggestion: Add it\n",
             r"duplicate heading '## Limitations' in expected_headers\[1\] \(already listed in expected_headers\[0\]\)",
         ),
+        (
+            'expected_headers:\n  - heading: "## Réglages"\n  - heading: "## Re\u0301glages"\n',
+            r"duplicate heading .* in expected_headers\[1\] \(already listed in expected_headers\[0\]\)",
+        ),
     ],
 )
 def test_quality_config_rejects_unknown_keys_and_duplicate_headings(tmp_path: Path, config: str, match: str) -> None:
@@ -1066,6 +1070,22 @@ def test_custom_file_replaces_one_word_list_and_keeps_every_other_packaged_value
         (
             'discoverability:\n  purpose_heading:\n    headings: ["## Purpose", "## Purpose  "]\n',
             r"duplicate entry '## Purpose' in discoverability\.purpose_heading\.headings",
+        ),
+        (
+            'efficiency:\n  action_verbs:\n    headings: ["## Étapes", "## E\u0301tapes"]\n',
+            r"duplicate entry .* in efficiency\.action_verbs\.headings",
+        ),
+        (
+            'efficiency:\n  action_verbs:\n    headings: ["## Steps\\r## Elsewhere"]\n',
+            r"action_verbs\.headings\[0\] must be a single ATX Markdown heading",
+        ),
+        (
+            'efficiency:\n  action_verbs:\n    headings: ["## ###"]\n',
+            r"action_verbs\.headings\[0\] must be a single ATX Markdown heading",
+        ),
+        (
+            'efficiency:\n  action_verbs:\n    headings: ["## Steps\\0"]\n',
+            r"action_verbs\.headings\[0\] must be a single ATX Markdown heading",
         ),
         ("efficiency:\n  action_verbs:\n    words: [run]\n", r"unknown key\(s\) in efficiency\.action_verbs: words"),
         ('correctness:\n  resource_docs:\n    terms: [""]\n', r"resource_docs\.terms\[0\] must be a non-blank string"),

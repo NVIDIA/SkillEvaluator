@@ -37,6 +37,7 @@ commands referenced below.
 | [dedup-scan](#dedup-scan) | Alias of `context-optimization-check` | Embeddings + LLM provider key |
 | [similarity-check](#similarity-check) | Detect duplicate content across a collection | Embeddings provider key |
 | [tier3 evaluate](#tier3-evaluate) | Run Tier 3 live agent evaluation | Provider key plus a credential the selected agents can use (one `NVIDIA_API_KEY` covers both on NVIDIA Build), backend (Docker by default) |
+| [tier3 evaluate-plugin](#tier3-evaluate-plugin) | Run Tier 3 live agent evaluation on a prepared runtime package (a bundle) | Same as `tier3 evaluate`, plus a bundle with an evaluation dataset |
 | [tier3 select-decoys](#tier3-select-decoys) | Save a reproducible set of neighboring skills for group evaluation | Local description-embedding catalog, skill collection, embeddings provider key |
 | [tier3 interact](#tier3-interact) | Measure departure from additive skill gains | At least two skills, one reviewed evaluation source, Tier 3 runtime and credentials |
 | [tier3 compare-versions](#tier3-compare-versions) | Compare current and prior retained with-skill scores without writes | Two compatible retained runs |
@@ -191,10 +192,11 @@ pipeline.
 | --- | --- |
 | `tier1` | `validate`, `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, `lint-scripts` |
 | `tier2` | `context-optimization-check`, `dedup-scan`, `similarity-check` |
-| `tier3` | `evaluate`, `interact`, `select-decoys`, `create-eval-dataset`, `migrate-dataset`, `init-custom-grader`, `init-harbor-task`, `doctor`, `view`, `compare`, `feedback`, `validate`, `harbor-view`, `import-metrics`, `import-traces`, `accept-traces` |
+| `tier3` | `evaluate`, `evaluate-plugin`, `interact`, `select-decoys`, `create-eval-dataset`, `migrate-dataset`, `init-custom-grader`, `init-harbor-task`, `doctor`, `view`, `compare`, `feedback`, `validate`, `harbor-view`, `import-metrics`, `import-traces`, `accept-traces` |
 
 `health-check` and [models](#models) are top-level only. The expert commands
-[tier3 evaluate](#tier3-evaluate), [tier3 select-decoys](#tier3-select-decoys),
+[tier3 evaluate](#tier3-evaluate), [tier3 evaluate-plugin](#tier3-evaluate-plugin),
+[tier3 select-decoys](#tier3-select-decoys),
 [tier3 feedback](#tier3-feedback), [tier3 import-metrics](#tier3-import-metrics),
 [tier3 import-traces](#tier3-import-traces),
 [tier3 accept-traces](#tier3-accept-traces), and `tier3 validate` are advertised
@@ -790,6 +792,52 @@ skillevaluator view ./my-skill
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--results-dir DIRECTORY` | unset | Results directory to read from (default resolution in [Reports & Results](/skills/skillevaluator/reports)). |
+
+## tier3 evaluate-plugin
+
+Run Tier 3 live agent evaluation on a prepared runtime package: a bundle, which is a manifest plus the skills and
+components it ships. Real agents attempt the bundle's eval cases with the bundle and without it, and the run keeps
+the runtime evidence beside the scores. It needs the same provider key, agent credential and backend as
+[tier3 evaluate](#tier3-evaluate). The walkthrough is [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+
+```bash title="Evaluate a bundle in Docker, keeping results outside it"
+skillevaluator tier3 evaluate-plugin ./my-bundle --agents claude-code --results-dir ./bundle-results
+```
+
+`PATH` is the bundle root, any manifest file Tier 1 recognizes (for example `.claude-plugin/plugin.json`), or `.`.
+The bundle's own files are never written, except the default `results/` folder. There is no top-level alias, and
+the command takes no `-r` or `-o`: it writes to the run directory, and [tier3 report-plugin](#tier3-report-plugin)
+exports a saved run.
+
+Defaults: wrapper loading, effectiveness lift (with-bundle arm against a baseline arm), agents chosen from the
+provider as in `tier3 evaluate`, Docker, and results under `PATH/results` unless `--results-dir` or
+`SKILLEVALUATOR_RESULTS_DIR` names another folder (use one outside the bundle in CI).
+
+Options it adds to the run options of `tier3 evaluate`:
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--policy FILE` | unset | Custom policy YAML overlaid on top of `--profile`. It decides which static findings block the run, as in `validate`, and supplies `mcp.allowed_private_hosts` and `hooks.allowed_urls`. |
+| `--profile TEXT` | `$SKILLEVALUATOR_PROFILE`, then `default` | Validation policy: `default` or `registry` (`external` is a compatibility alias for `default`). |
+| `--repo-root DIRECTORY` | unset | Repository root for same-repository component references. |
+| `--block-on-incomplete` | off | Exit with status 1 when the package is incomplete, for example when referenced skills or rules were not staged. Without it the reasons are printed and the exit status is unaffected. |
+
+Every other run option of `tier3 evaluate` is shared with the same meaning, so its options table applies.
+
+Options of `tier3 evaluate` this command does not offer:
+
+| Flag | Why |
+| --- | --- |
+| `--backend` | The workflow needs the Harbor backend. |
+| `--skip-with-skill` | A bundle run always has the with-bundle arm. |
+| `--autopilot` | It would write a dataset into the authored tree. Author `evals/evals.json` instead. |
+| `--skill-workspace-mode`, `--include-skills` | Included skills need the group workspace mode, which the command cannot set. Authored `skill_workspace.include` in `evals/config.yml` is still honored. |
+| `--reuse-baseline`, `--compare-to` | Baseline identity is keyed to a skill, not to a wrapper. |
+| `--copy-repo` | The wrapper is built from the bundle, not from the surrounding repository. |
+
+Exit status is `0` when the run completes, `1` when it fails or stops before any trial, and `2` for a usage error.
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what stops a run before any trial, the dataset
+rules, the results location and how to read the evidence.
 
 ## tier3 report-plugin
 

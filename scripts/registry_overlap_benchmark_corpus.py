@@ -315,10 +315,11 @@ def main(argv: list[str] | None = None) -> None:
         matrix = staging / "matrix.npy"
         write_matrix(vectors, matrix, size=args.size, dimension=args.dimension, seed=args.seed)
         metadata["matrix_sha256"] = _sha256(matrix)
-        with tempfile.NamedTemporaryFile(dir=staging, mode="w", encoding="utf-8", delete=False) as file:
+        staged_sidecar = staging / "metadata.json"
+        with staged_sidecar.open("w", encoding="utf-8") as file:
             json.dump(metadata, file, indent=2)
             file.write("\n")
-        _publish_corpus(matrix, Path(file.name), args.output, sidecar)
+        _publish_corpus(matrix, staged_sidecar, args.output, sidecar)
     print(json.dumps(metadata), flush=True)
 
 

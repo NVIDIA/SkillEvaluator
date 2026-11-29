@@ -702,6 +702,10 @@ uv run --locked --with numpy --with pyarrow --with onnxruntime --with tokenizers
   --parquet-dir ./parquet --model-dir ./minilm --output ./corpus.npy
 ```
 
+Before using a generated corpus, compare the matrix file's SHA-256 with
+`matrix_sha256` in its JSON sidecar. Use separate output paths for concurrent
+generations.
+
 Provide the `--size` corresponding to the matrix prefix you intend to measure.
 Prepare a reusable exhaustive cosine reference for the same vectors
 and then compare the two indexes in sequence. Pass `--query-ids FILE` during

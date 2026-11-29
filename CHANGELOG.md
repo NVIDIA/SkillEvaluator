@@ -6,6 +6,22 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
+  to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
+  Daytona, and the rest route pi through the pinned wrapper), and the native
+  plugin arm. Ships a Tier 1
+  `pi` profile for `harness-check`, stages skills to the agent-native
+  `$HOME/.agents/skills`, and stages MCP servers through pi's native config-dir
+  mcp.json with HTTP headers kept as approved `${VAR}` references; a
+  post-staging `pi mcp list` check fails the trial when pi does not report the
+  configured servers (Harbor's pi-mcp-adapter targets pi 0.85.x and is replaced
+  by a no-op extension shim). Existing agent defaults are unchanged. The OpenAI
+  and OpenAI-compatible providers accept it (gateway endpoints pass pi the
+  `model_api` completions option, while the public OpenAI endpoint stays on
+  pi's built-in provider with its full model catalog, and the Anthropic
+  default is provider-qualified),
+  and Anthropic accepts it on the public endpoint only; NVIDIA Build and other
+  providers fail early.
 - GitHub stable channel setups can opt into the standard skill check PR comment
   without GitHub Pages or version pins in the caller workflow. Full reports
   remain downloadable from the Actions run.
@@ -16,14 +32,20 @@ All notable changes to SkillEvaluator are documented in this file.
   installed Claude Code and Codex CLI against the selected models and stop
   before any trial when one is too old. Use `--agent-model AGENT=MODEL` to
   choose an older model.
-- Tier 3 results flag a run in which at least 80 percent of trials timed out
-  with no observed model tokens. The console shows a warning, and
-  `result.json` records `model_endpoint_diagnostic`.
+- Tier 3 results on the Harbor backend flag a run in which at least 80 percent
+  of trials ended in an agent timeout (`AgentTimeoutError`) with no observed
+  model tokens. The console shows a warning, and `result.json` records
+  `model_endpoint_diagnostic`.
 
 ### Changed
 
-- Tier 1 accepts automatically discovered stable SkillSpector releases
-  starting at 2.13.7. Managed installs and the Tier 1 CI image pin 2.13.7.
+- Tier 3 computes baseline task identities without loading whole staged
+  repository files into memory. Existing digests stay compatible, and a file
+  that changes size while being hashed fails before baseline reuse.
+- Tier 1 accepts automatically discovered SkillSpector releases starting at
+  2.13.7 that report a plain `X.Y.Z` version. Other versions, such as
+  `2.13.7rc1` or `2.13.7.post1`, use the managed runtime. Managed installs and
+  the Tier 1 CI image pin 2.13.7.
 - Tier 1 plugin reports label the validator `Plugin Schema & Component Checks` and
   use `manifest_missing_or_unsafe` for absent or unsafe manifests. Manifest schema
   validation runs even when `--checks` selects other checks. Auto-detection
@@ -39,17 +61,22 @@ All notable changes to SkillEvaluator are documented in this file.
 - Advisory script lint reports a Python parser recursion limit for the affected
   file and continues checking the remaining scripts, preserving their findings
   instead of aborting the entire lint result.
+- Finding verification reads only the first 100 context lines from each source
+  file instead of loading and splitting the complete file. Large unused tails
+  no longer increase preview memory; newline and decoding behavior are unchanged.
 - `make lint` checks the whole repository, as CI does, instead of only `src` and `tests`, so a
   lint error in `scripts/` or `ci/` no longer passes the documented local gate and then fails CI.
-- Tier 2 deduplication verdict requests carry the documented output ceiling,
-  16,384 tokens or 32,768 for GPT-5 and GPT-6 reasoning models. Only Anthropic
-  requests sent it. NVIDIA Build, OpenAI, OpenAI-compatible and Bedrock requests
-  sent none, so the provider default set the limit. `doctor --tier 2
-  --verify-models` sends the same ceiling.
+- Tier 2 skill content-deduplication verdict requests carry the documented
+  output ceiling, 16,384 tokens or 32,768 for GPT-5 and GPT-6 reasoning models
+  (8,192 for Claude Opus 4 and 4.1 on the Anthropic API, the Anthropic SDK's
+  limit for them). Only Anthropic requests sent it. NVIDIA Build, OpenAI,
+  OpenAI-compatible and Bedrock requests sent none, so the provider default set
+  the limit. `doctor --tier 2 --verify-models` sends the same ceiling.
 - Bedrock `apac.` and `us-gov.` inference-profile IDs are recognized as the
   model they name. Claude 4.7 and later on those profiles no longer receive a
-  `temperature` the provider rejects, and the Tier 3 Bedrock refusal fallback
-  keeps the request's geography prefix.
+  `temperature` the provider rejects, and the Tier 3 Bedrock refusal retry now
+  runs for Claude 5.5 or later requests on those profiles, on Claude Opus 4.8 in
+  the same geography.
 
 ### Documentation
 
@@ -62,6 +89,13 @@ All notable changes to SkillEvaluator are documented in this file.
   fails when a visible command or long option is missing from the page.
 - Document how to select `nvidia/nemotron-3.5-embed-1b` for Tier 2 CI on GitHub
   and GitLab. NVIDIA Build retired the previous default's hosted endpoint.
+- Corrected pages that misstated current behavior: how `ci status` and `ci demo`
+  choose the all-tier form and which `ci init` options skip a prompt, the output
+  ceiling of Tier 2 verdict requests and the `doctor` chat probe, which
+  `expected_skill` values fail validation, where the run statistics tables and
+  the includes-zero warning appear, MCP server fields and staged skill paths,
+  the local-mode CLI version check, the model endpoint warning, and which token
+  shapes Tier 3 results mask.
 
 ## 1.2.1 - 2026-11-24
 

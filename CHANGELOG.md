@@ -58,6 +58,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
+  original line numbers and full dotted package names, and match equivalent
+  spellings of banned package names.
 - Finding verification reads only the first 100 context lines from each source
   file instead of loading and splitting the complete file. Large unused tails
   no longer increase preview memory; newline and decoding behavior are unchanged.

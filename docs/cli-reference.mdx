@@ -153,9 +153,10 @@ its own. Tier 1 always runs and gates the exit code, so `--tiers 2`,
 For `tier2 PATH`, `tier3 PATH`, and `tier1 PATH --llm`, a missing provider is
 a configuration error that exits `1` before any report is written. Direct
 `tier1 PATH` enables model checks when a provider is configured. Use
-`tier1 PATH --no-llm` to force static-only checks. With no provider configured,
-`validate` records selected Tier 2 and Tier 3 checks as skipped and still writes
-its reports.
+`tier1 PATH --no-llm` to force static-only checks. When provider setup prevents
+a selected model-backed tier from running, `validate` records that tier as
+skipped and still writes its reports. An invalid evaluation source can fail
+Tier 3 before the provider is checked.
 
 Direct Tier 3 checks provider, option, and runtime configuration before it
 generates a starter case, so a configuration error leaves `evals/` unchanged and
@@ -808,12 +809,12 @@ skillevaluator init-harbor-task ./my-skill --with-config
 
 ## view
 
-Open the HTML report for the latest completed live-evaluation run saved for a
-skill. An attempt that stops before saving a completed result can leave an
-earlier run selected. If `report.html` is missing, `view` rebuilds it from the
-stored run. Complete saved feedback can be reused without provider calls.
-Missing, partial, or unusable feedback can trigger a call to a configured
-provider. See [report selection and rebuilding](/skills/skillevaluator/reports#view).
+Open a saved live-evaluation report for a skill. `view` prefers a valid `latest`
+pointer in the first results root with an eligible completed run. If
+`report.html` is missing, `view` rebuilds it from the stored run. Complete saved
+feedback can be reused without provider calls. Missing, partial, or unusable
+feedback can trigger a call to a configured provider. See
+[report selection and rebuilding](/skills/skillevaluator/reports#view).
 
 ```bash title="Open the latest report"
 skillevaluator view ./my-skill
@@ -825,10 +826,11 @@ skillevaluator view ./my-skill
 
 ## tier3 evaluate-plugin
 
-Run Tier 3 live agent evaluation on a prepared runtime package: a bundle, which is a manifest plus the skills and
-components it ships. Real agents attempt the bundle's eval cases with the bundle and without it, and the run keeps
-the runtime evidence beside the scores. It needs the same provider key, agent credential and backend as
-[tier3 evaluate](#tier3-evaluate). The walkthrough is [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+Run Tier 3 live agent evaluation on a bundle, which is a manifest plus the skills
+and components it ships. Agents attempt the eval cases with and without the bundle.
+The report keeps runtime evidence alongside the scores. This command runs on
+Harbor and uses the [same provider and agent credential setup as `tier3 evaluate`](#tier3-evaluate).
+See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) for a walkthrough.
 
 Use the [all-tier GitHub source install](/skills/skillevaluator/installation#all-tiers).
 This command and `--plugin-load` are unreleased as of PyPI 1.2.1. Run

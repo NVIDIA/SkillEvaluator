@@ -1849,9 +1849,14 @@ every agent.
 
 ### view
 
-Opens the HTML report for the latest completed run saved for a skill. If the
-current attempt stops before saving a completed result, `view` can open an
-earlier run. Use the path printed by the evaluation to open a specific run.
+`view` opens the HTML report for a completed saved run. It checks results roots
+in [lookup order](#tier-3-results-on-disk) and uses the first root with an
+eligible run. Within that root, it follows a valid `latest` symlink to a
+completed run. Otherwise it selects the newest completed run in that root.
+
+To open a specific run, find `report.html` in that run's results directory.
+The **Output** path under **Artifacts** ends in the run ID. Use the results
+directory on disk when the terminal display collapses spaces in the path.
 
 If `report.html` is missing, `view` rebuilds it from the stored run data. It
 reuses complete feedback for that run from `result.json` without calling a

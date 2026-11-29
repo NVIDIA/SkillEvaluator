@@ -14,10 +14,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `tier3 evaluate` except `--backend`, `--skip-with-skill`, `--autopilot`,
   `--skill-workspace-mode`, `--include-skills`, `--reuse-baseline`,
   `--compare-to` and `--copy-repo`, and adds `--policy`, `--profile`,
-  `--repo-root`, `--block-on-incomplete` and `--plugin-load`. It stops before
-  any trial on a blocking static finding, a missing dataset or a setting the
-  workflow cannot honor, and an incomplete package prints its reasons and
-  exits 0 unless `--block-on-incomplete` is set. The run directory's
+  `--repo-root`, `--block-on-incomplete`, `--plugin-load` and `--lift-mode`.
+  It stops before any trial on a blocking static finding, a missing dataset or
+  a setting the workflow cannot honor, and an incomplete package prints its
+  reasons and exits 0 unless `--block-on-incomplete` is set. The run directory's
   `report.html` and `tier3-benchmark.md` now include the retained runtime
   evidence, so `tier3 view` shows it and `tier3 report-plugin RUN_DIR` replays
   the run; reports for skill runs are unchanged.
@@ -37,6 +37,31 @@ All notable changes to SkillEvaluator are documented in this file.
   not loaded and loaded is not behavior verified. Saved snapshots without the
   new section replay unchanged. The static MCP finding that advises
   `--plugin-load native` now names a real option.
+- `tier3 evaluate-plugin --lift-mode effectiveness|integration|both|ladder`
+  asks whether a bundle adds anything beyond the skills it contains.
+  `integration` compares the full bundle with its member skills (it runs no
+  baseline arm), `both` runs that and the effectiveness comparison, and
+  `ladder` adds the bundle's loose parts, which are measured only for native
+  Claude Code (any other run reports them as not measured, with the reason).
+  An authored `plugin.lift_mode` still applies when the option is unset, and a
+  run with neither still launches two arms. Before any agent starts, the run
+  checks the cases it will run (the dataset the wrapper will stage, cut to the
+  first `--max-cases`, or `harbor.max_cases`, when either is set):
+  `integration` is refused, and `both` and `ladder` fall back to
+  `effectiveness` with the reason printed, when none of them is marked
+  `cross_component` and names two or more member skills; `--skip-baseline`
+  with `both` or `ladder` is a usage error; and a behavior-signal field
+  (`expected_tools`, `acceptable_tools`, `decoy_tools`, `tool_arguments`,
+  `expected_order`, `handoffs`, `conflict_probes`) that cannot be scored stops
+  the run in any mode, listing the first five problems. The console prints the
+  arms each agent will launch before the run, with their trial count when
+  `--n-attempts` is given and the multiple of an effectiveness run for an agent
+  that runs more than two arms, and the integration verdict and its eligibility
+  reason after it. One cross-component case is enough to start a run, but the
+  verdict of a `ladder` run needs at least five paired ones; with fewer it is
+  reported as inconclusive. The run report's signals view gains tool-selection
+  precision, recall, decoy calls and the most frequent argument failures.
+  `--max-attempts-total` counts the extra arms.
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native
@@ -125,6 +150,9 @@ All notable changes to SkillEvaluator are documented in this file.
   CLI reference.
 - Configuration docs show how to use AI/ML API and other OpenAI-compatible
   gateways through the `openai-compatible` provider.
+  CLI reference. The dataset reference covers cross-component cases and the
+  behavior-signal fields of a bundle run, and the run reference notes that the
+  extra arms of `--lift-mode` multiply the trials.
 - Added a guide to MCP servers and Docker Compose sidecars that explains where `localhost`,
   service names and commands resolve in Docker and local runs, and a cookbook for evaluating
   a CLI skill that needs a short-lived login using the configured provider's default agent.

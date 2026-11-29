@@ -185,6 +185,47 @@ def test_a_native_run_loads_the_bundle_in_the_with_arm_only_and_counts_the_hooks
     assert "Hook census" in (run_dir / "tier3-benchmark.md").read_text(encoding="utf-8")
 
 
+def test_hook_census_discloses_the_trial_scan_limit(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path)
+    _native_engine(monkeypatch, tmp_path / "census")
+    monkeypatch.setattr(plugin_evidence, "MAX_TRIALS_PER_ARM", TRIALS - 1)
+    results = tmp_path / "results"
+
+    outcome = _run(bundle, results, "--plugin-load", "native")
+
+    assert outcome.exit_code == 0, outcome.output
+    run_dir = _run_dir(results)
+    note = _sections(run_dir)["hook_census"]["notes"][0]
+    assert "census recorded in 9 of 9 inspected trials" in note
+    assert "1 expected trial not inspected" in note
+    assert "truncated" in note
+    evidence = json.loads((run_dir / "plugin_runtime_evidence.json").read_text(encoding="utf-8"))
+    census = evidence["agents"]["claude-code"]["with_skill"]["summary"]["hook_census"]
+    assert census["truncated"] is True
+
+
+def test_long_hook_identifiers_link_staged_hooks_to_real_census_records(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path, hooks=False)
+    hook_path = Path("hooks", "a" * 100, "b" * 100, "c" * 35 + ".json")
+    hook_file = bundle / hook_path
+    hook_file.parent.mkdir(parents=True)
+    hook_file.write_text(json.dumps(HOOKS), encoding="utf-8")
+    manifest = bundle / ".claude-plugin/plugin.json"
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    document["hooks"] = "./" + hook_path.as_posix()
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    _native_engine(monkeypatch, tmp_path / "census")
+    results = tmp_path / "results"
+
+    outcome = _run(bundle, results, "--plugin-load", "native")
+
+    assert outcome.exit_code == 0, outcome.output
+    section = _sections(_run_dir(results))["hook_census"]
+    assert section["notes"][0].startswith("claude-code/with_skill: 2 of 3 staged hooks ran")
+    assert len({row[2] for row in section["rows"]}) == len(section["rows"]) == 3
+    assert sorted(row[4] for row in section["rows"]) == [0, TRIALS, 2 * TRIALS]
+
+
 def test_the_saved_run_replays_the_hook_census_in_every_report_format(tmp_path, monkeypatch):
     bundle = _bundle(tmp_path)
     _native_engine(monkeypatch, tmp_path / "census")

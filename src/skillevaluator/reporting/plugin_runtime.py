@@ -303,14 +303,18 @@ def _hook_census_view(projection: _RuntimeProjection, agent: str, arm: str, summ
         projection.add("hook_census", agent, arm, hook.get("hook_id"), hook.get("event") or None, *counters)
     staged, staged_ran = _count(census.get("n_staged_hooks")), _count(census.get("n_staged_hooks_ran"))
     trials, with_census = _count(census.get("n_trials")), _count(census.get("n_trials_with_census"))
+    uninspected = _count(census.get("n_trials_uninspected"))
+    trial_label = "inspected trial" if uninspected or summary.get("trials_truncated") else "trial"
     parts = [
         f"{staged_ran if staged_ran is not None else ran} of {_plural(staged, 'staged hook')} ran"
         if staged is not None
         else f"{_plural(ran, 'hook')} ran",
-        f"census recorded in {with_census} of {_plural(trials, 'trial')}"
+        f"census recorded in {with_census} of {_plural(trials, trial_label)}"
         if trials is not None and with_census is not None
         else "census trial counts unavailable",
     ]
+    if uninspected:
+        parts.append(f"{_plural(uninspected, 'expected trial')} not inspected")
     if unreadable := _count(census.get("n_trials_unreadable")):
         parts.append(f"{_plural(unreadable, 'trial')} unreadable")
     if invalid := _count(census.get("invalid_lines")):

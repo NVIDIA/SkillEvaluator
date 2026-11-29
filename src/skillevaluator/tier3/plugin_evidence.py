@@ -519,7 +519,9 @@ class RuntimeEvidenceObserver:
         summary["n_missing_trajectory"] = sum(record.evidence_status == "missing" for record in result)
         if staged_hooks:
             censuses = [read_hook_census(root) for root in roots]
-            summary[HOOK_CENSUS_KEY] = summarize_hook_census(censuses, staged=staged_hooks)
+            census = summarize_hook_census(censuses, staged=staged_hooks)
+            census["truncated"] |= limited
+            summary[HOOK_CENSUS_KEY] = census
         tally = _load_tally(result)
         if tally:
             summary[MCP_LOAD_KEY] = tally
@@ -559,7 +561,8 @@ class RuntimeEvidenceObserver:
             for arm, job in jobs.items():
                 condition = conditions.get(arm, {})
                 expected = condition.get("expected_attempts")
-                expected = expected if type(expected) is int and expected >= 0 else 1
+                expected_known = type(expected) is int and expected >= 0
+                expected = expected if expected_known else 1
                 try:
                     if job.exists():
                         records = self.collect_arm(agent, arm, job)
@@ -570,6 +573,8 @@ class RuntimeEvidenceObserver:
                     missing = max(0, expected - len(records))
                     summary = self.summaries[agent][arm]
                     summary["n_missing_trials"] = missing
+                    if expected_known and missing and (census := summary.get(HOOK_CENSUS_KEY)):
+                        census["n_trials_uninspected"] = missing
                     summary["evidence_complete"] = (
                         bool(records) and not missing and summary.get("evidence_complete", False)
                     )

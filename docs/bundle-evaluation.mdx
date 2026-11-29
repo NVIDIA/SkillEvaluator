@@ -241,11 +241,12 @@ type, such as `prompt`, `agent`, `http` or `mcp_tool`, is staged without the
 wrapper and has no census row. The Hook census section totals those lines for
 each hook in the with-bundle arm (`with_skill`). A row names the agent, the arm,
 the hook by its identifier (such as `hooks/hooks.json#PreToolUse[0].hooks[0]`)
-and its event, then gives these counts:
+and its event, then gives these counts. Long identifiers and identifiers with
+characters the logger cannot preserve use a `sha256:` label.
 
 | Column | Meaning |
 | --- | --- |
-| Runs | Times the hook ran, over all trials. |
+| Runs | Times the hook ran in inspected trials. |
 | Failures | Runs that exited non-zero, other than exit code 2. |
 | Blocked | Runs that exited with code 2, a deny decision rather than a failure. |
 | Not started | Runs whose command could not start (exit code 126 or 127). These also count as failures. |
@@ -255,8 +256,10 @@ A staged hook that never ran is listed with 0 runs and an unknown event, so a
 staged hook is not read as a hook that ran. Notes above the table say how many
 staged hooks ran and in how many trials a census was recorded (for example
 `2 of 3 staged hooks ran; census recorded in 10 of 10 trials`), with one such
-note for each agent and arm. The note also counts trials whose census could not
-be read and lines that were invalid, and says when the census was truncated.
+note for each agent and arm. When the trial scan is limited, the note says how
+many trials it inspected and how many expected trials it did not inspect, if
+known. It also counts trials whose census could not be read and lines that were
+invalid, and says when the census was truncated.
 
 The census is best effort and not tamper-proof. Anything that runs in the
 container can write the file, and a hook whose record could not be written looks

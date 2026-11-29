@@ -233,16 +233,16 @@ class WorkflowsSchemaValidator(ValidatorBase):
         """Verify workflow is in valid folder hierarchy."""
         result = ValidationResult()
         parts = workflow_path.parts
+        # The nearest workflows/ or team-workflows/ folder in the path decides the layout.
+        idx = next((i for i in reversed(range(len(parts))) if parts[i] in ("workflows", "team-workflows")), None)
 
-        if "workflows" in parts:
-            idx = parts.index("workflows")
+        if idx is not None and parts[idx] == "workflows":
             # workflows/<workflow-name>/
             if idx == len(parts) - 2:
                 result.add_message(f"Valid general workflow structure: workflows/{parts[-1]}/")
             else:
                 result.add_warning("Unexpected nesting depth for general workflow")
-        elif "team-workflows" in parts:
-            idx = parts.index("team-workflows")
+        elif idx is not None:
             depth = len(parts) - idx - 1
             if depth >= 2:
                 team_name = parts[idx + 1]

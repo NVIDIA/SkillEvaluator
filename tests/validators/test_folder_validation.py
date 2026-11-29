@@ -3,6 +3,10 @@
 
 """Tests for folder-level validation functionality."""
 
+import shutil
+
+import pytest
+
 from skillevaluator.validators.hygiene import HygieneValidator
 from skillevaluator.validators.schema import SchemaValidator
 from skillevaluator.validators.security import SecurityValidator
@@ -567,6 +571,27 @@ Example.
         result = validator.validate(skill_dir)
 
         assert result.passed
+
+    @pytest.mark.parametrize(
+        ("parent", "expected"),
+        [
+            # A checkout of a repository named "skills" that keeps skills/<name>/
+            ("skills/skills", "Valid general skill structure: skills/sample-skill/"),
+            (
+                "skills/repo/team-skills/example-team",
+                "Valid team skill structure: team-skills/example-team/.../sample-skill/",
+            ),
+            ("skills/skills/category", "Unexpected nesting depth for general skill"),
+        ],
+    )
+    def test_folder_hierarchy_uses_the_nearest_skills_folder(self, sample_skill_dir, tmp_path, parent, expected):
+        skill_dir = shutil.copytree(sample_skill_dir, tmp_path / "workspace" / parent / "sample-skill")
+
+        result = SchemaValidator().validate(skill_dir)
+
+        messages = [finding.message for finding in result.findings if finding.check_name == "folder_hierarchy"]
+        messages += [detail.message for detail in result.success_details if detail.check_name == "folder_hierarchy"]
+        assert messages == [expected]
 
 
 class TestBaseFindAllSkills:

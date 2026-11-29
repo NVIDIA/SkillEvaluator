@@ -71,6 +71,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
   original line numbers and full dotted package names, and match equivalent
   spellings of banned package names.
+- Tier 1 folder checks read the layout from the nearest `skills/` or
+  `team-skills/` folder (`workflows/` or `team-workflows/` for workflows), so a
+  correctly placed skill is no longer reported as unexpectedly nested when an
+  ancestor folder has the same name, such as a checkout of a repository named
+  `skills`.
 - Finding verification reads only the first 100 context lines from each source
   file instead of loading and splitting the complete file. Large unused tails
   no longer increase preview memory; newline and decoding behavior are unchanged.

@@ -6,6 +6,7 @@
 Based on SkillEvaluator HOW_TO_CONTRIBUTE_WORKFLOW_RULES.md specification.
 """
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -257,6 +258,26 @@ metadata:
         result = validator.validate(valid_workflow_dir)
         assert result.passed
         assert any("workflows" in msg.lower() for msg in result.messages)
+
+    @pytest.mark.parametrize(
+        ("parent", "expected"),
+        [
+            ("workflows/workflows", "Valid general workflow structure: workflows/fastapi-setup/"),
+            (
+                "workflows/repo/team-workflows/example-team",
+                "Valid team workflow structure: team-workflows/example-team/.../fastapi-setup/",
+            ),
+        ],
+    )
+    def test_folder_structure_uses_the_nearest_workflows_folder(
+        self, validator, valid_workflow_dir, tmp_path, parent, expected
+    ):
+        workflow_dir = shutil.copytree(valid_workflow_dir, tmp_path / "workspace" / parent / "fastapi-setup")
+
+        result = validator.validate(workflow_dir)
+
+        assert expected in result.messages
+        assert not any("nesting depth" in warning or "standard location" in warning for warning in result.warnings)
 
     def test_validate_naming_conventions(self, validator: WorkflowsSchemaValidator, tmp_path: Path):
         """Test naming convention validation for workflow directory."""

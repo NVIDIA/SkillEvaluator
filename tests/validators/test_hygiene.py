@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.reporting import SARIFReporter
+from skillevaluator.validators import hygiene
 from skillevaluator.validators.hygiene import HygieneValidator
 
 
@@ -622,3 +623,47 @@ class TestRequirementsSymlinkBoundary:
         result = HygieneValidator()._audit_dependencies(skill)
 
         assert result.warnings == ["requirements.txt:1 - Unpinned: requests"]
+
+
+class TestRequirementsAuditEdgeCases:
+    def test_utf8_bom_does_not_bypass_requirements_audit(self, tmp_path: Path):
+        """A leading UTF-8 BOM must not hide banned or unpinned packages on line 1."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_bytes(b"\xef\xbb\xbfpycrypto==2.6.1\nrequests\n")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == ["requirements.txt:1 - Banned package: pycrypto"]
+        assert result.warnings == ["requirements.txt:2 - Unpinned: requests"]
+
+    def test_leading_blank_lines_preserve_accurate_line_numbers(self, tmp_path: Path):
+        """Leading blank lines must not shift reported requirement line numbers."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text("\n\nrequests\n", encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == []
+        assert result.warnings == ["requirements.txt:3 - Unpinned: requests"]
+
+    def test_dotted_package_name_is_not_truncated(self, tmp_path: Path):
+        """PEP 508 dotted distribution names must be preserved in diagnostics."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text("zope.interface\n", encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == []
+        assert result.warnings == ["requirements.txt:1 - Unpinned: zope.interface"]
+
+    @pytest.mark.parametrize("banned_name", ["demo-package", "Demo__Package"])
+    def test_banned_package_names_match_equivalent_spellings(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, banned_name: str
+    ):
+        monkeypatch.setattr(hygiene, "BANNED_PACKAGES", [banned_name])
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text("Demo._Package==1\n", encoding="utf-8")
+
+        result = HygieneValidator()._audit_dependencies(tmp_path)
+
+        assert result.errors == ["requirements.txt:1 - Banned package: demo._package"]

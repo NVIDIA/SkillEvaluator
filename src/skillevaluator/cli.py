@@ -21,6 +21,7 @@ import click
 
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
+from skillevaluator.cli_plugin_evaluation import build_evaluate_plugin_command
 from skillevaluator.cli_plugin_reporting import build_report_plugin_command
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
@@ -102,6 +103,7 @@ from skillevaluator.validators.pii_waivers import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from skillevaluator.evaluation.options import PluginOptions
     from skillevaluator.reporting.presentation import FinalRenderContext
     from skillevaluator.validators.policy import ValidationPolicy
 
@@ -4382,8 +4384,13 @@ def evaluate(
     progress: str,
     progress_interval: float | None,
     verbose: bool,
+    *,
+    plugin_options: PluginOptions | None = None,
+    on_result: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Run Tier 3 live agent evaluation."""
+    # ``plugin_options`` and ``on_result`` are not command-line options: only the Tier 3 command for a
+    # prepared runtime package passes them, and both default to off, which leaves this command unchanged.
     from skillevaluator.evaluation import EvaluationOptions, EvaluationService
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
 
@@ -4396,8 +4403,13 @@ def evaluate(
         raise click.UsageError("--compare-to is mutually exclusive with --skip-with-skill")
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 
+    evaluation_root = skill_path
+    if plugin_options is not None:
+        from skillevaluator.cli_core import resolve_plugin_path
+
+        evaluation_root = resolve_plugin_path(skill_path)
     try:
-        merged_config, _ = load_evals_config(skill_path)
+        merged_config, _ = load_evals_config(evaluation_root)
     except EvalsConfigError as exc:
         raise click.UsageError(str(exc)) from exc
     harbor_config = merged_config.get("harbor", {})
@@ -4518,7 +4530,11 @@ def evaluate(
             stream=click.get_text_stream("stderr"),
             refresh_interval=progress_interval,
         )
-        engine_result = service.evaluate(options, progress_reporter=progress_reporter)
+        engine_result = (
+            service.evaluate_plugin(options, plugin_options=plugin_options, progress_reporter=progress_reporter)
+            if plugin_options is not None
+            else service.evaluate(options, progress_reporter=progress_reporter)
+        )
         failure = service.failure_reason(engine_result)
         display_result = engine_result
         if failure and (
@@ -4533,7 +4549,9 @@ def evaluate(
         if isinstance(display_result, dict):
             from skillevaluator.tier3.result_display import render_evaluation_result
 
-            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=skill_path)
+            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=evaluation_root)
+        if on_result is not None and isinstance(engine_result, dict):
+            on_result(engine_result)
         if failure:
             raise click.exceptions.Exit(1)
     except (click.ClickException, click.exceptions.Exit):
@@ -5153,6 +5171,14 @@ tier3.add_command(init_harbor_task, "init-harbor-task")
 tier3.add_command(compare, "compare")
 tier3.add_command(view, "view")
 tier3.add_command(tier3_doctor_command, "doctor")
+tier3.add_command(
+    build_evaluate_plugin_command(
+        evaluate,
+        console=console,
+        command_class=tier3.command_class,
+        context_settings=CONTEXT_SETTINGS,
+    )
+)
 tier3.add_command(
     build_report_plugin_command(
         report_options=_report_options,

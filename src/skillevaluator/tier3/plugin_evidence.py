@@ -22,6 +22,7 @@ from skillevaluator.tier3.eval_core.plugin_signals import (
     top_argument_failures,
     validate_plugin_case_fields,
 )
+from skillevaluator.tier3.eval_core.runtime_evidence import read_hook_census, summarize_hook_census
 from skillevaluator.tier3.harbor import collector
 from skillevaluator.tier3.harbor.metrics import finite_number
 from skillevaluator.tier3.mcp_proof import (
@@ -44,6 +45,8 @@ if TYPE_CHECKING:
     from skillevaluator.tier3.plugin_prepare import PreparedRuntimePackage, WrapperSkill
 
 RUNTIME_EVIDENCE_FILENAME = "plugin_runtime_evidence.json"
+#: Key of the per-arm hook census in an arm's signals summary, present only for an arm that staged hooks.
+HOOK_CENSUS_KEY = "hook_census"
 MAX_TRIALS_PER_ARM = 512
 MAX_TRIAL_ENTRIES = 4096
 MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
@@ -408,6 +411,13 @@ class RuntimeEvidenceObserver:
             agent_lsp_servers=lsp,
         )
 
+    def _staged_hook_ids(self, agent: str) -> tuple[str, ...]:
+        """The hook ids wrapped with the census logger in ``agent``'s native with arm; none for any other loading."""
+        staging, decision = self.hooks.stagings.get(agent), self.hooks.decisions.get(agent)
+        if staging is None or decision is None or not decision.native:
+            return ()
+        return tuple(identifier for ids in staging.bundle.hook_ids.values() for identifier in ids)
+
     def collect_arm(self, agent: str, arm: str, job: Path) -> tuple[LogicalTrialEvidence, ...]:
         """Cache one arm once; callers may register later private arms through ``arm_jobs``."""
         self._begin_attempt(job.parent)
@@ -432,6 +442,8 @@ class RuntimeEvidenceObserver:
             if root:
                 groups.setdefault(root, []).append(reward)
         labels = collector._published_trial_labels_by_root([root.name for root in roots])
+        # Only the native with arm wraps hooks with the census logger, so only it has a census to read.
+        staged_hooks = self._staged_hook_ids(agent) if arm == ARM_WITH else ()
         records = []
         for root in roots:
             result_payload = collector._read_json(root / "result.json")
@@ -505,6 +517,11 @@ class RuntimeEvidenceObserver:
             n_missing_trials=0,
         )
         summary["n_missing_trajectory"] = sum(record.evidence_status == "missing" for record in result)
+        if staged_hooks:
+            censuses = [read_hook_census(root) for root in roots]
+            census = summarize_hook_census(censuses, staged=staged_hooks)
+            census["truncated"] |= limited
+            summary[HOOK_CENSUS_KEY] = census
         tally = _load_tally(result)
         if tally:
             summary[MCP_LOAD_KEY] = tally
@@ -544,7 +561,8 @@ class RuntimeEvidenceObserver:
             for arm, job in jobs.items():
                 condition = conditions.get(arm, {})
                 expected = condition.get("expected_attempts")
-                expected = expected if type(expected) is int and expected >= 0 else 1
+                expected_known = type(expected) is int and expected >= 0
+                expected = expected if expected_known else 1
                 try:
                     if job.exists():
                         records = self.collect_arm(agent, arm, job)
@@ -555,6 +573,8 @@ class RuntimeEvidenceObserver:
                     missing = max(0, expected - len(records))
                     summary = self.summaries[agent][arm]
                     summary["n_missing_trials"] = missing
+                    if expected_known and missing and (census := summary.get(HOOK_CENSUS_KEY)):
+                        census["n_trials_uninspected"] = missing
                     summary["evidence_complete"] = (
                         bool(records) and not missing and summary.get("evidence_complete", False)
                     )

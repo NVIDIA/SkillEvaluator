@@ -37,6 +37,7 @@ commands referenced below.
 | [dedup-scan](#dedup-scan) | Alias of `context-optimization-check` | Embeddings + LLM provider key |
 | [similarity-check](#similarity-check) | Detect duplicate content across a collection | Embeddings provider key |
 | [tier3 evaluate](#tier3-evaluate) | Run Tier 3 live agent evaluation | Provider key plus a credential the selected agents can use (one `NVIDIA_API_KEY` covers both on NVIDIA Build), backend (Docker by default) |
+| [tier3 evaluate-plugin](#tier3-evaluate-plugin) | Run Tier 3 live agent evaluation on a prepared runtime package (a bundle) | Same as `tier3 evaluate`, plus a bundle with an evaluation dataset |
 | [tier3 select-decoys](#tier3-select-decoys) | Save a reproducible set of neighboring skills for group evaluation | Local description-embedding catalog, skill collection, embeddings provider key |
 | [tier3 interact](#tier3-interact) | Measure departure from additive skill gains | At least two skills, one reviewed evaluation source, Tier 3 runtime and credentials |
 | [tier3 compare-versions](#tier3-compare-versions) | Compare current and prior retained with-skill scores without writes | Two compatible retained runs |
@@ -81,7 +82,19 @@ Direct `tier1 PATH`, `tier1 validate PATH`, and `tier2 PATH` default to
 | `-r, --report [cli\|json\|html\|markdown\|sarif\|junit\|github]` | `cli,json,html` for direct workflows; `cli` for focused commands | Report format(s). Accepts comma- or space-separated values (`-r cli,json,html` or `-r cli json html`) and may be repeated. The compact default view writes html+json unless `-r` is passed explicitly, which is honored exactly (including `cli`). `github` prints workflow commands to stdout and does not write a file. |
 | `-o, --output-dir DIRECTORY` | `reports` | Directory for generated reports. |
 
-In practice: a default `validate` run (no `-r`) shows the compact pipeline view **and** writes `json` + `html` report files; passing `-r` takes over completely — `-r cli` really means terminal output only, no files, and `-r github` prints GitHub Actions annotations to stdout without a report file. The focused expert commands take the `cli` default literally: they print the full terminal report and write files only for the formats you request with `-r`. A `validate` run writes `skillevaluator-output-<timestamp>.json` / `.html` (plus `.md` with `-r markdown`, `.sarif.json` with `-r sarif`, or `.junit.xml` with `-r junit`); standalone commands write a fixed `skillevaluator-<kind>` basename (for example `skillevaluator-quality.json`), so a re-run overwrites the previous report. Direct workflows write `skillevaluator-tier1` or `skillevaluator-tier2` reports in the selected formats and also overwrite previous files with that basename. Filename conventions and report anatomy live in [Reports & Results](/skills/skillevaluator/reports).
+A default `validate` run shows the compact pipeline view and writes JSON and
+HTML reports. Use `-r cli` for the terminal report or `-r github` for GitHub
+Actions annotations on stdout. For a skill target, `validate` also writes
+`BENCHMARK.md` regardless of the selected formats. Focused expert commands
+print the terminal report by default and write files for the formats you
+request with `-r`.
+
+File reports from `validate` use the basename
+`skillevaluator-output-<timestamp>`. Standalone commands use a fixed
+`skillevaluator-<kind>` basename, such as `skillevaluator-quality.json`.
+Direct Tier 1 and Tier 2 workflows use `skillevaluator-tier1` and
+`skillevaluator-tier2`. Re-running a command with a fixed basename overwrites
+its previous reports. See [Reports & Results](/skills/skillevaluator/reports).
 
 **Exit codes.** Commands communicate through a small exit-code contract — this is what your CI gates on (see [Gate Your CI](/skills/skillevaluator/ci-integration)):
 
@@ -112,12 +125,12 @@ named `validate`; `tier1 validate ./my-skill` invokes the Tier 1 workflow.
 | `tier2 PATH` | Intra-skill analysis | `--catalog FILE` adds inter-skill comparison against a saved JSON catalog; without it, inter-skill is explicitly not run |
 | `tier3 PATH` | One missing starter case is generated, then the provider-native agent runs in Docker with and without the skill | Accepts the [tier3 evaluate](#tier3-evaluate) options; missing-source generation is implicit |
 
-Direct Tier 1 can run keyless, but marks its LLM stages as skipped. Missing
-required scanner evidence remains incomplete. Direct Tier 2 needs both chat and
-embedding access and takes one skill, not a collection. Create its catalog with
-`similarity-check ./skills --save-catalog ./skill-catalog.json`. Direct Tier 3
-preserves valid existing sources and rejects invalid ones; it does not overwrite
-a dataset to repair it.
+For a keyless direct Tier 1 run, use `--no-llm`. Required scanner evidence still
+determines whether the run is complete. Direct Tier 2 needs both chat and
+embedding access and takes one skill directory. Create its catalog with
+`similarity-check ./skills --type skill --save-catalog ./skill-catalog.json`.
+Direct Tier 3 preserves valid existing sources and rejects invalid ones; it
+does not overwrite a dataset to repair it.
 
 `validate PATH` runs all three tiers for skills by default, including Tier 3
 autopilot. It is separate from these tier-only workflows.
@@ -138,9 +151,13 @@ its own. Tier 1 always runs and gates the exit code, so `--tiers 2`,
 | Exit code `1` | `tier1`: a check failed or required evidence is incomplete. `tier2`: HIGH or CRITICAL findings or a blocking analysis error. `tier3`: the run did not complete; a `FAIL` verdict alone exits `0` | Tier 1 failed; Tier 2 findings unless `--no-block-on-dedup`; Tier 3 only with `--block-on-agent-eval` |
 
 For `tier2 PATH`, `tier3 PATH`, and `tier1 PATH --llm`, a missing provider is
-a configuration error that exits `1` before any report is written. `tier1 PATH`
-without `--llm` runs keyless. `validate` records Tier 2 and Tier 3 as skipped
-and still writes its reports.
+a configuration error that exits `1` before any report is written. Direct
+`tier1 PATH` enables model checks when a provider is configured. Use
+`tier1 PATH --no-llm` to force static-only checks. With `validate`, a missing or
+invalid embedding provider skips Tier 2 before analysis. Missing provider
+setup can also skip Tier 3 after its source checks pass. An invalid evaluation
+source can fail Tier 3 before the provider is checked. `validate` still writes
+its reports for these outcomes.
 
 Direct Tier 3 checks provider, option, and runtime configuration before it
 generates a starter case, so a configuration error leaves `evals/` unchanged and
@@ -191,10 +208,11 @@ pipeline.
 | --- | --- |
 | `tier1` | `validate`, `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, `lint-scripts` |
 | `tier2` | `context-optimization-check`, `dedup-scan`, `similarity-check` |
-| `tier3` | `evaluate`, `interact`, `select-decoys`, `create-eval-dataset`, `migrate-dataset`, `init-custom-grader`, `init-harbor-task`, `doctor`, `view`, `compare`, `feedback`, `validate`, `harbor-view`, `import-metrics`, `import-traces`, `accept-traces` |
+| `tier3` | `evaluate`, `evaluate-plugin`, `interact`, `select-decoys`, `create-eval-dataset`, `migrate-dataset`, `init-custom-grader`, `init-harbor-task`, `doctor`, `view`, `compare`, `feedback`, `validate`, `harbor-view`, `import-metrics`, `import-traces`, `accept-traces` |
 
 `health-check` and [models](#models) are top-level only. The expert commands
-[tier3 evaluate](#tier3-evaluate), [tier3 select-decoys](#tier3-select-decoys),
+[tier3 evaluate](#tier3-evaluate), [tier3 evaluate-plugin](#tier3-evaluate-plugin),
+[tier3 select-decoys](#tier3-select-decoys),
 [tier3 feedback](#tier3-feedback), [tier3 import-metrics](#tier3-import-metrics),
 [tier3 import-traces](#tier3-import-traces),
 [tier3 accept-traces](#tier3-accept-traces), and `tier3 validate` are advertised
@@ -460,7 +478,12 @@ skillevaluator lint-scripts ./my-skill
 
 ## harness-check
 
-Show whether each agent harness loads, degrades or drops a skill. This is the Tier 1 `harness` check on its own, and it is static and keyless: no agent or model runs. `TARGET_PATH` is a skill folder, a folder of skills, or a plugin folder, which also gets a plugin panel. See [Harness Check](/skills/skillevaluator/harness-check) for a walkthrough with example output, and [Tier 1: Validation](/skills/skillevaluator/tier1-validation) for every rule.
+Show whether each agent harness loads, degrades or drops a skill. This runs the
+static, keyless Tier 1 `harness` check on its own. `TARGET_PATH` can be a skill
+folder, a folder of skills, or a plugin folder with a
+[supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
+See [Harness Check](/skills/skillevaluator/harness-check) for example output and
+[Tier 1: Validation](/skills/skillevaluator/tier1-validation) for the rules.
 
 ```bash title="Check one skill against two harnesses"
 skillevaluator harness-check ./my-skill --harness codex,claude-code
@@ -513,15 +536,18 @@ skillevaluator dedup-scan ./my-skill
 
 ## similarity-check
 
-Detect duplicate content across a collection with embedding similarity (inter-skill deduplication). Takes a content path — a single item or a folder of them.
+Detect duplicate content across a collection with embedding similarity
+(inter-skill deduplication). For skills, rules, or workflows, pass a collection
+directory. To query a skill catalog, pass the directory containing the
+candidate's `SKILL.md`. Plugin targets also accept supported manifest files.
 
 ```bash title="Compare a collection"
-skillevaluator similarity-check ./skills
+skillevaluator similarity-check ./my-collection --type skill
 ```
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--type [skill\|rules\|workflows\|plugin\|auto]` | `auto` | Content type of the target. Use `--type plugin` when building a catalog from a folder of bundles. |
+| `--type [skill\|rules\|workflows\|plugin\|auto]` | `auto` | Content type of the target. Use `--type skill` for skill collections with custom folder names and `--type plugin` for bundle collections. |
 | `--threshold FLOAT` | `0.75` | Minimum similarity to report. |
 | `--full-body` | off | Embed full file bodies instead of descriptions. Plugin catalogs use descriptions only. |
 | `--model TEXT` | provider default | Embedding model override. |
@@ -765,23 +791,31 @@ skillevaluator init-custom-grader ./my-skill
 
 ## init-harbor-task
 
-Create a bring-your-own-task (BYOT) Harbor starter template under `evals/harbor/`. See [Custom Graders & Tasks](/skills/skillevaluator/custom-graders) for how case IDs map to eval entries.
+Create a bring-your-own-task (BYOT) Harbor starter under `evals/harbor/`. The scaffold adds `evals/evals.json` if there is no existing dataset. To use the native task, add `--with-config` or set `harbor.task_source: native_harbor` in your config. The `auto` policy selects the eval dataset when both sources exist. See [Custom Graders & Tasks](/skills/skillevaluator/custom-graders#bring-your-own-task-byot).
 
-```bash title="Scaffold a Harbor task"
-skillevaluator init-harbor-task ./my-skill
+Use the scaffold example on a skill with no existing `evals/harbor/`
+directory. The scaffold writes its README even when `--force` is off.
+
+```bash title="Scaffold and select a Harbor task"
+skillevaluator init-harbor-task ./my-skill --with-config
 ```
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--force` | off | Overwrite an existing starter case. |
 | `--case-id TEXT` | `case-001` | Harbor case directory and eval entry id. |
-| `--mode [default\|default_plus_custom\|custom_only]` | `custom_only` | Grading mode the starter configures. |
+| `--mode [default\|default_plus_custom\|custom_only]` | `custom_only` | Grading mode to write with `--with-config`. |
 | `--language [python\|shell]` | `python` | Grader language. |
-| `--with-config` | off | Create or update `evals/config.yml` for native Harbor mode. |
+| `--with-config` | off | Create or update `evals/config.yml` with `harbor.task_source: native_harbor` and the selected grading mode. |
 
 ## view
 
-Open the latest HTML live-evaluation report for a skill. If the results exist but `report.html` is missing, `view` regenerates it before opening. It reuses the feedback the run saved in `result.json`, and the run's `what_to_fix.json` when there is one, and makes no LLM call. A run that saved no feedback still has its feedback rebuilt, with the LLM when a provider is configured, and its `what_to_fix.json` rewritten.
+Open a saved live-evaluation report for a skill. `view` prefers a valid `latest`
+pointer in the first results root with an eligible completed run. If
+`report.html` is missing, `view` rebuilds it from the stored run. Complete saved
+feedback can be reused without provider calls. Missing, partial, or unusable
+feedback can trigger a call to a configured provider. See
+[report selection and rebuilding](/skills/skillevaluator/reports#view).
 
 ```bash title="Open the latest report"
 skillevaluator view ./my-skill
@@ -791,12 +825,75 @@ skillevaluator view ./my-skill
 | --- | --- | --- |
 | `--results-dir DIRECTORY` | unset | Results directory to read from (default resolution in [Reports & Results](/skills/skillevaluator/reports)). |
 
+## tier3 evaluate-plugin
+
+Run Tier 3 live agent evaluation on a bundle, which is a manifest plus the skills
+and components it ships. Agents attempt the eval cases with and without the bundle.
+The report keeps runtime evidence alongside the scores. This command runs on
+Harbor and uses the [same provider and agent credential setup as `tier3 evaluate`](#tier3-evaluate).
+See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) for a walkthrough.
+
+Use the [all-tier GitHub source install](/skills/skillevaluator/installation#all-tiers).
+This command and `--plugin-load` are unreleased as of PyPI 1.2.1. Run
+`skillevaluator tier3 evaluate-plugin --help` to verify your installation.
+
+```bash title="Evaluate a bundle in Docker, keeping results outside it"
+skillevaluator tier3 evaluate-plugin ./my-bundle --agents claude-code --results-dir ./bundle-results
+```
+
+`PATH` is the bundle root, any manifest file Tier 1 recognizes (for example `.claude-plugin/plugin.json`), or `.`.
+The bundle's own files are never written, except the default `results/` folder. There is no top-level alias, and
+the command takes no `-r` or `-o`: it writes to the run directory, and [tier3 report-plugin](#tier3-report-plugin)
+exports a saved run.
+
+Defaults: wrapper loading (`--plugin-load` or an authored `plugin.load` in `evals/config.yml` changes it),
+effectiveness lift (with-bundle arm against a baseline arm), agents chosen from the provider as in
+`tier3 evaluate`, Docker, and results in the `results/` folder of the bundle root unless `--results-dir` or
+`SKILLEVALUATOR_RESULTS_DIR` names another folder (use one outside the bundle in CI). A run is written to
+`<results>/<bundle folder name>/<run ID>`.
+
+Options it adds to the run options of `tier3 evaluate`:
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--policy FILE` | unset | Custom policy YAML overlaid on top of `--profile`. It decides which static findings block the run, as in `validate`, and supplies `mcp.allowed_private_hosts` and `hooks.allowed_urls`. |
+| `--profile TEXT` | `$SKILLEVALUATOR_PROFILE`, then `default` | Validation policy: `default` or `registry` (`external` is a compatibility alias for `default`). |
+| `--repo-root DIRECTORY` | unset | Repository root for same-repository component references. |
+| `--block-on-incomplete` | off | Exit with status 1 when the package is incomplete, for example when referenced skills or rules were not staged. Without it the reasons are printed and the exit status is unaffected. |
+| `--plugin-load [wrapper\|native\|auto]` | authored `plugin.load`, else `wrapper` | How each agent receives the bundle. `wrapper` is the generated wrapper skill. `native` is the agent harness's own loader and stops the run before any trial for an agent or environment that cannot load natively, such as `--env-mode local` (the guide has the matrix of what each agent loads). `auto` loads natively where supported and otherwise uses the wrapper with the reason recorded; Hermes stays on the wrapper. Only the with-bundle arm changes. The option overrides an authored `plugin.load`. |
+
+Every other run option of `tier3 evaluate` is shared, so its options table applies. `--results-dir` differs only in
+where it may point and what it defaults to, described above and in
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#where-results-go).
+
+The run prints one line per agent under `Bundle loading`, saying whether the agent received the bundle `native` or
+through the `wrapper`, and the reason when `auto` fell back. See
+[How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle) for the per-agent
+matrix and the limits of the evidence.
+
+Options of `tier3 evaluate` this command does not offer:
+
+| Flag | Why |
+| --- | --- |
+| `--backend` | The workflow needs the Harbor backend. |
+| `--skip-with-skill` | A bundle run always has the with-bundle arm. |
+| `--autopilot` | It would write a dataset into the authored tree. Author `evals/evals.json` instead. |
+| `--skill-workspace-mode`, `--include-skills` | The command has no flag for the workspace mode or the included skills. An authored `evals/config.yml` still carries `skill_workspace.mode` and `skill_workspace.include` through to the run (relative `include` paths resolve against the folder that holds the bundle). |
+| `--reuse-baseline`, `--compare-to` | They would change the baseline identity the workflow fixes. |
+| `--copy-repo` | It would change the workspace identity the workflow fixes: the wrapper is built from the bundle, not from the surrounding repository. |
+
+Exit status is `0` when the run completes (even when its quality verdict is FAIL), `1` when it fails or the workflow
+stops it before any trial, and `2` for a usage error. A linked or unparseable `evals/config.yml` and `--max-cost-usd`
+without `--price-file` are usage errors. [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what
+stops a run before any trial, the dataset rules, the results location and how to read the evidence.
+
 ## tier3 report-plugin
 
 Render a retained `plugin_runtime_report.json` snapshot from a run directory.
-The snapshot is self-contained. Replay requires only the base installation and
-reports the saved observations. Canonical scores and publication eligibility
-are unavailable in the snapshot.
+Use the [GitHub source install](/skills/skillevaluator/installation#install)
+with the base dependencies. This command is unreleased as of PyPI 1.2.1.
+Replay reports the saved observations from the self-contained snapshot.
+Canonical scores and publication eligibility are unavailable in the snapshot.
 
 ```bash
 skillevaluator tier3 report-plugin ./saved-run -r cli,json,html -o ./replayed-reports
@@ -1138,10 +1235,13 @@ An option for a tier that is not selected exits with a usage error before any ch
 | `--backend [harbor\|nemo-gym]` | `harbor` | Execution backend to check, as in [tier3 evaluate](#tier3-evaluate). `nemo-gym` checks the Gym CLI, the Docker daemon, the `SKILL_EVAL_NEMO_GYM_*` settings and each agent's policy endpoint. |
 | `--environment-kwarg`, `--ek` | none | `KEY=VALUE` non-secret constructor option for a Harbor-native non-Docker backend (repeatable). Pass the same values intended for evaluation. Docker and local reject all kwargs, and Kata accepts only `kata_runtime` and `kata_dns`; policy-owned fields are rejected for every eligible backend. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable) — check readiness with the model each agent will actually run. |
-| `--verify-models` | off | Tier 3: live per-agent catalog probe. Prints pass for verified access, warn for an inconclusive or non-authoritative result (success or failure), and fail only for a definitive credential, model, or configuration rejection. Tier 2: one embedding and one chat request. |
+| `--verify-models` | off | In Tier 3 with Harbor, probes each agent's model. Prints pass for verified access, warn for an inconclusive or non-authoritative result, and fail for a definitive credential, model, or configuration rejection. With NeMo Gym, prints a warning that model verification is unsupported. In Tier 2, sends one embedding and one chat request. |
 | `--json` | off | Write one JSON object to stdout instead of the table. Nothing else is written to stdout, including when a check fails. Click usage errors still exit `2` and print to stderr, not JSON. |
 
-`--json` uses this shape. `status` on each tier is the worst row (`fail` over `warn` over `pass`). The top-level `status` is the worst tier. `check` and `detail` have terminal escape sequences and control characters removed (tab and newline are kept), as in the table.
+This example shows the JSON format for the PyPI 1.2.1 release. `status` on each
+tier is the worst row (`fail` over `warn` over `pass`). The top-level `status`
+is the worst tier. `check` and `detail` have terminal escape sequences and
+control characters removed (tab and newline are kept), as in the table.
 
 ```json
 {
@@ -1152,8 +1252,8 @@ An option for a tier that is not selected exits with a usage error before any ch
       "tier": "1",
       "status": "fail",
       "checks": [
-        {"check": "CLI package", "status": "pass", "detail": "skillevaluator 1.0.1"},
-        {"check": "SkillSpector", "status": "pass", "detail": "2.13.4 at /usr/bin/skillspector"},
+        {"check": "CLI package", "status": "pass", "detail": "skillevaluator 1.2.1"},
+        {"check": "SkillSpector", "status": "pass", "detail": "2.13.6 at /usr/bin/skillspector"},
         {"check": "Semgrep", "status": "fail", "detail": "not installed. Optional; install separately with: uv tool install semgrep"}
       ]
     }
@@ -1188,7 +1288,11 @@ skillevaluator health-check --tier 1 --json
 
 ## models
 
-List models visible through the selected provider's catalog. It uses the same provider and credential resolution as evaluation (see [Providers & Credentials](/skills/skillevaluator/configuration)), so it checks catalog reachability and model membership. NVIDIA Build and some compatible gateways expose public catalogs, so a listed model does **not** prove that the inference key works or that the model is compatible with the evaluation harness. `doctor --verify-models` reports such successful but non-authoritative checks as warnings. Top-level only; there is no tier-prefixed twin.
+List a bounded, filtered set of chat model candidates from the selected
+provider's catalog. A successful call confirms catalog reachability. Inference
+access and harness compatibility require their own checks. See
+[Providers & Credentials](/skills/skillevaluator/configuration#inspect-the-provider-model-catalog) for catalog
+transport requirements, gateway routing, and runtime verification.
 
 ```bash title="List the provider's models"
 skillevaluator models --limit 20

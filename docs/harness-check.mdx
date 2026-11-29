@@ -8,9 +8,9 @@ No LLM. No agent run. No API key. In about a second, the harness check predicts
 whether each agent harness **loads** your skill, **degrades** it, or **drops** it,
 and what to change.
 
-Harness Check is included in SkillEvaluator **1.0.1**. Follow
-[Installation](/skills/skillevaluator/installation#install) for package availability,
-then run the command below. It is not included in 0.9.0.
+Harness Check is available in SkillEvaluator 1.2.1. The examples on this page
+use the profiles from the current GitHub source, which adds pi.
+[Installation](/skills/skillevaluator/installation#install)
 
 ```bash
 skillevaluator harness-check ./my-skill
@@ -30,8 +30,8 @@ before your users do.
   <Card title="Static" icon="bolt">
     It reads the files on disk. No model, no agent, no sandbox, no key.
   </Card>
-  <Card title="Seven harnesses" icon="layer-group">
-    Claude Code, Codex, Copilot CLI, Hermes, OpenClaw, OpenCode and pi in one run.
+  <Card title="Versioned profiles" icon="layer-group">
+    Check Claude Code, Codex, Copilot CLI, Hermes, OpenClaw, OpenCode and pi in one run with the current source.
   </Card>
   <Card title="Fixes included" icon="wrench">
     Every finding names the rule, what the harness does, and the change that fixes it.
@@ -199,9 +199,9 @@ These are the findings you are most likely to meet:
 
 <Tabs>
   <Tab title="On its own">
-    Use `harness-check` when this is the only answer you want. It takes a skill
-    folder, a folder of skills, or a plugin folder. Its findings never change the
-    exit code.
+    Use `harness-check` with a skill folder, a folder of skills, or a
+    [supported plugin folder](#plugin-compatibility). A completed check exits
+    `0` regardless of findings.
 
     ```bash
     skillevaluator harness-check ./my-skill
@@ -215,13 +215,25 @@ These are the findings you are most likely to meet:
     skillevaluator harness-check ./skills
     ```
 
+    To see how Claude Code loads a plugin, point the check at the bundle
+    directory.
+
+    ```bash title="Check native loading for a plugin"
+    skillevaluator harness-check ./candidate-plugin --harness claude-code
+    ```
+
+    Read the plugin panel for loader behavior and component findings.
+    [Validate the same bundle and save its inventory](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
+
     ```bash title="Save the result as JSON"
     skillevaluator harness-check ./my-skill --json harness.json
     ```
   </Tab>
   <Tab title="Inside validate">
-    `validate` runs the harness check as part of Tier 1, for all seven harnesses.
-    You don't have to ask for it.
+    On skill targets, `validate` runs all packaged harness profiles as part
+    of Tier 1. On plugin targets, it records the harness check as not
+    applicable. See [Plugin compatibility](#plugin-compatibility) for bundles
+    that get the standalone panel.
 
     ```bash
     skillevaluator validate ./my-skill --tiers 1
@@ -280,9 +292,28 @@ These are the findings you are most likely to meet:
 | | `harness-check` | `validate` |
 | --- | --- | --- |
 | Runs | Only the harness check | Selected checks in the requested tiers (default: 1, 2, 3). Dependency auditing is opt-in; use `--tiers 1` to limit the tiers |
-| Exit code | `0` whatever it finds. A usage error or a folder with no skills is nonzero | Set by the selected checks and active policy. Harness findings are advisory by default; a policy override can make them blocking |
+| Exit code | `0` when it produces skill or plugin results. `1` when it finds no targets. Usage errors exit `2` | Set by the selected checks and active policy. Harness findings are advisory by default; a policy override can make them blocking |
 | Files | `--json FILE` | HTML and JSON reports by default. Choose formats with `-r`, for example `-r json,html,sarif` to include SARIF |
 | Model setup flags | Yes, see [Match your setup](#match-your-setup) | No |
+
+## Plugin compatibility
+
+Pass the bundle root to `harness-check`. The plugin panel appears when the
+bundle contains a file at any of these relative paths.
+
+- `.claude-plugin/plugin.json`
+- `.codex-plugin/plugin.json`
+- `.cursor-plugin/plugin.json`
+- `.github/plugin/plugin.json`
+- `.plugin/plugin.json`
+- `plugin.json`
+- `plugin.yaml`
+
+Bundles with only `agent_plugin.yaml`, `agent_plugin.yml`, or
+`openclaw.plugin.json` receive skill-level results for any discoverable skills.
+When the command finds neither a supported plugin manifest nor skills, it
+exits `1`. Use [Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
+to check component inventory for those manifests.
 
 ## What it checks
 
@@ -313,13 +344,21 @@ The full rule list, harness by harness, is in
 | Hermes Agent | `hermes` |
 | OpenClaw | `openclaw` |
 | OpenCode | `opencode` |
-| pi Coding Agent | `pi` |
+| pi Coding Agent (current GitHub source) | `pi` |
+
+The pi profile checks version 1.6.0. Its project skill roots are
+`.pi/skills` and `.agents/skills`, and project skills require trust. In print
+and JSON modes, pi loads project skills with `--approve`, a saved trust
+approval, or `defaultProjectTrust: always`. A folder with an exact
+`SKILL.md` stops pi's default walk into that folder's children. For portable
+discovery, place each skill in its own child folder with an exact `SKILL.md`
+filename. pi's packages use the `pi` key in `package.json`.
 
 ## Where the rules come from
 
-Each harness has a profile that ships with SkillEvaluator. The profiles come from
-repeated runs of each harness in which the request sent to the model was
-captured, so a rule describes what the harness did, not what its documentation says.
+Each harness has a profile that ships with SkillEvaluator. The profiles draw
+on harness source inspection and observations from runs that captured requests
+sent to the model.
 
 Harnesses change between releases, so every profile records the release and date
 it was verified against, and `-v` shows them.
@@ -399,7 +438,8 @@ with the description as that harness lists it.
     No. Its findings are MEDIUM for `not_loaded`, LOW for `degraded` and INFO for
     a note. All three sit below the default gate, so the check never fails a run
     unless a [policy](/skills/skillevaluator/tier1-reference#validation-profiles-and-policies)
-    raises those severities. `harness-check` exits `0` whatever it finds.
+    raises those severities. Standalone `harness-check` exits `0` when it
+    produces a result, regardless of the verdict.
   </Accordion>
   <Accordion title="Is there a score?">
     No. You get a verdict per harness and a tally such as 5 of 7 not loaded. For a

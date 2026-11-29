@@ -183,25 +183,37 @@ BYOG replaces the scoring; BYOT replaces the whole task — instruction,
 container environment, and grader — with a native Harbor task you own under
 `evals/harbor/`.
 
-```bash title="Scaffold a native Harbor task"
-skillevaluator init-harbor-task ./my-skill
+Use this example on a skill with no existing `evals/harbor/` directory. The
+scaffold writes `evals/harbor/README.md` even when `--force` is off.
+
+```bash title="Scaffold and select a native Harbor task"
+skillevaluator init-harbor-task ./my-skill --with-config
 ```
+
+The scaffold creates the native task and adds `evals/evals.json` if the skill
+has no dataset. `--with-config` sets `harbor.task_source: native_harbor`
+and `grading.mode: custom_only` in `evals/config.yml`, so the next evaluation
+uses the native task's instruction, environment, and grader. To select tasks
+you already authored, edit the configuration directly and set the task source
+and grading mode there.
+`harbor.task_source: auto` selects the eval dataset when both sources exist.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--case-id` | `case-001` | Harbor case directory name and eval entry id |
-| `--mode` | `custom_only` | Grading mode (`default`, `default_plus_custom`, or `custom_only`) |
+| `--mode` | `custom_only` | Grading mode to write with `--with-config` (`default`, `default_plus_custom`, or `custom_only`) |
 | `--language` | `python` | Grader language for the starter (`python` or `shell`) |
 | `--with-config` | off | Create or update `evals/config.yml` for native Harbor mode |
 | `--force` | off | Overwrite an existing starter case |
 
-Exact defaults for both scaffolding commands are in the
-[CLI Reference](/skills/skillevaluator/cli-reference#init-custom-grader).
+See [CLI Reference](/skills/skillevaluator/cli-reference#init-harbor-task) for all flags.
 
-The scaffold produces a complete, runnable task source:
+For a fresh skill, the command above produces this layout.
 
 <FileTree>
 - evals/
+  - config.yml
+  - evals.json
   - harbor/
     - README.md
     - dataset.toml

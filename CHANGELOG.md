@@ -60,6 +60,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 grading now credits successful Hermes skill reads and shell commands in
+  trajectories from other runners. OpenCode file reads, writes, and edits keep
+  their paths and replacement text in grading evidence. An unfinished Hermes
+  retry does not clear a failure, and a terminal's explicit working directory
+  applies only to that call. Failed OpenCode writes and edits do not verify
+  expected behavior. A Claude background-start receipt no longer counts as a
+  successful process exit. Grading uses the recorded result for Pi and OpenCode
+  file reads, even when the file contains a JSON error message.
 - Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
   original line numbers and full dotted package names, and match equivalent
   spellings of banned package names.

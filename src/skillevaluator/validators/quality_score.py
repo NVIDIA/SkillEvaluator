@@ -476,7 +476,7 @@ class QualityScoreValidator(ValidatorBase):
 
         nonlegacy_sections = sections.keys() - _LEGACY_ENGLISH_INSTRUCTION_HEADINGS
 
-        def first_instruction_section(headings: list[str]) -> tuple[str, str]:
+        def first_instruction_section(headings: list[str]) -> tuple[str, bool]:
             has_nonlegacy_section = bool(nonlegacy_sections.intersection(headings))
             for heading in headings:
                 if heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS:
@@ -484,17 +484,17 @@ class QualityScoreValidator(ValidatorBase):
                         body = literal_sections.get(heading)
                         if body is None:
                             continue
-                        return heading, body if body.strip() else ""
+                        return body if body.strip() else "", True
                     if heading in content:
                         # Keep the original literal lookup when no nonlegacy section applies.
                         body = content.partition(f"\n{heading}\n")[2]
-                        return heading, "" if body.startswith("## ") else body.partition("\n## ")[0]
+                        return "" if body.startswith("## ") else body.partition("\n## ")[0], False
                 elif bodies := sections.get(heading):
                     body = bodies[0]
-                    return heading, body if body.strip() else ""
-            return "", ""
+                    return body if body.strip() else "", True
+            return "", False
 
-        _, instructions = first_instruction_section(instruction_headings)
+        instructions, _ = first_instruction_section(instruction_headings)
         list_section = first_instruction_section(self._list_format_headings)
         self._check_correctness(qs, content, skill_path, frontmatter_data, sections)
         self._check_discoverability(qs, content, frontmatter_data)
@@ -908,7 +908,7 @@ class QualityScoreValidator(ValidatorBase):
         skill_path: Path,
         _frontmatter: dict | None,
         instructions: str | None,
-        list_section: tuple[str, str],
+        list_section: tuple[str, bool],
     ) -> None:
         dim = qs.efficiency
 
@@ -949,12 +949,12 @@ class QualityScoreValidator(ValidatorBase):
         if instructions:
             self._deduct_unless_any_term(dim, instructions, action_verbs, "warning")
         # The fixed list-format check uses the packaged headings independently of action verbs.
-        list_heading, list_instructions = list_section
+        list_instructions, is_markdown_section = list_section
         if list_instructions:
             uses_list = (
-                any(marker in list_instructions for marker in ("- ", "1.", "* "))
-                if list_heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS
-                else markdown_has_list(list_instructions)
+                markdown_has_list(list_instructions)
+                if is_markdown_section
+                else any(marker in list_instructions for marker in ("- ", "1.", "* "))
             )
             if not uses_list:
                 dim.deduct(

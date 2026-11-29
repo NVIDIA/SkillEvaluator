@@ -483,6 +483,34 @@ def test_instruction_scoring_respects_section_boundaries(tmp_path: Path, body: s
     assert not [finding for finding in result.findings if finding.check_name == "quality_efficiency"]
 
 
+@pytest.mark.parametrize(
+    ("template_heading", "following_sections", "deducts"),
+    [
+        ("## Report template\n", "\n## 使用说明\n\n- 运行探针。\n", True),
+        ("## Report template\n", "\n- Run the probe.\n\n## 使用说明\n\n- 运行探针。\n", False),
+        ("", "", False),
+    ],
+    ids=["mixed-fenced-bullet", "mixed-rendered-list", "legacy-fenced-bullet"],
+)
+def test_instruction_list_scoring_respects_section_parsing(
+    tmp_path: Path, template_heading: str, following_sections: str, deducts: bool
+):
+    skill = _write_localized_skill(
+        tmp_path,
+        name="instruction-list-parsing",
+        description="Use when checking build reports.",
+        body=(
+            "## Instructions\n\nRun the report in prose.\n\n"
+            f"```markdown\n{template_heading}- Status: pending\n```\n{following_sections}"
+        ),
+    )
+
+    result = _validate_with(skill, tmp_path)
+
+    messages = {finding.message for finding in result.findings if finding.check_name == "quality_efficiency"}
+    assert ("Instructions not in list format" in messages) is deducts
+
+
 @pytest.mark.parametrize(("filename_form", "term_form"), [("NFC", "NFD"), ("NFD", "NFC")])
 def test_reference_names_match_canonical_equivalent_terms(tmp_path: Path, filename_form: str, term_form: str):
     skill = _write_issue_skill(tmp_path)

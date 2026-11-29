@@ -38,6 +38,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Tier 3 computes baseline task identities without loading whole staged
+  repository files into memory. Existing digests stay compatible, and a file
+  that changes size while being hashed fails before baseline reuse.
 - Tier 1 accepts automatically discovered SkillSpector releases starting at
   2.13.7 that report a plain `X.Y.Z` version. Other versions, such as
   `2.13.7rc1` or `2.13.7.post1`, use the managed runtime. Managed installs and

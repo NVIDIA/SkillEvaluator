@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
+  on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
+  `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
+
 - `tier3 evaluate-plugin PATH` runs Tier 3 live agent evaluation on a prepared
   runtime package (a bundle: a manifest plus the skills and components it
   ships). It accepts the bundle root or a supported manifest file, prepares a

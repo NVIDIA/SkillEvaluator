@@ -20,6 +20,8 @@ jobs:
       image: ghcr.io/nvidia/skillevaluator-tier1@sha256:RELEASE_IMAGE_DIGEST
       tools-repository: NVIDIA/SkillEvaluator
       tools-ref: RELEASE_WORKFLOW_SHA
+      # Docker mode, with a supporting workflow and an image built from tools-ref:
+      # tier3-image: ghcr.io/nvidia/skillevaluator-tier3@sha256:YOUR_TIER3_IMAGE_DIGEST
       tiers: '1,2,3'
       paths: skills
       min-score: 70

@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Verify Tier 3 image
+
+on:
+  pull_request:
+    paths: &image-paths
+      - ci/**
+      - src/skillevaluator/**
+      - pyproject.toml
+      - uv.lock
+      - .dockerignore
+      - LICENSE
+      - NOTICE
+      - README.md
+      - THIRD_PARTY_NOTICES.md
+      - .github/workflows/verify-tier3-image.yml
+      - .github/workflows/release-tier3-image.yml
+  push:
+    branches: [main]
+    paths: *image-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the locked Tier 3 runtime
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ci/Dockerfile.tier3
+          build-args: SOURCE_SHA=${{ github.sha }}
+          platforms: linux/amd64
+          tags: skillevaluator-tier3:verify
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=tier3-image
+          cache-to: >-
+            ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+            'type=gha,scope=tier3-image,mode=max,ignore-error=true' || '' }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Exercise the Tier 3 image and verify advisory evidence
+        run: python3 ci/smoke_tier3_image.py --image skillevaluator-tier3:verify --output "$RUNNER_TEMP/tier3-verification"
+      - name: Retain integration evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tier3-image-verification
+          path: ${{ runner.temp }}/tier3-verification/
+          if-no-files-found: warn
+          retention-days: 14

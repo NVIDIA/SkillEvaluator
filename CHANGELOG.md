@@ -10,16 +10,19 @@ All notable changes to SkillEvaluator are documented in this file.
   runtime package (a bundle: a manifest plus the skills and components it
   ships). It accepts the bundle root or a supported manifest file, prepares a
   private wrapper from the unchanged authored tree, and compares the
-  with-bundle arm against a baseline arm. Besides the run options of
-  `tier3 evaluate` it takes `--policy`, `--profile`, `--repo-root` and
-  `--block-on-incomplete`. It stops before any trial on a
+  with-bundle arm against a baseline arm. It takes the run options of
+  `tier3 evaluate` except `--backend`, `--skip-with-skill`, `--autopilot`,
+  `--skill-workspace-mode`, `--include-skills`, `--reuse-baseline`,
+  `--compare-to` and `--copy-repo`, and adds `--policy`, `--profile`,
+  `--repo-root` and `--block-on-incomplete`. It stops before any trial on a
   blocking static finding, a missing dataset or a setting the workflow cannot
   honor, and an incomplete package prints its reasons and exits 0 unless
   `--block-on-incomplete` is set. The run directory's `report.html` and
   `tier3-benchmark.md` now include the retained runtime evidence, so
   `tier3 view` shows it and `tier3 report-plugin RUN_DIR` replays the run;
   reports for skill runs are unchanged. `EvaluationService.evaluate_plugin`
-  and `PluginOptions` are exported from `skillevaluator.evaluation`.
+  runs the same workflow from Python, and `PluginOptions` is exported from
+  `skillevaluator.evaluation`.
 - `tier3 evaluate-plugin --plugin-load wrapper|native|auto` chooses how each
   agent receives the bundle: the generated wrapper (the default), the agent
   harness's own loader (`native`), or native where supported with the reason

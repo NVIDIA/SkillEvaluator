@@ -811,8 +811,9 @@ exports a saved run.
 
 Defaults: wrapper loading (`--plugin-load` or an authored `plugin.load` in `evals/config.yml` changes it),
 effectiveness lift (with-bundle arm against a baseline arm), agents chosen from the provider as in
-`tier3 evaluate`, Docker, and results under `PATH/results` unless `--results-dir` or
-`SKILLEVALUATOR_RESULTS_DIR` names another folder (use one outside the bundle in CI).
+`tier3 evaluate`, Docker, and results in the `results/` folder of the bundle root unless `--results-dir` or
+`SKILLEVALUATOR_RESULTS_DIR` names another folder (use one outside the bundle in CI). A run is written to
+`<results>/<bundle folder name>/<run ID>`.
 
 Options it adds to the run options of `tier3 evaluate`:
 
@@ -824,7 +825,9 @@ Options it adds to the run options of `tier3 evaluate`:
 | `--block-on-incomplete` | off | Exit with status 1 when the package is incomplete, for example when referenced skills or rules were not staged. Without it the reasons are printed and the exit status is unaffected. |
 | `--plugin-load [wrapper\|native\|auto]` | authored `plugin.load`, else `wrapper` | How each agent receives the bundle. `wrapper` is the generated wrapper skill. `native` is the agent harness's own loader and stops the run before any trial for an agent or environment that cannot load natively, such as `--env-mode local` (the guide has the matrix of what each agent loads). `auto` loads natively where supported and otherwise uses the wrapper with the reason recorded; Hermes stays on the wrapper. Only the with-bundle arm changes. The option overrides an authored `plugin.load`. |
 
-Every other run option of `tier3 evaluate` is shared with the same meaning, so its options table applies.
+Every other run option of `tier3 evaluate` is shared, so its options table applies. `--results-dir` differs only in
+where it may point and what it defaults to, described above and in
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#where-results-go).
 
 The run prints one line per agent under `Bundle loading`, saying whether the agent received the bundle `native` or
 through the `wrapper`, and the reason when `auto` fell back. See
@@ -838,13 +841,14 @@ Options of `tier3 evaluate` this command does not offer:
 | `--backend` | The workflow needs the Harbor backend. |
 | `--skip-with-skill` | A bundle run always has the with-bundle arm. |
 | `--autopilot` | It would write a dataset into the authored tree. Author `evals/evals.json` instead. |
-| `--skill-workspace-mode`, `--include-skills` | Included skills need the group workspace mode, which the command cannot set. Authored `skill_workspace.include` in `evals/config.yml` is still honored. |
-| `--reuse-baseline`, `--compare-to` | Baseline identity is keyed to a skill, not to a wrapper. |
-| `--copy-repo` | The wrapper is built from the bundle, not from the surrounding repository. |
+| `--skill-workspace-mode`, `--include-skills` | The command has no flag for the workspace mode or the included skills. An authored `evals/config.yml` still carries `skill_workspace.mode` and `skill_workspace.include` through to the run (relative `include` paths resolve against the folder that holds the bundle). |
+| `--reuse-baseline`, `--compare-to` | They would change the baseline identity the workflow fixes. |
+| `--copy-repo` | It would change the workspace identity the workflow fixes: the wrapper is built from the bundle, not from the surrounding repository. |
 
-Exit status is `0` when the run completes, `1` when it fails or stops before any trial, and `2` for a usage error.
-[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what stops a run before any trial, the dataset
-rules, the results location and how to read the evidence.
+Exit status is `0` when the run completes (even when its quality verdict is FAIL), `1` when it fails or the workflow
+stops it before any trial, and `2` for a usage error. A linked or unparseable `evals/config.yml` and `--max-cost-usd`
+without `--price-file` are usage errors. [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what
+stops a run before any trial, the dataset rules, the results location and how to read the evidence.
 
 ## tier3 report-plugin
 

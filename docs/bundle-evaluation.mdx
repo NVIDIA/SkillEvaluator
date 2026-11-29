@@ -16,11 +16,12 @@ and behaved.
    finding stops the run (see [Before any trial](#before-any-trial)).
 2. Builds a private wrapper from the unchanged authored tree in a temporary
    folder: one generated skill with the bundle's rule text inlined, the member
-   skills beside it, and the runnable MCP servers on the task's MCP list. Other
-   component types, such as hooks, are not loaded by the wrapper. The report
-   lists them only in its static inventory, as statically checked, and does not
-   mark the run incomplete for them. `--plugin-load` can have an agent's own
-   loader stage the bundle instead (see
+   skills in its `skills/` folder, and the runnable MCP servers on the task's MCP
+   list. Other component types, such as hooks, agents and commands, are not
+   loaded by the wrapper. The report lists them in its static inventory as
+   statically checked, lists declared agents and commands in Activation coverage
+   as `unverified`, and does not mark the run incomplete for them.
+   `--plugin-load` can have an agent's own loader stage the bundle instead (see
    [How agents load the bundle](#how-agents-load-the-bundle)).
 3. Runs the existing Harbor engine on the wrapper with a with-bundle arm and a
    baseline arm, and removes the wrapper afterwards. Your bundle is never
@@ -44,8 +45,10 @@ the run options of `tier3 evaluate`; the
 them, the ones it adds, and the ones it does not offer.
 
 <Note>
-An authored `evals/config.yml` at the bundle root can change the defaults named
-above, for example with `plugin.load`. This page describes the defaults.
+An authored `evals/config.yml` at the bundle root can set the loading mode
+(`plugin.load`), the lift mode (`plugin.lift_mode`) and setup retries
+(`harbor.trial_retries`). The command has no flags for the last two;
+`--plugin-load` overrides the first. This page describes the defaults.
 </Note>
 
 ## Add a dataset
@@ -58,7 +61,8 @@ Put them in one of two places:
   it exists it **replaces** every member skill's dataset.
 - `evals/evals.json` in one or more **member skills**. Without a root dataset,
   the member datasets are combined. Each case id is prefixed with its skill's
-  name, and cases that need different files under the same name are refused.
+  folder name, and cases that need different files under the same name are
+  refused.
 
 The combined dataset can hold up to 1000 cases. A bundle with no cases stops
 before any trial and tells you where to add them; there is no automatic
@@ -66,17 +70,18 @@ dataset creation for a bundle.
 
 ## Where results go
 
-A run writes to `<results>/<bundle folder name>/<timestamp>/`, where `<results>`
+A run writes to `<results>/<bundle folder name>/<run ID>/`, where `<results>`
 is, in order: `--results-dir`, the `SKILLEVALUATOR_RESULTS_DIR` environment
-variable, or `<bundle>/results`.
+variable, or `<bundle>/results`. The run ID is a timestamp followed by a process
+number and a short random suffix, such as `20261129_104201_88895_35d0d96fd415`.
 
 The run records the bundle's source identity when it starts and checks it when
 it ends, so output written inside the bundle would change what it measures. The
 `results/` folder (and `evals/results/` when `evals/` exists) is excluded from
 that identity. A results folder anywhere else inside the bundle is refused.
-The default folder still sits inside your authored tree and shows up in Git:
-**in CI, pass `--results-dir` or set `SKILLEVALUATOR_RESULTS_DIR` to a folder
-outside the bundle.**
+The default folder still sits inside your authored tree, so Git reports it
+unless you ignore it: **in CI, pass `--results-dir` or set
+`SKILLEVALUATOR_RESULTS_DIR` to a folder outside the bundle.**
 
 The saved-run commands read the skill-style location by default, so give them
 the same results folder. The run prints these commands with your folder filled
@@ -179,30 +184,35 @@ The run directory holds the usual Tier 3 files (`result.json`, `run_config.json`
 
 `report.html` and `tier3-benchmark.md` in the run directory include the runtime
 evidence next to the scores, and `tier3 view` opens that report. The benchmark
-card is retitled for a bundle. The runtime sections cover:
+card is retitled for a bundle: its title reads `Plugin Benchmark: NAME`
+instead of `Skill Benchmark: NAME`, where `NAME` is the bundle's folder name,
+because report wording that says `plugin` still says it for a bundle. In the card
+the runtime sections follow the `Plugin runtime evidence` heading; in
+`report.html` each one is a closed disclosure placed with the Tier 3 content it
+qualifies. The runtime sections cover:
 
 | Section | What it shows |
 | --- | --- |
-| Run and source | The run, its execution status and setup attempts, the manifest and source-tree hashes the run started from, and the loading mode chosen for each agent and why. |
+| Run and source | The run ID, its execution status and setup attempts, the manifest path and the manifest and source-tree SHA-256 hashes the run started from, and the loading mode chosen for each agent and why. |
 | Evidence limitations | What the run could not establish, including why a package is incomplete. |
-| Arm execution coverage | Which arms ran, and how many cases and attempts each expected and scored. |
+| Arm execution coverage | Which arms ran (named `with_skill` and `without_skill`), and how many cases and attempts each expected and scored. |
 | Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. A note says that staged is not loaded and loaded is not behavior verified. |
 | Hook census | Per staged hook: how often it ran, failed, was blocked or did not start, and in how many trials. Only when a hook was staged. See [Hook census](#hook-census). |
-| Activation coverage | Which declared skills and MCP servers the recorded trajectories show the agent exercised, and at what rate. |
-| Behavior signals | Routing, tool selection, arguments, order, handoff and conflict results from the recorded trajectories, scored where the dataset declares an expectation and `not_applicable` otherwise. |
-| MCP proof and agent-observed MCP calls | Whether each declared MCP server was seen in use, and the calls the agent made to it, by outcome. |
-| Recorded cost, measured context | Tokens and cost per arm, and the measured context difference, when they were recorded. |
-| Paired comparisons, measurement eligibility, excluded cases | Filled only when the run has comparison arms beyond the with-bundle and baseline arms. |
+| Activation coverage | For each declared skill, MCP server, agent and command, whether the recorded trajectories show the agent exercised it (`exercised`) or not (`unverified`), and at what rate. |
+| Behavior signals | Trial counts, then routing, tool selection, arguments, order, handoff and conflict results from the recorded trajectories. The with-bundle arm is scored where the dataset declares an expectation and `not_applicable` otherwise; the baseline arm is not scored for them. |
+| MCP proof and agent-observed MCP calls | Per declared MCP server, a proof status (`used-successfully` when a call succeeded, `called-no-success` when calls were made but none succeeded, `declared` when none was seen) and the calls the agent made to it, by outcome. The command does not probe servers from the host. |
+| Recorded cost, measured context, paired comparisons, measurement eligibility, excluded cases | Filled only when the run measured more than the with-bundle and baseline arms, which the default run does not. Its token usage is in the report's own token usage section. |
 
 A section with nothing recorded says `No retained observations for this section`.
 
-The report also carries a summary of the bundle's static inventory.
+The report also carries a summary of the bundle's static inventory, under the
+`Plugin static evidence` heading.
 
 To export a saved run without the bundle, a provider or any execution, replay
 its snapshot:
 
 ```bash title="Export a saved run"
-skillevaluator tier3 report-plugin ./bundle-results/my-bundle/20261201_101500 \
+skillevaluator tier3 report-plugin ./bundle-results/my-bundle/20261129_104201_88895_35d0d96fd415 \
   -r json,html,markdown,sarif,benchmark -o ./exports
 ```
 
@@ -237,9 +247,10 @@ staged no hook has no Hook census section.
 
 A package is **incomplete** when some of what its manifest references could not
 be staged, or when the scan of the bundle did not complete. The usual causes are
-skills or rules referenced from another repository, and a scan that did not
-finish. Scores for what did run stay visible, the reports are marked incomplete,
-and the console prints each reason, which is the authority on why:
+skills or rules the manifest references without shipping them (for example from
+another repository), and a scan that did not finish. Scores for what did run stay
+visible, the reports are marked incomplete, and the console prints each reason,
+which is the authority on why:
 
 ```text
 Package status: INCOMPLETE. Scores cover only the components that were staged:
@@ -259,19 +270,25 @@ The run stops, with a message that says why, when it finds any of these:
 - a blocking static finding under the active policy (`--policy`, `--profile`),
   or a broken MCP configuration source;
 - no eval cases (see [Add a dataset](#add-a-dataset));
-- an `evals/config.yml` or grader file that is linked, unreadable or over
-  256 KiB, or a `harbor.task_source` of `native_harbor`;
-- a results folder inside the bundle outside `results/`;
+- an `evals/config.yml` (or `config.yaml`) or grader file that is linked,
+  unreadable or over 256 KiB, or a `harbor.task_source` of `native_harbor`;
+- a results folder inside the bundle other than `results/` (or `evals/results/`
+  when `evals/` exists);
 - `--plugin-load native` for an agent or environment that cannot load natively
   (see [What stops native loading](#what-stops-native-loading); `auto` falls
   back to the wrapper instead);
 - `--max-cost-usd` without a price file, as for `tier3 evaluate`.
 
+These stop the run with exit status 1, except that a linked or unparseable
+`evals/config.yml` and `--max-cost-usd` without a price file are reported as
+usage errors with exit status 2. A run that completes exits with status 0, even
+when its quality verdict is FAIL.
+
 ## Limits of the evidence
 
 - Wrapper loading reports no per-component rows, so the report cannot show that
-  the agent could use a component. Activation coverage shows only what the
-  recorded trajectories exercised.
+  the agent could use a component. Activation coverage reports what the recorded
+  trajectories exercised; a component none of them exercised is `unverified`.
 - Staged is not loaded, and loaded is not behavior verified. Under native loading
   only Claude Code's own startup listing can mark a component `loaded`; for the
   other agents the strongest state is `listed`, which means the files were found

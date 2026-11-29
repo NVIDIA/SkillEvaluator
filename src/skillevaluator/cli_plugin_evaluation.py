@@ -190,7 +190,7 @@ def build_evaluate_plugin_command(
         PATH is the bundle root, any supported manifest file, or '.'. The command prepares a
         private wrapper from the unchanged authored tree and compares the with-bundle arm
         against a baseline arm; --plugin-load has each agent's own loader stage the bundle
-        instead. Results go to PATH/results unless --results-dir (or
+        instead. Results go to the results/ folder of the bundle root unless --results-dir (or
         SKILLEVALUATOR_RESULTS_DIR) names another folder; use one outside the bundle in CI.
         """
         from skillevaluator.cli_core import resolve_plugin_path

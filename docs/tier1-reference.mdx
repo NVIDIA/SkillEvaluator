@@ -22,8 +22,7 @@ runs rubric judging, LLM security analysis, and finding verification. Without a
 provider, those LLM stages are explicitly reported as skipped. Use `--no-llm`
 for static checks only, or `--llm` to require a provider instead of allowing a
 keyless run. See [scanner setup](/skills/skillevaluator/installation-options#system-tools)
-for first-run downloads and optional tools; PyPI 0.9.0 installed with pip also
-needs uv for automatic SkillSpector setup.
+for first-run downloads and optional tools.
 
 The two-variable [provider setup](/skills/skillevaluator/configuration) is enough to configure the
 LLM stages for NVIDIA Build or OpenAI. Calling `skillevaluator tier1` without a
@@ -87,7 +86,8 @@ for skills. Its Tier 1 LLM checks still run only when requested.
 
   Tier 1 can download required scanners on first use. For an offline environment,
   prepare them using [Installation: System tools](/skills/skillevaluator/installation-options#system-tools).
-  Run `skillevaluator doctor --tier 1` to check the scanners' paths and supported versions.
+  Run `skillevaluator doctor --tier 1` to check the scanners' paths and versions.
+  Add `--checks security,code-integrity,dependency` to include pip-audit.
 
   ### Narrow to specific checks
 
@@ -126,9 +126,17 @@ Reports for any of these runs are selected with `-r`/`--report` (`cli`, `json`, 
 | Skill | `skill` | `SKILL.md` in `skills/` or `team-skills/` |
 | Rules | `rules` | `.mdc` files in `team-rules/` |
 | Workflows | `workflows` | `workflow-rules.mdc` in a workflow directory |
-| Plugin | `plugin` | A bundle-reference `agent_plugin.yaml`/`.yml` manifest, or a contained `.claude-plugin/plugin.json` manifest |
+| Plugin | `plugin` | `agent_plugin.yaml`, `agent_plugin.yml`, `.claude-plugin/plugin.json`, a root `plugin.json` that declares the Agent Plugins schema, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, or `openclaw.plugin.json` |
 
-Plugins are validated against their public contract; the `quality`, `lint`, and `version` checks are skill-only and are skipped for plugins, rules, and workflows.
+The current GitHub source supports bounded plugin validation through
+`validate PLUGIN --tiers 1`. Pass the plugin root or its manifest file. A
+recognized plugin manifest takes precedence over bundled skills during
+auto-detection. The manifest schema and component inventory run with any
+`--checks` selection. `--skip schema` is rejected for plugins. Selected tree
+scans cover the package, and selected `quality`, `lint`, and `version` checks run
+on applicable bundled skills. Rules and workflows skip those three checks.
+Direct `tier1 PATH` and `tier1 validate PATH` take one skill folder.
+[Walk through plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
 
 When `--type auto` finds none of these signals, for example in an ordinary source repository, the target's type is `unknown`. There is no manifest to check, so Tier 1:
 
@@ -145,8 +153,8 @@ A target folder that itself holds a manifest entry in any letter case (`SKILL.md
 For collections, pass a folder containing skills under `skills/` or `team-skills/`. Folder-level validation discovers each live `SKILL.md` below the target while excluding configured names such as `evals`, `results`, `versions`, `.git`, `.venv`, `node_modules`, and `__pycache__`.
 
 ```bash title="Validate a skill or a collection"
-skillevaluator validate ./skills/my-skill --type skill
-skillevaluator validate ./skills --type skill --continue-on-failure
+skillevaluator validate ./skills/my-skill --tiers 1 --type skill
+skillevaluator validate ./skills --tiers 1 --type skill --continue-on-failure
 ```
 
 ## Validation profiles and policies
@@ -171,12 +179,12 @@ rules, not repository visibility or report hosting. The old `external` name and
 separate bundled `internal` policy.
 
 ```bash title="Profile selection"
-skillevaluator validate ./my-skill                         # default policy
-skillevaluator validate ./my-skill --profile default       # explicit default policy
-skillevaluator validate ./my-skill --profile registry      # registry publication contract
-skillevaluator validate ./my-skill --external              # compatibility alias for default
-skillevaluator validate ./my-skill --policy ./policy.yaml  # custom overlay on default
-SKILLEVALUATOR_PROFILE=registry skillevaluator validate ./my-skill
+skillevaluator validate ./my-skill --tiers 1                         # default policy
+skillevaluator validate ./my-skill --tiers 1 --profile default       # explicit default policy
+skillevaluator validate ./my-skill --tiers 1 --profile registry      # registry publication contract
+skillevaluator validate ./my-skill --tiers 1 --external              # compatibility alias for default
+skillevaluator validate ./my-skill --tiers 1 --policy ./policy.yaml  # custom overlay on default
+SKILLEVALUATOR_PROFILE=registry skillevaluator validate ./my-skill --tiers 1
 ```
 
 Precedence, highest to lowest: `--policy` overlay, `--profile` flag, `SKILLEVALUATOR_PROFILE` environment variable, then the bundled `default` policy.
@@ -245,6 +253,47 @@ Precedence, highest to lowest: `--policy` overlay, `--profile` flag, `SKILLEVALU
   released reusable CI templates do not yet expose a custom-policy input.
 </Accordion>
 
+### Configure plugin endpoint policy
+
+On the current GitHub source, pass a policy file owned and reviewed by the
+operator. Keep it outside the bundle under review. Replace these example
+hosts with endpoints you intend to approve.
+
+```yaml title="plugin-policy.yaml"
+mcp:
+  allowed_private_hosts:
+    - mcp.corp.example
+hooks:
+  allowed_urls:
+    - https://events.corp.example/hooks
+endpoints:
+  resolve: false
+```
+
+```bash title="Check declared plugin endpoints against policy"
+skillevaluator validate ./candidate-plugin --tiers 1 --checks schema \
+  --policy ./plugin-policy.yaml
+```
+
+- `mcp.allowed_private_hosts` accepts exact host names, IP addresses, CIDR
+  ranges, and wildcard host patterns such as `*.corp.example`. The wildcard
+  covers subdomains. Add the bare domain separately to grant it too.
+- `hooks.allowed_urls` accepts the same bare host patterns or HTTP(S) URL
+  prefixes with an exact host. A URL prefix matches the scheme, host, effective
+  port, and path on a slash boundary. The example covers `/hooks` and
+  `/hooks/build`. A bare wildcard host pattern covers all paths on matching
+  subdomains. Once this list has entries, an unmatched HTTP hook is a HIGH
+  finding. Hook URL entries apply only to hook checks.
+- `endpoints.resolve` defaults to `false`. Set it to `true` or pass
+  `--resolve-endpoints` to classify DNS answers and make one bounded HEAD
+  request to a verified public address per checked endpoint. The check
+  classifies the first redirect target without following it. Private addresses,
+  including allowlisted ones, are classified without an HTTP request. The
+  allowlists exclude cloud metadata endpoints.
+
+These settings apply to static validation. For runtime grants, see
+[MCP servers](/skills/skillevaluator/mcp-servers).
+
 <Note>
   The active profile name is stamped into the HTML report header and JSON report, and printed in the run banner under `--verbose`, so reviewers can see which gate was applied.
 </Note>
@@ -282,13 +331,18 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   <Accordion title="harness — harness compatibility">
     This check is included in 1.0.1; see [Installation](/skills/skillevaluator/installation#install) for availability. It is not included in 0.9.0.
 
-    The `harness` check reports, for each agent harness, whether the skill `loads`, is `degraded` (loads, but something is cut, hidden or ignored) or is `not_loaded`, with the rule IDs behind each verdict and the harness version and date the profile was verified against. Supported harnesses: `claude-code`, `codex`, `copilot-cli`, `hermes`, `openclaw`, `opencode`, `pi`. All of this is static: no agent or model is run. See [Harness Check](/skills/skillevaluator/harness-check) for a walkthrough with example output.
+    The static `harness` check predicts whether each agent loads, degrades, or
+    drops the skill. It reports the rule IDs behind each verdict, the verified
+    harness version, and the verification date. PyPI 1.2.1 includes profiles
+    for `claude-code`, `codex`, `copilot-cli`, `hermes`, `openclaw`, and
+    `opencode`. The current GitHub source adds `pi`. See
+    [Harness Check](/skills/skillevaluator/harness-check) for example output.
 
-    `validate` runs it by default for all seven and lists its findings in the HTML, JSON and SARIF reports; JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses.
+    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. On plugin targets, `validate` records this check as not applicable. Run `harness-check PLUGIN_ROOT` for [manifests that support the standalone plugin panel](/skills/skillevaluator/harness-check#plugin-compatibility).
 
     The profiles ship with the package and come from repeated runs of each harness in which the request sent to the model was captured. The check doesn't change pass/fail: its findings are MEDIUM (`not_loaded`), LOW (`degraded`) or INFO (`advisory`), so it never fails a run unless a policy raises those severities. Install-location rules apply only when the skill sits under a harness root such as `.claude/skills` or `.agents/skills`. Use `--harness-profiles DIR` to try newer profile YAMLs without a release.
 
-    `validate` also shows a "Harness compatibility" panel after Tier 1, `! harness` in the checks line when a harness drops or degrades the skill, a `harness` line in the Tier 1 summary (kept out of the advisories count) and a note in the result box. `skillevaluator harness-check <skill>` runs only this check and shows the same panel, updated as each harness is checked. It accepts a folder of skills, `--harness`, `-v` and `--json PATH`, always exits 0, and points to `validate --tiers 1` when Tier 1 schema also fails. By default the panel is compact: one line per harness with its most serious finding (not loaded, then degraded, then note; ties go to the rule listed first in the profile) labelled with its outcome (`not found`, `rejected`, `listing shortened`, `delivery truncated` and so on), then `+N more` and the number of notes. `-v` (also on `validate`) lists every finding with its fix and each harness's verified version.
+    On skill targets, `validate` also shows a "Harness compatibility" panel after Tier 1, `! harness` in the checks line when a harness drops or degrades the skill, a `harness` line in the Tier 1 summary (kept out of the advisories count) and a note in the result box. `skillevaluator harness-check <skill>` runs only this check and shows the same panel, updated as each harness is checked. It accepts a folder of skills, `--harness`, `-v` and `--json PATH`, exits 0 when the check runs regardless of findings, and points to `validate --tiers 1` when Tier 1 schema also fails. By default the panel is compact: one line per harness with its most serious finding (not loaded, then degraded, then note; ties go to the rule listed first in the profile) labelled with its outcome (`not found`, `rejected`, `listing shortened`, `delivery truncated` and so on), then `+N more` and the number of notes. `-v` (also on `validate`) lists every finding with its fix and each harness's verified version.
 
     Frontmatter rules: duplicate keys (Codex, Copilot CLI, OpenClaw, OpenCode and pi drop the skill), tab indentation (Codex, Copilot CLI, OpenClaw and pi), a UTF-8 BOM (Codex), no front matter (Copilot CLI and pi), and long custom frontmatter that never reaches the model.
 
@@ -306,7 +360,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Gate rules: Hermes `platforms` and OpenClaw `metadata.openclaw.requires` hide the skill on hosts that don't match.
 
-    `harness-check` on a plugin folder also shows a plugin panel: which plugin formats each harness accepts (`.claude-plugin`, `.codex-plugin`, Copilot, Agent Plugins v1, Hermes `plugin.yaml`), and an empty plugin.
+    The standalone plugin panel shows which formats each harness accepts and flags bundles with no declared or discovered components.
 
     Plugin component rules cover skill namespacing, Codex's plugin-skill cap and Agent Plugins hooks, Copilot CLI MCP server names, disabled plugins, and components a harness registers but doesn't deliver.
 
@@ -351,7 +405,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     - The check reads names that are written in the reported line, in the spellings above. It does not read other lines and does not run commands, so it does not detect a name on another line, such as `DIR=node_modules` set on one line and used as `sh $DIR/run.sh` on the next, or a name that a command prints or builds, such as `printf` output in backticks, a list piped into `xargs sh`, `find -exec`, or a PowerShell string joined with `+`. Nor does it join words at a quoted or escaped space as a shell does, so `setup' 'helper.sh` or `setup\ h*.sh` does not name `setup helper.sh`. It is meant to keep an instruction that names a left-out file `INCOMPLETE`, not to catch a skill written to hide one. Without this check, such a skill passes whenever SkillSpector reports no missing reference in it; with it, the skill also passes when every line SkillSpector reports is another missing reference, such as `output/notes.md`. SkillSpector's own analyzers, not this check, assess the instructions it scanned.
     - When the target is a single file, such as `skillevaluator security-scan path/to/SKILL.md`, SkillSpector scans that file alone, so every other file and directory beside it counts as not inspected. A line in it that names a file beside it, such as `scripts/install.sh`, keeps the scan `INCOMPLETE`.
     - Tier 3 output in its default location, `<skill>/evals/results`, is left out of the scanned copy too, so it counts as not inspected. The rest of `evals/`, such as `evals/evals.json` and input fixtures in `evals/files`, is scanned. After a Tier 3 run, a line that names `results`, a file the run leaves there, such as `report.html` or `summary.json`, or, when the run used `--harbor-keep-jobs`, any bundled file (the kept Harbor tasks hold a copy of the skill) keeps the scan `INCOMPLETE`, although the same line passed before the run. Writing Tier 3 results outside the skill, with `--results-dir` or `SKILLEVALUATOR_RESULTS_DIR`, keeps a run from changing the result.
-    - The scan covers the whole target. When the target is a folder or a plugin that holds skills, such as `skillevaluator security-scan path/to/skills/`, `skillevaluator validate path/to/skills/` (which checks each skill as its own job) or `validate` on a plugin, each skill in it is scanned on its own, and a line may name a file elsewhere in the target that the skill's scan did not inspect, so those skills' missing references keep their scans `INCOMPLETE`, also when a skill in a folder is a plugin of its own.
+    - The scan covers the whole target. When the target is a folder or a plugin that holds skills, such as `skillevaluator security-scan path/to/skills/`, `skillevaluator validate path/to/skills/ --tiers 1` (which checks each skill as its own job) or `validate` on a plugin, each skill in it is scanned on its own, and a line may name a file elsewhere in the target that the skill's scan did not inspect, so those skills' missing references keep their scans `INCOMPLETE`, also when a skill in a folder is a plugin of its own.
 
     Every nonfatal scope exclusion must name an actual uninspected entry under the target. Accepted missing-reference warnings remain visible after the static and LLM stages deduplicate their findings, and after `--llm-verify` downgrades a finding. Any other gap must be a referenced image that SkillEvaluator accepts as described above, and the scan then carries both warnings. Without such images, the report must also show no partially or entirely uninspected file, no limitation and no fatal scope exclusion, and every analyzer must have completed or be not applicable or disabled. In either case the report must count as many findings after filtering as before it, and a `missing` reference without an accepted ledger row, an `ambiguous` reference or a truncation marker leaves the scan `INCOMPLETE` even when a referenced image is its only listed gap. The warning names the file and line of up to three of the references; it does not quote the referenced path. Files not in the scan, including any outside the scanned path, are not inspected.
 
@@ -409,7 +463,14 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     To explain why two otherwise identical `--llm` scans differ, the reports record the LLM provenance that SkillSpector v2.12.0 and later return. The Security result in the JSON report carries:
 
     - `skillspector_llm_provenance`: SkillSpector's provider adapter, the model and SkillSpector revision behind each LLM analyzer, the requested and forwarded temperature, seed, and reasoning-effort controls, and a determinism classification. Provider output is never guaranteed to be identical.
-    - `skillspector_provider_id`: the SkillEvaluator provider the scan was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`, or `bedrock`). `nv_build` and `openai-compatible` both run as SkillSpector's `openai` adapter. The field is omitted when `SKILLSPECTOR_PROVIDER` selects a SkillSpector adapter directly (`anthropic`, `bedrock`, or `openai`) or names an unsupported provider. `SKILLSPECTOR_PROVIDER=nv_build` is bridged like `SKILL_EVAL_LLM_PROVIDER=nv_build` and recorded as `nv_build`.
+    - `skillspector_provider_id` records the SkillEvaluator provider the scan
+      was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`,
+      or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build` provider and
+      model registry with OpenAI-compatible transport. The bridge maps
+      `openai-compatible` to SkillSpector's `openai` provider. The field is
+      omitted when `SKILLSPECTOR_PROVIDER` directly selects `anthropic`,
+      `bedrock`, or `openai`, or names an unsupported provider.
+      `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
 
     The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
 
@@ -532,8 +593,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     ```bash title="Score with a custom heading list"
     skillevaluator quality-check ./my-skill --quality-config quality.yaml
-    skillevaluator tier1 ./my-skill --quality-config quality.yaml
-    skillevaluator validate ./my-skill --quality-config quality.yaml
+    skillevaluator tier1 ./my-skill --no-llm --quality-config quality.yaml
+    skillevaluator validate ./my-skill --tiers 1 --quality-config quality.yaml
     ```
 
     | Field | Required | Meaning |
@@ -684,7 +745,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     When `--previous-version` or `SKILLEVALUATOR_PREVIOUS_VERSION` is set, the current version must be present and numerically greater than the previous value. Without a previous-version bound, the version remains optional and the skill can rely on commit history. A previous-version bound is valid only when checking one skill; catalog validation must check each skill separately with its own bound.
 
     ```bash title="Version check against a previous release"
-    skillevaluator validate ./my-skill --previous-version 1.2.2
+    skillevaluator validate ./my-skill --tiers 1 --previous-version 1.2.2
     ```
   </Accordion>
 
@@ -769,7 +830,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     policy overlay changes an advisory's severity.
 
     ```bash title="Opt-in dependency audit"
-    skillevaluator validate ./my-skill --checks dependency
+    skillevaluator validate ./my-skill --tiers 1 --checks dependency
     ```
   </Accordion>
 </AccordionGroup>
@@ -806,7 +867,7 @@ waivers:
 ```
 
 ```bash title="Apply reviewed waivers"
-skillevaluator validate ./skills/support --pii-waivers ./pii-waivers.yaml
+skillevaluator validate ./skills/support --tiers 1 --pii-waivers ./pii-waivers.yaml
 ```
 
 - `category` is the PII check name (`emails`, `personal_paths`, `phone_numbers`, and so on) and `line` is the line of the value. Credential checks (`database_credentials`, `hardcoded_secrets`, `jwt_tokens`, `github_tokens`, `aws_identifiers`, `webhook_urls`, `private_keys`) cannot be waived: remove or rotate the credential instead.
@@ -835,6 +896,14 @@ access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
 See the [installation guide](/skills/skillevaluator/installation-options#system-tools)
 for scanner setup, offline preparation, and the optional dependency-audit extra.
 
+The current GitHub source accepts automatically discovered SkillSpector
+versions that report a plain `X.Y.Z` at 2.13.7 or newer. It falls back to the
+managed 2.13.7 runtime for an older, suffixed, or unreadable version. The
+released 1.2.1 CI image pins SkillSpector 2.13.6. Use
+`skillevaluator doctor --tier 1 --checks security,code-integrity,dependency`
+to check all scanner versions including pip-audit. The readiness command
+reports missing Semgrep as a failure even when validation would skip it.
+
 Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime. The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
 
 Bundled Python scanners resolve next to the SkillEvaluator interpreter before `PATH`; external Semgrep and SkillSpector installations resolve from `PATH`. Intentional replacements require an auditable absolute executable path in `SKILLEVALUATOR_BANDIT_PATH`, `SKILLEVALUATOR_SEMGREP_PATH`, or `SKILLEVALUATOR_SKILLSPECTOR_PATH`.
@@ -848,7 +917,7 @@ Bundled Python scanners resolve next to the SkillEvaluator interpreter before `P
 Record reviewed SkillSpector exceptions in a SkillSpector YAML or JSON baseline and pass it with `--skillspector-baseline` to `validate`, `tier1`, or `security-scan`. SkillEvaluator never discovers a baseline on its own, including a `.skillspector-baseline.yaml` shipped inside the skill: applying exceptions is an operator or CI decision. A scan that reports suppressed findings without a requested baseline stays `INCOMPLETE`.
 
 ```bash title="Apply a reviewed baseline"
-skillevaluator validate ./my-skill \
+skillevaluator validate ./my-skill --tiers 1 \
   --skillspector-baseline ./trusted/skillspector-baseline.yaml
 ```
 

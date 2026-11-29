@@ -1335,6 +1335,8 @@ judge-model agreement. Reused baseline measurements remain historical rather
 than fresh or independent evidence. These diagnostics do not change the graded
 Efficiency score or establish a cost claim.
 
+### Agent and run verdicts
+
 For a completed agent with standard grading, the quality verdict uses the
 with-skill arm. Confirmed non-activation on every positive trial yields **INCONCLUSIVE**.
 A failed required goal or security check in a with-skill case yields **FAIL**
@@ -1348,15 +1350,17 @@ required checks, a dimension below 0.40 yields an agent verdict of **FAIL**.
 A missing dimension or a score from 0.40 to below 0.50 yields **NEUTRAL** if
 no other dimension fails. Every dimension must score at least 0.50 for **PASS**.
 
-For a successful standard-grading run, the Tier 3 verdict combines the
-individual agent verdicts.
+For a successful standard-grading run, the Tier 3 verdict combines eligible
+agent verdicts. If any agent with a complete baseline has a rankable score,
+agents retained by `--tolerate-baseline-timeouts` remain visible but do not
+set the run verdict.
 
 | Verdict | Condition |
 | --- | --- |
-| Pass | At least one agent passes. |
-| Neutral | No agent passes and at least one is neutral. |
-| Inconclusive | Every agent is inconclusive. |
-| Fail | At least one agent fails and the remaining agents fail or are inconclusive. |
+| Pass | At least one eligible agent passes. |
+| Neutral | No eligible agent passes and at least one is neutral. |
+| Inconclusive | Every eligible agent is inconclusive. |
+| Fail | At least one eligible agent fails and the other eligible agents fail or are inconclusive. |
 
 Skill Lift compares Overall on the metrics and cases both arms scored, so it can differ from the displayed with-skill Overall minus baseline Overall when the baseline has N/A dimensions. Judge-model exclusions can make it differ from subtracting the displayed arm means; when no complete comparison with matching judges remains, lift is unavailable. It uses the same score units as the two arms;
 because it is a difference, it ranges
@@ -1370,7 +1374,8 @@ checks. The default threshold for scored `goal_accuracy` is 1.0. A scored
 security check also requires 1.0 when the evaluator supports the evidence.
 A low `behavior_check` can add a trial warning and contributes to Overall.
 For repeated attempts, **pass^k** shows the share of cases where every planned
-attempt passed, when the full attempt counts are available. See
+attempt passed, when the full attempt counts are available. It is unavailable
+when `--stop-on-pass` is enabled. See
 [reliability across attempts](/skills/skillevaluator/metrics-reference#reliability-across-attempts).
 
 In `custom_only` mode, pass@k uses the custom overall reward and the dimension

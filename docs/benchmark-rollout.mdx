@@ -55,9 +55,10 @@ absolute checkout path and `SOURCE_REPOSITORY` to the catalog's `owner/repositor
 evaluator_checkout="${SKILLEVALUATOR_CHECKOUT:?Set the absolute path to the SkillEvaluator checkout}"
 source_repository="${SOURCE_REPOSITORY:?Set the catalog repository as owner/repository}"
 catalog_root="$(git rev-parse --show-toplevel)"
-evaluator_revision="$(git -C "$evaluator_checkout" rev-parse HEAD)"
+evaluator_checkout_revision="$(git -C "$evaluator_checkout" rev-parse HEAD)"
+evaluator_revision="$evaluator_checkout_revision"
 source_revision="$(git -C "$catalog_root" rev-parse HEAD)"
-printf 'Evaluator commit %s\nSource commit %s\n' "$evaluator_revision" "$source_revision"
+printf 'Evaluator commit %s\nSource commit %s\n' "$evaluator_checkout_revision" "$source_revision"
 ```
 
 Do not mix evaluator versions within one catalog backfill.
@@ -70,10 +71,10 @@ From the catalog root:
 find "$catalog_root/skills" -name BENCHMARK.md -type f -print | sort
 ```
 
-Record the skill, previous card path, intended Tier 2 catalog, Tier 3 agents,
-attempt policy, and environment. Reuse the evaluation configuration that the
-skill owner approved; changing agents, models, datasets, or policies during a
-format backfill makes the score diff non-comparable.
+Record the skill, previous card path, Tier 2 scope and catalog, Tier 3 agents,
+attempt policy, and environment. Reuse the evaluation configuration the
+skill owner approved. Changing agents, models, datasets, or policies during
+a format backfill makes the score diff non-comparable.
 
 ## 3. Regenerate into a review directory
 
@@ -86,6 +87,10 @@ requires existing evaluation inputs and prevents generation during the backfill.
 Run the evaluator from its locked checkout. Keep the card and reports under
 `cards/` and the native Tier 3 results under `tier3/` in one temporary review
 directory.
+
+This command checks for repetition inside one skill in Tier 2. If the approved
+run also compared the skill against a catalog, rerun the approved CI pipeline
+with that same comparison. See [all-tier CI](/skills/skillevaluator/advanced-ci).
 
 ```bash
 skill_path=skills/example-skill
@@ -108,9 +113,10 @@ uv run --project "$evaluator_checkout" --locked --extra all \
 ```
 
 `--evaluator-container-revision` takes the evaluator's full implementation
-commit for a source checkout. If you run the evaluator from a container, use
-its full digest-pinned image reference and use the corresponding evaluator
-checkout for the gate.
+commit for a source checkout. If you run the evaluator from a container, set
+`evaluator_revision` to its full digest-pinned image reference before
+validation. Use that same value in the gate below and use the evaluator
+checkout that corresponds to the image.
 
 Tier 1 is always publication-required. Tier 2 and Tier 3 are
 publication-required by default, and Tier 3 runs by default for skills.
@@ -182,8 +188,9 @@ Efficiency=`skill_efficiency`. A format-only rollout must not silently accept a
 different dataset or agent/model.
 
 A dimension passes at 50%. A standard-grading agent must pass every dimension
-and the applicable required goal and security checks. One passing agent is
-enough for the Tier 3 verdict to pass. Lift is diagnostic evidence.
+and the applicable required goal and security checks. The Tier 3 verdict uses
+the [eligible agents](/skills/skillevaluator/tier3-results#agent-and-run-verdicts).
+Lift is diagnostic evidence.
 
 ## 5. Run the publication gate
 

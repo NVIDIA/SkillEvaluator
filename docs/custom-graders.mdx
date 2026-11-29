@@ -183,6 +183,9 @@ BYOG replaces the scoring; BYOT replaces the whole task — instruction,
 container environment, and grader — with a native Harbor task you own under
 `evals/harbor/`.
 
+Use this example on a skill with no existing `evals/harbor/` directory. The
+scaffold writes `evals/harbor/README.md` even when `--force` is off.
+
 ```bash title="Scaffold and select a native Harbor task"
 skillevaluator init-harbor-task ./my-skill --with-config
 ```
@@ -190,8 +193,9 @@ skillevaluator init-harbor-task ./my-skill --with-config
 The scaffold creates the native task and adds `evals/evals.json` if the skill
 has no dataset. `--with-config` sets `harbor.task_source: native_harbor`
 and `grading.mode: custom_only` in `evals/config.yml`, so the next evaluation
-uses the native task's instruction, environment, and grader. If you manage
-your config by hand, omit `--with-config` and set those keys yourself.
+uses the native task's instruction, environment, and grader. To select tasks
+you already authored, edit the configuration directly and set the task source
+and grading mode there.
 `harbor.task_source: auto` selects the eval dataset when both sources exist.
 
 | Flag | Default | Effect |

@@ -779,6 +779,9 @@ skillevaluator init-custom-grader ./my-skill
 
 Create a bring-your-own-task (BYOT) Harbor starter under `evals/harbor/`. The scaffold adds `evals/evals.json` if there is no existing dataset. To use the native task, add `--with-config` or set `harbor.task_source: native_harbor` in your config. The `auto` policy selects the eval dataset when both sources exist. See [Custom Graders & Tasks](/skills/skillevaluator/custom-graders#bring-your-own-task-byot).
 
+Use the scaffold example on a skill with no existing `evals/harbor/`
+directory. The scaffold writes its README even when `--force` is off.
+
 ```bash title="Scaffold and select a Harbor task"
 skillevaluator init-harbor-task ./my-skill --with-config
 ```

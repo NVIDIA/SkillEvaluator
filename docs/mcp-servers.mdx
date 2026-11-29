@@ -86,7 +86,9 @@ headers = { Authorization = "Bearer ${MCP_SERVICE_TOKEN}" }
 ```
 
 Add the variable name to `harbor.runtime_env` so SkillEvaluator passes its
-value from the host to the trial. Merge this setting into any existing config.
+value from the host to the trial. Code running in that trial can read the
+token. Use a dedicated credential with the permissions the task needs. Merge
+this setting into any existing config.
 
 ```yaml title="evals/config.yml"
 schema_version: 1
@@ -106,7 +108,8 @@ export SKILLEVALUATOR_ALLOWED_MCP_HOSTS=mcp.example.com
 skillevaluator tier3 validate ./my-skill --strict
 ```
 
-The host allowlist matches the hostname without the scheme, port, or path.
+The host allowlist checks the declared MCP endpoint. It matches the hostname
+without the scheme, port, or path and does not restrict trial egress.
 Agent and evaluator credentials are always blocked from this configuration.
 
 ### Set the environment for a stdio server

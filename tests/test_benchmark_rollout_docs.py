@@ -77,5 +77,6 @@ def test_tier3_reference_uses_canonical_dimension_mapping() -> None:
     ) in reference
     assert "`goal_accuracy` + `behavior_check` + `accuracy`" not in reference
     assert "Every dimension must score at least 0.50 for **PASS**." in reference
-    assert "| Pass | At least one agent passes. |" in reference
+    assert "| Pass | At least one eligible agent passes. |" in reference
+    assert "agents retained by `--tolerate-baseline-timeouts` remain visible" in reference
     assert "A failed required goal or security check in a with-skill case yields **FAIL**" in reference

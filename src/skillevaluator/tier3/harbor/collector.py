@@ -840,18 +840,20 @@ def _exception_details(exception_info: Any) -> tuple[str, str]:
 
 
 def _trial_exception_details(trial_dir: Path) -> tuple[str, str]:
-    """Return the Harbor trial-root exception type and display reason, if present."""
+    """Return the first recorded Harbor exception, preferring the trial root."""
     result = _read_json(trial_dir / "result.json")
     if not isinstance(result, dict):
         return "", ""
-    return _exception_details(result.get("exception_info"))
+    root = _exception_details(result.get("exception_info"))
+    if root[1]:
+        return root
+    # Harbor 0.27 counts exceptions recorded only on steps as job errors.
+    # Keep the failed trial's reason and allow clean sibling rewards to survive.
+    return next(iter(_step_exception_details(result)), ("", ""))
 
 
-def _trial_step_exception_details(trial_dir: Path) -> list[tuple[str, str]]:
+def _step_exception_details(result: dict[str, Any]) -> list[tuple[str, str]]:
     """Return ordered native multi-step exception types and display reasons."""
-    result = _read_json(trial_dir / "result.json")
-    if not isinstance(result, dict):
-        return []
     step_results = result.get("step_results")
     if not isinstance(step_results, list):
         return []
@@ -878,13 +880,10 @@ def _first_recorded_trial_exception(job_dir: Path) -> str:
         kind, _unsafe_reason = _inspect_trial_directory(trial_dir)
         if kind != "directory":
             continue
-        for _exception_type, reason in (
-            _trial_exception_details(trial_dir),
-            *_trial_step_exception_details(trial_dir),
-        ):
-            if reason:
-                label = _published_trial_label(trial_dir.name, alias_ordinal=ordinal)
-                return redact_sensitive_text(f"trial {label} recorded {reason}")[:600]
+        _, reason = _trial_exception_details(trial_dir)
+        if reason:
+            label = _published_trial_label(trial_dir.name, alias_ordinal=ordinal)
+            return redact_sensitive_text(f"trial {label} recorded {reason}")[:600]
     return ""
 
 
@@ -942,7 +941,7 @@ def _agent_runtime_failure_reason(trial_dir: Path) -> str:
     startup_failed = gym.get("trajectory_startup_failed") if isinstance(gym, dict) else None
     exception_details = [
         _exception_details(result.get("exception_info")),
-        *_trial_step_exception_details(trial_dir),
+        *_step_exception_details(result),
     ]
     agent_reason = _agent_log_runtime_failure_reason(
         trial_dir,
@@ -7563,8 +7562,10 @@ def _job_has_unrecovered_agent_timeout(job_dir: Path, recovered: list[dict[str, 
         if _published_trial_label(trial_dir.name, alias_ordinal=ordinal) in recovered_labels:
             continue
         harbor_result = _read_json(trial_dir / "result.json")
-        root = harbor_result.get("exception_info") if isinstance(harbor_result, dict) else None
-        exception_types = [_exception_details(root)[0], *(kind for kind, _ in _trial_step_exception_details(trial_dir))]
+        if not isinstance(harbor_result, dict):
+            continue
+        root = harbor_result.get("exception_info")
+        exception_types = [_exception_details(root)[0], *(kind for kind, _ in _step_exception_details(harbor_result))]
         if baseline_timeouts.TOLERATED_EXCEPTION_TYPE in exception_types:
             return True
     return False
@@ -7655,7 +7656,7 @@ def _baseline_timeout_failures(
             continue
         if not harbor_result:
             return [], "unaccounted_trial"
-        step_details = _trial_step_exception_details(trial_dir)
+        step_details = _step_exception_details(harbor_result)
         if any(kind == baseline_timeouts.TOLERATED_EXCEPTION_TYPE for kind, _detail in step_details):
             # Harbor records a native multi-step task's agent timeout on the
             # step and counts the trial as completed, so the trial carries no

@@ -1564,6 +1564,16 @@ def _absolute_host_path_kwargs(env_mode: str, environment_kwargs: Mapping[str, A
     return anchored
 
 
+def _harbor_environment_options(env_mode: str, environment_kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    options = _absolute_host_path_kwargs(env_mode, environment_kwargs)
+    if env_mode == "e2b":
+        # Preserve the fixed lease used before Harbor introduced periodic renewal.
+        legacy_timeout = options.pop("sandbox_timeout_secs", 86400)
+        options.setdefault("sandbox_timeout_sec", legacy_timeout)
+        options["renew_interval_sec"] = 0
+    return options
+
+
 @contextmanager
 def _harbor_launch_cwd() -> Iterator[Path]:
     """Yield a private, empty working directory for one Harbor process."""
@@ -1722,7 +1732,19 @@ _HARBOR_ENVIRONMENT_RUNTIME_POLICY_KWARGS: dict[str, frozenset[str]] = {
     # SkillEvaluator owns credential strategy selection and prevents arbitrary
     # host environment values from reaching remote task Compose interpolation.
     "cwsandbox": frozenset({"auth", "forward_compose_env"}),
-    "daytona": frozenset({"network_block_all"}),
+    "daytona": frozenset({"network_block_all", "ttl_minutes"}),
+    "e2b": frozenset(
+        {
+            "allow_memory_overcommit",
+            "image_user",
+            "max_api_reads_per_sec",
+            "max_concurrent_builds",
+            "prebuilt_template_id",
+            "renew_interval",
+            "renew_interval_sec",
+            "restore_login_path",
+        }
+    ),
     "ec2": frozenset({"iam_instance_profile", "strict_host_key_checking"}),
     "gke": frozenset({"memory_limit_multiplier"}),
     "modal": frozenset({"volumes"}),
@@ -1733,8 +1755,9 @@ _HARBOR_ENVIRONMENT_RUNTIME_POLICY_KWARGS: dict[str, frozenset[str]] = {
     "openshift": frozenset({"service_account_name"}),
     # Direct mode runs commands in Runta's base runtime and ignores the task
     # image; Harbor's automatic selection honors the task's Dockerfile or Compose.
-    "runta": frozenset({"mode"}),
+    "runta": frozenset({"auto_delete_after_secs", "auto_shutdown_after_secs", "mode"}),
     "singularity": frozenset({"singularity_no_mount"}),
+    "tensorlake": frozenset({"cas"}),
     "use-computer": frozenset({"resources"}),
     "vercel": frozenset({"ports"}),
     "wandb": frozenset({"auth", "forward_compose_env"}),
@@ -1768,6 +1791,10 @@ def _environment_kwarg_policy_error(env_mode: str, environment_kwargs: Mapping[s
     allowed_kwargs = HARBOR_ENVIRONMENT_KWARGS[env_mode]
     if env_mode == "gke":
         allowed_kwargs = allowed_kwargs | SKILLEVALUATOR_GKE_EXTRA_ENVIRONMENT_KWARGS
+    if env_mode == "e2b":
+        allowed_kwargs = allowed_kwargs | {"sandbox_timeout_secs"}
+        if {"sandbox_timeout_sec", "sandbox_timeout_secs"} <= environment_kwargs.keys():
+            return "Use only one of sandbox_timeout_sec and sandbox_timeout_secs for Harbor environment 'e2b'."
     if unknown := sorted(environment_kwargs.keys() - allowed_kwargs):
         return f"Harbor {HARBOR_VERSION} environment '{env_mode}' does not accept environment kwarg(s): " + ", ".join(
             unknown
@@ -1958,7 +1985,7 @@ def build_harbor_run_command(
     )
     if policy_error := _environment_kwarg_policy_error(env_mode, validated_environment_kwargs):
         raise ValueError(policy_error)
-    validated_environment_kwargs = _absolute_host_path_kwargs(env_mode, validated_environment_kwargs)
+    harbor_options = _harbor_environment_options(env_mode, validated_environment_kwargs)
 
     command = [
         _harbor_bin(),
@@ -2040,7 +2067,7 @@ def build_harbor_run_command(
     agent_kwargs.update((agent_kwargs_overrides or {}).get(agent, {}))
     for name, value in sorted(agent_kwargs.items()):
         command.extend(["--ak", encode_environment_kwarg(name, value)])
-    for name, value in sorted(validated_environment_kwargs.items()):
+    for name, value in sorted(harbor_options.items()):
         # A SkillEvaluator GKE wrapper option, not a Harbor constructor kwarg.
         if env_mode == "gke" and name == "allow_workload_identity":
             continue
@@ -2648,7 +2675,11 @@ def _custom_backend_prerequisite_errors(
                 return [redact_progress_detail(error, secret_values=secret_values) or error for error in errors]
         from harbor.environments.factory import EnvironmentFactory
 
-        EnvironmentFactory.run_preflight(None, import_path=backend.import_path)
+        EnvironmentFactory.run_preflight(
+            None,
+            import_path=backend.import_path,
+            kwargs=_harbor_environment_options(env_mode, environment_kwargs or {}),
+        )
     except ImportError as exc:
         detail = redact_progress_detail(_harbor_missing_dependency_summary(exc), secret_values=secret_values)
         return [
@@ -2857,7 +2888,9 @@ def _check_prerequisites(
             return cwsandbox_errors
         if backend_config_errors := _backend_config_prerequisite_errors(env_mode):
             return backend_config_errors
-        EnvironmentFactory.run_preflight(EnvironmentType(harbor_environment_type(env_mode)))
+        options = _harbor_environment_options(env_mode, environment_kwargs or {})
+        options.update(HARBOR_ENVIRONMENT_ALIAS_KWARGS.get(env_mode, {}))
+        EnvironmentFactory.run_preflight(EnvironmentType(harbor_environment_type(env_mode)), kwargs=options)
         if env_mode == "kata":
             from harbor.environments.kata import DEFAULT_KATA_RUNTIME, KataEnvironment
 

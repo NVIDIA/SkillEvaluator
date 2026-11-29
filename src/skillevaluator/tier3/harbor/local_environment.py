@@ -594,10 +594,6 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         if self._logs_dir.resolve().is_relative_to(path.resolve()):
             raise ValueError("local logs parent cannot be transferred; select a role or the artifacts directory")
 
-    @classmethod
-    def preflight(cls) -> None:
-        return None
-
     def _validate_definition(self) -> None:
         if not self.environment_dir.exists():
             raise FileNotFoundError(f"Environment directory does not exist: {self.environment_dir}")

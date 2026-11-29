@@ -1849,12 +1849,15 @@ every agent.
 
 ### view
 
-Opens the newest `report.html` for a skill in your browser. If the file is
-missing, `view` rebuilds it from the stored run data. It reuses complete feedback
-for that run from `result.json` without calling a model. If the saved feedback
-is missing, partial, malformed, or belongs to a different run or feedback schema,
-`view` rebuilds the feedback and can call a configured provider. This path can
-also rewrite `what_to_fix.json`.
+Opens the HTML report for the latest completed run saved for a skill. If the
+current attempt stops before saving a completed result, `view` can open an
+earlier run. Use the path printed by the evaluation to open a specific run.
+
+If `report.html` is missing, `view` rebuilds it from the stored run data. It
+reuses complete feedback for that run from `result.json` without calling a
+model. If the saved feedback is missing, partial, malformed, or belongs to a
+different run or feedback schema, `view` rebuilds the feedback and can call a
+configured provider. This path can also rewrite `what_to_fix.json`.
 
 When it reuses feedback, `view` also reuses a usable `what_to_fix.json`. If that
 file is missing or unusable, it writes rule-based fixes, which can differ from

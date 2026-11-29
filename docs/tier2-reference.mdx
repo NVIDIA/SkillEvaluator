@@ -6,10 +6,10 @@ description: "Deduplication algorithms, similarity classifications, catalog beha
 
 For a first check, follow [Find repeated or overlapping skills](/skills/skillevaluator/tier2-deduplication).
 
-Tier 2 finds redundant content — inside a single skill and across a skill
-collection — using embedding similarity, with chat-LLM verification for
-intra-skill candidates. First, [install SkillEvaluator](/skills/skillevaluator/installation#all-tiers) with the all-tier option
-to include Tier 2 support.
+Tier 2 uses embeddings to find redundant content inside a skill and across
+a collection. Within-skill analysis uses a chat model to review candidate
+matches. [Install SkillEvaluator with the Tier 2 extra](/skills/skillevaluator/installation#add-tier-2-dependencies)
+to run these checks.
 
 Tier 2 needs a configured embeddings provider; intra-skill
 analysis also needs a chat LLM. See
@@ -74,9 +74,10 @@ Direct Tier 2 prints the terminal report and writes JSON and HTML reports to
 `reports/` by default. Use `-r cli` for terminal-only output, or
 `-o/--output-dir` to choose a different report directory.
 
-For NVIDIA Build or OpenAI, the same provider and key configure both chat and
-embeddings; no separate embedding variables are needed. See
-[Providers & Credentials](/skills/skillevaluator/configuration) for other providers.
+NVIDIA Build and OpenAI each use one key for chat and embeddings. For NVIDIA
+Build on PyPI 1.2.1, set `SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`
+because the release's default embedding endpoint has retired. GitHub main
+already defaults to that model. [Embedding provider setup](/skills/skillevaluator/configuration#embeddings)
 
 ## Which check do you need
 

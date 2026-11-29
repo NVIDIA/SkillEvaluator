@@ -65,7 +65,7 @@ package version.
 | PyPI 1.2.0 | 2.13.6 | Includes Harness Check and JUnit reports. See the [all-tier CI guide](/skills/skillevaluator/advanced-ci) for differences between committed 1.2.0 and 1.2.1 workflow pins. |
 | PyPI 1.0.1 | 2.13.4 | Includes Harness Check, JUnit reports, Bandit, and uv. |
 | PyPI 0.9.0 | 2.13.3 | Includes the direct tier workflows. Install Bandit via `[security]` or `[all]` and install uv separately if needed. |
-| GitHub main | 2.13.7 | Defaults to the active NVIDIA Build embedding model and includes the experimental [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi). |
+| GitHub main | 2.13.7 | Defaults to the active NVIDIA Build embedding model and includes the experimental [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi). Use this source for [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) with `tier3 evaluate-plugin`, `--plugin-load`, and `tier3 report-plugin`. |
 
 ## Other installation methods
 
@@ -128,7 +128,7 @@ For an editable checkout and contributor tools, use the
   | --- | --- |
   | Base (no extra) | Harness Check, quality and structural checks, Bandit, and uv |
   | `[llm]` | Model clients for rubric reviews and other LLM-backed checks |
-  | `[tier2]` | Deduplication and similarity checks; includes `llm` |
+  | `[tier2]` | [Deduplication and similarity checks](/skills/skillevaluator/installation#add-tier-2-dependencies), including the model clients from `llm` |
   | `[tier3]` | Live agent evaluation; includes `llm` and `harbor[gke]==0.25.0` |
   | `[security]` | pip-audit for the opt-in Python dependency audit |
   | `[all]` | `tier2`, `tier3`, and `security` |

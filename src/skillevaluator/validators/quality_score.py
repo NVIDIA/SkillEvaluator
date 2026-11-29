@@ -424,7 +424,6 @@ class QualityScoreValidator(ValidatorBase):
                     file_path=str(skill_path),
                 )
             )
-            result.metadata["quality_scores"] = qs.to_dict()
             return result
 
         try:

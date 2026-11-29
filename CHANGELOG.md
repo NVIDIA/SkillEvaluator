@@ -60,7 +60,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Quality scoring reports unreadable or non-UTF-8 manifests per skill and
   keeps quality results for healthy members of the same directory. Unreadable
-  members fail validation without receiving a numeric quality score.
+  members, including manifests that disappear after discovery, fail validation
+  without receiving a numeric quality score.
 - Finding verification reads only the first 100 context lines from each source
   file instead of loading and splitting the complete file. Large unused tails
   no longer increase preview memory; newline and decoding behavior are unchanged.

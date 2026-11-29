@@ -6,6 +6,28 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
+  to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
+  Daytona, and the rest route pi through the pinned wrapper), and the native
+  plugin arm. Ships a Tier 1
+  `pi` profile for `harness-check`, stages skills to the agent-native
+  `$HOME/.agents/skills`, and stages MCP servers through pi's native config-dir
+  mcp.json with HTTP headers kept as approved `${VAR}` references; a
+  post-staging `pi mcp list` check fails the trial when pi does not report the
+  configured servers (Harbor's pi-mcp-adapter targets pi 0.85.x and is replaced
+  by a no-op extension shim). Existing agent defaults are unchanged. The OpenAI
+  and OpenAI-compatible providers accept it (gateway endpoints pass pi the
+  `model_api` completions option, while the public OpenAI endpoint stays on
+  pi's built-in provider with its full model catalog, and the Anthropic
+  default is provider-qualified),
+  and Anthropic accepts it on the public endpoint only; NVIDIA Build and other
+  providers fail early.
+- GitHub stable channel setups can opt into the standard skill check PR comment
+  without GitHub Pages or version pins in the caller workflow. Full reports
+  remain downloadable from the Actions run.
+- Run bounded Tier 1 component scans and Tier 2 overlap checks on supported
+  bundles. Reports include component inventory and scan evidence. Saved
+  runtime evidence can be rendered again without rerunning the evaluation.
 - The local-mode run preflight and `doctor --env-mode local` check the
   installed Claude Code and Codex CLI against the selected models and stop
   before any trial when one is too old. Use `--agent-model AGENT=MODEL` to
@@ -16,6 +38,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Tier 1 accepts automatically discovered stable SkillSpector releases
+  starting at 2.13.7. Managed installs and the Tier 1 CI image pin 2.13.7.
+- Tier 1 plugin reports label the validator `Plugin Schema & Component Checks` and
+  use `manifest_missing_or_unsafe` for absent or unsafe manifests. Manifest schema
+  validation runs even when `--checks` selects other checks. Auto-detection
+  recognizes `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`,
+  `openclaw.plugin.json`, and root `plugin.json` files that declare the Agent
+  Plugins schema.
 - Local OpenCode trials carry on after a denied permission request instead of
   ending the agent's turn: local mode runs OpenCode without
   `--dangerously-skip-permissions`, so such requests are always rejected.
@@ -56,6 +86,8 @@ All notable changes to SkillEvaluator are documented in this file.
   instead of as part of the command.
 - The CLI reference now covers `ci init`, `ci status`, `ci demo` and `--hook-waivers`. A test
   fails when a visible command or long option is missing from the page.
+- Document how to select `nvidia/nemotron-3.5-embed-1b` for Tier 2 CI on GitHub
+  and GitLab. NVIDIA Build retired the previous default's hosted endpoint.
 
 ## 1.2.1 - 2026-11-24
 

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from click.testing import CliRunner
 
+from skillevaluator import cli_plugin_evaluation
 from skillevaluator.cli import cli
 from skillevaluator.cli_plugin_evaluation import quote_argument
 from skillevaluator.evaluation import EvaluationService, PluginOptions
@@ -228,6 +230,23 @@ def test_the_default_results_folder_is_the_bundles_and_the_hint_says_so(tmp_path
     assert outcome.exit_code == 0, outcome.output
     assert seen[0]["results_dir"] == bundle / "results"
     assert f"--results-dir {quote_argument(bundle / 'results')}" in outcome.output
+
+
+def test_manifest_input_selects_that_manifest_in_a_multi_client_bundle(tmp_path, monkeypatch):
+    bundle = _plugin(tmp_path / "bundle")
+    manifest = bundle / ".codex-plugin/plugin.json"
+    manifest.parent.mkdir()
+    manifest.write_text('{"name": "codex-demo"}', encoding="utf-8")
+    run_dir = bundle / "results" / "bundle" / "20261110_010001"
+    seen = _fake_engine(monkeypatch, run_dir)
+
+    outcome = _invoke(str(manifest))
+
+    assert outcome.exit_code == 0, outcome.output
+    assert len(seen) == 1
+    snapshot = json.loads((run_dir / "plugin_runtime_report.json").read_text(encoding="utf-8"))
+    assert snapshot["source"]["manifest"] == ".codex-plugin/plugin.json"
+    assert f"skillevaluator tier3 view {quote_argument(bundle)}" in outcome.output
 
 
 def test_the_environment_results_folder_is_used_and_named_in_the_hint(tmp_path, monkeypatch):
@@ -540,3 +559,25 @@ def test_the_summary_never_prints_terminal_controls(tmp_path):
     text = stream.getvalue()
     assert "\x1b" not in text
     assert "style.md not staged" in text
+
+
+def test_windows_read_commands_quote_paths_for_powershell(monkeypatch):
+    import io
+
+    from rich.console import Console
+
+    monkeypatch.setattr(cli_plugin_evaluation, "os", SimpleNamespace(name="nt"))
+    stream = io.StringIO()
+    console = Console(file=stream, force_terminal=False, color_system=None)
+    source = Path("bundle&it's-ready")
+    run_dir = Path("saved&runs") / "bundle" / "20261110_010001"
+
+    cli_plugin_evaluation.print_run_summary(
+        console, {"run_dir": str(run_dir)}, source=source, block_on_incomplete=False
+    )
+
+    text = stream.getvalue()
+    assert "PowerShell" in text
+    assert "skillevaluator tier3 view 'bundle&it''s-ready' --results-dir 'saved&runs'" in text
+    assert f"skillevaluator tier3 report-plugin '{run_dir}' -r cli" in text
+    assert quote_argument("bundle\u2019s results") == "'bundle\u2019\u2019s results'"

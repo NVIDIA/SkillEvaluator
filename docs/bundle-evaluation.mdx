@@ -37,7 +37,8 @@ skillevaluator tier3 evaluate-plugin ./my-bundle \
 ```
 
 `PATH` is the bundle root, a manifest file that Tier 1 recognizes (for example
-`.claude-plugin/plugin.json` or `agent_plugin.yaml`), or `.`. The command takes
+`.claude-plugin/plugin.json` or `agent_plugin.yaml`), or `.`. Passing a manifest
+file selects that manifest when the bundle contains more than one. The command takes
 the run options of `tier3 evaluate`; the
 [CLI reference](/skills/skillevaluator/cli-reference#tier3-evaluate-plugin) lists
 them, the ones it adds, and the ones it does not offer.
@@ -83,7 +84,7 @@ unless you ignore it: **in CI, pass `--results-dir` or set
 
 The saved-run commands read the skill-style location by default, so give them
 the same results folder. The run prints these commands with your folder filled
-in:
+in, using PowerShell syntax on Windows:
 
 ```bash title="Read a saved bundle run"
 skillevaluator tier3 view ./my-bundle --results-dir ./bundle-results

@@ -6,7 +6,6 @@ from __future__ import annotations
 import copy
 import os
 import shlex
-import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -40,9 +39,13 @@ NO_DATASET_GUIDANCE = (
 
 
 def quote_argument(value: object) -> str:
-    """Quote one command-line argument for the shell this platform's users paste it into."""
+    """Quote one literal argument for PowerShell on Windows or a POSIX shell elsewhere."""
     text = str(value)
-    return subprocess.list2cmdline([text]) if os.name == "nt" else shlex.quote(text)
+    if os.name != "nt":
+        return shlex.quote(text)
+    # PowerShell also treats typographic single quotes as string delimiters.
+    escaped = text.translate(str.maketrans({mark: mark * 2 for mark in "'\u2018\u2019\u201a\u201b"}))
+    return f"'{escaped}'"
 
 
 def print_run_summary(
@@ -70,11 +73,11 @@ def print_run_summary(
         # Runs sit at <results>/<bundle folder>/<timestamp>; the read commands take the results folder.
         folder = quote_argument(run_dir.parent.parent)
         say(f"Read this run later with the results folder: --results-dir {folder}")
+        if os.name == "nt":
+            say("PowerShell commands:")
         for command in ("view", "compare", "history"):
             say(f"  skillevaluator tier3 {command} {quote_argument(source)} --results-dir {folder}")
-        say(
-            f"  skillevaluator tier3 report-plugin {quote_argument(run_dir)} -r json,html,markdown,sarif,benchmark -o <dir>"
-        )
+        say(f"  skillevaluator tier3 report-plugin {quote_argument(run_dir)} -r cli")
 
     provenance = engine_result.get("plugin_provenance")
     if not isinstance(provenance, dict) or provenance.get("complete") is not False:
@@ -155,9 +158,10 @@ def build_evaluate_plugin_command(
             )
         except (OSError, ValueError) as exc:
             raise click.ClickException(str(exc)) from exc
-        # A manifest file names its root; the root is not resolved, so a linked root stays visible to the checks.
-        source = resolve_plugin_path(run_options["skill_path"]).absolute()
-        run_options["skill_path"] = source
+        # Keep an explicitly selected manifest for discovery. Saved-run commands take its bundle root.
+        target = run_options["skill_path"].absolute()
+        source = resolve_plugin_path(target)
+        run_options["skill_path"] = target
 
         def report_run(engine_result: dict[str, Any]) -> None:
             print_run_summary(

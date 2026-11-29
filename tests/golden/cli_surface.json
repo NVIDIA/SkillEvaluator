@@ -944,7 +944,8 @@
             {"name": "policy_path", "opts": ["--policy"], "param_type": "option", "type": "file"},
             {"name": "profile", "opts": ["--profile"], "param_type": "option", "type": "text"},
             {"name": "repo_root", "opts": ["--repo-root"], "param_type": "option", "type": "directory"},
-            {"default": "False", "is_flag": true, "name": "block_on_incomplete", "opts": ["--block-on-incomplete"], "param_type": "option", "type": "boolean"}
+            {"default": "False", "is_flag": true, "name": "block_on_incomplete", "opts": ["--block-on-incomplete"], "param_type": "option", "type": "boolean"},
+            {"choices": ["wrapper", "native", "auto"], "name": "plugin_load", "opts": ["--plugin-load"], "param_type": "option"}
           ]
         },
         "feedback": {

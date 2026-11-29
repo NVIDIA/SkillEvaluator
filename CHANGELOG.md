@@ -14,15 +14,29 @@ All notable changes to SkillEvaluator are documented in this file.
   `tier3 evaluate` except `--backend`, `--skip-with-skill`, `--autopilot`,
   `--skill-workspace-mode`, `--include-skills`, `--reuse-baseline`,
   `--compare-to` and `--copy-repo`, and adds `--policy`, `--profile`,
-  `--repo-root` and `--block-on-incomplete`. It stops before any trial on a
-  blocking static finding, a missing dataset or a setting the workflow cannot
-  honor, and an incomplete package prints its reasons and exits 0 unless
-  `--block-on-incomplete` is set. The run directory's `report.html` and
-  `tier3-benchmark.md` now include the retained runtime evidence, so
-  `tier3 view` shows it and `tier3 report-plugin RUN_DIR` replays the run;
-  reports for skill runs are unchanged. `EvaluationService.evaluate_plugin`
-  runs the same workflow from Python, and `PluginOptions` is exported from
-  `skillevaluator.evaluation`.
+  `--repo-root`, `--block-on-incomplete` and `--plugin-load`. It stops before
+  any trial on a blocking static finding, a missing dataset or a setting the
+  workflow cannot honor, and an incomplete package prints its reasons and
+  exits 0 unless `--block-on-incomplete` is set. The run directory's
+  `report.html` and `tier3-benchmark.md` now include the retained runtime
+  evidence, so `tier3 view` shows it and `tier3 report-plugin RUN_DIR` replays
+  the run; reports for skill runs are unchanged.
+  `EvaluationService.evaluate_plugin` runs the same workflow from Python, and
+  `PluginOptions` is exported from `skillevaluator.evaluation`.
+- `tier3 evaluate-plugin --plugin-load wrapper|native|auto` chooses how each
+  agent receives the bundle: the generated wrapper (the default), the agent
+  harness's own loader (`native`), or native where supported with the reason
+  for any fallback recorded (`auto`; Hermes stays on the wrapper). It overrides
+  an authored `plugin.load`. An agent or environment that cannot load natively,
+  such as `--env-mode local`, is refused before any trial under `native`, and
+  the baseline arm is unchanged. The run prints each agent's load decision.
+  The run report's Hook census section counts the hooks that actually ran in
+  native trials, as recorded by the census wrapper around each staged hook
+  (best effort; absent when no hook was staged), so a staged hook is no longer
+  read as a hook that ran. The Component loading section notes that staged is
+  not loaded and loaded is not behavior verified. Saved snapshots without the
+  new section replay unchanged. The static MCP finding that advises
+  `--plugin-load native` now names a real option.
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native

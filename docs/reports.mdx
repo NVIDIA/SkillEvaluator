@@ -304,8 +304,8 @@ or comparison denominators. Existing public recovery, MCP and plugin comparison
 evidence remains available. An MCP warning needs recorded failed-call counts;
 a connected-but-unused interpretation needs a recorded connected status and an
 explicit zero call count. Missing or null measurements are unavailable, rather
-than zero. Hook census and canary runtime summaries still need separate producer
-integration and are not supplied by this display compatibility.
+than zero. Canary runtime summaries still need separate producer integration and
+are not supplied by this display compatibility.
 
 ### Runtime evidence from a bundle run
 
@@ -315,6 +315,14 @@ and writes it into that run's own `report.html` and `tier3-benchmark.md`, so
 evidence in any report format without the bundle, a provider or an execution.
 Runs of a skill are unchanged. See
 [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+
+When a run loaded the bundle natively, the Component loading section notes that
+staged is not loaded and loaded is not behavior verified. When a hook was
+staged, a Hook census section counts the hooks that actually ran, as recorded by
+a census wrapper around each staged hook command; a staged hook that never ran
+appears with 0 runs. The census is best effort, never changes a score, and is
+absent when no hook was staged. See
+[How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle).
 
 ### Dataset generation provenance
 

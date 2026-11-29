@@ -94,7 +94,8 @@ def prepared_backend(request):
     from scripts.registry_overlap_benchmark_backends import PgVectorBackend, QdrantBackend
 
     # 64 KiB is above the Qdrant planner threshold even when split into two segments.
-    vectors = numpy.eye(128, dtype=numpy.float32)
+    # Seeded dense vectors avoid the tied distances that can hide an exact match from HNSW.
+    vectors = numpy.random.default_rng(41).normal(size=(128, 128)).astype(numpy.float32)
     backend_cls = PgVectorBackend if request.param == "postgres" else QdrantBackend
     backend = backend_cls(endpoint, vectors.shape[1])
     try:

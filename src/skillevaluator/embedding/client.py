@@ -24,6 +24,7 @@ from skillevaluator.constants import (
 from skillevaluator.logging_config import get_logger
 from skillevaluator.provider_config import (
     EMBEDDING_DEFAULT_NVIDIA,
+    PUBLIC_NVIDIA_BUILD_BASE_URL,
     ProviderConfig,
     ProviderConfigurationError,
     resolve_embedding_provider,
@@ -139,7 +140,12 @@ class EmbeddingClient:
         if self._provider_config is not None:
             return self._provider_config
         if self._api_key or self._base_url:
-            model = self._model or SIMILARITY_DEFAULT_MODEL
+            default_model = (
+                EMBEDDING_DEFAULT_NVIDIA
+                if (self._base_url or "").rstrip("/") == PUBLIC_NVIDIA_BUILD_BASE_URL
+                else SIMILARITY_DEFAULT_MODEL
+            )
+            model = self._model or default_model
             self._provider_config = ProviderConfig(
                 provider="openai-compatible",
                 model=model,
@@ -199,17 +205,16 @@ class EmbeddingClient:
         from openai import APIConnectionError, APIStatusError
 
         config = self._resolved_config()
+        model = self.model
         kwargs: dict[str, Any] = {}
-        if (
-            config.provider == "nv_build"
-            or self.model == EMBEDDING_DEFAULT_NVIDIA
-            or self.model.endswith("/" + EMBEDDING_DEFAULT_NVIDIA)
+        if config.provider == "nv_build" or f"/{model}".endswith(
+            (f"/{EMBEDDING_DEFAULT_NVIDIA}", f"/{SIMILARITY_DEFAULT_MODEL}")
         ):
             # Deduplication compares documents symmetrically, not queries to documents.
             kwargs["extra_body"] = {"input_type": "passage"}
         try:
             response = client.embeddings.create(
-                model=self.model,
+                model=model,
                 input=texts,
                 encoding_format="float",
                 **kwargs,

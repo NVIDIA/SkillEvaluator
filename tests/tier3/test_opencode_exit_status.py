@@ -182,17 +182,19 @@ def test_saved_text_must_come_from_the_call_that_changed_the_target(tool):
         ("completed", {"output": "Edit applied"}),
     ],
 )
-def test_read_and_edit_on_same_path_in_same_turn(tmp_path, monkeypatch, source, edit_status, edit_detail):
+@pytest.mark.parametrize("read_tool", ["read", "read_file"])
+def test_read_and_edit_on_same_path_in_same_turn(tmp_path, monkeypatch, source, edit_status, edit_detail, read_tool):
     monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT", "500")
-    path = "/workspace/output/result.txt"
+    path = "/workspace/output/diagnostic.json"
+    file_content = json.dumps({"error": "File not found: input.csv"})
     events = [{"type": "step_start"}]
     for tool, status, detail in [
-        ("read", "completed", {"output": "original"}),
+        (read_tool, "completed", {"output": file_content}),
         ("edit", edit_status, edit_detail),
     ]:
-        args = {"filePath": path}
+        args = {"path": path} if tool == "read_file" else {"filePath": path}
         if tool == "edit":
-            args.update(oldString="original", newString="")
+            args.update(oldString=file_content, newString="")
         events.append(
             {
                 "type": "tool_use",

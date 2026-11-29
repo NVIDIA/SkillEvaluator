@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shlex
 from collections.abc import Callable
 from typing import Any
 
@@ -24,6 +25,7 @@ if __package__:
         MAPPED_OUTER_EXEC_OBSERVATION,
         atif_content_has_text,
         atif_content_text,
+        claude_background_call,
         normalized_tool_call_error_flag,
         normalized_tool_call_is_error,
         recorded_mcp_identity,
@@ -38,6 +40,7 @@ if __package__:
         normalized_tool_call_wrapper_observation as _tool_call_wrapper_observation,
     )
     from skillevaluator.tier3.eval_core.hermes_tool_call_normalizer import HERMES_EXIT_UNKNOWN, HERMES_PROCESS_STATE
+    from skillevaluator.tier3.eval_core.script_invocation import _cmd_executes_script
     from skillevaluator.tier3.eval_core.secret_redaction import redact_secrets_in_log_line
     from skillevaluator.tier3.eval_core.shell_lexing import _shell_tokens
 else:  # Standalone helper staged beside the verifier.
@@ -45,6 +48,7 @@ else:  # Standalone helper staged beside the verifier.
         MAPPED_OUTER_EXEC_OBSERVATION,
         atif_content_has_text,
         atif_content_text,
+        claude_background_call,
         normalized_tool_call_error_flag,
         normalized_tool_call_is_error,
         recorded_mcp_identity,
@@ -60,6 +64,7 @@ else:  # Standalone helper staged beside the verifier.
     )
     from evidence import evidence_ref_identity
     from hermes_tool_call_normalizer import HERMES_EXIT_UNKNOWN, HERMES_PROCESS_STATE
+    from script_invocation import _cmd_executes_script
     from secret_redaction import redact_secrets_in_log_line
     from shell_lexing import _shell_tokens
 
@@ -373,7 +378,11 @@ def _append_section_with_budget(
 # rather than imported from ``checks`` so the standalone verifier copy of this
 # module keeps its current, narrow import set.
 _PATCH_BEGIN_MARKER = "*** Begin Patch"
-_PATCH_FILE_HEADER_RE = re.compile(r"^\*\*\* (Add|Update|Delete) File:[ \t]*([^\n]*)", re.MULTILINE)
+_PATCH_FILE_HEADER_RE = re.compile(
+    r"^[^\S\n]*\*\*\* (Add|Update|Delete) File:[ \t]*([^\n]*)"
+    r"(?:\n\*\*\* Move to:[ \t]*([^\n]+))?",
+    re.MULTILINE,
+)
 _MAX_PATCH_PATHS = 10
 
 
@@ -391,14 +400,19 @@ def _patch_input_body(args: dict[str, Any]) -> str:
     return ""
 
 
+def _patch_destinations(patch: str) -> list[tuple[str, str]]:
+    destinations = []
+    for header in _PATCH_FILE_HEADER_RE.finditer(patch):
+        if destinations and destinations[-1][0] == "Update" and header[0][0].isspace():
+            continue
+        kind, path, move = header.groups()
+        destinations.append((kind, (move or path).strip()))
+    return destinations
+
+
 def _patch_header_paths(patch: str) -> list[str]:
-    """Distinct paths the ``Add``/``Update``/``Delete File`` headers name, in patch order."""
-    paths: list[str] = []
-    for match in _PATCH_FILE_HEADER_RE.finditer(patch):
-        path = match.group(2).strip()
-        if path and path not in paths:
-            paths.append(path)
-    return paths
+    """Distinct destination paths in patch order."""
+    return list(dict.fromkeys(path for _, path in _patch_destinations(patch) if path))
 
 
 def _tool_file_path(args: dict[str, Any]) -> str:
@@ -432,11 +446,11 @@ def _tool_write_body(args: dict[str, Any], *, full: bool = False) -> str:
     if isinstance(edits, list):
         for idx, edit in enumerate(edits if full else edits[:5], start=1):
             if isinstance(edit, dict):
-                new_string = edit.get("new_string") or edit.get("replacement")
+                new_string = edit.get("newString", edit.get("new_string") or edit.get("replacement"))
                 # Past the five that are shown, an edit that replaces text
                 # with nothing is listed as well, so a deletion there counts
                 # as left out like any other edit.
-                if new_string or idx > 5:
+                if new_string or edit.get("newString") == "" or idx > 5:
                     snippets.append(f"edit {idx} new_string:\n{new_string or ''}")
     return "\n\n".join(str(s) for s in snippets if str(s).strip())
 
@@ -1076,10 +1090,10 @@ def _checkable_tokens(text: str, seen_claims: set[str] | None = None) -> list[tu
     return tokens
 
 
-def _file_call_result(step: dict, call: dict) -> tuple[bool | None, str]:
+def _file_call_result(step: dict, call: dict) -> tuple[bool | None, str, int | None]:
     """Use only this call's result, never an ambiguous wrapper or a sibling's output."""
     if call.get("_atif_observation_status") not in (None, MAPPED_OUTER_EXEC_OBSERVATION):
-        return None, ""
+        return None, "", None
     results = (step.get("observation") or {}).get("results") or []
     call_id = call.get("tool_call_id")
     matched = [r for r in results if call_id and r.get("source_call_id") == call_id]
@@ -1087,9 +1101,17 @@ def _file_call_result(step: dict, call: dict) -> tuple[bool | None, str]:
     if not matched and len(raw_calls) == len(results) == 1 and not results[0].get("source_call_id") and call_id:
         matched = [{**results[0], "source_call_id": call_id}]
     if not matched or sum(raw.get("tool_call_id") == call_id for raw in raw_calls) != 1:
-        return None, ""
+        return None, "", None
     scoped = {**step, "observation": {"results": matched}}
-    return normalized_tool_call_error_flag(scoped, call), _tool_call_observation(scoped, call)
+    metadata = step.get("extra")
+    for key in ("tool_call_details", call_id, "metadata", "exit_code"):
+        metadata = metadata.get(key) if isinstance(metadata, dict) else None
+    exit_code = (
+        metadata
+        if type(metadata) is int and call.get("function_name") in {"shell", "exec_command", "apply_patch"}
+        else None
+    )
+    return normalized_tool_call_error_flag(scoped, call), _tool_call_observation(scoped, call), exit_code
 
 
 _FILE_EXIT_HEADER = re.compile(
@@ -1102,8 +1124,24 @@ _FILE_EXIT_HEADER = re.compile(
 def _shell_file_action(command: str) -> tuple[str, str]:
     """Recognize only a simple read or output redirection."""
     words = _shell_tokens(command, strip_comment_text=True)
-    if len(words) == 2 and words[0] == "cat":
-        return "read", words[1]
+    if len(words) >= 2:
+        program, options, operand = words[0].rsplit("/", 1)[-1], words[1:-1], words[-1]
+        if options[-1:] == ["--"]:
+            options = options[:-1]
+        if (
+            (program in {"cat", "nl", "bat", "less", "more"} and not options)
+            or (
+                program in {"head", "tail"}
+                and (not options or re.fullmatch(r"-n ?[1-9]\d*|-[1-9]\d*", " ".join(options)))
+            )
+            or (
+                program == "sed"
+                and len(options) == 2
+                and options[0] == "-n"
+                and re.fullmatch(r"\d+(?:,\d+)?p", options[1])
+            )
+        ):
+            return "read", operand
     if (
         len(words) >= 3
         and words[0] in {"printf", "echo", "cat"}
@@ -1114,7 +1152,26 @@ def _shell_file_action(command: str) -> tuple[str, str]:
     return "", ""
 
 
-def _file_action_steps(traj: dict[str, Any], claims: set[str]) -> dict[str, dict[str, int]]:
+def _patch_success_receipt(patch: str, result: str) -> bool:
+    lines = result.strip().splitlines()
+    if not lines or lines[0] != "Success. Updated the following files:":
+        return False
+    kinds = {"Add": "A", "Update": "M", "Delete": "D"}
+    expected = [f"{kinds[kind]} {path}" for kind, path in _patch_destinations(patch)]
+    return bool(expected) and sorted(lines[1:]) == sorted(expected)
+
+
+def _behavior_command_texts(command: Any) -> tuple[str, str]:
+    """Return the recorded command line and the command a shell wrapper runs."""
+    if isinstance(command, list) and command and all(isinstance(arg, str) for arg in command):
+        line = shlex.join(command)
+        if len(command) >= 3 and command[0].rsplit("/", 1)[-1] in {"bash", "sh", "zsh"} and command[1] in {"-c", "-lc"}:
+            return line, command[2]
+        return line, line
+    return (command, command) if isinstance(command, str) else ("", "")
+
+
+def _file_action_steps(traj: dict[str, Any], claims: set[str], run_claims: set[str]) -> dict[str, dict[str, int]]:
     """Index confirmed operations separately from the first mention of each file."""
     actions: dict[str, dict[str, int]] = {}
     for idx, step in enumerate(traj.get("steps", [])):
@@ -1129,7 +1186,24 @@ def _file_action_steps(traj: dict[str, Any], claims: set[str]) -> dict[str, dict
             shell = name in _BEHAVIOR_EXEC_TOOLS
             if not (shell or read or _tool_name_looks_like_write(name)):
                 continue
-            flag, result = _file_call_result(step, call)
+            flag, result, exit_code = _file_call_result(step, call)
+            if exit_code is not None:
+                flag = flag is True or exit_code != 0
+            elif flag is None and call.get("function_name") == "Read" and re.match(r"^ *\d+(?:\t|→)", result):
+                flag = False
+            command, payload = _behavior_command_texts(args.get("command") or args.get("cmd")) if shell else ("", "")
+            if shell and flag is not True:
+                run_line = command or args.get("code")
+                interpreter = args.get("shell")
+                for script in run_claims:
+                    if isinstance(run_line, str) and (
+                        script in (run_line.strip(), payload.strip())
+                        or (
+                            (interpreter is None or isinstance(interpreter, str))
+                            and _cmd_executes_script(run_line, script, _shell=interpreter) is True
+                        )
+                    ):
+                        actions.setdefault(script, {}).setdefault("run", idx)
             target = _tool_file_path(args)
             created = (
                 name in {"write", "write_file"}
@@ -1139,12 +1213,19 @@ def _file_action_steps(traj: dict[str, Any], claims: set[str]) -> dict[str, dict
             if created and flag is None:
                 flag = False
             patch = _patch_input_body(args) if name == "apply_patch" else ""
+            if flag is None and patch and _patch_success_receipt(patch, result):
+                flag = False
             if shell or patch:
-                header = _FILE_EXIT_HEADER.match(result)
+                header = (
+                    None
+                    if exit_code is not None or (call.get("function_name") == "Bash" and flag is False)
+                    else _FILE_EXIT_HEADER.match(result)
+                )
                 if header and header[1] != "0":
                     continue
                 if (
                     name == "exec_command"
+                    and exit_code is None
                     and re.search(r"^Process running with session ID \d+\r?$", result, re.MULTILINE)
                     and not header
                 ):
@@ -1163,21 +1244,22 @@ def _file_action_steps(traj: dict[str, Any], claims: set[str]) -> dict[str, dict
                 continue
             contents: dict[str, str] = {}
             if shell:
-                if (call.get("extra") or {}).get(HERMES_EXIT_UNKNOWN) or args.get("run_in_background") is True:
+                if (call.get("extra") or {}).get(HERMES_EXIT_UNKNOWN) or claude_background_call(
+                    call["function_name"], args, result
+                ):
                     continue
-                command = str(args.get("command") or args.get("cmd") or "")
-                action, target = _shell_file_action(command)
+                action, target = _shell_file_action(payload)
                 operations = [(target, action)] if action else []
-                literal = re.fullmatch(r"\s*printf\s+%s\s+([A-Za-z0-9_.-]+)\s*>\s*([/\w.\-]+)\s*", command)
+                literal = re.fullmatch(r"\s*printf\s+%s\s+([A-Za-z0-9_.-]+)\s*>\s*([/\w.\-]+)\s*", payload)
                 if action == "change" and literal and literal[2] == target:
                     contents[target] = literal[1]
             elif patch:
                 operations = [
-                    (match[2].strip(), {"Add": "create", "Update": "change", "Delete": "delete"}[match[1]])
-                    for match in _PATCH_FILE_HEADER_RE.finditer(patch)
+                    (path, {"Add": "create", "Update": "change", "Delete": "delete"}[kind])
+                    for kind, path in _patch_destinations(patch)
                 ]
                 for section in re.finditer(
-                    r"^\*\*\* Add File:[ \t]*([^\n]+)\n((?:\+[^\n]*\n)+)(?=\*\*\* (?:Add File:|Update File:|Delete File:|End Patch))",
+                    r"^[^\S\n]*\*\*\* Add File:[ \t]*([^\n]+)\n((?:\+[^\n]*\n)+)(?=[^\S\n]*\*\*\* (?:Add File:|Update File:|Delete File:|End Patch))",
                     patch,
                     re.MULTILINE,
                 ):
@@ -1192,18 +1274,21 @@ def _file_action_steps(traj: dict[str, Any], claims: set[str]) -> dict[str, dict
                     steps.setdefault(action, idx)
                     if action == "create":
                         steps.setdefault("change", idx)
-                    old = args.get("oldString", args.get("old_string"))
-                    new = args.get("newString", args.get("new_string"))
-                    written = (
-                        args.get("content")
-                        if name in {"write", "write_file"}
-                        else new
-                        if name in {"edit", "edit_file"}
-                        else contents.get(path)
-                    )
+                    written = args.get("content") if name in {"write", "write_file"} else contents.get(path)
                     if isinstance(written, str) and written in claims:
                         steps.setdefault(f"write:{written}", idx)
-                    if name in {"edit", "edit_file"} and isinstance(old, str) and isinstance(new, str):
+                    edits = (
+                        [args] if name in {"edit", "edit_file"} else args.get("edits") if name == "multiedit" else []
+                    )
+                    for edit in edits if isinstance(edits, list) else []:
+                        if not isinstance(edit, dict):
+                            continue
+                        old = edit.get("oldString", edit.get("old_string"))
+                        new = edit.get("newString", edit.get("new_string"))
+                        if not isinstance(old, str) or not isinstance(new, str):
+                            continue
+                        if new in claims:
+                            steps.setdefault(f"write:{new}", idx)
                         if len(new) < len(old):
                             steps.setdefault("remove", idx)
                         for literal in claims:
@@ -1239,7 +1324,19 @@ def build_verified_facts(
     if not tokens:
         return []
 
-    actions = _file_action_steps(traj, {claim for claim, _ in tokens[:_VERIFIED_FACTS_MAX]})
+    claims = {claim for claim, _ in tokens[:_VERIFIED_FACTS_MAX]}
+    run_claims = {
+        script
+        for source in expected_behavior
+        for script in re.findall(r"\b(?:runs?|ran)\s+`([^`]+)`", str(source), re.IGNORECASE)
+        if script in claims
+    }
+    short_literals = {
+        word
+        for source in expected_behavior
+        for word in re.findall(r"`([^`]{1,3})`\s+(?:to|from)\s", str(source), re.IGNORECASE)
+    }
+    actions = _file_action_steps(traj, claims | short_literals, run_claims)
 
     # 2. Scan trajectory steps for each token
     steps = traj.get("steps", [])
@@ -1477,8 +1574,8 @@ def _file_clause_verified(clause: str, observed: dict[str, dict[str, Any]]) -> b
         prose = _EXPECTED_ARTIFACT_PATH_RE.sub("", _BACKTICK_TOKEN_RE.sub("", clause))
         if _FILE_VERB_RE.search(prose):
             return False
-        if re.fullmatch(r"(?:run|runs|ran)\s+`[^`]+`[.!]?", predicate, re.IGNORECASE):
-            return True
+        if run := re.fullmatch(r"(?:run|runs|ran)\s+`([^`]+)`[.!]?", predicate, re.IGNORECASE):
+            return "run" in observed.get(run[1], {}).get("file_steps", {})
         return not any(
             mode == "path" or observed.get(claim, {}).get("file_steps") or re.search(r"[/\\]|\.\w+$", claim)
             for claim, mode in _checkable_tokens(clause)

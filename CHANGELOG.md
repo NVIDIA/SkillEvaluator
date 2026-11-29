@@ -68,7 +68,9 @@ All notable changes to SkillEvaluator are documented in this file.
   their paths and replacement text in grading evidence. An unfinished Hermes
   retry does not clear a failure, and a terminal's explicit working directory
   applies only to that call. Failed OpenCode writes and edits do not verify
-  expected behavior.
+  expected behavior. A Claude background-start receipt no longer counts as a
+  successful process exit. Grading uses the recorded result for Pi and OpenCode
+  file reads, even when the file contains a JSON error message.
 
 ### Documentation
 

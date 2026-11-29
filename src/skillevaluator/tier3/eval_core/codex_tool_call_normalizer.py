@@ -133,6 +133,20 @@ def normalized_tool_call_observation(step: dict[str, Any], tool_call: dict[str, 
     )
 
 
+def claude_background_call(name: str, arguments: Any, observation: str) -> bool:
+    return name.lower() == "bash" and (
+        (isinstance(arguments, dict) and arguments.get("run_in_background") is True)
+        or (
+            name == "Bash"
+            and re.fullmatch(
+                r"Command running in background with ID: [\w-]+(?:\. Output is being written to: [^\r\n]+)?\.?",
+                observation.strip(),
+            )
+            is not None
+        )
+    )
+
+
 def normalized_tool_call_error_flag(step: dict[str, Any], tool_call: dict[str, Any]) -> bool | None:
     """Return an attributable result's error flag, including metadata-free skill lookup failures.
 
@@ -161,9 +175,14 @@ def normalized_tool_call_error_flag(step: dict[str, Any], tool_call: dict[str, A
         extra = result.get("extra") or {}
         if not isinstance(extra, dict):
             continue
-        if extra.get("tool_result_is_error") is True:
+        runner_error = extra.get("tool_result_is_error")
+        name = tool_call.get("function_name")
+        pi_error = (
+            extra.get("is_error") if name in ("read", "write", "edit") and extra.get("tool_name") == name else None
+        )
+        if runner_error is True or pi_error is True:
             return True
-        if extra.get("tool_result_is_error") is False:
+        if runner_error is False or pi_error is False:
             flag = False
     return flag
 
@@ -1536,6 +1555,8 @@ def _normalized_tool_call_error_flag_with_records(step: dict[str, Any], tool_cal
     if tool_call.get("_atif_observation_status") == MAPPED_OUTER_EXEC_OBSERVATION and _RECORD_IS_ERROR in tool_call:
         return tool_call[_RECORD_IS_ERROR]
     flag = _upstream_normalized_tool_call_error_flag(step, tool_call)
+    if flag is not None and tool_call.get("function_name") == "read_file":
+        return flag
     if "_atif_hermes_is_error" in tool_call:
         return flag is True or tool_call["_atif_hermes_is_error"]
     metadata = tool_call.get("extra")

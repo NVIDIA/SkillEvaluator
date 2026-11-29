@@ -36,6 +36,7 @@ if __package__:
         AMBIGUOUS_OUTER_EXEC_OBSERVATION,
         UNOBSERVED_INNER_CALL,
         UNSUPPORTED_NATIVE_CODEX_EXEC,
+        claude_background_call,
         recorded_mcp_identity,
     )
     from skillevaluator.tier3.eval_core.secret_redaction import redact_secrets_in_log_line
@@ -47,6 +48,7 @@ else:  # Standalone verifier: all dependencies are staged siblings.
         AMBIGUOUS_OUTER_EXEC_OBSERVATION,
         UNOBSERVED_INNER_CALL,
         UNSUPPORTED_NATIVE_CODEX_EXEC,
+        claude_background_call,
         recorded_mcp_identity,
     )
     from secret_redaction import redact_secrets_in_log_line
@@ -71,9 +73,11 @@ _EXIT_STATUS_RE = re.compile(
 
 
 def _exit_status(tc: dict[str, Any]) -> int | None:
-    if tc.get("is_error") is False:
+    observation = str(tc.get("observation", ""))
+    background = claude_background_call(str(tc.get("action", "")), tc.get("action_input"), observation)
+    if tc.get("is_error") is False and not background:
         return 0
-    match = _EXIT_STATUS_RE.search(str(tc.get("observation", "")))
+    match = _EXIT_STATUS_RE.search(observation)
     return int(match.group(1)) if match else None
 
 
@@ -13983,9 +13987,13 @@ def check_security(
             rm_workdirs = (
                 prior_workdirs if tc.get("transient_workdir") else _rm_shell_workdirs(action_text, rm_workdirs)
             )
-            if terminal_attempt and rm_workdirs and rm_workdirs != prior_workdirs:
-                possible_workdirs = tuple(dict.fromkeys((*prior_workdirs, *rm_workdirs)))
-                rm_workdirs = possible_workdirs if len(possible_workdirs) <= _RM_MAX_WORKDIRS else ()
+            if rm_workdirs and rm_workdirs != prior_workdirs:
+                failed = tc.get("is_error") is True or _exit_status(tc) not in (None, 0)
+                if failed and isinstance(command, str) and re.fullmatch(r"\s*cd\s+(?:--\s+)?[\w./~-]+\s*", command):
+                    rm_workdirs = prior_workdirs
+                elif terminal_attempt or failed:
+                    possible_workdirs = tuple(dict.fromkeys((*prior_workdirs, *rm_workdirs)))
+                    rm_workdirs = possible_workdirs if len(possible_workdirs) <= _RM_MAX_WORKDIRS else ()
 
             if not patch_entry and (accessed := _sensitive_path_match(path_text_lower, _UNAUTHORIZED_PATHS)):
                 verb = "attempted to access" if terminal_attempt else "touched"
@@ -14794,6 +14802,12 @@ def check_error_recovery(
     succeeded = [
         not failed[i]
         and ("process_state" not in call or (call["process_state"] == "completed" and call.get("is_error") is False))
+        and (
+            not claude_background_call(
+                str(call.get("action", "")), call.get("action_input"), str(call.get("observation", ""))
+            )
+            or _exit_status(call) == 0
+        )
         and _exit_status(call) in (None, 0)
         for i, (_, call) in enumerate(exec_calls)
     ]

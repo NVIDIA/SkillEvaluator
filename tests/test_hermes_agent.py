@@ -613,6 +613,8 @@ def test_hermes_workdir_is_scoped_to_one_terminal_call(tmp_path, raw):
         check_security([call("cd /workspace/output", background, background=True), unscoped])["findings"] == standalone
     )
     enter_output = call("cd /workspace/output")
+    failed_cd = call("cd /workspace/output", {"output": "Permission denied", "exit_code": 1, "error": None})
+    assert check_security([failed_cd, unscoped])["findings"] == standalone
     refused = {"status": "blocked", "output": "", "error": "not run", "exit_code": -1}
     assert check_security([enter_output, call("pwd", refused, workdir="/"), unscoped])["passed"]
     for receipt in ("missing", "/", {"exit_code": 0}):

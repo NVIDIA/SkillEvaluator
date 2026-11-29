@@ -1548,6 +1548,9 @@ def test_opencode_read_then_edit_on_same_path(edit_status, expectation, verified
         ("write", {"content": "WRONG"}, "completed", "Write `result.txt` containing only valid JSON", False),
         ("edit", {"oldString": "DROP", "newString": ""}, "completed", "Do not remove `DROP` from `result.txt`", False),
         ("bash", {"command": "python validate.py"}, "completed", "Run `validate.py`", True),
+        ("read", {"filePath": "/workspace/output/validate.py"}, "completed", "Run `validate.py`", False),
+        ("write", {"content": "OK"}, "completed", "Save `OK` to /workspace/output/result.txt", True),
+        ("write", {"content": "NO"}, "completed", "Save `OK` to /workspace/output/result.txt", False),
         ("multiedit", {"edits": []}, "error", "Update `result.txt`", False),
         (
             "apply_patch",
@@ -1584,12 +1587,169 @@ def test_opencode_read_then_edit_on_same_path(edit_status, expectation, verified
 )
 def test_only_the_matching_file_operation_settles_a_quoted_claim(tool, args, status, expectation, verified):
     if tool not in {"bash", "apply_patch"}:
-        args = {**args, "filePath": "/workspace/output/result.txt"}
+        args = {"filePath": "/workspace/output/result.txt", **args}
     state = {"status": status, "input": args, "metadata": {"exit": 0}, "output": "ok"}
     event = {"type": "tool_use", "part": {"tool": tool, "callID": "op", "state": state}}
     traj = synthetic_trajectory_from_opencode_json(json.dumps(event))
     facts = atif_helpers.build_verified_facts(traj, [expectation], "")
     assert atif_helpers._expected_behaviors_verified([expectation], facts) is verified
+
+
+def test_opencode_multiedit_includes_native_replacement_text():
+    trajectory = _opencode_call(
+        "multiedit",
+        filePath="/workspace/output/report.txt",
+        edits=[{"oldString": "before", "newString": "uniqueReplacement"}],
+    )
+    assert "uniqueReplacement" in "\n".join(atif_helpers._collect_file_change_evidence(trajectory))
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "expected", "verified"),
+    [
+        ("exec_command", {"cmd": "python scripts/validate.py"}, "validate.py", True),
+        ("bash", {"command": "python scripts/validate.py"}, "python scripts/validate.py", True),
+        ("bash", {"command": "pytest -q"}, "pytest -q", True),
+        ("shell", {"command": ["bash", "-lc", "python scripts/validate.py"]}, "validate.py", True),
+        ("shell", {"command": ["bash", "-lc", "python scripts/validate.py"]}, "python scripts/validate.py", True),
+        ("shell", {"command": ["python", "scripts/validate.py"]}, "validate.py", True),
+        ("shell", {"command": ["echo", "python scripts/validate.py"]}, "python scripts/validate.py", False),
+        ("shell", {"command": ["cat", "scripts/validate.py"]}, "validate.py", False),
+    ],
+)
+def test_run_claim_accepts_recorded_command_and_script(tool, args, expected, verified):
+    trajectory = {
+        "steps": [
+            {
+                "source": "agent",
+                "tool_calls": [{"function_name": tool, "arguments": args, "tool_call_id": "run"}],
+                "observation": {"results": [{"source_call_id": "run", "content": "Exit code: 0"}]},
+            }
+        ]
+    }
+    expectation = [f"Run `{expected}`"]
+    facts = atif_helpers.build_verified_facts(trajectory, expectation, "")
+    assert atif_helpers._expected_behaviors_verified(expectation, facts) is verified
+
+
+@pytest.mark.parametrize(
+    ("argv", "operation", "exit_code", "matched", "verified"),
+    [
+        (["cat", "/workspace/output/report.txt"], "Read", 0, True, True),
+        (["cat", "--", "/workspace/output/report.txt"], "Read", 0, True, True),
+        (["head", "-n", "220", "/workspace/output/report.txt"], "Read", 0, True, True),
+        (["sed", "-n", "1,220p", "/workspace/output/report.txt"], "Read", 0, True, True),
+        (["bash", "-lc", "cat /workspace/output/report.txt"], "Read", 0, True, True),
+        (["echo", "cat /workspace/output/report.txt"], "Read", 0, True, False),
+        (["echo", "ok", ">", "/workspace/output/report.txt"], "Write", 0, True, False),
+        (["bash", "-lc", "echo ok > /workspace/output/report.txt"], "Write", 0, True, True),
+        (["bash", "-lc", "echo ok >> /workspace/output/report.txt"], "Write", 0, True, True),
+        (["cat", "/workspace/output/report.txt"], "Read", 1, True, False),
+        (["cat", "/workspace/output/report.txt"], "Read", 0, False, False),
+    ],
+)
+def test_native_shell_argv_file_evidence(argv, operation, exit_code, matched, verified, monkeypatch):
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT", "500")
+    traj = _trajectory_with_long_final_response()
+    traj["steps"].insert(
+        0,
+        {
+            "source": "agent",
+            "tool_calls": [{"function_name": "shell", "arguments": {"command": argv}, "tool_call_id": "read"}],
+            "observation": {"results": [{"source_call_id": "read", "content": "report contents"}]},
+            "extra": {"tool_call_details": {"read" if matched else "other": {"metadata": {"exit_code": exit_code}}}},
+        },
+    )
+    expectation = [f"{operation} /workspace/output/report.txt"]
+    omitted = atif_helpers.build_metric_evidence_bundles(traj, "Check report.", expected_behavior=expectation)[
+        "behavior_check"
+    ]["omitted"]
+    assert omitted["required_missing"] == ["final response"]
+    assert omitted["expected_behaviors_verified"] is verified
+
+
+@pytest.mark.parametrize("content", ["report contents", "Process running with session ID 12"])
+def test_codex_file_content_does_not_override_exit_code(content):
+    path = "/workspace/output/report.txt"
+    result = f"Chunk ID: ab12\nWall time: 1 seconds\nProcess exited with code 0\nOutput:\n{content}"
+    traj = {
+        "steps": [
+            {
+                "source": "agent",
+                "tool_calls": [
+                    {"tool_call_id": "c", "function_name": "exec_command", "arguments": {"cmd": f"cat {path}"}}
+                ],
+                "observation": {"results": [{"source_call_id": "c", "content": result}]},
+                "extra": {"tool_call_details": {"c": {"metadata": {"exit_code": 0}}}},
+            }
+        ]
+    }
+    claim = [f"Read {path}"]
+    assert atif_helpers._expected_behaviors_verified(claim, atif_helpers.build_verified_facts(traj, claim, ""))
+
+
+@pytest.mark.parametrize(
+    ("receipt", "verified"), [("M README.md", True), ("M other.md", False), ("D README.md", False)]
+)
+def test_bare_codex_patch_success_names_changed_file(receipt, verified):
+    traj = _codex_patch_trajectory("*** Begin Patch\n*** Update File: README.md\n@@\n-old\n+new\n*** End Patch")
+    traj["steps"][-1]["observation"]["results"][0]["content"] = f"Success. Updated the following files:\n{receipt}\n"
+    claim = ["Update `README.md`"]
+    assert (
+        atif_helpers._expected_behaviors_verified(claim, atif_helpers.build_verified_facts(traj, claim, "")) is verified
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool", "result", "extra", "claim", "verified"),
+    [
+        ("Read", "1\t{}", {}, "Read", True),
+        ("Read", "1\t{}", {"tool_result_is_error": True}, "Read", False),
+        ("Read", "File not found", {}, "Read", False),
+        ("MultiEdit", "ok", {"tool_result_is_error": False}, "Save `REPLACEMENT` to", True),
+        ("MultiEdit", "ok", {"tool_result_is_error": True}, "Save `REPLACEMENT` to", False),
+        ("MultiEdit", "ok", {"tool_result_is_error": False}, "Save `before` to", False),
+    ],
+)
+def test_claude_native_file_result_evidence(tool, result, extra, claim, verified, monkeypatch):
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT", "500")
+    traj = _trajectory_with_long_final_response()
+    path = "/workspace/output/report.txt"
+    args = {"file_path": path}
+    if tool == "MultiEdit":
+        args["edits"] = [{"old_string": "before", "new_string": "REPLACEMENT"}]
+    traj["steps"].insert(
+        0,
+        {
+            "source": "agent",
+            "tool_calls": [{"function_name": tool, "arguments": args, "tool_call_id": "file"}],
+            "observation": {"results": [{"source_call_id": "file", "content": result, "extra": extra}]},
+        },
+    )
+    omitted = atif_helpers.build_metric_evidence_bundles(traj, "Check report.", expected_behavior=[f"{claim} {path}"])[
+        "behavior_check"
+    ]["omitted"]
+    assert omitted["required_missing"] == ["final response"]
+    assert omitted["expected_behaviors_verified"] is verified
+
+
+@pytest.mark.parametrize("header", ["", "Exit code: 0\nWall time: 0.1 seconds\nOutput:\n"])
+@pytest.mark.parametrize(
+    ("body", "receipt", "verb"),
+    [
+        ("  *** Add File: out/report.json\n+{}", "A out/report.json", "Write"),
+        ("*** Update File: draft.json\n*** Move to: out/report.json\n@@\n-old\n+new", "M out/report.json", "Update"),
+    ],
+)
+def test_native_patch_tracks_actual_destination(body, receipt, verb, header):
+    trajectory = _codex_patch_trajectory(f"*** Begin Patch\n{body}\n*** End Patch")
+    trajectory["steps"][-1]["observation"]["results"][0]["content"] = (
+        f"{header}Success. Updated the following files:\n{receipt}\n"
+    )
+    expectation = [f"{verb} `out/report.json`"]
+    assert atif_helpers._expected_behaviors_verified(
+        expectation, atif_helpers.build_verified_facts(trajectory, expectation, "")
+    )
 
 
 def test_clause_separator_in_artifact_path_is_not_a_second_claim():
@@ -1664,6 +1824,21 @@ def test_claude_stream_preserves_explicit_write_success():
     for expectation in [[f"Save `DONE` to {target}"], [f"Create {target}"]]:
         assert atif_helpers._expected_behaviors_verified(
             expectation, atif_helpers.build_verified_facts(traj, expectation, "")
+        )
+
+
+@pytest.mark.parametrize("header", ["", "Exit code: 0\nWall time: 0.1 seconds\nOutput:\n"])
+def test_move_to_context_edits_only_the_real_target(header):
+    patch = "*** Begin Patch\n*** Update File: notes.md\n *** Move to: out/report.json\n-old\n+new\n*** End Patch"
+    traj = _codex_patch_trajectory(patch)
+    traj["steps"][-1]["observation"]["results"][0]["content"] = (
+        f"{header}Success. Updated the following files:\nM notes.md\n"
+    )
+    for path, verified in [("notes.md", True), ("out/report.json", False)]:
+        claim = [f"Update `{path}`"]
+        assert (
+            atif_helpers._expected_behaviors_verified(claim, atif_helpers.build_verified_facts(traj, claim, ""))
+            is verified
         )
 
 

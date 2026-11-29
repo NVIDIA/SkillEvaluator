@@ -153,10 +153,11 @@ its own. Tier 1 always runs and gates the exit code, so `--tiers 2`,
 For `tier2 PATH`, `tier3 PATH`, and `tier1 PATH --llm`, a missing provider is
 a configuration error that exits `1` before any report is written. Direct
 `tier1 PATH` enables model checks when a provider is configured. Use
-`tier1 PATH --no-llm` to force static-only checks. When provider setup prevents
-a selected model-backed tier from running, `validate` records that tier as
-skipped and still writes its reports. An invalid evaluation source can fail
-Tier 3 before the provider is checked.
+`tier1 PATH --no-llm` to force static-only checks. With `validate`, a missing or
+invalid embedding provider skips Tier 2 before analysis. Missing provider
+setup can also skip Tier 3 after its source checks pass. An invalid evaluation
+source can fail Tier 3 before the provider is checked. `validate` still writes
+its reports for these outcomes.
 
 Direct Tier 3 checks provider, option, and runtime configuration before it
 generates a starter case, so a configuration error leaves `evals/` unchanged and

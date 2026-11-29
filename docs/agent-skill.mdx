@@ -49,50 +49,40 @@ npx skills list
   `npx` comes with Node.js. [Install Node.js](https://nodejs.org/en/download), then
   run the command above.
 
-  Or skip npx: clone the repository and copy `skills/skillevaluator` yourself.
+  For manual installation, clone SkillEvaluator from the root of your project.
 
   ```bash
   git clone --depth 1 https://github.com/NVIDIA/SkillEvaluator.git
   ```
 
-  <Tabs>
-    <Tab title="Claude Code">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator .claude/skills/     # this repository
-      cp -r SkillEvaluator/skills/skillevaluator ~/.claude/skills/   # every repository
-      ```
-    </Tab>
-    <Tab title="Codex">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator .agents/skills/     # this repository
-      cp -r SkillEvaluator/skills/skillevaluator ~/.codex/skills/    # every repository
-      ```
-    </Tab>
-    <Tab title="OpenCode">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator .opencode/skills/            # this repository
-      cp -r SkillEvaluator/skills/skillevaluator ~/.config/opencode/skills/   # every repository
-      ```
-    </Tab>
-    <Tab title="OpenClaw">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator ~/.openclaw/skills/   # every workspace
-      ```
-    </Tab>
-    <Tab title="Other agents">
-      Any agent that reads [Agent Skills](https://agentskills.io/) folders works. Copy the folder
-      into its skills directory, for example `.cursor/skills`, `.gemini/skills`, or
-      `.config/goose/skills`.
-    </Tab>
-  </Tabs>
+  Choose one destination for your agent. A user install applies across projects.
+
+  | Agent | Project install | User install |
+  | --- | --- | --- |
+  | Claude Code | `.claude/skills` | `~/.claude/skills` |
+  | Codex | `.agents/skills` | `~/.codex/skills` |
+  | OpenCode | `.opencode/skills` | `~/.config/opencode/skills` |
+  | OpenClaw | `skills` in the workspace | `~/.openclaw/skills` |
+
+  For another [skill-aware agent](https://agentskills.io/), use the skills
+  directory in that agent's documentation.
+
+  Set `skill_dir` to the path you chose. This example installs for Codex in the
+  current project.
+
+  ```bash
+  skill_dir=.agents/skills
+  mkdir -p "$skill_dir" && cp -r SkillEvaluator/skills/skillevaluator "$skill_dir/"
+  ```
 </Accordion>
 
 ### Install the CLI
 
-The skill folder contains instructions for your agent; the checks run in the
-`skillevaluator` CLI. Follow [Installation](/skills/skillevaluator/installation#install)
-before asking the agent to run a check. The lightweight installation supports basic checks; choose the
-[all-tier option](/skills/skillevaluator/installation#all-tiers) for Tier 2 and Tier 3.
+The agent follows the skill's instructions and runs checks with the
+`skillevaluator` CLI. Use the [lightweight installation](/skills/skillevaluator/installation#install)
+for basic checks, add the [Tier 2 extra](/skills/skillevaluator/installation#add-tier-2-dependencies)
+for deduplication, or use the [all-tier option](/skills/skillevaluator/installation#all-tiers)
+for all three tiers.
 
 ### Start a new agent session
 
@@ -155,14 +145,17 @@ you get running SkillEvaluator by hand or in CI.
 | --- | --- | --- |
 | "Is my skill any good?" | `skillevaluator tier1 <skill-dir> --no-llm` | Pass or fail, with security, PII, schema, and quality findings |
 | "Score the quality of this SKILL.md" | `skillevaluator quality-check` and `rubric-eval` | Quality score and grade, rubric feedback |
-| "Does it overlap with my other skills?" | `skillevaluator tier2` | Duplicate and similarity findings |
+| "Does this skill repeat itself?" | `skillevaluator tier2 <skill-dir>` | Sections with repeated instructions |
+| "Which of my skills overlap?" | `skillevaluator similarity-check <collection-dir> --type skill` | Pairs with similar names and descriptions |
+| "Does this candidate overlap with my saved catalog?" | `skillevaluator similarity-check <skill-dir> --catalog <catalog.json>` | Catalog matches for that candidate |
 | "Write eval cases for my skill" | Asks for real tasks and outcomes, writes `<skill-dir>/evals/EVAL.md`, then runs `skillevaluator create-eval-dataset <skill-dir> --full --prompt <skill-dir>/evals/EVAL.md`, then `tier3 validate <skill-dir> --strict` | A reviewed `evals/evals.json` with positive and negative cases |
 | "Does my skill actually make the agent better?" | `skillevaluator tier3 evaluate`, with and without the skill | Verdict, five dimension scores, and Skill Lift |
 | "Gate skills in our CI" | `skillevaluator ci init` | A setup PR with the right checks |
 
 <Tip>
-  The first row needs no key. The rubric, Tier 2, and Tier 3 need one provider key;
-  see [Providers & Credentials](/skills/skillevaluator/configuration).
+  The first row needs no key. For model-backed checks, configure the credentials
+  for the chat, embedding, or agent routes you use.
+  [Providers & Credentials](/skills/skillevaluator/configuration)
 </Tip>
 
 Keyless checks run without asking when their tools are already installed. Before
@@ -177,16 +170,12 @@ so it needs a provider key on the host even when launched from inside your agent
 
 <AccordionGroup>
   <Accordion title="Which checks need an API key?">
-    Static Tier 1 checks need no key. The rubric, Tier 2, and Tier 3 need one provider,
-    set in the shell where the agent runs:
-
-    ```bash
-    export SKILL_EVAL_LLM_PROVIDER=nv_build
-    export NVIDIA_API_KEY=...
-    ```
-
-    OpenAI, Anthropic, and any OpenAI-compatible gateway also work. Keys stay in your
-    environment; the skill tells the agent never to print or store them.
+    Static Tier 1 checks need no key. For Tier 2, follow the
+    [provider setup](/skills/skillevaluator/tier2-deduplication#connect-your-provider)
+    in the shell where the agent runs. NVIDIA Build and OpenAI each use one key
+    for chat and embeddings. Anthropic needs a separate embedding provider.
+    Configure rubric and Tier 3 credentials for the
+    [providers you use](/skills/skillevaluator/configuration).
   </Accordion>
   <Accordion title="What does a live evaluation look like?">
     For "does my skill help", the agent runs the same tasks twice in isolated sandboxes,

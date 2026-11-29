@@ -153,11 +153,11 @@ def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners,
     monkeypatch.setattr(gitleaks, "_ensure", None)
     monkeypatch.setattr(Tools, "skillspector", skillspector)
     monkeypatch.setattr(Tools, "gitleaks", gitleaks)
-    scanners.output["uv"] = "SkillSpector v2.13.6\n"
+    scanners.output["uv"] = "SkillSpector v2.13.7\n"
 
     rows = _rows(tier="1", checks="security,code")
 
-    assert rows["SkillSpector"] == ("pass", "2.13.6 at /env/bin/uv (uv tool run)")
+    assert rows["SkillSpector"] == ("pass", "2.13.7 at /env/bin/uv (uv tool run)")
     assert rows["Gitleaks"] == ("pass", f"8.21.2 at {gitleaks.path} (managed)")
     assert scanners.calls[0][0][:3] == ["/env/bin/uv", "tool", "run"]
     assert scanners.calls[0][0][-2:] == ["skillspector", "--version"]
@@ -169,13 +169,13 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     def run(*args, **kwargs):
         tool._path = "/doctor-tools/uv"
         tool.resolution_source = "uv tool run"
-        return tool_runner.ToolResult(True, "SkillSpector v2.13.6", "", 0)
+        return tool_runner.ToolResult(True, "SkillSpector v2.13.7", "", 0)
 
     monkeypatch.setattr(tool, "run", run)
 
     assert _rows(tier="1", checks="security")["SkillSpector"] == (
         "pass",
-        "2.13.6 at /doctor-tools/uv (uv tool run)",
+        "2.13.7 at /doctor-tools/uv (uv tool run)",
     )
 
 
@@ -302,7 +302,7 @@ def provider_api(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def test_tier2_resolves_providers_offline_by_default(provider_api) -> None:
     rows = _rows(tier="2")
 
-    assert rows["Embedding provider"] == ("pass", "nv_build / nvidia/nemotron-3-embed-1b")
+    assert rows["Embedding provider"] == ("pass", "nv_build / nvidia/nemotron-3.5-embed-1b")
     assert rows["LLM provider"][0] == "pass"
     assert rows["LLM provider"][1].startswith("nv_build / ")
     assert "Embedding model" not in rows

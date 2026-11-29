@@ -29,6 +29,7 @@ contributors making non-trivial edits.
 - `tier3-grading.mdx` — judges, evidence budgets, retries, and fallback models
 - `tier3-results.mdx` — scores, applicability, verdicts, and incomplete results
 - `tier3-experiments.mdx` — skill interactions and activation validation
+- `bundle-evaluation.mdx` — live evaluation of a prepared runtime package and its runtime evidence
 - `eval-datasets.mdx` — the `evals/` contract, dataset generation, run policy
 - `agents-and-sandboxes.mdx` — agents, environment backends, local mode, readiness
 - `mcp-servers.mdx` — MCP servers, Compose sidecars and where addresses resolve per backend

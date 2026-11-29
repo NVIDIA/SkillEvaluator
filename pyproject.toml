@@ -58,6 +58,7 @@ dependencies = [
     "jinja2>=3.1",
     "markdown-it-py>=4.2,<5",
     "packaging>=24",
+    "pathspec>=0.12,<2",
     "pydantic>=2.11.0",
     "pyyaml>=6.0",
     # Dataset-authored signal patterns require a per-match timeout.
@@ -87,6 +88,11 @@ llm = [
 # Tier 2 intra-skill deduplication and local-catalog inter-skill similarity.
 tier2 = [
     "skillevaluator[llm]",
+]
+# Operator-run Tier 2 registry overlap pilot.
+registry = [
+    "psycopg[binary]>=3.3.3,<4",
+    "skillevaluator[tier2]",
 ]
 # Tier 3 live agent evaluation through Harbor's native environments.
 tier3 = [
@@ -124,7 +130,7 @@ dashboard = [
     "streamlit>=1.61,<2",
     "urllib3>=2.8.0,<3",
 ]
-# Full public install convenience bundle.
+# Public tiers and dependency auditing. Install [registry] separately for the pilot.
 all = [
     "skillevaluator[tier2,tier3,security]",
 ]

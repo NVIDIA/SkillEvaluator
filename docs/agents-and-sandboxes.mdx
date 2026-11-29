@@ -19,7 +19,7 @@ local, and cloud environment backends.
 Pass agents as a comma-separated list with `-a/--agents`. Without that option,
 SkillEvaluator selects the provider-native default: `opencode` for NVIDIA Build,
 `codex` for OpenAI, and `claude-code` for Anthropic. Three agents are supported,
-with Hermes available as an explicit experimental option:
+with Hermes and pi available as explicit experimental options:
 
 | Agent | Notes |
 | --- | --- |
@@ -27,6 +27,7 @@ with Hermes available as an explicit experimental option:
 | `codex` | OpenAI's Codex CLI. The OpenAI-provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
 | `opencode` | The OpenCode CLI. Harbor installs OpenCode 1.19.5. |
 | `hermes` | Experimental. Hermes v2026.9.24, Docker with NVIDIA Build only; no OpenRouter fallback. |
+| `pi` | Experimental, available from GitHub source. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
 
 ### Experimental Hermes
 
@@ -178,6 +179,37 @@ credential name (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`,
 `OPENAI_BASE_URL`) or references one with `${...}` is rejected at run time.
 See the two credential roles in [Providers & Credentials](/skills/skillevaluator/configuration).
 </Note>
+
+### Experimental pi
+
+The experimental Earendil Works pi Coding Agent is available with a
+[GitHub source install](/skills/skillevaluator/installation#install). Select
+`--agents pi` in Docker, [local mode](#local-mode), or a Harbor environment
+such as GKE, Daytona, or E2B. Managed backends have their own prerequisites
+and may require setup for the selected agent. SkillEvaluator pins pi 1.6.0
+when it installs the agent. Local mode reports a warning if the host CLI
+version differs from the pin.
+
+```bash title="Run pi on the OpenAI provider"
+skillevaluator doctor --agents pi
+skillevaluator tier3 evaluate ./my-skill --agents pi
+```
+
+pi works on the OpenAI, OpenAI-compatible, and Anthropic providers:
+OpenAI-compatible custom endpoints are wired through pi's models.json with an
+explicit API style, and the Anthropic provider requires the public Anthropic
+endpoint (a base URL is rejected before execution). Other providers, including
+Bedrock and NVIDIA Build, reject pi before execution. pi discovers the skills
+staged to `$HOME/.agents/skills`. Retained jobs include `trajectory.json` and
+`pi.txt`.
+
+MCP servers work through pi's native config: SkillEvaluator stages mcp.json in
+pi's isolated config dir (`PI_CODING_AGENT_DIR`), keeps HTTP headers as approved
+`${VAR}` references, and verifies after staging that `pi mcp list` reports every
+configured server — a trial fails at startup when pi did not read the config.
+Harbor 0.25.0's own pi-mcp-adapter path targets pi 0.85.x only, so SkillEvaluator
+skips the adapter install and stages a no-op extension at the path the launch
+line references; the servers themselves load natively from mcp.json.
 
 ## One NVIDIA Build key for everything
 
@@ -729,16 +761,17 @@ full process isolation, so it is the weaker of the two. Native Windows is
 hard-unsupported and fails closed before agent-runtime discovery —
 `SKILLEVALUATOR_LOCAL_SANDBOX=prefer` or `off` is not a bypass; the error
 directs you to WSL2 or `--env-mode docker`. Only `claude-code`, `codex`,
-and `opencode` can run in local mode.
+`opencode`, and the experimental `pi` can run in local mode.
 
 When the selected agent's CLI is missing, a local-mode run offers to install it
 under `SKILLEVALUATOR_RUNTIME_DIR`, at the release Harbor installs; without a
 terminal it prints the `npm install` command instead. The installed version
 must also suit the selected model: Claude 5.5 and later models need Claude Code
 2.1.280 or newer, and GPT-6 models need Codex 0.159.1 or newer. The run
-preflight and `doctor --env-mode local` check each installed CLI against the
-models you selected and stop before any trial when one is too old; each trial
-repeats the check before its agent starts. Update the CLI, use
+preflight and `doctor --env-mode local` check the installed Claude Code and
+Codex CLIs against the models you selected and stop before any trial when one
+is too old; each trial repeats the check before its agent starts. OpenCode and
+pi have no model-based minimum version. Update the CLI, use
 `--env-mode docker`, or choose an older model with
 `--agent-model AGENT=MODEL`.
 
@@ -746,7 +779,7 @@ Local mode runs OpenCode without `--dangerously-skip-permissions`, so OpenCode
 rejects each permission request that would ask for approval, which ends the
 agent's turn by default. Local OpenCode trials set
 `experimental.continue_loop_on_deny` so the agent continues after a denied tool
-call; a job's `opencode_config` can override it.
+call.
 
 The sandbox policy is controlled by environment variables:
 
@@ -899,9 +932,9 @@ skillevaluator doctor --agents codex --env-mode docker
 | `<env-mode>` prerequisite | The selected `--env-mode` is usable — Docker Compose responds, the local sandbox and agent CLIs are ready, or the selected Harbor backend's prerequisites are met. |
 
 `doctor` also accepts `--agent-model AGENT=MODEL` (repeatable), so you can
-check the exact model plan a run would use. Add `--verify-models` to probe
-each agent's resolved model live against the provider's catalog — one extra
-pass, warn, or fail row per agent. A warning means the catalog result is
+check the exact model plan a run would use. With Harbor, add `--verify-models`
+to probe each agent's resolved model live against the provider's catalog. The
+probe adds a pass, warn, or fail row per agent. A warning means the catalog result is
 non-authoritative, such as a public NVIDIA Build listing or an OpenAI catalog
 permission failure that does not decide inference access. Browse catalog
 membership with `skillevaluator models` (top 10 by default; `--limit` and
@@ -910,6 +943,11 @@ model before the measured matrix, opt into the extra Tier 3 execution with
 `--agent-runtime-preflight`. A different route used only by the
 standard grader is not exercised by that smoke and remains unproven until
 grading begins.
+
+With `--backend nemo-gym`, `doctor` checks whether the policy endpoint is
+reachable. `--verify-models` returns a warning that model verification is
+unsupported for that backend. See
+[NeMo Gym readiness](/skills/skillevaluator/nemo-gym).
 
 ### health-check
 

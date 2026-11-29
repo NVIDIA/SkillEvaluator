@@ -30,6 +30,7 @@ folder holds MDX pages published to <https://docs.nvidia.com/skills/skillevaluat
 - `tier3-grading.mdx` — judges, evidence budgets, retries, and fallback policies
 - `tier3-results.mdx` — scores, applicability, verdicts, and incomplete evidence
 - `tier3-experiments.mdx` — skill interaction and activation experiments
+- `bundle-evaluation.mdx` — live evaluation of a prepared runtime package: inputs, datasets, results location, how agents load it, evidence
 - `grader-validation.mdx` — independent-label qualification of the shipped verifier
 - `eval-datasets.mdx` — the `evals/` contract, dataset generation, run policy
 - `agents-and-sandboxes.mdx` — agents, environment backends, local mode, readiness

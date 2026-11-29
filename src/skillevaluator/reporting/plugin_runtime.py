@@ -31,6 +31,10 @@ SECTIONS = {
         ("Agent", "Arm", "Execution", "Expected cases", "Scored cases", "Expected attempts", "Scored attempts"),
     ),
     "loading": ("Component loading", ("Agent", "Mode", "Component type", "Component", "State", "Evidence")),
+    "hook_census": (
+        "Hook census",
+        ("Agent", "Arm", "Hook", "Event", "Runs", "Failures", "Blocked", "Not started", "Trials"),
+    ),
     "coverage": ("Activation coverage", ("Agent", "Arm", "Component", "State", "Exercise rate")),
     "signals": ("Behavior signals", ("Agent", "Arm", "Signal", "Status", "Count", "Skipped", "Value")),
     "mcp": ("MCP proof", ("Server", "Proof", "Tools", "Detail")),
@@ -47,6 +51,23 @@ SECTIONS = {
         ("Agent", "Status", "Delta tokens", "Pairs", "Partial", "Excluded hosted search", "Missing tokens", "Reason"),
     ),
 }
+# A snapshot lists a section in this set only when the run had something to show for it. The others are
+# always present, so a snapshot saved before an optional section existed still replays.
+OPTIONAL_SECTIONS = frozenset({"hook_census"})
+HOOK_CENSUS_KEY = "hook_census"
+STAGED_NOTE = (
+    "Staged is not loaded, and loaded is not behavior verified. Staged means the files were placed in the task; "
+    "loaded means the harness reported the component; only the behavior signals show what the agent used."
+)
+HOOK_CENSUS_NOTE = (
+    "Best effort, not tamper-proof: runs come from the census wrapper placed around each staged hook command. "
+    "0 runs means no record was found in inspected trials. Failures are non-zero exits other than 2; "
+    "blocked is exit 2 (a deny); not started is exit 126 or 127. Advisory only."
+)
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
 @dataclass(frozen=True)
@@ -65,6 +86,9 @@ class _RuntimeProjection:
         self.rows: dict[str, list[list]] = {key: [] for key in SECTIONS}
         self.totals = dict.fromkeys(SECTIONS, 0)
         self.complete = True
+        # Optional sections that have something to show, and what the hook view says about them.
+        self.present: set[str] = set()
+        self.hook_notes: list[str] = []
 
     def add(self, key: str, *cells: object) -> None:
         self.totals[key] += 1
@@ -120,12 +144,15 @@ class _RuntimeProjection:
             "context",
             "cost",
             "loading",
+            "hook_census",
             "coverage",
             "signals",
             "mcp_calls",
             "exclusions",
         ]
         for key in order:
+            if key in OPTIONAL_SECTIONS and key not in self.present:
+                continue
             title, columns = SECTIONS[key]
             self.bound.section(
                 key,
@@ -133,15 +160,18 @@ class _RuntimeProjection:
                 columns,
                 self.rows[key],
                 total=self.totals[key],
-                notes=(
-                    ["Skipped expectations concern components unsupported in that arm."]
-                    if key == "signals"
-                    else []
-                    if self.totals[key]
-                    else ["No retained observations for this section."]
-                ),
+                notes=self._notes(key),
             )
         return self.bound.finish()
+
+    def _notes(self, key: str) -> list[str]:
+        if key == "signals":
+            return ["Skipped expectations concern components unsupported in that arm."]
+        if key == "loading" and self.totals[key]:
+            return [STAGED_NOTE]
+        if key == "hook_census":
+            return [*self.hook_notes[:6], HOOK_CENSUS_NOTE]
+        return [] if self.totals[key] else ["No retained observations for this section."]
 
 
 def _load_views(projection: _RuntimeProjection, native: dict, decisions: dict) -> None:
@@ -257,6 +287,42 @@ def _signal_views(projection: _RuntimeProjection, agents: object) -> None:
                     server,
                     *(_count(counts.get(field)) for field in ("total", "succeeded", "failed", "unknown")),
                 )
+            _hook_census_view(projection, agent, arm, summary)
+
+
+def _hook_census_view(projection: _RuntimeProjection, agent: str, arm: str, summary: dict) -> None:
+    """Rows for the hooks an arm staged, and what the census recorded about each, when the arm staged any."""
+    census = _mapping(summary.get(HOOK_CENSUS_KEY))
+    if not census:
+        return
+    projection.present.add("hook_census")
+    ran = 0
+    for hook in projection.records("hook_census", census.get("hooks")):
+        counters = [_count(hook.get(field)) for field in ("runs", "failures", "blocked", "not_started", "trials")]
+        ran += bool(counters[0])
+        projection.add("hook_census", agent, arm, hook.get("hook_id"), hook.get("event") or None, *counters)
+    staged, staged_ran = _count(census.get("n_staged_hooks")), _count(census.get("n_staged_hooks_ran"))
+    trials, with_census = _count(census.get("n_trials")), _count(census.get("n_trials_with_census"))
+    uninspected = _count(census.get("n_trials_uninspected"))
+    trial_label = "inspected trial" if uninspected or summary.get("trials_truncated") else "trial"
+    parts = [
+        f"{staged_ran if staged_ran is not None else ran} of {_plural(staged, 'staged hook')} ran"
+        if staged is not None
+        else f"{_plural(ran, 'hook')} ran",
+        f"census recorded in {with_census} of {_plural(trials, trial_label)}"
+        if trials is not None and with_census is not None
+        else "census trial counts unavailable",
+    ]
+    if uninspected:
+        parts.append(f"{_plural(uninspected, 'expected trial')} not inspected")
+    if unreadable := _count(census.get("n_trials_unreadable")):
+        parts.append(f"{_plural(unreadable, 'trial')} unreadable")
+    if invalid := _count(census.get("invalid_lines")):
+        parts.append(_plural(invalid, "invalid line"))
+    if census.get("truncated") is True:
+        projection.bound.truncated = True
+        parts.append("truncated")
+    projection.hook_notes.append(_clean_text(f"{agent}/{arm}: {'; '.join(parts)}")[0])
 
 
 def _comparison_views(projection: _RuntimeProjection, comparisons: dict) -> None:

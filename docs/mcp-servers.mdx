@@ -17,9 +17,10 @@ process on your machine under an operating-system sandbox. A URL, a command and
 a file path in a declaration are therefore all relative to that runtime, not to
 the machine you typed them on.
 
-SkillEvaluator reads `evals/environment/mcp_servers.toml` and writes each entry
-as an `[[environment.mcp_servers]]` table in every staged `task.toml`. It starts
-nothing itself. A server exists during a trial in one of three ways:
+For generated Harbor tasks, SkillEvaluator reads `evals/environment/mcp_servers.toml`
+and writes each entry as an `[[environment.mcp_servers]]` table in the staged
+`task.toml`. Native tasks declare their servers in their authored `task.toml`.
+A server exists during a trial in one of three ways:
 
 - A **stdio** server: the agent's client launches the `command` you declare.
 - A **sidecar** service: Docker Compose starts it next to the `main` container.
@@ -70,6 +71,80 @@ operator, and a literal credential is rejected. The two allowlist variables,
 `SKILLEVALUATOR_ALLOWED_MCP_HOSTS` and `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, are
 described in [Environment Variables](/skills/skillevaluator/environment-variables).
 They are set on the host that runs `skillevaluator`, never by the skill.
+
+### Check agent and task compatibility
+
+The declaration schema validates the fields. The selected runtime determines
+which fields reach the server. The examples below use generated Harbor tasks
+with Claude Code in Docker or local mode. Harbor rejects OpenCode trials with
+declared HTTP headers before the agent starts. If you use NVIDIA Build, which
+defaults to OpenCode, select an agent route that supports HTTP headers when
+the server requires them.
+
+For native tasks, SkillEvaluator checks the authored server declarations
+against the pinned Harbor schema and rejects per-server `env`. Use the task's
+`[environment.env]` for environment-wide values when that scope fits. Use the
+generated-task Claude Code example for values scoped to the stdio server.
+
+### Send an authentication header to a remote server
+
+For an HTTP server, use `headers` to define the request headers. Replace the URL
+with the endpoint that accepts your dedicated service token.
+
+```toml title="Authenticated HTTP server in mcp_servers.toml"
+[[mcp_servers]]
+name = "service-tools"
+transport = "streamable-http"
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer ${MCP_SERVICE_TOKEN}" }
+```
+
+Add the variable name to `harbor.runtime_env` so SkillEvaluator passes its
+value from the host to the trial. Code running in that trial can read the
+token. Use a dedicated credential with the permissions the task needs. Merge
+this setting into any existing config.
+
+```yaml title="evals/config.yml"
+schema_version: 1
+harbor:
+  runtime_env:
+    - MCP_SERVICE_TOKEN
+```
+
+In the shell running SkillEvaluator, export the token and approve both the
+variable name and the endpoint hostname. Keep any other approvals in the
+existing comma-separated lists.
+
+```bash
+export MCP_SERVICE_TOKEN="<dedicated service token>"
+export SKILLEVALUATOR_ALLOWED_MCP_SECRETS=MCP_SERVICE_TOKEN
+export SKILLEVALUATOR_ALLOWED_MCP_HOSTS=mcp.example.com
+skillevaluator tier3 validate ./my-skill --strict
+```
+
+The host allowlist checks the declared MCP endpoint. It matches the hostname
+without the scheme, port, or path and does not restrict trial egress.
+Agent and evaluator credentials are always blocked from this configuration.
+
+### Set the environment for a stdio server
+
+With Claude Code in Docker or local mode, set `env` to supply variables to the
+stdio process. Replace the earlier `local-tools` entry with this example if
+the trial runtime has the Python module `my_mcp_server` and the module reads
+`TOOL_MODE`.
+
+```toml title="Stdio server environment in mcp_servers.toml"
+[[mcp_servers]]
+name = "local-tools"
+transport = "stdio"
+command = "python3"
+args = ["-m", "my_mcp_server"]
+env = { TOOL_MODE = "read-only" }
+```
+
+To take a value from the host, use a `${VAR}` reference and list `VAR` in
+`harbor.runtime_env`. For a dedicated credential, the operator must also
+approve the variable name with `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
 
 ## Add sidecar services
 

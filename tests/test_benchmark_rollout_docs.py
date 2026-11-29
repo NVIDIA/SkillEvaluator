@@ -13,8 +13,11 @@ REPO = Path(__file__).resolve().parents[1]
 def test_rollout_runbook_covers_safe_backfill_and_freshness() -> None:
     runbook = (REPO / "docs/benchmark-rollout.mdx").read_text(encoding="utf-8")
 
-    assert "--output-dir ./benchmark-backfill/example-skill" in runbook
-    assert "uv run python scripts/ci/check_public_benchmarks.py" in runbook
+    assert '--output-dir "$candidate_dir"' in runbook
+    assert "--no-autopilot" in runbook
+    assert 'python "$evaluator_checkout/scripts/ci/check_public_benchmarks.py"' in runbook
+    assert 'check_backfill_cards "$review_dir/cards"' in runbook
+    assert 'check_backfill_cards "$published_card"' in runbook
     assert "assets/benchmark-card-before.png" in runbook
     assert "assets/benchmark-card-after.png" in runbook
     assert "--require-files" in runbook
@@ -35,9 +38,12 @@ def test_rollout_runbook_documents_the_expected_source_options() -> None:
     runbook = " ".join((REPO / "docs/benchmark-rollout.mdx").read_text(encoding="utf-8").split())
 
     for flag in (
-        "--expected-source-repository",
-        "--expected-source-revision",
-        "--expected-evaluator-container-revision",
+        '--evaluated-source-repository "$source_repository"',
+        '--evaluated-source-revision "$source_revision"',
+        '--evaluator-container-revision "$evaluator_revision"',
+        '--expected-source-repository "$source_repository"',
+        '--expected-source-revision "$source_revision"',
+        '--expected-evaluator-container-revision "$evaluator_revision"',
     ):
         assert flag in runbook
     assert "`--expected-*` option also implies `--require-files`" in runbook
@@ -70,4 +76,7 @@ def test_tier3_reference_uses_canonical_dimension_mapping() -> None:
         "| Effectiveness | Did the skill help complete the task? | `goal_accuracy` + `behavior_check` | 0.5 + 0.5 |"
     ) in reference
     assert "`goal_accuracy` + `behavior_check` + `accuracy`" not in reference
-    assert "At least one successful agent has every dimension ≥ 0.50" in reference
+    assert "Every dimension must score at least 0.50 for **PASS**." in reference
+    assert "| Pass | At least one eligible agent passes. |" in reference
+    assert "agents retained by `--tolerate-baseline-timeouts` remain visible" in reference
+    assert "A failed required goal or security check in a with-skill case yields **FAIL**" in reference

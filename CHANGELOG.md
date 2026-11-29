@@ -11,8 +11,8 @@ All notable changes to SkillEvaluator are documented in this file.
   with provenance. The pilot includes generation rebuild and activation
   commands, same-profile embedding reuse, and an index benchmark with pinned
   proxy-corpus inputs. The benchmark validates mutation and stale-replay probes,
-  including in recall-only runs, and preserves delete acknowledgements and
-  unavailable visibility when pre-delete probes fail or time out.
+  including in recall-only runs, and preserves write acknowledgements when
+  visibility probes fail or time out.
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native

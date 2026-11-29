@@ -580,7 +580,12 @@ def test_actual_harbor_022_multistep_typed_agent_failure_is_infrastructure_failu
             "reason": _expected_typed_runtime_reason(exception_type, "provider step operation failed"),
         }
     ]
-    assert opencode["trial_failures"]["with_skill"] == opencode["agent_runtime_failures"]["with_skill"]
+    assert opencode["trial_failures"]["with_skill"] == [
+        {
+            "trial": trial_name,
+            "reason": f"Constituent step step-1: {_expected_typed_runtime_reason(exception_type, 'provider step operation failed')}",
+        }
+    ]
 
 
 def test_actual_harbor_022_multistep_safety_refusal_stays_out_of_infrastructure_failures(
@@ -613,7 +618,7 @@ def test_actual_harbor_022_multistep_safety_refusal_stays_out_of_infrastructure_
     assert opencode["trial_failures"]["with_skill"] == [
         {
             "trial": trial_name,
-            "reason": "AgentSafetyRefusalError: provider step operation failed",
+            "reason": "Constituent step step-1: AgentSafetyRefusalError: provider step operation failed",
         }
     ]
 
@@ -1324,7 +1329,13 @@ def test_harbor_022_multistep_result_without_root_aggregate_is_not_reconstructed
     assert "statistics account for 0/1 completed trials" in " ".join(condition["execution_errors"])
 
 
-def test_step_only_error_preserves_clean_sibling_evidence_and_fails_the_report(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("exception_stats", "expected_scored"),
+    [("native", 1), ("named-sibling", 0), ("malformed", 0), ("versioned-count-only", 0), ("legacy-count-only", 1)],
+)
+def test_step_only_error_keeps_only_verified_sibling_evidence(
+    tmp_path: Path, exception_stats: str, expected_scored: int
+) -> None:
     from harbor.models.job.result import JobResult, JobStats
     from harbor.models.trial.result import TrialResult
 
@@ -1342,16 +1353,33 @@ def test_step_only_error_preserves_clean_sibling_evidence_and_fails_the_report(t
         TrialResult.model_validate_json((job_dir / name / "result.json").read_text(encoding="utf-8"))
         for name in (good, failed)
     ]
+    failed_trial = trial_results[1]
+    step_results = failed_trial.step_results
+    assert step_results is not None
+    first_exception = step_results[0].exception_info
+    assert first_exception is not None
+    step_results[1].exception_info = first_exception.model_copy(update={"exception_type": "VerifierTimeoutError"})
+    (job_dir / failed / "result.json").write_text(failed_trial.model_dump_json(indent=2), encoding="utf-8")
     job_file = job_dir / "result.json"
     job = JobResult.model_validate_json(job_file.read_text(encoding="utf-8"))
     job.n_total_trials = 2
     job.stats = JobStats.from_trial_results(trial_results, n_total_trials=2)
     job.trial_results = trial_results
-    job_file.write_text(job.model_dump_json(indent=2), encoding="utf-8")
+    payload = job.model_dump(mode="json")
+    if exception_stats == "legacy-count-only":
+        payload.pop("schema_version")
+    for eval_stats in payload["stats"]["evals"].values():
+        if exception_stats == "named-sibling":
+            eval_stats["exception_stats"] = {"VerifierOutputParseError": [good]}
+        elif exception_stats == "malformed":
+            eval_stats["exception_stats"] = {"VerifierOutputParseError": failed}
+        elif exception_stats.endswith("count-only"):
+            eval_stats["exception_stats"] = {}
+    job_file.write_text(json.dumps(payload), encoding="utf-8")
     assert job.stats.n_errored_trials == 1
-    assert trial_results[1].exception_info is None
-    assert trial_results[1].verifier_result.rewards == {"overall": 1.0}
-    assert not trial_results[1].reward_valid
+    assert failed_trial.exception_info is None
+    assert failed_trial.verifier_result.rewards == {"overall": 1.0}
+    assert not failed_trial.reward_valid
 
     output_dir = tmp_path / "results"
     results = collect_harbor_results(
@@ -1365,21 +1393,64 @@ def test_step_only_error_preserves_clean_sibling_evidence_and_fails_the_report(t
     )
 
     assert results["execution_status"] == "failed"
-    assert (results["scored_attempts"], results["expected_attempts"]) == (1, 2)
+    assert (results["scored_attempts"], results["expected_attempts"]) == (expected_scored, 2)
     agent = results["agents"]["opencode"]
     assert agent["overall_with_skill"] is None
     assert agent["trial_failures"]["with_skill"] == [
-        {"trial": failed, "reason": "VerifierOutputParseError: provider step operation failed"}
+        {"trial": failed, "reason": "Constituent step step-1: VerifierOutputParseError: provider step operation failed"}
     ]
     trial_dir = output_dir / "opencode" / "with-skill" / "trials"
-    assert json.loads((trial_dir / good / "reward.json").read_text(encoding="utf-8"))["overall"] == 1.0
+    good_reward = trial_dir / good / "reward.json"
+    assert good_reward.is_file() is bool(expected_scored)
+    if expected_scored:
+        assert json.loads(good_reward.read_text(encoding="utf-8"))["overall"] == 1.0
     assert not (trial_dir / failed / "reward.json").exists()
     skill_path = tmp_path / "demo"
     skill_path.mkdir()
     report = render_agent_eval_html_report(skill_path, output_dir, use_llm_judge=False)
     html = report.read_text(encoding="utf-8")
     assert "VerifierOutputParseError" in html
-    assert "Scored attempt coverage is 1/2" in html
+    assert f"Scored attempt coverage is {expected_scored}/2" in html
+    assert "_trial_root_name" not in json.dumps(results)
+    assert "_trial_root_name" not in html
+
+
+@pytest.mark.parametrize("root_exception_in_result", [False, True])
+def test_trial_root_exception_remains_ahead_of_earlier_step_errors(
+    tmp_path: Path, root_exception_in_result: bool
+) -> None:
+    job_dir = tmp_path / "jobs" / "demo-opencode-with"
+    trial_name = _write_actual_harbor_022_result(
+        job_dir,
+        exception_type="DownloadVerifierDirError" if root_exception_in_result else None,
+        step_rewards=(1.0,),
+        step_exception_type="VerifierOutputParseError",
+    )
+    root_error = "EnvironmentStopError: terminal cleanup failed"
+    (job_dir / trial_name / "exception.txt").write_text(
+        f"Traceback (most recent call last):\n{root_error}\n", encoding="utf-8"
+    )
+
+    results = collect_harbor_results(
+        skill_name="demo",
+        agents=["opencode"],
+        output_dir=tmp_path / "results",
+        jobs_dir=job_dir.parent,
+        skip_baseline=True,
+        expected_case_ids=["case-001"],
+        expected_trials=1,
+    )
+
+    expected_reason = (
+        "DownloadVerifierDirError: provider operation failed"
+        if root_exception_in_result
+        else f"HarborTrialError: {root_error}"
+    )
+    assert results["agents"]["opencode"]["trial_failures"]["with_skill"] == [
+        {"trial": trial_name, "reason": expected_reason}
+    ]
+    assert results["execution_status"] == "failed"
+    assert results["scored_attempts"] == 0
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["current", "pre-0.27"])

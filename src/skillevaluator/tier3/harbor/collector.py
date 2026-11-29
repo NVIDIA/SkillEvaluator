@@ -839,30 +839,38 @@ def _exception_details(exception_info: Any) -> tuple[str, str]:
     return exception_type, (exception_type or exception_message)[:600]
 
 
-def _trial_exception_details(trial_dir: Path) -> tuple[str, str]:
+def _trial_exception_reason(trial_dir: Path) -> str:
     """Return the first recorded Harbor exception, preferring the trial root."""
     result = _read_json(trial_dir / "result.json")
-    if not isinstance(result, dict):
-        return "", ""
-    root = _exception_details(result.get("exception_info"))
-    if root[1]:
-        return root
-    # Harbor 0.27 counts exceptions recorded only on steps as job errors.
-    # Keep the failed trial's reason and allow clean sibling rewards to survive.
-    return next(iter(_step_exception_details(result)), ("", ""))
+    result = result if isinstance(result, dict) else {}
+    _, reason = _exception_details(result.get("exception_info"))
+    if reason:
+        return reason
+    # Harbor can write this trace before it saves the final trial JSON.
+    exception_text = _read_bounded_text(trial_dir / "exception.txt") or ""
+    if last_line := next((line.strip() for line in reversed(exception_text.splitlines()) if line.strip()), ""):
+        return f"HarborTrialError: {last_line}"[:600]
+    # Harbor 0.27 also counts exceptions recorded only on steps as job errors.
+    return next((reason for _, reason in _step_exception_details(result, include_step_name=True)), "")
 
 
-def _step_exception_details(result: dict[str, Any]) -> list[tuple[str, str]]:
+def _step_exception_details(result: dict[str, Any], *, include_step_name: bool = False) -> list[tuple[str, str]]:
     """Return ordered native multi-step exception types and display reasons."""
     step_results = result.get("step_results")
     if not isinstance(step_results, list):
         return []
-    return [
-        details
-        for step in step_results
-        if isinstance(step, dict)
-        if (details := _exception_details(step.get("exception_info"))) != ("", "")
-    ]
+    exceptions = []
+    for index, step in enumerate(step_results, start=1):
+        if not isinstance(step, dict):
+            continue
+        exception_type, reason = _exception_details(step.get("exception_info"))
+        if not reason:
+            continue
+        if include_step_name:
+            step_name = _safe_diagnostic_text(step.get("step_name"), max_len=64) or str(index)
+            reason = f"Constituent step {step_name}: {reason}"
+        exceptions.append((exception_type, reason))
+    return exceptions
 
 
 def _first_recorded_trial_exception(job_dir: Path) -> str:
@@ -880,8 +888,7 @@ def _first_recorded_trial_exception(job_dir: Path) -> str:
         kind, _unsafe_reason = _inspect_trial_directory(trial_dir)
         if kind != "directory":
             continue
-        _, reason = _trial_exception_details(trial_dir)
-        if reason:
+        if reason := _trial_exception_reason(trial_dir):
             label = _published_trial_label(trial_dir.name, alias_ordinal=ordinal)
             return redact_sensitive_text(f"trial {label} recorded {reason}")[:600]
     return ""
@@ -1163,22 +1170,10 @@ def _trial_failure_reason(trial_dir: Path) -> str:
     """Return the failure recorded for any incomplete Harbor trial."""
     if unsafe_reason := _unsafe_trial_directory_reason(trial_dir):
         return unsafe_reason
-    _, exception_reason = _trial_exception_details(trial_dir)
-    if exception_reason:
-        if diagnostic := _failed_judge_diagnostic(trial_dir):
-            return _unscoreable_reward_reason(diagnostic)
-        return exception_reason
-    exception_file = trial_dir / "exception.txt"
-    exception_text = _read_bounded_text(exception_file)
-    if exception_text is None:
-        return ""
-    lines = [line.strip() for line in exception_text.splitlines()]
-    reason = next((line for line in reversed(lines) if line), "")
-    if not reason:
-        return ""
-    if diagnostic := _failed_judge_diagnostic(trial_dir):
+    reason = _trial_exception_reason(trial_dir)
+    if reason and (diagnostic := _failed_judge_diagnostic(trial_dir)):
         return _unscoreable_reward_reason(diagnostic)
-    return f"HarborTrialError: {reason}"[:600]
+    return reason
 
 
 def _extract_trial_failures(job_dir: Path) -> list[dict[str, str]]:
@@ -1193,7 +1188,28 @@ def _extract_trial_failures(job_dir: Path) -> list[dict[str, str]]:
             continue
         reason = _trial_failure_reason(trial_dir)
         if reason:
-            failures.append({"trial": trial_label, "reason": redact_sensitive_text(reason)})
+            failures.append(
+                {"trial": trial_label, "reason": redact_sensitive_text(reason), "_trial_root_name": trial_dir.name}
+            )
+    return failures
+
+
+def _named_job_exception_trials(stats: dict[str, Any]) -> set[str] | None:
+    """Return distinct native failure identities, or None for malformed statistics."""
+    evaluations = stats.get("evals", {})
+    if not isinstance(evaluations, dict):
+        return None
+    failures: set[str] = set()
+    for evaluation in evaluations.values():
+        if not isinstance(evaluation, dict):
+            return None
+        exceptions = evaluation.get("exception_stats", {})
+        if not isinstance(exceptions, dict):
+            return None
+        for trials in exceptions.values():
+            if not isinstance(trials, list) or any(not isinstance(name, str) or not name for name in trials):
+                return None
+            failures.update(trials)
     return failures
 
 
@@ -1222,6 +1238,15 @@ def _can_preserve_partial_rewards(job_dir: Path, trial_failures: list[dict[str, 
     if current_schema and any(stats.get(key) for key in ("n_running_trials", "n_pending_trials", "n_cancelled_trials")):
         return False
 
+    named_failures = _named_job_exception_trials(stats)
+    if named_failures is None:
+        return False
+    if named_failures or "schema_version" in result:
+        physical_failures = {failure.get("_trial_root_name") for failure in trial_failures}
+        return len(named_failures) == errors and named_failures.issubset(physical_failures)
+
+    # Unversioned jobs can carry counts alone. Both modern and legacy jobs
+    # that supply names must agree with the concrete failures above.
     failed_trials = {str(failure.get("trial") or "") for failure in trial_failures}
     failed_trials.discard("")
     return len(failed_trials) >= errors

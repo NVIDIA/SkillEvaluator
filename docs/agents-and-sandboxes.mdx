@@ -207,9 +207,9 @@ MCP servers work through pi's native config: SkillEvaluator stages mcp.json in
 pi's isolated config dir (`PI_CODING_AGENT_DIR`), keeps HTTP headers as approved
 `${VAR}` references, and verifies after staging that `pi mcp list` reports every
 configured server — a trial fails at startup when pi did not read the config.
-Harbor 0.27.0's own pi-mcp-adapter path targets pi 0.85.x only, so SkillEvaluator
-skips the adapter install and stages a no-op extension at the path the launch
-line references; the servers themselves load natively from mcp.json.
+Harbor 0.27.0's stock `pi-mcp-adapter` requires pi 0.84.1 or later and below
+0.86.0. SkillEvaluator uses pi 1.6.0 with a no-op extension at the path the
+launch line references. Pi loads the servers from its native `mcp.json`.
 
 ## One NVIDIA Build key for everything
 
@@ -285,9 +285,11 @@ Anthropic evaluator with `opencode` also does not support local mode.
 
 SkillEvaluator exposes 27 environment modes: 26 Harbor-native backends,
 including Docker, plus SkillEvaluator's own `local` host-execution mode.
-Docker is the default. The `tier3` extra installs `harbor[gke]==0.27.0`, including
-GKE/ACK dependencies. Install the environment extra shown below when another
-managed backend needs one.
+Docker is the default. On GitHub main, the `tier3` extra installs
+`harbor[gke]==0.27.0`, including GKE/ACK dependencies. The matrix shows the
+extras for that source build. With a PyPI install, use the Harbor version
+pinned by your [SkillEvaluator release](/skills/skillevaluator/installation-options#release-and-source-differences)
+when adding a backend extra.
 
 | Mode | Type | Harbor extra or system prerequisite |
 | --- | --- | --- |

@@ -168,16 +168,18 @@ NeMo Gym guide above.
 
 ## Harbor compatibility
 
-The `tier3` extra installs Harbor 0.27.0, the supported Tier 3 backend for this
-release. The `[all]` extra includes `tier3`. Existing SkillEvaluator commands do
-not change: the public `--agents` and `--env-mode` options map built-in names and
-installed adapters to Harbor's unified `--agent` and `--env` selectors.
+The `tier3` extra installs Harbor 0.27.0 when you install SkillEvaluator from
+GitHub main. PyPI 1.2.1 uses Harbor 0.25.0. See
+[Release and source differences](/skills/skillevaluator/installation-options#release-and-source-differences).
+The `[all]` extra includes `tier3`. The public `--agents` and `--env-mode`
+options map built-in names and installed adapters to Harbor's unified
+`--agent` and `--env` selectors.
 
-The exact Harbor pin is deliberate: its CLI, Python models, result artifacts,
-and environment/agent subclass interfaces form one compatibility surface. This
-release targets stable Harbor 0.27.0 rather than unreleased `main`. Harbor stays
-behind the operator-selected `tier3` extra, so static Tier 1 installs do not pull
-it in. Harbor 0.27 requires MCP SDK 2. The shared LLM client uses
+The exact Harbor pin is deliberate. Its CLI, Python models, result artifacts,
+and environment and agent subclass interfaces form one compatibility surface.
+GitHub main uses the stable Harbor 0.27.0 release. The optional `tier3` extra
+keeps Harbor out of static Tier 1 installs. Harbor 0.27 requires MCP SDK 2.
+The shared LLM client uses
 `litellm>=1.110.2,<1.111.0.dev0` with
 `boto3>=1.44.0`. When you set `AWS_BEARER_TOKEN_BEDROCK`, use HTTPS for the
 Bedrock catalog and runtime endpoints checked by preflight and for the

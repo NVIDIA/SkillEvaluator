@@ -920,11 +920,14 @@ def test_tier3_docs_name_the_supported_harbor_backend_version() -> None:
     tier3 = (REPO_ROOT / "docs" / "tier3-runtime.mdx").read_text(encoding="utf-8")
     normalized = " ".join(tier3.split())
 
-    assert f"The `tier3` extra installs Harbor {HARBOR_VERSION}" in normalized
+    assert (
+        f"The `tier3` extra installs Harbor {HARBOR_VERSION} when you install SkillEvaluator from GitHub main."
+        in normalized
+    )
     assert "The exact Harbor pin is deliberate" in normalized
-    assert f"stable Harbor {HARBOR_VERSION} rather than unreleased `main`" in normalized
+    assert f"stable Harbor {HARBOR_VERSION} release" in normalized
     assert "litellm>=1.110.2,<1.111.0.dev0" in normalized
-    assert "static Tier 1 installs do not pull it in" in normalized
+    assert "keeps Harbor out of static Tier 1 installs" in normalized
     assert "0.13.2" not in normalized
     assert "0.22.0" not in normalized
 

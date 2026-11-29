@@ -175,3 +175,107 @@ def test_output_cannot_hardlink_to_a_source_shard(tmp_path, capsys):
     assert exc.value.code == 2
     assert "overlaps a corpus input" in capsys.readouterr().err
     assert shard.read_bytes() == b"pinned input"
+
+
+@pytest.fixture
+def corpus_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_shards: dict[str, str]) -> list[str]:
+    monkeypatch.setattr(corpus, "PARQUET_ROWS", len(source_shards))
+    monkeypatch.setattr(corpus, "PARQUET_SHA256", source_shards)
+    model = b"model fixture"
+    for name, constant in [(corpus.MODEL_FILE, "MODEL_SHA256"), ("tokenizer.json", "TOKENIZER_SHA256")]:
+        (tmp_path / name).write_bytes(model)
+        monkeypatch.setattr(corpus, constant, hashlib.sha256(model).hexdigest())
+    monkeypatch.setattr(corpus, "_embed", lambda *_args, **_kwargs: np.ones((1, corpus.MODEL_DIMENSION)))
+    return [
+        "--parquet-dir",
+        str(tmp_path),
+        "--model-dir",
+        str(tmp_path),
+        "--size",
+        str(len(source_shards)),
+        "--dimension",
+        str(corpus.MODEL_DIMENSION),
+    ]
+
+
+def test_invalid_sidecar_keeps_previous_matrix(tmp_path: Path, corpus_args: list[str]) -> None:
+    matrix = tmp_path / "matrix.npy"
+    matrix.write_bytes(b"previous matrix")
+    matrix.with_suffix(".json").mkdir()
+
+    with pytest.raises((OSError, ValueError, SystemExit)):
+        corpus.main([*corpus_args, "--output", str(matrix)])
+
+    assert matrix.read_bytes() == b"previous matrix"
+
+
+def test_competing_corpus_writers_keep_matrix_and_metadata_together(
+    tmp_path: Path, corpus_args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected = tmp_path / "reference.npy"
+    matrix = tmp_path / "matrix.npy"
+    corpus.main([*corpus_args, "--output", str(expected), "--seed", "41"])
+    original_write_matrix = corpus.write_matrix
+
+    def write_matrix_then_run_competitor(*args, **kwargs):
+        original_write_matrix(*args, **kwargs)
+        if kwargs["seed"] == 41:
+            corpus.main([*corpus_args, "--output", str(matrix), "--seed", "42"])
+
+    monkeypatch.setattr(corpus, "write_matrix", write_matrix_then_run_competitor)
+    corpus.main([*corpus_args, "--output", str(matrix), "--seed", "41"])
+
+    metadata = json.loads(matrix.with_suffix(".json").read_text(encoding="utf-8"))
+    assert metadata["seed"] == 41
+    assert metadata["matrix_sha256"] == hashlib.sha256(matrix.read_bytes()).hexdigest()
+    assert matrix.read_bytes() == expected.read_bytes()
+
+
+def test_corpus_publication_restores_prior_sidecar_if_matrix_cannot_be_replaced(
+    tmp_path: Path, corpus_args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    matrix = tmp_path / "matrix.npy"
+    corpus.main([*corpus_args, "--output", str(matrix), "--seed", "41"])
+    previous = matrix.read_bytes()
+    sidecar = matrix.with_suffix(".json")
+    previous_metadata = sidecar.read_bytes()
+    original_replace = Path.replace
+
+    def fail_matrix_replace(path, target):
+        if target == matrix:
+            assert json.loads(sidecar.read_text(encoding="utf-8"))["seed"] == 42
+            raise PermissionError("Cannot replace the matrix")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail_matrix_replace)
+    with pytest.raises(PermissionError, match="Cannot replace the matrix"):
+        corpus.main([*corpus_args, "--output", str(matrix), "--seed", "42"])
+
+    assert matrix.read_bytes() == previous
+    assert sidecar.read_bytes() == previous_metadata
+    monkeypatch.setattr(Path, "replace", original_replace)
+    corpus.main([*corpus_args, "--output", str(matrix), "--seed", "42"])
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["seed"] == 42
+
+
+def test_competing_writer_cannot_publish_during_replacement(
+    tmp_path: Path, corpus_args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    matrix = tmp_path / "matrix.npy"
+    sidecar = matrix.with_suffix(".json")
+    original_replace = Path.replace
+
+    def replace_then_run_competitor(path, target):
+        replaced = original_replace(path, target)
+        if target == sidecar and json.loads(sidecar.read_text(encoding="utf-8"))["seed"] == 41:
+            contender = matrix.with_name("MATRIX.npy") if sidecar.with_name("MATRIX.json").exists() else matrix
+            with pytest.raises(ValueError, match="locked"):
+                corpus.main([*corpus_args, "--output", str(contender), "--seed", "42"])
+        return replaced
+
+    monkeypatch.setattr(Path, "replace", replace_then_run_competitor)
+    corpus.main([*corpus_args, "--output", str(matrix), "--seed", "41"])
+
+    metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert metadata["seed"] == 41
+    assert metadata["matrix_sha256"] == hashlib.sha256(matrix.read_bytes()).hexdigest()

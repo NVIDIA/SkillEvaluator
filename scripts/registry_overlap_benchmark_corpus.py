@@ -213,16 +213,37 @@ def _paths_alias(first: Path, second: Path) -> bool:
     return first.resolve() == second.resolve() or (first.exists() and second.exists() and first.samefile(second))
 
 
-def _write_sidecar(path: Path, metadata: dict[str, object]) -> None:
-    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    temporary = Path(name)
+def _validate_output_targets(output: Path, output_sidecar: Path) -> None:
+    for path in (output, output_sidecar):
+        if (path.exists() or path.is_symlink()) and not path.is_file():
+            raise ValueError(f"Corpus output must be a regular file: {path}")
+
+
+def _publish_corpus(matrix: Path, sidecar: Path, output: Path, output_sidecar: Path) -> None:
+    lock = output.with_suffix(".lck")
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            json.dump(metadata, output, indent=2)
-            output.write("\n")
-        temporary.replace(path)
+        lock.mkdir()
+    except FileExistsError:
+        raise ValueError(f"Corpus output is locked: {lock}") from None
+
+    try:
+        _validate_output_targets(output, output_sidecar)
+        previous_sidecar = sidecar.with_name("previous.json")
+        # The matrix rename commits publication. Restore the old sidecar if this rename fails.
+        try:
+            if output_sidecar.exists():
+                output_sidecar.replace(previous_sidecar)
+            sidecar.replace(output_sidecar)
+            matrix.replace(output)
+        except BaseException:
+            if matrix.exists():
+                if previous_sidecar.exists() or previous_sidecar.is_symlink():
+                    previous_sidecar.replace(output_sidecar)
+                elif not sidecar.exists():
+                    output_sidecar.unlink()
+            raise
     finally:
-        temporary.unlink(missing_ok=True)
+        lock.rmdir()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -249,6 +270,7 @@ def main(argv: list[str] | None = None) -> None:
     inputs = [model_file, tokenizer, *(args.parquet_dir / shard for shard in PARQUET_SHARDS)]
     if any(_paths_alias(output, source) for output in (args.output, sidecar) for source in inputs):
         parser.error("A matrix or sidecar output overlaps a corpus input")
+    _validate_output_targets(args.output, sidecar)
     if not (PARQUET_ROWS <= args.size <= 250_000 and MODEL_DIMENSION <= args.dimension <= 4096):
         parser.error("size must fit the pinned corpus and be at most 250000; dimension must be in [384, 4096]")
     if not (1 <= args.threads <= 8 and 1 <= args.batch_size <= 256 and args.seed >= 0):
@@ -261,7 +283,6 @@ def main(argv: list[str] | None = None) -> None:
     if not rows:
         raise ValueError("Pinned corpus contains no usable descriptions")
     vectors = _embed(rows, args.model_dir, threads=args.threads, batch_size=args.batch_size)
-    write_matrix(vectors, args.output, size=args.size, dimension=args.dimension, seed=args.seed)
     metadata = {
         "profile": "description-minilm-int8-proxy",
         "dataset": DATASET,
@@ -287,10 +308,17 @@ def main(argv: list[str] | None = None) -> None:
         "seed": args.seed,
         "batch_size": args.batch_size,
         "padding": "seeded base-space perturbations of real centers, then dense orthonormal lift",
-        "matrix_sha256": _sha256(args.output),
         "human_labeled_overlap_queries": 0,
     }
-    _write_sidecar(sidecar, metadata)
+    with tempfile.TemporaryDirectory(dir=args.output.parent, prefix=".registry-overlap-corpus-") as directory:
+        staging = Path(directory)
+        matrix = staging / "matrix.npy"
+        write_matrix(vectors, matrix, size=args.size, dimension=args.dimension, seed=args.seed)
+        metadata["matrix_sha256"] = _sha256(matrix)
+        with tempfile.NamedTemporaryFile(dir=staging, mode="w", encoding="utf-8", delete=False) as file:
+            json.dump(metadata, file, indent=2)
+            file.write("\n")
+        _publish_corpus(matrix, Path(file.name), args.output, sidecar)
     print(json.dumps(metadata), flush=True)
 
 

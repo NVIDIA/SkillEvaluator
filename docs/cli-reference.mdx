@@ -125,12 +125,12 @@ named `validate`; `tier1 validate ./my-skill` invokes the Tier 1 workflow.
 | `tier2 PATH` | Intra-skill analysis | `--catalog FILE` adds inter-skill comparison against a saved JSON catalog; without it, inter-skill is explicitly not run |
 | `tier3 PATH` | One missing starter case is generated, then the provider-native agent runs in Docker with and without the skill | Accepts the [tier3 evaluate](#tier3-evaluate) options; missing-source generation is implicit |
 
-Direct Tier 1 can run keyless, but marks its LLM stages as skipped. Missing
-required scanner evidence remains incomplete. Direct Tier 2 needs both chat and
-embedding access and takes one skill, not a collection. Create its catalog with
-`similarity-check ./skills --save-catalog ./skill-catalog.json`. Direct Tier 3
-preserves valid existing sources and rejects invalid ones; it does not overwrite
-a dataset to repair it.
+For a keyless direct Tier 1 run, use `--no-llm`. Required scanner evidence still
+determines whether the run is complete. Direct Tier 2 needs both chat and
+embedding access and takes one skill directory. Create its catalog with
+`similarity-check ./skills --type skill --save-catalog ./skill-catalog.json`.
+Direct Tier 3 preserves valid existing sources and rejects invalid ones; it
+does not overwrite a dataset to repair it.
 
 `validate PATH` runs all three tiers for skills by default, including Tier 3
 autopilot. It is separate from these tier-only workflows.
@@ -151,9 +151,13 @@ its own. Tier 1 always runs and gates the exit code, so `--tiers 2`,
 | Exit code `1` | `tier1`: a check failed or required evidence is incomplete. `tier2`: HIGH or CRITICAL findings or a blocking analysis error. `tier3`: the run did not complete; a `FAIL` verdict alone exits `0` | Tier 1 failed; Tier 2 findings unless `--no-block-on-dedup`; Tier 3 only with `--block-on-agent-eval` |
 
 For `tier2 PATH`, `tier3 PATH`, and `tier1 PATH --llm`, a missing provider is
-a configuration error that exits `1` before any report is written. `tier1 PATH`
-without `--llm` runs keyless. `validate` records Tier 2 and Tier 3 as skipped
-and still writes its reports.
+a configuration error that exits `1` before any report is written. Direct
+`tier1 PATH` enables model checks when a provider is configured. Use
+`tier1 PATH --no-llm` to force static-only checks. With `validate`, a missing or
+invalid embedding provider skips Tier 2 before analysis. Missing provider
+setup can also skip Tier 3 after its source checks pass. An invalid evaluation
+source can fail Tier 3 before the provider is checked. `validate` still writes
+its reports for these outcomes.
 
 Direct Tier 3 checks provider, option, and runtime configuration before it
 generates a starter case, so a configuration error leaves `evals/` unchanged and
@@ -806,10 +810,12 @@ skillevaluator init-harbor-task ./my-skill --with-config
 
 ## view
 
-Open the latest HTML live-evaluation report for a skill. If `report.html` is
-missing, `view` rebuilds it from the stored run. Complete saved feedback can be
-reused without provider calls. Missing, partial, or unusable feedback can trigger
-a call to a configured provider. See [report rebuilding](/skills/skillevaluator/reports#view).
+Open a saved live-evaluation report for a skill. `view` prefers a valid `latest`
+pointer in the first results root with an eligible completed run. If
+`report.html` is missing, `view` rebuilds it from the stored run. Complete saved
+feedback can be reused without provider calls. Missing, partial, or unusable
+feedback can trigger a call to a configured provider. See
+[report selection and rebuilding](/skills/skillevaluator/reports#view).
 
 ```bash title="Open the latest report"
 skillevaluator view ./my-skill
@@ -821,10 +827,15 @@ skillevaluator view ./my-skill
 
 ## tier3 evaluate-plugin
 
-Run Tier 3 live agent evaluation on a prepared runtime package: a bundle, which is a manifest plus the skills and
-components it ships. Real agents attempt the bundle's eval cases with the bundle and without it, and the run keeps
-the runtime evidence beside the scores. It needs the same provider key, agent credential and backend as
-[tier3 evaluate](#tier3-evaluate). The walkthrough is [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+Run Tier 3 live agent evaluation on a bundle, which is a manifest plus the skills
+and components it ships. Agents attempt the eval cases with and without the bundle.
+The report keeps runtime evidence alongside the scores. This command runs on
+Harbor and uses the [same provider and agent credential setup as `tier3 evaluate`](#tier3-evaluate).
+See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) for a walkthrough.
+
+Use the [all-tier GitHub source install](/skills/skillevaluator/installation#all-tiers).
+This command and `--plugin-load` are unreleased as of PyPI 1.2.1. Run
+`skillevaluator tier3 evaluate-plugin --help` to verify your installation.
 
 ```bash title="Evaluate a bundle in Docker, keeping results outside it"
 skillevaluator tier3 evaluate-plugin ./my-bundle --agents claude-code --results-dir ./bundle-results
@@ -879,9 +890,10 @@ stops a run before any trial, the dataset rules, the results location and how to
 ## tier3 report-plugin
 
 Render a retained `plugin_runtime_report.json` snapshot from a run directory.
-The snapshot is self-contained. Replay requires only the base installation and
-reports the saved observations. Canonical scores and publication eligibility
-are unavailable in the snapshot.
+Use the [GitHub source install](/skills/skillevaluator/installation#install)
+with the base dependencies. This command is unreleased as of PyPI 1.2.1.
+Replay reports the saved observations from the self-contained snapshot.
+Canonical scores and publication eligibility are unavailable in the snapshot.
 
 ```bash
 skillevaluator tier3 report-plugin ./saved-run -r cli,json,html -o ./replayed-reports

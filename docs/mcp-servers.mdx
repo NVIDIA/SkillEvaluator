@@ -36,6 +36,8 @@ nothing itself. A server exists during a trial in one of three ways:
 | `command` | The executable, for a `stdio` server. Put each argument in `args`, not in `command`. |
 | `args` | List of arguments for `command`. |
 | `transport` | `stdio`, `sse` or `streamable-http`. |
+| `headers` | HTTP headers for a `url` server, as a table of strings. A credential header takes an approved `${VAR}` reference. |
+| `env` | Environment variables for a `stdio` server, as a table of strings. A credential variable takes an approved `${VAR}` reference. |
 
 Each entry needs `name` plus `url` or `command`. A `command` entry gets
 `stdio` inferred, but `tier3 validate` warns until you write
@@ -155,15 +157,19 @@ for the sandbox policy and its variables.
 
 ## Stage what the server needs
 
-- The skill is at `/workspace/skills/<skill-name>` in a with-skill run. A server
-  script that ships inside the skill is at a path below it. Both arms stage the
-  same declarations, but the without-skill arm has no skill folder, so a script
-  that lives in the skill is missing there.
+- The skill is at `/workspace/skills/<skill-name>` in a with-skill run, where
+  `<skill-name>` is the skill's directory name. A server script that ships inside
+  the skill, for example under `scripts/`, is at a path below it. The skill's
+  `evals/` directory is not copied there, so a script kept in
+  `evals/environment/` or `evals/files/` is not found at such a path. Both arms
+  stage the same declarations, but the without-skill arm has no skill folder, so
+  a script that lives in the skill is missing there.
 - Input fixtures a case selects with `files` are at `/workspace/input`.
 - A command server must exist in the runtime. In Docker, install it in the image
   with `scripts/apt-packages.txt`, `scripts/requirements.txt` or a custom
-  `evals/environment/Dockerfile`. A launcher such as `npx` also needs Node.js in
-  the image; see the note in
+  `evals/environment/Dockerfile`. With Claude Code, a launcher such as `npx` also
+  needs Node.js in the image; Codex and OpenCode install their own Node.js. See the
+  note in
   [Dataset Format and Policy](/skills/skillevaluator/eval-datasets#fixtures-and-custom-environments).
 - Do not put credentials in the image, the compose file or the declaration.
 

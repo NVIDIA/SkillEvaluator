@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache 2.0 <br>
 ## Use Case: <br>
-Developers and engineers who build or publish agent skills use this skill to run SkillEvaluator Tier 1 validation, Tier 2 deduplication, and Tier 3 live agent evaluation, write eval datasets and config, interpret reports, verdicts and exit codes, and gate skills in CI. <br>
+Developers and engineers use this skill to have an agent validate, score, deduplicate, and live-evaluate agent skills with the SkillEvaluator CLI, author evals.json test cases and configs, interpret benchmark reports and exit codes, and gate skills in GitHub Actions or GitLab CI. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,22 +25,21 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [Tier 1 command reference](references/commands-tier1.md) <br>
-- [Tier 2, Tier 3 and setup command reference](references/commands-tier2-tier3.md) <br>
-- [validate command reference](references/commands-validate.md) <br>
-- [Custom graders and Harbor tasks](references/custom-graders.md) <br>
-- [Providers and credentials](references/providers.md) <br>
-- [Reports and CI](references/reports-and-ci.md) <br>
-- [Tier 3 evaluation datasets](references/tier3-datasets.md) <br>
-- [Running and scoring Tier 3](references/tier3-running.md) <br>
-- [Troubleshooting](references/troubleshooting.md) <br>
+- [commands-tier1.md](references/commands-tier1.md) <br>
+- [commands-tier2-tier3.md](references/commands-tier2-tier3.md) <br>
+- [commands-validate.md](references/commands-validate.md) <br>
+- [custom-graders.md](references/custom-graders.md) <br>
+- [providers.md](references/providers.md) <br>
+- [reports-and-ci.md](references/reports-and-ci.md) <br>
+- [tier3-datasets.md](references/tier3-datasets.md) <br>
+- [tier3-running.md](references/tier3-running.md) <br>
+- [troubleshooting.md](references/troubleshooting.md) <br>
 - [SkillEvaluator documentation](https://docs.nvidia.com/skills/skillevaluator/) <br>
-- [SkillEvaluator on PyPI](https://pypi.org/project/skillevaluator/) <br>
 
 
 ## Skill Output: <br>
 **Output Type(s):** [Shell commands, Analysis, Configuration instructions, Files] <br>
-**Output Format:** [Markdown with inline bash code blocks; SkillEvaluator writes JSON, Markdown and HTML reports] <br>
+**Output Format:** [Markdown with inline bash code blocks; JSON/YAML eval files] <br>
 **Output Parameters:** [1D] <br>
 **Other Properties Related to Output:** [None] <br>
 
@@ -51,7 +50,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-18 evaluation tasks (15 positive, 3 negative), 1 attempt per task, each run with and without the skill in its own isolated sandbox pod (`k8s-sandbox` environment); evaluator version `1.6.10`, evaluated 2026-11-29. <br>
+18 evaluation tasks (15 positive, 3 negative), 1 attempt per task, each attempt in its own isolated sandbox pod (`k8s-sandbox`), compared with and without the skill. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -73,9 +72,9 @@ Underlying evaluation signals used in this run: <br>
 
 
 ## Evaluation Results: <br>
-> ✅ **Overall verdict: PASS — Recommended for publication**
+**Overall verdict: PASS — Recommended for publication**
 
-**Publication Recommendation:**
+### Publication Recommendation
 
 Recommended for publication based on the completed evaluation evidence in this report.
 
@@ -83,12 +82,12 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 93.3% — baseline ran, but no comparable score was available; uplift unavailable | 89.8% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 88.9% → 100.0% (+11.1 points) | 94.4% → 97.2% (+2.8 points) |
-| Correctness | 51.1% → 98.9% (+47.8 points) | 76.7% → 96.7% (+20.0 points) |
-| Discoverability | 95.7% — baseline ran, but no comparable score was available; uplift unavailable | 89.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 38.4% → 87.2% (+48.8 points) | 54.4% → 84.6% (+30.2 points) |
-| Efficiency | 84.8% — baseline ran, but no comparable score was available; uplift unavailable | 80.7% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 92.7% — baseline ran, but no comparable score was available; uplift unavailable | 89.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 94.4% → 100.0% (+5.6 points) | 97.2% → 97.2% (±0.0 points) |
+| Correctness | 50.0% → 96.7% (+46.7 points) | 70.0% → 96.7% (+26.7 points) |
+| Discoverability | 97.7% — baseline ran, but no comparable score was available; uplift unavailable | 91.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 40.9% → 84.3% (+43.4 points) | 55.4% → 81.3% (+25.9 points) |
+| Efficiency | 84.9% — baseline ran, but no comparable score was available; uplift unavailable | 80.3% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -103,20 +102,12 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 95.4% → 94.4% (-1.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.4% → 93.9% (-3.5 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 87.8% → 89.7% (+1.9 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
-
-### Tier Status
-
-| Tier | Purpose | Status | Evidence |
-|---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 3 finding(s) |
-| Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 18 task(s) |
+| codex | Efficiency | Token-only comparison | 88.5% → 89.1% (+0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Skill Version(s): <br>
-1.0.0 (source: frontmatter) <br>
+1.0.0 (source: frontmatter metadata) <br>
 
 ## Ethical Considerations: <br>
 NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>

@@ -1764,11 +1764,13 @@ small p-value into proof that a skill generalizes. Keep the dataset, attempt
 policy, agent, model, and environment fixed when interpreting them.
 
 An ordinary skill run can report a paired-case lift estimate with a bootstrap
-interval and, with repeated attempts, pass^k beside pass@k. The paired-case
+interval and, with repeated attempts that did not stop early, pass^k beside
+pass@k. The paired-case
 estimate can differ from the scored Skill Lift when different cases contribute
 to different metrics. The Markdown (`-r markdown`) and HTML
-reports, the full terminal report (`validate --verbose` or `-r cli`) and
-`tier3 evaluate --verbose` show them in the **Lift Uncertainty (advisory)** and
+reports, the full terminal report (`validate --verbose` or `-r cli`) and the
+detailed view of `tier3 evaluate` (`--verbose`, or when no per-case summary is
+shown) show them in the **Lift Uncertainty (advisory)** and
 **Reliability (advisory)** tables. `tier3-benchmark.md` and `BENCHMARK.md` carry
 scored evidence only. See the definitions of the
 [paired-case lift interval](/skills/skillevaluator/metrics-reference#skill-lift)

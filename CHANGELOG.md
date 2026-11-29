@@ -63,12 +63,18 @@ All notable changes to SkillEvaluator are documented in this file.
   installed Claude Code and Codex CLI against the selected models and stop
   before any trial when one is too old. Use `--agent-model AGENT=MODEL` to
   choose an older model.
-- Tier 3 results flag a run in which at least 80 percent of trials timed out
-  with no observed model tokens. The console shows a warning, and
-  `result.json` records `model_endpoint_diagnostic`.
+- Tier 3 results on the Harbor backend flag a run in which at least 80 percent
+  of trials ended in an agent timeout (`AgentTimeoutError`) with no observed
+  model tokens. The console shows a warning, and `result.json` records
+  `model_endpoint_diagnostic`.
 
 ### Changed
 
+- NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
+  saved comparison catalogs when switching from the retired hosted model.
+- Tier 3 computes baseline task identities without loading whole staged
+  repository files into memory. Existing digests stay compatible, and a file
+  that changes size while being hashed fails before baseline reuse.
 - Tier 1 accepts automatically discovered SkillSpector releases starting at
   2.13.7 that report a plain `X.Y.Z` version. Other versions, such as
   `2.13.7rc1` or `2.13.7.post1`, use the managed runtime. Managed installs and
@@ -85,22 +91,40 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 grading now credits successful Hermes skill reads and shell commands in
+  trajectories from other runners. OpenCode file reads, writes, and edits keep
+  their paths and replacement text in grading evidence. An unfinished Hermes
+  retry does not clear a failure, and a terminal's explicit working directory
+  applies only to that call. Failed OpenCode writes and edits do not verify
+  expected behavior. A Claude background-start receipt no longer counts as a
+  successful process exit. Grading uses the recorded result for Pi and OpenCode
+  file reads, even when the file contains a JSON error message.
+- Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
+  original line numbers and full dotted package names, and match equivalent
+  spellings of banned package names.
+- Finding verification reads only the first 100 context lines from each source
+  file instead of loading and splitting the complete file. Large unused tails
+  no longer increase preview memory; newline and decoding behavior are unchanged.
 - `make lint` checks the whole repository, as CI does, instead of only `src` and `tests`, so a
   lint error in `scripts/` or `ci/` no longer passes the documented local gate and then fails CI.
-- Tier 2 deduplication verdict requests carry the documented output ceiling,
-  16,384 tokens or 32,768 for GPT-5 and GPT-6 reasoning models. Only Anthropic
-  requests sent it. NVIDIA Build, OpenAI, OpenAI-compatible and Bedrock requests
-  sent none, so the provider default set the limit. `doctor --tier 2
-  --verify-models` sends the same ceiling.
+- Tier 2 skill content-deduplication verdict requests carry the documented
+  output ceiling, 16,384 tokens or 32,768 for GPT-5 and GPT-6 reasoning models
+  (8,192 for Claude Opus 4 and 4.1 on the Anthropic API, the Anthropic SDK's
+  limit for them). Only Anthropic requests sent it. NVIDIA Build, OpenAI,
+  OpenAI-compatible and Bedrock requests sent none, so the provider default set
+  the limit. `doctor --tier 2 --verify-models` sends the same ceiling.
 - Bedrock `apac.` and `us-gov.` inference-profile IDs are recognized as the
   model they name. Claude 4.7 and later on those profiles no longer receive a
-  `temperature` the provider rejects, and the Tier 3 Bedrock refusal fallback
-  keeps the request's geography prefix.
+  `temperature` the provider rejects, and the Tier 3 Bedrock refusal retry now
+  runs for Claude 5.5 or later requests on those profiles, on Claude Opus 4.8 in
+  the same geography.
 
 ### Documentation
 
 - Added the Evaluate a Bundle guide and the `tier3 evaluate-plugin` section of the
   CLI reference.
+- Configuration docs show how to use AI/ML API and other OpenAI-compatible
+  gateways through the `openai-compatible` provider.
 - Added a guide to MCP servers and Docker Compose sidecars that explains where `localhost`,
   service names and commands resolve in Docker and local runs, and a cookbook for evaluating
   a CLI skill that needs a short-lived login using the configured provider's default agent.
@@ -110,6 +134,17 @@ All notable changes to SkillEvaluator are documented in this file.
   fails when a visible command or long option is missing from the page.
 - Document how to select `nvidia/nemotron-3.5-embed-1b` for Tier 2 CI on GitHub
   and GitLab. NVIDIA Build retired the previous default's hosted endpoint.
+- Corrected pages that misstated current behavior: how `ci status` and `ci demo`
+  choose the all-tier form and which `ci init` options skip a prompt, the output
+  ceiling of Tier 2 verdict requests and the `doctor` chat probe, which
+  `expected_skill` values fail validation, where the run statistics tables and
+  the includes-zero warning appear, MCP server fields and staged skill paths,
+  the local-mode CLI version check, the model endpoint warning, and which token
+  shapes Tier 3 results mask.
+- Document the active NVIDIA Build embedding model for installed releases,
+  bundle validation and overlap checks, and authenticated MCP setup. Correct
+  the Tier 3 verdict and native task walkthroughs, the GitHub collection
+  comment recipe, and the benchmark backfill and CI release instructions.
 
 ## 1.2.1 - 2026-11-24
 

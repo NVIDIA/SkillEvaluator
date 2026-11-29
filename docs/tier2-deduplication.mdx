@@ -23,7 +23,11 @@ Get a key from [NVIDIA Build](https://build.nvidia.com/).
 ```bash
 export SKILL_EVAL_LLM_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
+export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 ```
+
+Set this model explicitly on SkillEvaluator 1.2.1 because the hosted endpoint
+for that release's NVIDIA Build embedding default has retired.
 
   </Tab>
   <Tab title="OpenAI">
@@ -38,9 +42,9 @@ export OPENAI_API_KEY='sk-...'
   </Tab>
 </Tabs>
 
-These providers use the same key for embeddings and chat. Collection and
-catalog comparisons use embeddings only; checking repeated content inside a
-skill also uses chat. See [other providers and local models](/skills/skillevaluator/configuration).
+These providers use the same key for embeddings and chat. Skill collection and
+skill catalog comparisons use embeddings only. Checking repeated content inside
+a skill also uses chat. See [other providers and local models](/skills/skillevaluator/configuration).
 Hosted checks send the selected skill text to your provider and can incur charges.
 
 ### Choose your check
@@ -113,13 +117,36 @@ above; the JSON file beside it contains machine-readable findings for automation
 | **FAIL** | Follow the reported file locations. Consolidate duplicate instructions, or clarify the scope of overlapping skills. |
 | **INCOMPLETE** | Fix the named credential, input, or limit problem and rerun. Missing coverage is not evidence that the skills are distinct. |
 
-HIGH and CRITICAL findings and blocking analysis errors exit nonzero.
+For skills, HIGH and CRITICAL findings and blocking analysis errors exit nonzero.
 MEDIUM and LOW findings are advisory. The same exit behavior applies with
 terminal, JSON, or HTML output.
 An early setup error can stop before a report is written; fix the terminal error and rerun.
 [Interpret classifications and confidence](/skills/skillevaluator/tier2-reference#verdicts-and-what-to-do-about-them).
 
 </Steps>
+
+## Check plugin overlap
+
+Use the GitHub source option with [all-tier dependencies](/skills/skillevaluator/installation#all-tiers)
+and the provider setup above. Start with the candidate from
+[Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle).
+Place the existing plugin bundles you want to compare in `./plugins`, each
+in its own folder with a supported manifest and a description.
+
+```bash title="Save a catalog of existing bundles"
+skillevaluator tier2 similarity-check ./plugins --type plugin \
+  --save-catalog ./plugin-catalog.json
+```
+
+```bash title="Check a candidate bundle and its bundled skills"
+skillevaluator tier2 dedup-scan ./candidate-plugin --catalog ./plugin-catalog.json \
+  -r cli,json,html -o reports/tier2-plugin
+```
+
+Open `reports/tier2-plugin/skillevaluator-dedup.html` to review repeated
+content within bundled skills and advisory matches against the catalog.
+For a check confined to the candidate bundle, omit `--catalog`.
+[Plugin catalog compatibility, data sent to providers, and limits](/skills/skillevaluator/tier2-reference#plugin-deduplication-and-catalogs)
 
 ## Continue from your result
 

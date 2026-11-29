@@ -3,12 +3,13 @@ title: "Providers & Credentials"
 description: "Configure LLM providers, embeddings, and agent credentials for SkillEvaluator — and see exactly which commands run with no key at all."
 ---
 
-**For NVIDIA Build, getting started requires just two variables: the provider
-and its API key.** Default chat and embedding models are already configured:
+**Use one NVIDIA Build key for all three tiers.** Set the provider and key,
+then select the active embedding model for Tier 2 on PyPI 1.2.1.
 
 ```bash title="One provider and key for all three tiers"
 export SKILL_EVAL_LLM_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
+export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 ```
 
 The same key covers Tier 1 LLM checks, Tier 2 embeddings and chat, and supported
@@ -23,16 +24,11 @@ skillevaluator tier2 ./my-skill
 skillevaluator tier3 ./my-skill
 ```
 
-No model override is needed. Defaults are pinned in the installed release,
-not automatically selected as the latest available model. Set
-`SKILL_EVAL_LLM_MODEL` only when you want a different evaluator model; the
-standard judge inherits it unless a judge override is set. Embeddings use their
-own model, and Tier 3 agent selection is separate. With NVIDIA Build, all three
-agents in SkillEvaluator 1.0.1 default to Nemotron 3.5 Lightning. OpenCode follows
-`SKILL_EVAL_LLM_MODEL`, while Codex and Claude Code keep the Lightning default
-unless you override their models.
-PyPI 0.9.0 uses earlier defaults; see
-[release differences](/skills/skillevaluator/installation-options#release-and-source-differences).
+Model defaults are pinned in the installed release. Set `SKILL_EVAL_LLM_MODEL`
+to choose a different evaluator model. The standard judge inherits that model
+unless you set a judge override. Embeddings and Tier 3 agents have separate
+model settings. On NVIDIA Build, OpenCode follows `SKILL_EVAL_LLM_MODEL`.
+Codex and Claude Code default to Nemotron 3.5 Lightning unless you override their models.
 
 Anthropic and Bedrock need a separate embedding provider for Tier 2; custom
 OpenAI-compatible endpoints require an explicit URL and key, with optional model overrides.
@@ -123,7 +119,9 @@ Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `bedr
     The previous default, `nvidia/nemotron-3-nano-30b-a3b`, has a deprecated public endpoint. If you explicitly pinned that model in `SKILL_EVAL_LLM_MODEL`, remove the override to use the current default. Explicit model selections are preserved; SkillEvaluator does not silently switch models after a failed request.
 
     <Tip>
-    The quickest start is a free NVIDIA API Catalog key from [build.nvidia.com](https://build.nvidia.com/), exported as `NVIDIA_API_KEY` — it covers LLM judging and Tier 2 embeddings with one credential.
+    A free NVIDIA API Catalog key from [build.nvidia.com](https://build.nvidia.com/)
+    covers LLM judging and Tier 2 embeddings. For Tier 2 on PyPI 1.2.1,
+    [select the active embedding model](#embeddings).
     </Tip>
   </Tab>
   <Tab title="Bedrock" language="bedrock">
@@ -178,14 +176,20 @@ Tier 2 uses an OpenAI-compatible embeddings API. `SKILL_EVAL_EMBEDDING_PROVIDER`
 | Provider (`SKILL_EVAL_EMBEDDING_PROVIDER`) | Credential | Default embedding model |
 | --- | --- | --- |
 | `openai` | `OPENAI_API_KEY` | `text-embedding-3-small` |
-| `nv_build` | `NVIDIA_API_KEY` | `nvidia/nemotron-3-embed-1b` |
+| `nv_build` | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-embed-1b` on GitHub main |
 | `openai-compatible` | `SKILL_EVAL_EMBEDDING_API_KEY` (falls back to `SKILL_EVAL_LLM_API_KEY`) | `nvidia/nvidia/nemotron-3-embed-1b` |
 
 Use `SKILL_EVAL_EMBEDDING_MODEL` and `SKILL_EVAL_EMBEDDING_BASE_URL` to override defaults; for `openai-compatible`, the base URL falls back to `SKILL_EVAL_LLM_BASE_URL`. The `nv_build` endpoint is fixed to `https://integrate.api.nvidia.com/v1` — only its model can be overridden.
 
-NVIDIA Build uses the same `NVIDIA_API_KEY` for chat and embeddings; no extra key is needed. Deduplication sends document inputs with `input_type=passage`, as required by the [NVIDIA embedding API](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-embed-1b-infer).
+On PyPI 1.2.1, set `SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`.
+NVIDIA Build retired the hosted endpoints for `nvidia/nemotron-3-embed-1b` and
+`nvidia/nv-embed-v1`. GitHub main selects the active model by default.
+Deduplication sends document inputs with `input_type=passage`, as required by
+the [NVIDIA embedding API](https://build.nvidia.com/nvidia/nemotron-3_5-embed-1b/apireference).
 
-The previous NVIDIA default, `nvidia/nv-embed-v1`, is retired. Remove any explicit override to that model to use the current default. Rebuild comparison catalogs and embedding caches when changing models: vectors from different models cannot be compared, and similarity scores may change. A provider failure is reported as **INCOMPLETE**, not a duplicate-content finding.
+Rebuild saved comparison catalogs and embedding caches when changing models,
+even when both models return the same vector width. Similarity scores can
+change. A provider failure is reported as **INCOMPLETE**.
 
 <Note>
 Anthropic and Bedrock do not provide embeddings, and SkillEvaluator rejects them as embedding providers. When one of those is your LLM provider, configure an embedding-capable provider separately for Tier 2:
@@ -195,6 +199,70 @@ export SKILL_EVAL_EMBEDDING_PROVIDER=openai
 export OPENAI_API_KEY='sk-...'
 ```
 </Note>
+
+## Provider recipes
+
+Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Completions. Tier 2 also needs an OpenAI-compatible embeddings endpoint, which can be on the same gateway or a separate service. Set the base URL, key, and model IDs for the operations you use. The same-gateway examples clear inherited embedding overrides, chat headers, and OpenAI organization and project settings before configuring the new endpoint.
+
+<Tabs>
+  <Tab title="AI/ML API" language="aimlapi">
+    ```bash title="AI/ML API through openai-compatible"
+    unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
+      SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
+      OPENAI_ORG_ID OPENAI_PROJECT_ID
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://api.aimlapi.com/v1
+    export SKILL_EVAL_LLM_API_KEY='your-aimlapi-key'
+    export SKILL_EVAL_LLM_MODEL=openai/gpt-6.1-sol
+    export SKILL_EVAL_EMBEDDING_MODEL=text-embedding-3-small
+    ```
+
+    Use the exact IDs from the [AI/ML API chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol) and the [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small). `skillevaluator models` lists a filtered view of the gateway catalog. Check the vendor's Chat Completions support before choosing another model.
+  </Tab>
+  <Tab title="Self-hosted or other gateway" language="gateway">
+    ```bash title="Generic OpenAI-compatible gateway"
+    unset SKILL_EVAL_EMBEDDING_PROVIDER SKILL_EVAL_EMBEDDING_BASE_URL \
+      SKILL_EVAL_EMBEDDING_API_KEY SKILL_EVAL_LLM_EXTRA_HEADERS \
+      OPENAI_ORG_ID OPENAI_PROJECT_ID
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL='https://gateway.example.com/v1'
+    export SKILL_EVAL_LLM_API_KEY='your-gateway-key'
+    export SKILL_EVAL_LLM_MODEL='exact-catalog-id'
+    export SKILL_EVAL_EMBEDDING_MODEL='exact-embedding-id'
+    ```
+
+    For routing headers on host-side chat requests, set `SKILL_EVAL_LLM_EXTRA_HEADERS` for the current gateway after running the recipe. Embeddings and Tier 3 runtimes use their own provider configuration. See [Environment variables](/skills/skillevaluator/environment-variables).
+
+    If embeddings use a separate OpenAI-compatible service, set its provider, URL, model ID, and credential together.
+
+    ```bash title="Separate OpenAI-compatible embedding service"
+    export SKILL_EVAL_EMBEDDING_PROVIDER=openai-compatible
+    export SKILL_EVAL_EMBEDDING_BASE_URL='https://embeddings.example.com/v1'
+    export SKILL_EVAL_EMBEDDING_MODEL='exact-embedding-id'
+    export SKILL_EVAL_EMBEDDING_API_KEY='your-embedding-service-key'
+    ```
+
+    Supply the embedding service's own key because the compatible embedding provider defaults to the chat key when its key is unset.
+  </Tab>
+</Tabs>
+
+The Tier 2 probe requires the OpenAI SDK, which is included in `skillevaluator[tier2]` and `skillevaluator[all]`. See [Installation options](/skills/skillevaluator/installation-options). Run `skillevaluator doctor --tier 2 --verify-models` to test the configured chat and embedding models.
+
+For Tier 3, verify that the gateway serves the API and tool-call behavior your agent needs. See the OpenAI-compatible tab above for the APIs each agent uses.
+
+To use Claude Code through the gateway or an Anthropic Messages endpoint, run `unset CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_BEDROCK` to clear inherited cloud routing. Then choose the Claude route.
+
+<Tabs>
+  <Tab title="Shared gateway" language="shared-claude-gateway">
+    Run `unset ANTHROPIC_BASE_URL ANTHROPIC_API_KEY` so Claude Code uses the gateway URL and key. If the gateway does not serve the default Claude model, pass `--agent-model claude-code=MODEL` with a model ID that supports Anthropic Messages on that gateway.
+  </Tab>
+  <Tab title="Native Anthropic" language="native-claude-anthropic">
+    Export your Anthropic key as `ANTHROPIC_API_KEY` and run `unset ANTHROPIC_BASE_URL`. Claude Code then uses Anthropic's endpoint and the native model default.
+  </Tab>
+  <Tab title="Separate custom endpoint" language="custom-claude-endpoint">
+    Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` with that endpoint's own URL and key. Pass `--agent-model claude-code=MODEL` with a model ID served by that endpoint.
+  </Tab>
+</Tabs>
 
 ## Fully local setup
 
@@ -285,9 +353,16 @@ skillevaluator models --json
 
 `skillevaluator models` prints a filtered, bounded view of the provider catalog (`--limit` accepts 1–100, default 10; `--json` emits machine-readable output). It uses the same provider and credential resolution as evaluation, so it checks catalog routing and model discovery where that surface is supported. NVIDIA Build and some compatible gateways can expose a public catalog, so a listed model is not proof that the inference key works or that a given agent harness supports it. Tier 3's optional real per-agent runtime preflight is the stronger check for agent routes; enable it with `--agent-runtime-preflight` when that extra billable execution is appropriate. A separate degraded standard-grader route remains unproven until grading begins. Bedrock exposes no HTTP model catalog, so `models` errors on that provider; use `doctor --verify-models` there instead.
 
-### `runtime_env` is for task values, not credentials
+<div id="runtime_env-is-for-task-values-not-credentials"></div>
 
-`runtime_env` in `evals/config.yml` remains valid for non-credential task values — plain names the task environment needs. Credential names are rejected outright:
+### Task values and dedicated credentials in `runtime_env`
+
+`harbor.runtime_env` in `evals/config.yml` supplies task values. A dedicated
+task credential can be referenced as `${SERVICE_API_TOKEN}` after the operator
+exports it and approves the variable name in
+`SKILLEVALUATOR_ALLOWED_MCP_SECRETS`. See the
+[authenticated CLI example](/skills/skillevaluator/cookbook-authenticated-cli)
+and [MCP server examples](/skills/skillevaluator/mcp-servers).
 
 - Any operator-owned credential name (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `NVIDIA_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`) fails the run with `harbor.runtime_env contains operator-owned credential name(s)`.
 - A `${NVIDIA_API_KEY}`-style reference to an operator-owned credential inside any value is rejected too, so a credential cannot be aliased under a different name.

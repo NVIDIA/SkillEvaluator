@@ -4403,8 +4403,13 @@ def evaluate(
         raise click.UsageError("--compare-to is mutually exclusive with --skip-with-skill")
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 
+    evaluation_root = skill_path
+    if plugin_options is not None:
+        from skillevaluator.cli_core import resolve_plugin_path
+
+        evaluation_root = resolve_plugin_path(skill_path)
     try:
-        merged_config, _ = load_evals_config(skill_path)
+        merged_config, _ = load_evals_config(evaluation_root)
     except EvalsConfigError as exc:
         raise click.UsageError(str(exc)) from exc
     harbor_config = merged_config.get("harbor", {})
@@ -4544,7 +4549,7 @@ def evaluate(
         if isinstance(display_result, dict):
             from skillevaluator.tier3.result_display import render_evaluation_result
 
-            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=skill_path)
+            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=evaluation_root)
         if on_result is not None and isinstance(engine_result, dict):
             on_result(engine_result)
         if failure:

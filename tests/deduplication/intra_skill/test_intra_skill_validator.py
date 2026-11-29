@@ -65,7 +65,7 @@ class TestIntraSkillValidatorProperties:
         monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test")
         monkeypatch.delenv("SKILL_EVAL_EMBEDDING_MODEL", raising=False)
 
-        assert resolve_embedding_provider().model == "nvidia/nemotron-3-embed-1b"
+        assert resolve_embedding_provider().model == "nvidia/nemotron-3.5-embed-1b"
 
 
 class TestEffectiveChunkLimit:
@@ -117,7 +117,7 @@ class TestEffectiveChunkLimit:
         # Native output width of each default model; the embedding client requests no other width.
         default_model_widths = {
             "text-embedding-3-small": 1536,
-            "nvidia/nemotron-3-embed-1b": 2048,
+            "nvidia/nemotron-3.5-embed-1b": 2048,
             "nvidia/nvidia/nemotron-3-embed-1b": 2048,
         }
         model = resolve_embedding_provider(environ).model

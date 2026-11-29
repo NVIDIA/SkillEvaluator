@@ -67,6 +67,9 @@ All notable changes to SkillEvaluator are documented in this file.
   those findings were accepted by the upload and then silently absent. The
   reusable Tier 1 workflow applies the same fallback to reports from earlier
   images.
+- Finding verification reads only the first 100 context lines from each source
+  file instead of loading and splitting the complete file. Large unused tails
+  no longer increase preview memory; newline and decoding behavior are unchanged.
 - `make lint` checks the whole repository, as CI does, instead of only `src` and `tests`, so a
   lint error in `scripts/` or `ci/` no longer passes the documented local gate and then fails CI.
 - Tier 2 deduplication verdict requests carry the documented output ceiling,

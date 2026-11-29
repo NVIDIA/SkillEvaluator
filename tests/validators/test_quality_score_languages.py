@@ -379,6 +379,36 @@ def test_localized_instructions_are_scored_after_a_legacy_heading_substring(tmp_
     assert messages == {"Instructions lack clear action verbs", "Instructions not in list format"}
 
 
+@pytest.mark.parametrize(
+    ("sample", "localized_body"),
+    [
+        ("```markdown\n## Instructions\n- Run the build probe.\n```\n", "探针结果记录在报告中。"),
+        ("<!--\n## Instructions\n- Run the build probe.\n-->\n", "探针结果记录在报告中。"),
+        (
+            "```markdown\n## Instructions\n- Run the build probe.\n```\n\n## Instructions ##\n\nTranslator notes.\n",
+            "探针结果记录在报告中。",
+        ),
+        (
+            "```markdown\n## Instructions\n- Run the build probe.\n```\n\n## Instructions\n\nTranslator notes.\n",
+            "- 运行探针。",
+        ),
+    ],
+    ids=["fenced", "commented", "fenced-with-nonliteral-heading", "fenced-before-real-heading"],
+)
+def test_hidden_legacy_heading_does_not_supply_instruction_text(tmp_path: Path, sample: str, localized_body: str):
+    skill = _write_localized_skill(
+        tmp_path,
+        name="localized-instructions-with-sample",
+        description="Use when checking build reports.",
+        body=f"{sample}\n## 使用说明\n\n{localized_body}\n",
+    )
+
+    result = _validate_with(skill, tmp_path)
+
+    messages = {finding.message for finding in result.findings if finding.check_name == "quality_efficiency"}
+    assert messages == {"Instructions lack clear action verbs", "Instructions not in list format"}
+
+
 def test_custom_instruction_selection_skips_a_legacy_substring_only_for_action_verbs(tmp_path: Path):
     skill = _write_localized_skill(
         tmp_path,

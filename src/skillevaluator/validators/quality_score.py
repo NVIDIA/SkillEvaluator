@@ -469,35 +469,33 @@ class QualityScoreValidator(ValidatorBase):
 
         instruction_headings = self.quality_config["efficiency"]["action_verbs"]["headings"]
         example_headings = self.quality_config["correctness"]["examples"]["headings"]
-        sections = markdown_atx_sections(
+        sections, literal_heading_lines = markdown_atx_sections(
             content, (*instruction_headings, *self._list_format_headings, *example_headings)
         )
         qs.has_instructions = any(heading in sections for heading in instruction_headings)
 
-        instruction_sections = {heading: bodies[0] if bodies[0].strip() else "" for heading, bodies in sections.items()}
         nonlegacy_sections = sections.keys() - _LEGACY_ENGLISH_INSTRUCTION_HEADINGS
-        substring_only_headings: set[str] = set()
-        for heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS:
-            # Keep the original English heading priority and section boundaries for scoring.
-            if heading in content:
-                body = content.partition(f"\n{heading}\n")[2]
-                instruction_sections[heading] = body.partition("\n## ")[0]
-                if heading not in lines:
-                    substring_only_headings.add(heading)
-            else:
-                instruction_sections.pop(heading, None)
 
         def first_instruction_section(headings: list[str]) -> tuple[str, str]:
-            # Skip legacy substring matches only when this rule has a parsed nonlegacy section.
-            skipped_headings = substring_only_headings if nonlegacy_sections.intersection(headings) else ()
-            return next(
-                (
-                    (heading, instruction_sections[heading])
-                    for heading in headings
-                    if heading in instruction_sections and heading not in skipped_headings
-                ),
-                ("", ""),
-            )
+            has_nonlegacy_section = bool(nonlegacy_sections.intersection(headings))
+            for heading in headings:
+                if heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS:
+                    if has_nonlegacy_section:
+                        # An exact top-level heading can take precedence over a parsed nonlegacy section.
+                        line = literal_heading_lines.get(heading)
+                        if line is None:
+                            continue
+                        body = "\n".join(lines[line + 1 :])
+                    elif heading in content:
+                        # Keep the original literal lookup when no nonlegacy section applies.
+                        body = content.partition(f"\n{heading}\n")[2]
+                    else:
+                        continue
+                    return heading, body.partition("\n## ")[0]
+                if bodies := sections.get(heading):
+                    body = bodies[0]
+                    return heading, body if body.strip() else ""
+            return "", ""
 
         _, instructions = first_instruction_section(instruction_headings)
         list_section = first_instruction_section(self._list_format_headings)

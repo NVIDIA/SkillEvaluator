@@ -226,14 +226,12 @@ def _walk_tokens(tokens: Iterable[Token]) -> Iterator[Token]:
             yield from _walk_tokens(token.children)
 
 
-def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, int]]:
-    """Return the parsed section bodies and the first exact source line for each configured heading."""
-    content = content.replace("\r\n", "\n").replace("\r", "\n")
+def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Return the parsed section bodies and the first body under each exact configured heading."""
     frontmatter = FRONTMATTER_PATTERN.match(content)
-    body_start_line = 0
     if frontmatter:
-        body_start_line = content.count("\n", 0, frontmatter.start(2))
         content = frontmatter.group(2)
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
     lines = content.split("\n")
     tokens = _MARKDOWN_PARSER.parse(content)
     starts = [
@@ -245,21 +243,21 @@ def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[s
     for heading in dict.fromkeys(headings):
         candidates.setdefault(normalize("NFC", heading), []).append(heading)
     sections: dict[str, list[str]] = {}
-    literal_heading_lines: dict[str, int] = {}
+    literal_sections: dict[str, str] = {}
     for index, (token, label) in enumerate(starts):
         name = normalize("NFC", f"{token.markup} {label}")
         if name not in candidates:
             continue
-        source_heading = lines[token.map[0]]
-        if source_heading in candidates[name]:
-            literal_heading_lines.setdefault(source_heading, body_start_line + token.map[0])
         stop = next(
             (starts[later][0].map[0] for later in range(index + 1, len(starts)) if starts[later][0].tag <= token.tag),
             len(lines),
         )
         body = "\n".join(lines[token.map[1] : stop])
         sections.setdefault(name, []).append(body)
-    return {heading: bodies for name, bodies in sections.items() for heading in candidates[name]}, literal_heading_lines
+        source_heading = lines[token.map[0]]
+        if source_heading in candidates[name]:
+            literal_sections.setdefault(source_heading, body)
+    return {heading: bodies for name, bodies in sections.items() for heading in candidates[name]}, literal_sections
 
 
 def markdown_has_list(content: str) -> bool:

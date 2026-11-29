@@ -469,7 +469,7 @@ class QualityScoreValidator(ValidatorBase):
 
         instruction_headings = self.quality_config["efficiency"]["action_verbs"]["headings"]
         example_headings = self.quality_config["correctness"]["examples"]["headings"]
-        sections, literal_heading_lines = markdown_atx_sections(
+        sections, literal_sections = markdown_atx_sections(
             content, (*instruction_headings, *self._list_format_headings, *example_headings)
         )
         qs.has_instructions = any(heading in sections for heading in instruction_headings)
@@ -481,18 +481,15 @@ class QualityScoreValidator(ValidatorBase):
             for heading in headings:
                 if heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS:
                     if has_nonlegacy_section:
-                        # An exact top-level heading can take precedence over a parsed nonlegacy section.
-                        line = literal_heading_lines.get(heading)
-                        if line is None:
+                        body = literal_sections.get(heading)
+                        if body is None:
                             continue
-                        body = "\n".join(lines[line + 1 :])
-                    elif heading in content:
+                        return heading, body if body.strip() else ""
+                    if heading in content:
                         # Keep the original literal lookup when no nonlegacy section applies.
                         body = content.partition(f"\n{heading}\n")[2]
-                    else:
-                        continue
-                    return heading, body.partition("\n## ")[0]
-                if bodies := sections.get(heading):
+                        return heading, "" if body.startswith("## ") else body.partition("\n## ")[0]
+                elif bodies := sections.get(heading):
                     body = bodies[0]
                     return heading, body if body.strip() else ""
             return "", ""

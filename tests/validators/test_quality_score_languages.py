@@ -461,6 +461,28 @@ def test_legacy_english_instruction_scoring_uses_literal_heading_lines(tmp_path,
     assert {finding.message for finding in result.findings if finding.check_name == "quality_efficiency"} == expected
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Instructions\n## Examples\n\nThe report shows build timings.\n",
+        "## Instructions\n## 使用说明\n\n探针结果记录在报告中。\n",
+        (
+            "## Instructions\n\n```markdown\n## Heading example\n```\n\n"
+            "- Run the build probe.\n\n## 使用说明\n\n探针结果记录在报告中。\n"
+        ),
+    ],
+    ids=["adjacent-english", "adjacent-mixed", "fenced-boundary-in-mixed"],
+)
+def test_instruction_scoring_respects_section_boundaries(tmp_path: Path, body: str):
+    skill = _write_localized_skill(
+        tmp_path, name="instruction-section-boundaries", description="Use when checking build reports.", body=body
+    )
+
+    result = _validate_with(skill, tmp_path)
+
+    assert not [finding for finding in result.findings if finding.check_name == "quality_efficiency"]
+
+
 @pytest.mark.parametrize(("filename_form", "term_form"), [("NFC", "NFD"), ("NFD", "NFC")])
 def test_reference_names_match_canonical_equivalent_terms(tmp_path: Path, filename_form: str, term_form: str):
     skill = _write_issue_skill(tmp_path)

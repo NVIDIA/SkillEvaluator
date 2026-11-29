@@ -137,7 +137,8 @@ belong here; they come from your host environment as described in
 - **Read-only prompts.** No case creates, changes or deletes anything.
 - **Outcome-only assertions.** They describe the answer, not whether the agent
   read `SKILL.md` or ran a script. A without-skill agent could not meet those
-  checks, and `tier3 validate --strict` warns about them.
+  checks, and `tier3 validate` warns about them; `--strict` turns that warning
+  into a failure.
 - **A negative case.** `expected_skill: null` marks a request the skill should
   not handle.
 

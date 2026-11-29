@@ -99,6 +99,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 SkillSpector LLM security scan now sends
+  `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider. Gateways
+  that require a routing header, such as `x-opencode-session`, previously
+  rejected every scan request and left the security check incomplete.
 - Tier 3 grading now credits successful Hermes skill reads and shell commands in
   trajectories from other runners. OpenCode file reads, writes, and edits keep
   their paths and replacement text in grading evidence. An unfinished Hermes

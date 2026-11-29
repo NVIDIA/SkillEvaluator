@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import sys
+import uuid
 import xml.etree.ElementTree as ET
 import zlib
 from concurrent.futures import Future
@@ -5600,11 +5601,21 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         assert "ANTHROPIC_API_KEY" not in child_env
         assert "NVIDIA_API_KEY" not in child_env
 
-    def test_skillspector_child_environment_maps_openai_compatible_provider(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        ("extra_headers", "adapter", "prefix"),
+        [(None, "openai", "OPENAI"), ('{"x-session": "{uuid}"}', "openai_compatible", "SKILLSPECTOR_COMPAT")],
+    )
+    def test_skillspector_child_environment_maps_openai_compatible_provider(
+        self, monkeypatch, extra_headers, adapter, prefix
+    ) -> None:
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
         monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "compatible-test-key")
         monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://llm.example.test/v1")
         monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "compatible-model")
+        if extra_headers:
+            monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", extra_headers)
+        else:
+            monkeypatch.delenv("SKILL_EVAL_LLM_EXTRA_HEADERS", raising=False)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
@@ -5612,11 +5623,14 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         child_env = _skillspector_child_env()
 
         assert child_env is not None
-        assert child_env["SKILLSPECTOR_PROVIDER"] == "openai"
+        assert child_env["SKILLSPECTOR_PROVIDER"] == adapter
         assert child_env["SKILLSPECTOR_MODEL"] == "compatible-model"
-        assert child_env["OPENAI_API_KEY"] == "compatible-test-key"
-        assert child_env["OPENAI_BASE_URL"] == "https://llm.example.test/v1"
+        assert child_env[f"{prefix}_API_KEY"] == "compatible-test-key"
+        assert child_env[f"{prefix}_BASE_URL"] == "https://llm.example.test/v1"
         assert "OPENAI_API_KEY" not in os.environ
+        if extra_headers:
+            assert uuid.UUID(json.loads(child_env["SKILLSPECTOR_COMPAT_HEADERS"])["x-session"])
+            assert "OPENAI_API_KEY" not in child_env
 
     def test_skillspector_child_environment_explicit_compatible_config_overrides_ambient_openai(
         self,

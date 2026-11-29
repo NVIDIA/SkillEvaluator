@@ -61,7 +61,7 @@ STAGED_NOTE = (
 )
 HOOK_CENSUS_NOTE = (
     "Best effort, not tamper-proof: runs come from the census wrapper placed around each staged hook command. "
-    "A hook with 0 runs did not run or could not write its record. Failures are non-zero exits other than 2; "
+    "0 runs means no record was found in inspected trials. Failures are non-zero exits other than 2; "
     "blocked is exit 2 (a deny); not started is exit 126 or 127. Advisory only."
 )
 

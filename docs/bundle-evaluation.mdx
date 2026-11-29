@@ -253,8 +253,8 @@ characters the logger cannot preserve use a `sha256:` label.
 | Not started | Runs whose command could not start (exit code 126 or 127). These also count as failures. |
 | Trials | Trials in which the hook ran at least once. |
 
-A staged hook that never ran is listed with 0 runs and an unknown event, so a
-staged hook is not read as a hook that ran. Notes above the table say how many
+A staged hook with no record in the inspected trials is listed with 0 runs
+and an unknown event. Notes above the table say how many
 staged hooks ran and in how many trials a census was recorded (for example
 `2 of 3 staged hooks ran; census recorded in 10 of 10 trials`), with one such
 note for each agent and arm. When the trial scan is limited, the note says how

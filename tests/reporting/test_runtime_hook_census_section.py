@@ -115,7 +115,8 @@ def test_the_section_follows_the_loading_section_and_says_how_much_ran_and_that_
     assert keys.index("hook_census") == keys.index("loading") + 1
     notes = sections(payload)["hook_census"]["notes"]
     assert notes[0] == "claude-code/with_skill: 1 of 2 staged hooks ran; census recorded in 3 of 5 trials"
-    assert "Best effort, not tamper-proof" in notes[-1] and "0 runs did not run" in notes[-1]
+    assert "Best effort, not tamper-proof" in notes[-1]
+    assert "0 runs means no record was found in inspected trials" in notes[-1]
 
 
 def test_a_run_that_staged_no_hook_has_no_section():

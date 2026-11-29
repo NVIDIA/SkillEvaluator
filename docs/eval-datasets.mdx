@@ -325,7 +325,10 @@ bundle report, which scores the with-bundle arm where a case declares an
 expectation. A `--lift-mode` run also scores the member-skills arm for the skills
 it stages and, for `ladder`, the loose-parts arm. The fields never change a
 trial's score or its pass or fail result. A field that is absent or `null` is not
-scored.
+scored. The one exception to "where a case declares an expectation" is the
+arguments check of a run with `--probe-mcp`: it also scores a call to an MCP tool
+whose input schema the probe read, with no dataset rule (see
+[Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers)).
 
 | Field | Format | What it checks |
 | --- | --- | --- |

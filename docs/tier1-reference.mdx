@@ -291,8 +291,10 @@ skillevaluator validate ./candidate-plugin --tiers 1 --checks schema \
   including allowlisted ones, are classified without an HTTP request. The
   allowlists exclude cloud metadata endpoints.
 
-These settings apply to static validation. For runtime grants, see
-[MCP servers](/skills/skillevaluator/mcp-servers).
+These settings apply to static validation. `mcp.allowed_private_hosts` also
+decides which private hosts `tier3 evaluate-plugin --probe-mcp` contacts (see
+[Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers)).
+For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
 
 <Note>
   The active profile name is stamped into the HTML report header and JSON report, and printed in the run banner under `--verbose`, so reviewers can see which gate was applied.

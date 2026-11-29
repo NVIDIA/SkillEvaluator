@@ -105,7 +105,7 @@ CONNECT_TIMEOUT_S = 5.0
 READ_TIMEOUT_S = 10.0
 TOTAL_TIMEOUT_S = 20.0
 
-NOT_REQUESTED_DETAIL = "host probe not requested (private EvidenceOptions.probe_mcp is false)"
+NOT_REQUESTED_DETAIL = "host probe not requested (pass --probe-mcp to request one)"
 _HEADER_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 # A private environment grant: ``NAME``, ``NAME=HOST`` (only servers whose URL host is HOST) or
 # ``NAME@SERVER`` (only that server). NAME has the shape of a header's ``${VAR}`` reference.

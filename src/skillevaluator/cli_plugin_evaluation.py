@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 import click
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from rich.console import Console
 
 # Options of ``tier3 evaluate`` this command does not offer. The first three cannot work for a
@@ -31,6 +33,10 @@ _NOT_OFFERED = frozenset(
     }
 )
 
+# Same values and order as ``skillevaluator.tier3.plugin_native.PLUGIN_LOAD_CHOICES``, which this module does not
+# import so the command stays cheap to load; a test keeps the two in step.
+PLUGIN_LOAD_CHOICES = ("wrapper", "native", "auto")
+
 NO_DATASET_GUIDANCE = (
     "No evaluation cases were found for this bundle. Add evals/evals.json at the bundle root "
     "(it replaces the member skills' datasets), or add an evals/evals.json to one or more member "
@@ -48,6 +54,36 @@ def quote_argument(value: object) -> str:
     return f"'{escaped}'"
 
 
+def print_load_decisions(say: Callable[[str], None], provenance: dict[str, Any]) -> None:
+    """Say how each agent received the bundle, and why an agent that was asked for native loading did not."""
+    from skillevaluator.utils.redaction import redact_printable_text
+
+    decisions = provenance.get("load_decisions")
+    if not isinstance(decisions, dict) or not decisions:
+        return
+    requested = provenance.get("load")
+    say(f"Bundle loading (requested: {requested}):" if isinstance(requested, str) else "Bundle loading:")
+    for agent, decision in decisions.items():
+        if not isinstance(decision, dict) or not isinstance(decision.get("mode"), str):
+            continue
+        mode = decision["mode"]
+        if mode == "native":
+            adapter = decision.get("adapter")
+            label = f" ({adapter})" if isinstance(adapter, str) and adapter else ""
+            components = decision.get("components")
+            if isinstance(components, dict) and components and "native" not in components.values():
+                # An adapter that only adds a load census to the wrapper task (hermes) loads nothing natively.
+                say(f"  {agent}: wrapper components{label}; nothing loaded natively")
+            else:
+                say(f"  {agent}: native{label}")
+        elif requested == "auto":
+            # Auto asked for the agent's own loader and used the wrapper instead: the reason says why.
+            reason = redact_printable_text(str(decision.get("reason") or ""), max_len=400)
+            say(f"  {agent}: wrapper (fell back): {reason}")
+        else:
+            say(f"  {agent}: wrapper")
+
+
 def print_run_summary(
     console: Console,
     engine_result: dict[str, Any],
@@ -63,6 +99,9 @@ def print_run_summary(
         # Paths and reasons come from the bundle's own names and manifest: never print terminal controls.
         console.print(strip_terminal_controls(text), markup=False, highlight=False, soft_wrap=True)
 
+    provenance = engine_result.get("plugin_provenance")
+    if isinstance(provenance, dict):
+        print_load_decisions(say, provenance)
     # A run that failed before it wrote a run directory has nothing to read later.
     if run_dir_value := engine_result.get("run_dir"):
         run_dir = Path(str(run_dir_value))
@@ -79,7 +118,6 @@ def print_run_summary(
             say(f"  skillevaluator tier3 {command} {quote_argument(source)} --results-dir {folder}")
         say(f"  skillevaluator tier3 report-plugin {quote_argument(run_dir)} -r cli")
 
-    provenance = engine_result.get("plugin_provenance")
     if not isinstance(provenance, dict) or provenance.get("complete") is not False:
         return
     say("Package status: INCOMPLETE. Scores cover only the components that were staged:")
@@ -127,6 +165,19 @@ def build_evaluate_plugin_command(
         is_flag=True,
         help="Exit with status 1 when referenced skills or rules were not staged (default: print the reasons, exit 0).",
     )
+    @click.option(
+        "--plugin-load",
+        "plugin_load",
+        type=click.Choice(PLUGIN_LOAD_CHOICES),
+        default=None,
+        help=(
+            "How each agent receives the bundle: wrapper (the generated wrapper skill), native (the agent "
+            "harness's own loader; refused before any trial for an agent or environment that cannot load "
+            "natively) or auto (native where supported, otherwise the wrapper with the reason recorded; "
+            "hermes stays on the wrapper). The baseline arm is not changed. Overrides plugin.load in "
+            "evals/config.yml. Default: that setting, else wrapper."
+        ),
+    )
     @click.pass_context
     def evaluate_plugin(
         ctx: click.Context,
@@ -134,14 +185,16 @@ def build_evaluate_plugin_command(
         profile: str | None,
         repo_root: Path | None,
         block_on_incomplete: bool,
+        plugin_load: str | None,
         **run_options: Any,
     ) -> None:
         """Run Tier 3 live agent evaluation on a prepared runtime package.
 
         PATH is the bundle root, any supported manifest file, or '.'. The command prepares a
         private wrapper from the unchanged authored tree and compares the with-bundle arm
-        against a baseline arm. Results go to the results/ folder of the bundle root unless
-        --results-dir (or SKILLEVALUATOR_RESULTS_DIR) names another folder; use one outside the bundle in CI.
+        against a baseline arm; --plugin-load has each agent's own loader stage the bundle
+        instead. Results go to the results/ folder of the bundle root unless --results-dir (or
+        SKILLEVALUATOR_RESULTS_DIR) names another folder; use one outside the bundle in CI.
         """
         from skillevaluator.cli_core import resolve_plugin_path
         from skillevaluator.evaluation.options import PluginOptions
@@ -151,6 +204,7 @@ def build_evaluate_plugin_command(
         try:
             policy = resolve_policy(profile=profile, policy_path=policy_path)
             plugin_options = PluginOptions(
+                plugin_load=plugin_load,
                 repo_root=repo_root,
                 allowed_private_hosts=policy.mcp_allowed_private_hosts,
                 hook_allowed_urls=policy.hook_allowed_urls,

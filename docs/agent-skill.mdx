@@ -49,42 +49,31 @@ npx skills list
   `npx` comes with Node.js. [Install Node.js](https://nodejs.org/en/download), then
   run the command above.
 
-  Or skip npx: clone the repository and copy `skills/skillevaluator` yourself.
+  For manual installation, clone SkillEvaluator from the root of your project.
 
   ```bash
   git clone --depth 1 https://github.com/NVIDIA/SkillEvaluator.git
   ```
 
-  <Tabs>
-    <Tab title="Claude Code">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator .claude/skills/     # this repository
-      cp -r SkillEvaluator/skills/skillevaluator ~/.claude/skills/   # every repository
-      ```
-    </Tab>
-    <Tab title="Codex">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator .agents/skills/     # this repository
-      cp -r SkillEvaluator/skills/skillevaluator ~/.codex/skills/    # every repository
-      ```
-    </Tab>
-    <Tab title="OpenCode">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator .opencode/skills/            # this repository
-      cp -r SkillEvaluator/skills/skillevaluator ~/.config/opencode/skills/   # every repository
-      ```
-    </Tab>
-    <Tab title="OpenClaw">
-      ```bash
-      cp -r SkillEvaluator/skills/skillevaluator ~/.openclaw/skills/   # every workspace
-      ```
-    </Tab>
-    <Tab title="Other agents">
-      Any agent that reads [Agent Skills](https://agentskills.io/) folders works. Copy the folder
-      into its skills directory, for example `.cursor/skills`, `.gemini/skills`, or
-      `.config/goose/skills`.
-    </Tab>
-  </Tabs>
+  Choose one destination for your agent. A user install applies across projects.
+
+  | Agent | Project install | User install |
+  | --- | --- | --- |
+  | Claude Code | `.claude/skills` | `~/.claude/skills` |
+  | Codex | `.agents/skills` | `~/.codex/skills` |
+  | OpenCode | `.opencode/skills` | `~/.config/opencode/skills` |
+  | OpenClaw | `skills` in the workspace | `~/.openclaw/skills` |
+
+  For another [skill-aware agent](https://agentskills.io/), use the skills
+  directory in that agent's documentation.
+
+  Set `skill_dir` to the path you chose. This example installs for Codex in the
+  current project.
+
+  ```bash
+  skill_dir=.agents/skills
+  mkdir -p "$skill_dir" && cp -r SkillEvaluator/skills/skillevaluator "$skill_dir/"
+  ```
 </Accordion>
 
 ### Install the CLI

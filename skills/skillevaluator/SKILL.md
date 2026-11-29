@@ -44,8 +44,9 @@ existing benchmark into a custom grader, read
 - A target directory containing `SKILL.md` (or a folder of skills, `.mdc`
   rules, or a plugin manifest).
 - The CLI on Python 3.12-3.14. If it is missing, ask before installing it
-  (Workflow step 1). Extras: `llm` (rubric), `security` (scanners), `tier2`, `tier3`,
-  `all`, `dashboard`. From a source checkout use
+  (Workflow step 1). Extras include `llm` for rubric scoring and `security` for
+  Python dependency auditing, plus `tier2`, `tier3`, `all`, and `dashboard`.
+  From a source checkout use
   `uv run --python 3.13 --extra all skillevaluator ...`.
 - No key for keyless commands (`quality-check`, `security-scan`, `pii-scan`,
   `lint-scripts`, `tier1 PATH --no-llm`, `validate PATH --tiers 1`).
@@ -80,8 +81,8 @@ Never print, echo, or commit API keys; keep them in the host environment.
 | Static gate plus LLM rubric and security review | `skillevaluator tier1 <skill-dir>` | provider |
 | LLM rubric only | `skillevaluator rubric-eval <skill-dir>` | provider, `llm` extra |
 | Security / PII scan only | `skillevaluator security-scan <skill-dir>`, `skillevaluator pii-scan <skill-dir>` | SkillSpector for `security-scan` (downloaded if missing; ask first) |
-| Repeated content inside one skill | `skillevaluator tier2 <skill-dir>` | provider with embeddings |
-| Overlap across a collection | `skillevaluator similarity-check <skills-dir>` | embeddings |
+| Repeated content inside one skill | `skillevaluator tier2 <skill-dir>` | chat and embedding providers |
+| Overlap across a collection | `skillevaluator similarity-check <skills-dir> --type skill` | embeddings |
 | Does the skill help an agent? | `skillevaluator tier3 <skill-dir>` | provider, agent, Docker |
 | Same, without Docker | `skillevaluator tier3 evaluate <skill-dir> -a opencode --env-mode local` | provider, agent CLI on host |
 | Everything, with one exit code | `skillevaluator validate <skill-dir>` | all of the above |
@@ -150,13 +151,16 @@ do. Report no score, lift or verdict for that tier.
 2. **Locate the target.** Confirm the path has `SKILL.md` and that its
    frontmatter `name` matches the directory name. For a folder of skills, the
    commands evaluate each skill inside it.
-3. **Check readiness.** Run `skillevaluator health-check --tier 1`
-   for scanners, `skillevaluator doctor --tier 2` for providers, and
-   `skillevaluator doctor --env-mode docker` (add `--verify-models`) for Tier 3.
-   `health-check --tier 1` and keyless scans download pinned SkillSpector and
-   Gitleaks when they are missing. Get installation permission before probing
-   or scanning when those tools are missing.
-   Fix every failing row first.
+3. **Check readiness.** Before running direct Tier 1, run
+   `skillevaluator health-check --tier 1 --checks security,code-integrity,dependency`
+   to include pip-audit. Omit `dependency` when the selected scan leaves it out.
+   Run `skillevaluator doctor --tier 2` for providers and `skillevaluator doctor
+   --env-mode docker` (add `--verify-models`) for Tier 3. The readiness probe and
+   keyless scans download pinned SkillSpector and Gitleaks when they are missing.
+   Get installation permission before probing or scanning when those tools are missing.
+   Fix failed checks required for the selected run. The readiness probe reports
+   missing Semgrep as a failure. Local validation skips missing Semgrep by
+   default. Set `SKILLEVALUATOR_REQUIRE_SEMGREP=1` to require it.
 4. **Start keyless.** Run `skillevaluator tier1 <skill-dir> --no-llm`. Fix
    CRITICAL and HIGH findings before anything else; `lint` findings are advisory.
 5. **Add LLM checks** when a provider is set and the user agreed to model
@@ -266,7 +270,7 @@ skillevaluator tier3 evaluate <skill-dir> --skip-with-skill
 | --- | --- | --- |
 | `skillevaluator: command not found` | CLI not installed or not on `PATH` | Workflow step 1: install with `uv tool install`, `pipx`, or `pip` in a virtual environment, or use `uvx` |
 | Exit `2` | Unknown flag, bad value, or missing path | Check `skillevaluator <command> --help`; prefix paths named like commands with `./` |
-| Check shows `INCOMPLETE` | A scanner is missing or failed | Run `skillevaluator health-check --tier 1`; ask first, then install the `security` extra or the missing scanner |
+| Check shows `INCOMPLETE` | A required scanner is missing or a scan failed | Use the scanner readiness command in Workflow step 3. Include `dependency` when auditing dependencies. Ask before installing a missing tool. Add the `security` extra for `pip-audit` when dependency auditing is enabled. |
 | "provider is required" / exit `1` before reports | No `SKILL_EVAL_LLM_PROVIDER` or key, or several keys exported | Set exactly one provider and its key; see providers reference |
 | Quality below 70 | Missing `## Prerequisites`, `## Limitations`, `## Troubleshooting`, vague description, no examples | Read each finding's suggestion; do not stuff keywords |
 | `INCONCLUSIVE: skill never activated` | Description does not match the prompts | Make the description name the tasks; add explicit-bucket cases |

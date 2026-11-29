@@ -56,9 +56,11 @@ Standard grading scores five dimensions on 0.0-1.0 and averages them:
 | Effectiveness | LLM judges `goal_accuracy` and `behavior_check` |
 | Efficiency | Wasted tool or skill calls (`skill_efficiency`) |
 
-Bands: PASS >= 0.50, NEUTRAL 0.40-0.50, FAIL < 0.40. Verdict PASS needs one
-agent with every dimension passing. Lift band: PASS >= +0.05, FAIL <= -0.10.
-pass@k counts a case passed when any attempt reaches `--pass-threshold`.
+A standard-grading run passes when an eligible agent passes. Required goal
+and security checks can fail an agent even when its dimension scores pass.
+pass@k counts cases where at least one attempt meets `--pass-threshold` and
+clears applicable required checks. See
+[Tier 3 verdicts and attempt rules](https://docs.nvidia.com/skills/skillevaluator/tier3-results#agent-and-run-verdicts).
 
 ## Cost control
 

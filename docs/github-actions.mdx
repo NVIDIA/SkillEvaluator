@@ -412,11 +412,12 @@ or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
   </Accordion>
   <Accordion title="Do the checks need an LLM key or network access?">
     Default checks use no model key. Dependency audits can contact
-    vulnerability services and submit package metadata; packages are not
-    installed and build scripts are not run. Optional LLM checks use a separate
-    [manual workflow](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/skill-checks-llm.yml),
-    your provider key and provider charges. They send selected content to that
-    provider and are outside the default publisher allowlist.
+    vulnerability services and submit package metadata. The audits inspect the
+    declared dependencies without installing them or running build scripts.
+    For optional LLM checks, copy `skill-checks-llm.yml` from the [released CI bundle](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/README.md).
+    Follow the [provider and secret setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/README.md#optional-llm-checks).
+    The manual workflow sends selected content to your provider, incurs provider
+    charges, and is outside the default publisher allowlist.
   </Accordion>
 </AccordionGroup>
 

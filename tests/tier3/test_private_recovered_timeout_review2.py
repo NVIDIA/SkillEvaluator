@@ -32,7 +32,7 @@ def _runtime(root, result):
     observer._jobs_dir = job.parent
     observer.logical_trials, observer._rewards, observer.summaries = {}, {}, {}
     observer.selector_map = {"case-a": "case-a"}
-    observer.hooks = SimpleNamespace(trial_censuses={}, trial_init_events={})
+    observer.hooks = SimpleNamespace(trial_censuses={}, trial_init_events={}, stagings={}, decisions={})
     observer.artifacts = TrialTraceArtifacts()
     observer.context = SimpleNamespace(case_spec=lambda _: {}, arm_enabled=lambda _: False, mcp_input_schemas={})
     observer.collect_arm("opencode", "with_skill", job)

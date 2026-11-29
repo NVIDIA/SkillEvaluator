@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Measure SARIF rendering for repeated paths; run from an editable install."""
 
 import hashlib
@@ -20,7 +23,7 @@ def main() -> None:
         paths = [f"src/file {index}.py" for index in range(100)]
         (scan / "src").mkdir()
         for path in paths:
-            (scan / path).write_text("print('example')\n" * 50)
+            (scan / path).write_text("print('example')\n" * 50, encoding="utf-8")
         results = [ValidationResult(validator_name=f"CHECK-{index}") for index in range(5)]
         for path in paths:
             for index in range(50):

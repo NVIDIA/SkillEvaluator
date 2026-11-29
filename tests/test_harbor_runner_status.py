@@ -1478,6 +1478,62 @@ def test_agent_pair_launches_nothing_after_cancellation(
     assert "-with" in launched[0]
 
 
+@pytest.mark.parametrize("stop_on_pass", [False, True])
+def test_agent_pair_preserves_parallel_cancellation_cleanup_notes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stop_on_pass: bool,
+) -> None:
+    ready = threading.Barrier(2)
+    cancellation = runner._HarborRunCancellation()
+    clean = runner._HarborRunCancelledError("clean cancellation")
+    cleanup_detail = "Harbor process-tree cleanup also failed: taskkill exited with code 5"
+
+    def _run_harbor(**kwargs: object) -> tuple[bool, str]:
+        needs_cleanup_note = (
+            kwargs["include_task_names"] == ["other"]
+            if stop_on_pass
+            else str(kwargs["job_name"]).endswith("-without")
+        )
+        ready.wait(timeout=10)
+        cancellation.requested.set()
+        if needs_cleanup_note:
+            error = runner._HarborRunCancelledError("cancellation with cleanup failure")
+            error.add_note(cleanup_detail)
+            raise error from RuntimeError("raw taskkill diagnostic")
+        raise clean
+
+    monkeypatch.setattr(runner, "_run_harbor", _run_harbor)
+    # Observe the clean cancellation first even if both futures finish together.
+    monkeypatch.setattr(runner, "as_completed", iter)
+
+    with pytest.raises(runner._HarborRunCancelledError) as caught:
+        runner._run_agent_pair(
+            skill_name="demo",
+            agent="opencode",
+            model="test-model",
+            env_mode="docker",
+            with_skill=tmp_path / "with",
+            baseline=tmp_path / "without",
+            jobs_dir=tmp_path / "jobs",
+            run_env={},
+            n_attempts=2,
+            n_concurrent=2,
+            timeout_multiplier=1.0,
+            override_cpus=None,
+            override_memory_mb=None,
+            override_storage_mb=None,
+            expected_trials=4,
+            stop_on_pass=stop_on_pass,
+            task_names=["first", "other"],
+            cancellation=cancellation,
+        )
+
+    assert caught.value is clean
+    assert getattr(caught.value, "__notes__", []) == [cleanup_detail]
+    assert caught.value.__cause__ is None
+
+
 _UNSAFE_LINK = r"symlink|reparse"
 
 

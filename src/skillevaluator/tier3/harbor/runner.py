@@ -156,6 +156,7 @@ from skillevaluator.tier3.harbor.report_data import (
     encode_dataset_snapshot,
     load_staged_harbor_dataset,
 )
+from skillevaluator.tier3.harbor.run_budget import BudgetCancelledError
 from skillevaluator.tier3.harbor.secure_copy import IgnoreCallback, _absolute_lexical, copytree_secure
 from skillevaluator.tier3.harbor.secure_docker_environment import (
     SECURE_DOCKER_ENV_IMPORT_PATH,
@@ -902,6 +903,17 @@ class _HarborRunCancelledError(BaseException):
     record ordinary job failures, so a cancelled run stops instead of moving on
     to its next attempt or condition.
     """
+
+
+def _retain_parallel_cleanup_notes(error: BaseException, futures: Iterable[Future[Any]]) -> None:
+    """Wait for sibling cleanup and retain only the notes sanitized by the worker."""
+    for future in futures:
+        if future.cancelled():
+            continue
+        sibling = future.exception()
+        if isinstance(sibling, _HarborRunCancelledError) and sibling is not error:
+            for note in getattr(sibling, "__notes__", ()):
+                error.add_note(note)
 
 
 class _HarborCancellationEvent(threading.Event):
@@ -5072,7 +5084,11 @@ def _run_budgeted_variants(
                     for attempt in range(1, n_attempts + 1)
                 ]
             for future in as_completed(futures):
-                future.result()
+                try:
+                    future.result()
+                except (_HarborRunCancelledError, BudgetCancelledError) as exc:
+                    _retain_parallel_cleanup_notes(exc, futures)
+                    raise
     for variant, _, _ in jobs:
         if not attempt_job_dirs[variant]:
             continue
@@ -5229,11 +5245,13 @@ def _run_stop_on_pass_variant(
                 # Surface an unexpected case failure without waiting on earlier cases.
                 for future in as_completed(futures):
                     future.result()
-            except BaseException:
+            except BaseException as exc:
                 # Queued cases never start; running cases finish only their current attempt.
                 stop_launching.set()
                 for future in futures:
                     future.cancel()
+                if isinstance(exc, _HarborRunCancelledError):
+                    _retain_parallel_cleanup_notes(exc, futures)
                 raise
         for future in futures:
             case_errors, case_job_dirs = future.result()
@@ -5441,6 +5459,9 @@ def _run_agent_pair(
             variant = futures[future]
             try:
                 ok, detail = future.result()
+            except _HarborRunCancelledError as exc:
+                _retain_parallel_cleanup_notes(exc, futures)
+                raise
             except Exception as exc:
                 if variant not in extra_variants:
                     raise
@@ -6936,7 +6957,7 @@ def _run_harbor_eval_impl(
                 if future.cancelled():
                     continue
                 worker_error = future.exception()
-                if isinstance(worker_error, _HarborRunCancelledError):
+                if isinstance(worker_error, (_HarborRunCancelledError, BudgetCancelledError)):
                     detail = " ".join(getattr(worker_error, "__notes__", ()))
                     if detail:
                         reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="failed", detail=detail))

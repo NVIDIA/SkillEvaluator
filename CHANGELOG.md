@@ -82,6 +82,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Bump the bundled `skillevaluator` skill to 1.0.1 for NVSkills signing and
+  move guided Tier 3 dataset generation into a directly linked reference.
+  Retain the evaluated source digest and Tier 3 run identity in its benchmark,
+  withhold the private provider identifier, and use the released Tier 1 image
+  for CI inspection of its generated signature.
 - NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
   saved comparison catalogs when switching from the retired hosted model.
 - Tier 3 computes baseline task identities without loading whole staged

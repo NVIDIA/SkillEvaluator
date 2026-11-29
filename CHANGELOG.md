@@ -41,6 +41,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Bump the bundled `skillevaluator` skill to 1.0.1 for NVSkills signing and
   move guided Tier 3 dataset generation into a directly linked reference.
+  Retain the evaluated source digest and Tier 3 run identity in its benchmark,
+  withhold the private provider identifier, and use the released Tier 1 image
+  for CI inspection of its generated signature.
 - Tier 3 computes baseline task identities without loading whole staged
   repository files into memory. Existing digests stay compatible, and a file
   that changes size while being hashed fails before baseline reuse.

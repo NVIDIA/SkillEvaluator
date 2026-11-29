@@ -13,10 +13,6 @@ provider is set.
 | `bedrock` | AWS credential chain, `AWS_REGION` | Tier 2 needs a separate embedding provider |
 | `openai-compatible` | `SKILL_EVAL_LLM_BASE_URL`, `SKILL_EVAL_LLM_API_KEY` | Any gateway; override models whose catalog IDs differ |
 
-For NVIDIA Build Tier 2 on PyPI 1.2.1, set
-`SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`. Rebuild saved
-comparison catalogs built with the retired model.
-
 Overrides: `SKILL_EVAL_LLM_MODEL` (evaluator and judge),
 `LLM_JUDGE_MODEL` (judge only), `SKILL_EVAL_EMBEDDING_MODEL`,
 `--agent-model AGENT=MODEL` (Tier 3 agent). OpenCode on a gateway takes

@@ -24,6 +24,7 @@ from skillevaluator.constants import (
 from skillevaluator.logging_config import get_logger
 from skillevaluator.provider_config import (
     EMBEDDING_DEFAULT_NVIDIA,
+    PUBLIC_NVIDIA_BUILD_BASE_URL,
     ProviderConfig,
     ProviderConfigurationError,
     resolve_embedding_provider,
@@ -139,7 +140,12 @@ class EmbeddingClient:
         if self._provider_config is not None:
             return self._provider_config
         if self._api_key or self._base_url:
-            model = self._model or SIMILARITY_DEFAULT_MODEL
+            default_model = (
+                EMBEDDING_DEFAULT_NVIDIA
+                if (self._base_url or "").rstrip("/") == PUBLIC_NVIDIA_BUILD_BASE_URL
+                else SIMILARITY_DEFAULT_MODEL
+            )
+            model = self._model or default_model
             self._provider_config = ProviderConfig(
                 provider="openai-compatible",
                 model=model,

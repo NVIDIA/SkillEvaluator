@@ -258,7 +258,7 @@ SIMILARITY_LOW_THRESHOLD = 0.50  # LOOSELY_RELATED
 # Default --threshold flag: reports CRITICAL + HIGH + MEDIUM by default
 SIMILARITY_DEFAULT_THRESHOLD = 0.75
 
-# Fallback for callers that configure the embedding client with an explicit endpoint.
+# Fallback for explicit embedding endpoints other than NVIDIA Build.
 SIMILARITY_DEFAULT_MODEL = "nvidia/nemotron-3-embed-1b"
 SIMILARITY_CHUNK_SIZE = 512  # tokens per chunk for full-body mode
 SIMILARITY_CHUNK_OVERLAP = 64  # token overlap between chunks

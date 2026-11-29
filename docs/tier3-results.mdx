@@ -1255,13 +1255,17 @@ saved judge evidence use the same credential masker:
   keeps the rest of the command, because that quote closes the pattern;
 - `ghp_`-style, `github_pat_`, `glpat-`, `npm_`, `xox*-`, and `hf_` tokens. An
   identifier such as `hf_hub_download` or `npm_config_registry` is left alone.
+  The verifier's masker does not match a standalone `pypi-` token, so
+  `skill_evaluator_reward.json` keeps it. The collected results and the reports
+  mask one with at least 85 characters after the prefix as
+  `pypi-token-<redacted>` and keep a shorter string.
 
 Escaped quotes inside double-quoted values are consumed with the value. Shell
 backslash-newline continuations are joined before masking; ordinary newlines
 are preserved.
 
 A credential in another form can still appear, such as free prose (`my password
-is ...` or `use token ...`), a `.pgpass` line, a standalone `pypi-` token, URL
+is ...` or `use token ...`), a `.pgpass` line, URL
 query parameters named only `key`, `sig`, or `signature`, a `redis-cli -a` or
 `unzip -P` password, a
 password after an unknown flag or in a here-string (`--password-stdin <<<

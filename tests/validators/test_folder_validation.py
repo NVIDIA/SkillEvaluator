@@ -573,19 +573,25 @@ Example.
         assert result.passed
 
     @pytest.mark.parametrize(
-        ("parent", "expected"),
+        ("relative", "expected"),
         [
             # A checkout of a repository named "skills" that keeps skills/<name>/
-            ("skills/skills", "Valid general skill structure: skills/sample-skill/"),
+            ("skills/skills/sample-skill", "Valid general skill structure: skills/sample-skill/"),
             (
-                "skills/repo/team-skills/example-team",
+                "skills/repo/team-skills/example-team/sample-skill",
                 "Valid team skill structure: team-skills/example-team/.../sample-skill/",
             ),
-            ("skills/skills/category", "Unexpected nesting depth for general skill"),
+            ("skills/skills/category/sample-skill", "Unexpected nesting depth for general skill"),
+            # A skill or team named like a layout folder
+            ("skills/team-skills", "Valid general skill structure: skills/team-skills/"),
+            (
+                "team-skills/team-skills/sample-skill",
+                "Valid team skill structure: team-skills/team-skills/.../sample-skill/",
+            ),
         ],
     )
-    def test_folder_hierarchy_uses_the_nearest_skills_folder(self, sample_skill_dir, tmp_path, parent, expected):
-        skill_dir = shutil.copytree(sample_skill_dir, tmp_path / "workspace" / parent / "sample-skill")
+    def test_folder_hierarchy_reads_the_layout_around_the_skill(self, sample_skill_dir, tmp_path, relative, expected):
+        skill_dir = shutil.copytree(sample_skill_dir, tmp_path / "workspace" / relative)
 
         result = SchemaValidator().validate(skill_dir)
 

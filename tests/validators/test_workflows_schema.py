@@ -260,24 +260,31 @@ metadata:
         assert any("workflows" in msg.lower() for msg in result.messages)
 
     @pytest.mark.parametrize(
-        ("parent", "expected"),
+        ("relative", "expected"),
         [
-            ("workflows/workflows", "Valid general workflow structure: workflows/fastapi-setup/"),
+            ("workflows/workflows/fastapi-setup", "Valid general workflow structure: workflows/fastapi-setup/"),
             (
-                "workflows/repo/team-workflows/example-team",
+                "workflows/repo/team-workflows/example-team/fastapi-setup",
                 "Valid team workflow structure: team-workflows/example-team/.../fastapi-setup/",
+            ),
+            # A workflow or team named like a layout folder
+            ("workflows/team-workflows", "Valid general workflow structure: workflows/team-workflows/"),
+            (
+                "team-workflows/team-workflows/sample-workflow",
+                "Valid team workflow structure: team-workflows/team-workflows/.../sample-workflow/",
             ),
         ],
     )
-    def test_folder_structure_uses_the_nearest_workflows_folder(
-        self, validator, valid_workflow_dir, tmp_path, parent, expected
+    def test_folder_structure_reads_the_layout_around_the_workflow(
+        self, validator, valid_workflow_dir, tmp_path, relative, expected
     ):
-        workflow_dir = shutil.copytree(valid_workflow_dir, tmp_path / "workspace" / parent / "fastapi-setup")
+        workflow_dir = shutil.copytree(valid_workflow_dir, tmp_path / "workspace" / relative)
 
         result = validator.validate(workflow_dir)
 
         assert expected in result.messages
         assert not any("nesting depth" in warning or "standard location" in warning for warning in result.warnings)
+        assert not any("team-workflows structure" in error for error in result.errors)
 
     def test_validate_naming_conventions(self, validator: WorkflowsSchemaValidator, tmp_path: Path):
         """Test naming convention validation for workflow directory."""

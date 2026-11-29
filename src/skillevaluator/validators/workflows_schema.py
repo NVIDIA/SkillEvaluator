@@ -233,8 +233,18 @@ class WorkflowsSchemaValidator(ValidatorBase):
         """Verify workflow is in valid folder hierarchy."""
         result = ValidationResult()
         parts = workflow_path.parts
-        # The nearest workflows/ or team-workflows/ folder in the path decides the layout.
-        idx = next((i for i in reversed(range(len(parts))) if parts[i] in ("workflows", "team-workflows")), None)
+        # The workflow's own folder never decides the layout. A workflows/ parent makes
+        # a general workflow; otherwise the nearest team-workflows/ with a team folder
+        # below it decides, and then the nearest workflows/ or team-workflows/ folder.
+        idx: int | None
+        if parts[-2:-1] == ("workflows",):
+            idx = len(parts) - 2
+        else:
+            idx = next((i for i in range(len(parts) - 3, -1, -1) if parts[i] == "team-workflows"), None)
+            if idx is None:
+                idx = next(
+                    (i for i in range(len(parts) - 2, -1, -1) if parts[i] in ("workflows", "team-workflows")), None
+                )
 
         if idx is not None and parts[idx] == "workflows":
             # workflows/<workflow-name>/

@@ -162,6 +162,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Correct the CI quality gate and released workflow links, document setup and
   runtime compatibility, and clarify Tier 2 catalog limits, Tier 3 verdicts,
   report rebuilding, and trace promotion.
+- Scope Tier 1 examples to static checks, clarify Tier 2 installation and
+  comparison scope, and document the source requirement for bundle evaluation,
+  saved-run selection, and hook census counts.
 
 ## 1.2.1 - 2026-11-24
 

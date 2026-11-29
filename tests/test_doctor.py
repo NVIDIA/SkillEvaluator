@@ -302,7 +302,7 @@ def provider_api(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def test_tier2_resolves_providers_offline_by_default(provider_api) -> None:
     rows = _rows(tier="2")
 
-    assert rows["Embedding provider"] == ("pass", "nv_build / nvidia/nemotron-3-embed-1b")
+    assert rows["Embedding provider"] == ("pass", "nv_build / nvidia/nemotron-3.5-embed-1b")
     assert rows["LLM provider"][0] == "pass"
     assert rows["LLM provider"][1].startswith("nv_build / ")
     assert "Embedding model" not in rows

@@ -10,8 +10,7 @@ model-backed checks separately.
 
 For the prebuilt runtime and one-file consumer setup, see
 [GitHub Actions](/skills/skillevaluator/github-actions). The recipe below installs tools explicitly;
-its PR-comment step is separate from the reusable publisher's hosted-feedback
-setup.
+its PR-comment step posts a short summary and links to the report artifact.
 
 ## Exit codes
 
@@ -35,15 +34,16 @@ Each flag earns its place:
 
 - **`--profile default`** pins the standard validation policy explicitly instead of relying on the environment, so the gate behaves identically on every runner. The active profile name is stamped into the HTML and JSON reports (and printed in the run banner with `--verbose`), so a run always records which gate was applied.
 - **`--tiers 1`** runs static checks without provider-backed deduplication or live agent evaluation. Use `--tiers 1,2` once you add a provider secret, or omit the option to include live evaluation after configuring its runtime. `--no-dedup` alone skips only deduplication and still runs live evaluation.
-- **`-r json,markdown,sarif`** writes machine-readable JSON, a Markdown PR comment, and a SARIF file for GitHub Code Scanning.
+- **`-r json,markdown,sarif`** writes machine-readable JSON, a Markdown report, and a SARIF file for GitHub Code Scanning.
 - **`-o reports`** collects everything in one directory for artifact upload.
 - **`--min-score 70`** is the default quality bar, written out explicitly so raising it later is a visible one-line diff.
 
 ## GitHub Actions recipe
 
-A complete workflow: install with uv, add the external Semgrep, SkillSpector,
-and Gitleaks scanners for a complete security result, validate, upload the
-reports, and post the Markdown report on the pull request.
+The workflow installs SkillEvaluator with uv and adds Semgrep, SkillSpector,
+and Gitleaks for a complete security result. It validates skills, uploads the
+reports, and posts a summary with the artifact link on same-repository pull
+requests. The downloadable artifact includes SARIF by default.
 
 ```yaml title="ci.yml"
 name: Validate skills
@@ -59,9 +59,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      security-events: write
+      # Uncomment both permissions to enable Code Scanning upload.
+      # actions: read
+      # security-events: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # v8.3.0
@@ -90,72 +94,109 @@ jobs:
           tar -xzf "${archive}" gitleaks
           sudo mv gitleaks /usr/local/bin/
 
+      - name: Create a fresh report directory
+        id: report-dir
+        run: |
+          report_dir="$(mktemp -d "$RUNNER_TEMP/skillevaluator-reports.XXXXXX")"
+          echo "path=$report_dir" >> "$GITHUB_OUTPUT"
+
       - name: Validate skills
+        id: validate
+        env:
+          REPORT_DIR: ${{ steps.report-dir.outputs.path }}
         run: |
           skillevaluator validate ./skills --profile default --tiers 1 \
-            -r json,markdown,sarif -o reports --min-score 70
+            -r json,markdown,sarif -o "$REPORT_DIR" --min-score 70
 
       - name: Upload reports
-        if: always()
+        id: reports
+        if: always() && steps.report-dir.outputs.path != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skillevaluator-reports
-          path: reports/
+          path: ${{ steps.report-dir.outputs.path }}
 
       - name: Find SARIF reports
-        if: always()
+        if: >-
+          always() && vars.SKILLEVALUATOR_UPLOAD_SARIF == 'true' &&
+          steps.report-dir.outputs.path != ''
         id: sarif
+        env:
+          REPORT_DIR: ${{ steps.report-dir.outputs.path }}
         run: |
-          mapfile -t files < <(find reports -name '*.sarif.json' -type f 2>/dev/null | sort)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "count=0" >> "$GITHUB_OUTPUT"
+          if ! find "$REPORT_DIR" -name '*.sarif.json' -type f -print -quit | grep -q .; then
             exit 0
           fi
           skillevaluator_python="$(dirname "$(readlink -f "$(command -v skillevaluator)")")/python"
           "$skillevaluator_python" - <<'PY'
           import json
+          import os
           import pathlib
 
           from skillevaluator.reporting.sarif_reporter import merge_catalog_sarif_documents
 
+          report_dir = pathlib.Path(os.environ["REPORT_DIR"])
           documents = []
-          for raw in sorted(pathlib.Path("reports").rglob("*.sarif.json")):
+          for raw in sorted(report_dir.rglob("*.sarif.json")):
               if raw.name == "catalog-sarif.json":
                   continue
               documents.append(json.loads(raw.read_text(encoding="utf-8")))
           if not documents:
               raise SystemExit(0)
           merged = merge_catalog_sarif_documents(documents)
-          out = pathlib.Path("reports/catalog-sarif.json")
+          out = report_dir / "catalog-sarif.json"
           out.write_text(json.dumps(merged, indent=2), encoding="utf-8")
           print(f"merged {len(documents)} child report(s) into one run at {out}")
           PY
-          echo "count=${#files[@]}" >> "$GITHUB_OUTPUT"
-          echo "path=reports/catalog-sarif.json" >> "$GITHUB_OUTPUT"
+          if [ -f "$REPORT_DIR/catalog-sarif.json" ]; then
+            echo "path=$REPORT_DIR/catalog-sarif.json" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload SARIF to GitHub Code Scanning
-        if: always() && steps.sarif.outputs.count != '0'
+        if: always() && steps.sarif.outputs.path != ''
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: ${{ steps.sarif.outputs.path }}
           category: skillevaluator
 
-      - name: Post the Markdown report as a PR comment
-        if: always() && github.event_name == 'pull_request'
+      - name: Post the report summary as a PR comment
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.reports.outputs.artifact-url != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          REPORT_DIR: ${{ steps.report-dir.outputs.path }}
+          REPORT_ARTIFACT_URL: ${{ steps.reports.outputs.artifact-url }}
+          VALIDATION_OUTCOME: ${{ steps.validate.outcome }}
         with:
           script: |
             const fs = require("fs");
-            const [latest] = fs.readdirSync("reports")
-              .filter((f) => f.endsWith(".md"))
-              .sort()
-              .reverse();
-            if (!latest) return;
+            const path = require("path");
+            const reportDir = process.env.REPORT_DIR;
+            const artifactUrl = process.env.REPORT_ARTIFACT_URL;
+            if (!reportDir || !artifactUrl || !fs.existsSync(reportDir)) return;
+
+            let summary = process.env.VALIDATION_OUTCOME === "success"
+              ? "Validation passed."
+              : "Validation did not pass.";
+            const catalog = path.join(reportDir, "catalog-summary.json");
+            if (fs.existsSync(catalog)) {
+              try {
+                const { total, passed, failed } = JSON.parse(fs.readFileSync(catalog, "utf8"));
+                if ([total, passed, failed].every(n => Number.isSafeInteger(n) && n >= 0)
+                    && total === passed + failed) {
+                  summary += `\n\n${passed} passed · ${failed} failed · ${total} total.`;
+                }
+              } catch {
+                core.warning("Could not read the catalog summary. See the report artifact.");
+              }
+            }
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: fs.readFileSync(`reports/${latest}`, "utf8"),
+              body: `**SkillEvaluator**\n\n${summary}\n\n[Download the reports](${artifactUrl})`,
             });
 ```
 
@@ -169,11 +210,23 @@ update either, take the new commit or checksum from the release page.
 
 SkillEvaluator installs Bandit, and the `security` extra adds pip-audit. Semgrep and SkillSpector
 stay in separate uv tool environments, while Gitleaks is installed from its
-official [releases](https://github.com/gitleaks/gitleaks/releases). Report
-filenames embed a sortable timestamp (`skillevaluator-output-<timestamp>.md`),
-which is why a lexicographic sort finds the newest one. The `if: always()`
-conditions keep reports flowing even when validation fails — which is exactly
-when you want them.
+official [releases](https://github.com/gitleaks/gitleaks/releases). The
+`if: always()` conditions retain available reports even when validation fails.
+The workflow uses a fresh directory under `RUNNER_TEMP` for reports. The comment
+shows the validation step's result and links to the uploaded artifact. For a
+collection, it also lists the counts from `catalog-summary.json`. Individual
+reports live in skill subdirectories inside the artifact.
+Fork PRs can download available reports from the Actions run. The comment step
+skips those PRs because the standard fork token is read-only. For a comment
+that updates on new results, use the [reusable feedback workflow](/skills/skillevaluator/github-actions#enable-pr-comments).
+
+<Accordion title="Enable Code Scanning upload">
+To publish SARIF to GitHub Code Scanning, uncomment `actions: read` and
+`security-events: write` in the job's `permissions` block and set the repository
+Actions variable `SKILLEVALUATOR_UPLOAD_SARIF` to `true`. Code Scanning supports
+public repositories on GitHub.com. Private and internal repositories must be
+organization-owned and have GitHub Code Security enabled. [GitHub's SARIF upload requirements](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)
+</Accordion>
 
 The same shape ports to any CI system: install, run `validate`, gate on the exit code, archive `reports/`.
 
@@ -229,11 +282,39 @@ You do not have to turn on the strictest gate on day one. A path that works well
 
   ### Add LLM-backed checks
 
-  Add a provider key as a masked CI secret, set `SKILL_EVAL_LLM_PROVIDER`, then add `--llm` (and `--llm-verify` to suppress false positives) and select `--tiers 1,2` so overlap checks run too. Once dedup runs, its findings gate alongside quality and security checks by default; add `--no-block-on-dedup` if you want evidence without enforcing it yet. See [Providers & Credentials](/skills/skillevaluator/configuration) for provider setup.
+  Keep keyless validation available to fork PRs. Run model-backed checks in a
+  trusted job with access to repository secrets, such as a manual workflow.
+  Change the install step in that job to use
+  `"skillevaluator[tier2] @ git+https://github.com/NVIDIA/SkillEvaluator.git"`
+  as the package argument. The Tier 2 extra installs the model clients.
+
+  Set `SKILL_EVAL_LLM_PROVIDER` and any embedding settings in the validation
+  step. Pass the provider keys as masked CI secrets. Add `--llm` for model-backed
+  Tier 1 security checks and `--llm-verify` to review findings for false positives.
+  Select `--tiers 1,2` to check repeated content inside each skill. Deduplication
+  findings gate by default. Add `--no-block-on-dedup` to keep them advisory.
+  [Providers & Credentials](/skills/skillevaluator/configuration)
+
+  For overlap across the collection, run
+  `skillevaluator similarity-check ./skills --type skill` as a separate step.
+  Make the embedding provider settings and key available to that step too.
+  To compare each selected skill with a catalog in CI, use the
+  [all-tier workflow](/skills/skillevaluator/advanced-ci).
 
   ### Add an advisory Tier 3 job
 
-  Run live agent evaluation as a separate job with `skillevaluator tier3 ./my-skill`, or remove `--tiers 1,2` from `validate` to run all three tiers. Both workflows reuse existing evaluation sources and generate one starter case when none exists. Attached Tier 3 is advisory by default; add `--block-on-agent-eval` when the team is ready for its findings or invalid source evidence to fail the merge gate. Standalone Tier 3 exits non-zero when the run itself fails to complete. Expose agent credentials as CI secrets in the job environment — the `env:` block of the workflow step — because SkillEvaluator reads operator credentials from the host environment only. With the `nv_build` provider and `--env-mode docker`, a single `NVIDIA_API_KEY` secret covers the evaluator and all three agents. See [Tier 3: Live Agent Evaluation](/skills/skillevaluator/tier3-live-evaluation).
+  For a separate trusted job, install `skillevaluator[tier3]` and run
+  `skillevaluator tier3 ./my-skill`. To run the combined pipeline, install
+  `skillevaluator[all]` and remove `--tiers 1,2` from `validate`. Both workflows
+  reuse existing evaluation sources and generate one starter case when none
+  exists. Tier 3 in the combined pipeline is advisory by default. Add
+  `--block-on-agent-eval` to make its findings or invalid source evidence fail
+  the merge gate. Standalone Tier 3 exits nonzero when the run fails to complete.
+
+  Supply agent credentials as CI secrets in the workflow step's `env:` block.
+  With NVIDIA Build and the default OpenCode agent in Docker, one `NVIDIA_API_KEY`
+  covers both the evaluator and the agent.
+  [Tier 3: Live Agent Evaluation](/skills/skillevaluator/tier3-live-evaluation)
 </Steps>
 
 <Note>
@@ -332,19 +413,40 @@ can be green when an advisory tier did not run, so do not use them as a
 publication signal. Require `publication_status == "pass"` (or
 `publication.eligible == true`) before publishing a benchmark.
 
-A step that enforces a stricter score than the built-in gate:
+A downstream job can apply a stricter score to the saved JSON reports.
 
 ```bash title="Gate on quality score with jq"
-mapfile -t reports < <(find reports -name 'skillevaluator-output-*.json' -type f)
-if [ "${#reports[@]}" -eq 0 ]; then
+report_list=$(mktemp) || exit 1
+trap 'rm -f "$report_list"' EXIT
+if ! find reports -name 'skillevaluator-output-*.json' -type f -print0 > "$report_list"; then
+  echo "Could not enumerate SkillEvaluator reports under reports/" >&2
+  exit 1
+fi
+
+found_report=false
+while IFS= read -r -d '' report; do
+  found_report=true
+  if ! jq -se '
+    length == 1 and (.[0] | [.quality_summary[]?.overall_score] |
+      length > 0 and all(.[]; type == "number" and . >= 80))
+  ' "$report" > /dev/null; then
+    printf 'Quality gate failed for %s\n' "$report" >&2
+    exit 1
+  fi
+done < "$report_list"
+
+if [ "$found_report" = false ]; then
   echo "No SkillEvaluator JSON report under reports/" >&2
   exit 1
 fi
-jq -se --argjson n "${#reports[@]}" \
-  'length == $n and all(.[]; [.quality_summary[]?.overall_score] | length > 0 and min >= 80)' "${reports[@]}"
 ```
 
-A single-skill target writes its report at the top of `reports/`, and a folder target writes one per skill under `reports/<skill>/`, so the step checks every report it finds; write them to an empty `reports/` folder. The gate fails closed: a run with no report, an empty report file, or a report without a quality score fails it. `jq -e` exits non-zero when the expression is false, so the step fails the job on its own. For Tier 3 payloads and the full results-on-disk layout, see [Reports & Results](/skills/skillevaluator/reports).
+Write reports to an empty `reports/` directory for each run. A single-skill
+target writes its report at the top of the directory. A folder target writes
+one per skill under `reports/<skill>/`. The step requires successful report
+discovery and at least one report. Empty reports and reports that lack a numeric
+quality score fail the gate. For Tier 3 payloads and the full results-on-disk layout, see
+[Reports & Results](/skills/skillevaluator/reports).
 
 ## Troubleshooting
 

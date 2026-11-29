@@ -17,6 +17,7 @@ pytest.importorskip("harbor")
 
 from skillevaluator.provider_config import ProviderConfig
 from skillevaluator.tier3.commands import validate_agents
+from skillevaluator.tier3.eval_core.atif_helpers import build_metric_evidence_bundles
 from skillevaluator.tier3.harbor import (
     DOCKER_AGENT_IMPORT_PATHS,
     HARBOR_AGENTS_EXPERIMENTAL,
@@ -50,6 +51,32 @@ def _agent(tmp_path, **kwargs):
     agent.ensure_system_dependencies = AsyncMock()
     agent.exec_as_agent = AsyncMock()
     return agent
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_pi_read_evidence_with_clipped_answer(tmp_path, monkeypatch, failed):
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT", "500")
+    path = "/workspace/output/result.txt"
+    messages = [
+        {
+            "role": "assistant",
+            "content": [{"type": "toolCall", "id": "r", "name": "read", "arguments": {"path": path}}],
+        },
+        {
+            "role": "toolResult",
+            "toolCallId": "r",
+            "toolName": "read",
+            "isError": failed,
+            "content": [{"type": "text", "text": "hello"}],
+        },
+        {"role": "assistant", "content": [{"type": "text", "text": "A" * 3000 + "MIDDLE" + "B" * 3000}]},
+    ]
+    events = [(index, {"type": "message", "message": message}) for index, message in enumerate(messages, 1)]
+    trajectory = _agent(tmp_path)._convert_session_events_to_trajectory(events).to_json_dict()
+    bundle = build_metric_evidence_bundles(trajectory, "Inspect the file", expected_behavior=[f"Read {path}"])
+    omitted = bundle["behavior_check"]["omitted"]
+    assert omitted["required_missing"] == ["final response"]
+    assert omitted["expected_behaviors_verified"] is (not failed)
 
 
 def test_public_registration_and_pinned_docker_command(tmp_path):

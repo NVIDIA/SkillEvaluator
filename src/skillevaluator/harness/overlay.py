@@ -1076,7 +1076,8 @@ def _pi_frontmatter(fm_yaml: str, *, reject_duplicate_keys: bool = False):
     try:
         events = list(yaml.parse(fm_yaml))
     except (yaml.YAMLError, RecursionError, ValueError, OverflowError):
-        # PyYAML's scanner can raise ValueError or OverflowError on out-of-range Unicode escapes.
+        # ValueError, or OverflowError on Python 3.12: PyYAML's scanner raises on an escape outside Unicode
+        # (``"\U00110000"``, ``"\UFFFFFFFF"``), which is unparseable frontmatter like any other syntax error.
         return None
     anchors: dict[str, tuple] = {}
 

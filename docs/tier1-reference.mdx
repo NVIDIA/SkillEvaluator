@@ -22,8 +22,7 @@ runs rubric judging, LLM security analysis, and finding verification. Without a
 provider, those LLM stages are explicitly reported as skipped. Use `--no-llm`
 for static checks only, or `--llm` to require a provider instead of allowing a
 keyless run. See [scanner setup](/skills/skillevaluator/installation-options#system-tools)
-for first-run downloads and optional tools; PyPI 0.9.0 installed with pip also
-needs uv for automatic SkillSpector setup.
+for first-run downloads and optional tools.
 
 The two-variable [provider setup](/skills/skillevaluator/configuration) is enough to configure the
 LLM stages for NVIDIA Build or OpenAI. Calling `skillevaluator tier1` without a
@@ -87,7 +86,8 @@ for skills. Its Tier 1 LLM checks still run only when requested.
 
   Tier 1 can download required scanners on first use. For an offline environment,
   prepare them using [Installation: System tools](/skills/skillevaluator/installation-options#system-tools).
-  Run `skillevaluator doctor --tier 1` to check the scanners' paths and supported versions.
+  Run `skillevaluator doctor --tier 1` to check the scanners' paths and versions.
+  Add `--checks security,code-integrity,dependency` to include pip-audit.
 
   ### Narrow to specific checks
 
@@ -126,9 +126,17 @@ Reports for any of these runs are selected with `-r`/`--report` (`cli`, `json`, 
 | Skill | `skill` | `SKILL.md` in `skills/` or `team-skills/` |
 | Rules | `rules` | `.mdc` files in `team-rules/` |
 | Workflows | `workflows` | `workflow-rules.mdc` in a workflow directory |
-| Plugin | `plugin` | A bundle-reference `agent_plugin.yaml`/`.yml` manifest, or a contained `.claude-plugin/plugin.json` manifest |
+| Plugin | `plugin` | `agent_plugin.yaml`, `agent_plugin.yml`, `.claude-plugin/plugin.json`, a root `plugin.json` that declares the Agent Plugins schema, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, or `openclaw.plugin.json` |
 
-Plugins are validated against their public contract; the `quality`, `lint`, and `version` checks are skill-only and are skipped for plugins, rules, and workflows.
+The current GitHub source supports bounded plugin validation through
+`validate PLUGIN --tiers 1`. Pass the plugin root or its manifest file. A
+recognized plugin manifest takes precedence over bundled skills during
+auto-detection. The manifest schema and component inventory run with any
+`--checks` selection. `--skip schema` is rejected for plugins. Selected tree
+scans cover the package, and selected `quality`, `lint`, and `version` checks run
+on applicable bundled skills. Rules and workflows skip those three checks.
+Direct `tier1 PATH` and `tier1 validate PATH` take one skill folder.
+[Walk through plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
 
 When `--type auto` finds none of these signals, for example in an ordinary source repository, the target's type is `unknown`. There is no manifest to check, so Tier 1:
 
@@ -245,6 +253,47 @@ Precedence, highest to lowest: `--policy` overlay, `--profile` flag, `SKILLEVALU
   released reusable CI templates do not yet expose a custom-policy input.
 </Accordion>
 
+### Configure plugin endpoint policy
+
+On the current GitHub source, pass a policy file owned and reviewed by the
+operator. Keep it outside the bundle under review. Replace these example
+hosts with endpoints you intend to approve.
+
+```yaml title="plugin-policy.yaml"
+mcp:
+  allowed_private_hosts:
+    - mcp.corp.example
+hooks:
+  allowed_urls:
+    - https://events.corp.example/hooks
+endpoints:
+  resolve: false
+```
+
+```bash title="Check declared plugin endpoints against policy"
+skillevaluator validate ./candidate-plugin --tiers 1 --checks schema \
+  --policy ./plugin-policy.yaml
+```
+
+- `mcp.allowed_private_hosts` accepts exact host names, IP addresses, CIDR
+  ranges, and wildcard host patterns such as `*.corp.example`. The wildcard
+  covers subdomains. Add the bare domain separately to grant it too.
+- `hooks.allowed_urls` accepts the same bare host patterns or HTTP(S) URL
+  prefixes with an exact host. A URL prefix matches the scheme, host, effective
+  port, and path on a slash boundary. The example covers `/hooks` and
+  `/hooks/build`. A bare wildcard host pattern covers all paths on matching
+  subdomains. Once this list has entries, an unmatched HTTP hook is a HIGH
+  finding. Hook URL entries apply only to hook checks.
+- `endpoints.resolve` defaults to `false`. Set it to `true` or pass
+  `--resolve-endpoints` to classify DNS answers and make one bounded HEAD
+  request to a verified public address per checked endpoint. The check
+  classifies the first redirect target without following it. Private addresses,
+  including allowlisted ones, are classified without an HTTP request. The
+  allowlists exclude cloud metadata endpoints.
+
+These settings apply to static validation. For runtime grants, see
+[MCP servers](/skills/skillevaluator/mcp-servers).
+
 <Note>
   The active profile name is stamped into the HTML report header and JSON report, and printed in the run banner under `--verbose`, so reviewers can see which gate was applied.
 </Note>
@@ -284,11 +333,11 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The `harness` check reports, for each agent harness, whether the skill `loads`, is `degraded` (loads, but something is cut, hidden or ignored) or is `not_loaded`, with the rule IDs behind each verdict and the harness version and date the profile was verified against. Supported harnesses: `claude-code`, `codex`, `copilot-cli`, `hermes`, `openclaw`, `opencode`, `pi`. All of this is static: no agent or model is run. See [Harness Check](/skills/skillevaluator/harness-check) for a walkthrough with example output.
 
-    `validate` runs it by default for all seven and lists its findings in the HTML, JSON and SARIF reports; JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses.
+    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. On plugin targets, `validate` records this check as not applicable. Run `harness-check PLUGIN_ROOT` for the native plugin-loading panel.
 
     The profiles ship with the package and come from repeated runs of each harness in which the request sent to the model was captured. The check doesn't change pass/fail: its findings are MEDIUM (`not_loaded`), LOW (`degraded`) or INFO (`advisory`), so it never fails a run unless a policy raises those severities. Install-location rules apply only when the skill sits under a harness root such as `.claude/skills` or `.agents/skills`. Use `--harness-profiles DIR` to try newer profile YAMLs without a release.
 
-    `validate` also shows a "Harness compatibility" panel after Tier 1, `! harness` in the checks line when a harness drops or degrades the skill, a `harness` line in the Tier 1 summary (kept out of the advisories count) and a note in the result box. `skillevaluator harness-check <skill>` runs only this check and shows the same panel, updated as each harness is checked. It accepts a folder of skills, `--harness`, `-v` and `--json PATH`, always exits 0, and points to `validate --tiers 1` when Tier 1 schema also fails. By default the panel is compact: one line per harness with its most serious finding (not loaded, then degraded, then note; ties go to the rule listed first in the profile) labelled with its outcome (`not found`, `rejected`, `listing shortened`, `delivery truncated` and so on), then `+N more` and the number of notes. `-v` (also on `validate`) lists every finding with its fix and each harness's verified version.
+    On skill targets, `validate` also shows a "Harness compatibility" panel after Tier 1, `! harness` in the checks line when a harness drops or degrades the skill, a `harness` line in the Tier 1 summary (kept out of the advisories count) and a note in the result box. `skillevaluator harness-check <skill>` runs only this check and shows the same panel, updated as each harness is checked. It accepts a folder of skills, `--harness`, `-v` and `--json PATH`, exits 0 when the check runs regardless of findings, and points to `validate --tiers 1` when Tier 1 schema also fails. By default the panel is compact: one line per harness with its most serious finding (not loaded, then degraded, then note; ties go to the rule listed first in the profile) labelled with its outcome (`not found`, `rejected`, `listing shortened`, `delivery truncated` and so on), then `+N more` and the number of notes. `-v` (also on `validate`) lists every finding with its fix and each harness's verified version.
 
     Frontmatter rules: duplicate keys (Codex, Copilot CLI, OpenClaw, OpenCode and pi drop the skill), tab indentation (Codex, Copilot CLI, OpenClaw and pi), a UTF-8 BOM (Codex), no front matter (Copilot CLI and pi), and long custom frontmatter that never reaches the model.
 
@@ -834,6 +883,14 @@ Linux and macOS, Gitleaks when they are missing; the first run needs network
 access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
 See the [installation guide](/skills/skillevaluator/installation-options#system-tools)
 for scanner setup, offline preparation, and the optional dependency-audit extra.
+
+The current GitHub source accepts automatically discovered SkillSpector
+versions that report a plain `X.Y.Z` at 2.13.7 or newer. It falls back to the
+managed 2.13.7 runtime for an older, suffixed, or unreadable version. The
+released 1.2.1 CI image pins SkillSpector 2.13.6. Use
+`skillevaluator doctor --tier 1 --checks security,code-integrity,dependency`
+to check all scanner versions including pip-audit. The readiness command
+reports missing Semgrep as a failure even when validation would skip it.
 
 Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime. The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
 

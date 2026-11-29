@@ -330,7 +330,7 @@ Report filenames follow two patterns, both under the output directory:
 
 | Command | Basename | Overwrites? |
 | --- | --- | --- |
-| `validate` (full run) | `skillevaluator-output-<timestamp>` | No — each run gets a new, sortable name |
+| `validate` (full run) | `skillevaluator-output-<timestamp>` | Possible when reports share an output directory and UTC timestamp |
 | `quality-check` | `skillevaluator-quality` | Yes — fixed name per format |
 | `rubric-eval` | `skillevaluator-rubric` | Yes |
 | `security-scan` | `skillevaluator-security` | Yes |
@@ -340,11 +340,16 @@ Report filenames follow two patterns, both under the output directory:
 | `context-optimization-check` | `skillevaluator-context` | Yes |
 | `dedup-scan` | `skillevaluator-dedup` | Yes |
 
-The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`); the `cli` and `github` formats
-print to the terminal and never write a file. `github` has no file extension and no catalog-collision check, because it does not create a report path. A full `validate` run's
-timestamp is `YYYYMMDDHHMMSS`, so
-`-r json` produces something like `skillevaluator-output-20260709141530.json`
-and never clobbers the previous run.
+The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`).
+The `cli` and `github` formats write to the terminal. The `github` format
+has no catalog-collision check because it has no report path.
+
+A full `validate` run uses a UTC timestamp with one-second resolution
+(`YYYYMMDDHHMMSS`). For example, `-r json` can write
+`skillevaluator-output-20260709141530.json`. Two runs that generate reports
+of the same format in the same second and use the same output directory can
+replace the earlier file. Use a separate `--output-dir` per concurrent run
+to retain each report.
 
 ## JUnit report
 
@@ -1747,11 +1752,13 @@ small p-value into proof that a skill generalizes. Keep the dataset, attempt
 policy, agent, model, and environment fixed when interpreting them.
 
 An ordinary skill run can report a paired-case lift estimate with a bootstrap
-interval and, with repeated attempts, pass^k beside pass@k. The paired-case
+interval and, with repeated attempts that did not stop early, pass^k beside
+pass@k. The paired-case
 estimate can differ from the scored Skill Lift when different cases contribute
 to different metrics. The Markdown (`-r markdown`) and HTML
-reports, the full terminal report (`validate --verbose` or `-r cli`) and
-`tier3 evaluate --verbose` show them in the **Lift Uncertainty (advisory)** and
+reports, the full terminal report (`validate --verbose` or `-r cli`) and the
+detailed view of `tier3 evaluate` (`--verbose`, or when no per-case summary is
+shown) show them in the **Lift Uncertainty (advisory)** and
 **Reliability (advisory)** tables. `tier3-benchmark.md` and `BENCHMARK.md` carry
 scored evidence only. See the definitions of the
 [paired-case lift interval](/skills/skillevaluator/metrics-reference#skill-lift)

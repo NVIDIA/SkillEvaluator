@@ -4333,6 +4333,18 @@
               ],
               "param_type": "option",
               "type": "boolean"
+            },
+            {
+              "choices": [
+                "wrapper",
+                "native",
+                "auto"
+              ],
+              "name": "plugin_load",
+              "opts": [
+                "--plugin-load"
+              ],
+              "param_type": "option"
             }
           ]
         },

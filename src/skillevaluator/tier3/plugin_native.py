@@ -67,7 +67,7 @@ from skillevaluator.tier3.toml_utils import toml_quote
 from skillevaluator.utils.secure_fs import SecurePathError, read_bounded, stat_is_link_or_reparse
 from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_json, load_bounded_yaml
 
-#: Private loading modes; no public option exposes them yet.
+#: Loading modes, selected with ``--plugin-load`` (or an authored ``plugin.load``).
 PLUGIN_LOAD_CHOICES = ("wrapper", "native", "auto")
 #: Evidence strength of a component row: staged < loaded (harness-confirmed) < exercised.
 COVERAGE_STATE_RANK: dict[str, int] = {"staged": 1, "loaded": 2, "exercised": 3}

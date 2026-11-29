@@ -135,6 +135,14 @@ Local mode executes the agent on your host rather than in a container. It is
 experimental and intended for trusted skills and workspaces — use Docker or a
 cloud backend for untrusted code.
 </Warning>
+
+Loading a prepared runtime package natively with
+`tier3 evaluate-plugin --plugin-load native` needs the task container: the run
+adds the staged bundle to the task image, so it is refused with `--env-mode local`
+before any trial. `--plugin-load auto` uses the generated wrapper there and records
+why. See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle)
+for what each agent loads.
+
 ## Execution backends
 
 `--backend` chooses what executes your cases. Both backends use SkillEvaluator's

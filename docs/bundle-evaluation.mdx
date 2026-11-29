@@ -1,6 +1,6 @@
 ---
 title: "Evaluate a Bundle"
-description: "Run Tier 3 live agent evaluation on a prepared runtime package, keep its runtime evidence, and read it from the results folder."
+description: "Run Tier 3 live agent evaluation on a prepared runtime package, choose how each agent loads it, keep its runtime evidence, and read it from the results folder."
 ---
 
 A bundle is a prepared runtime package: a manifest plus the skills and
@@ -19,7 +19,9 @@ and behaved.
    skills beside it, and the runnable MCP servers on the task's MCP list. Other
    component types, such as hooks, are not loaded by the wrapper. The report
    lists them only in its static inventory, as statically checked, and does not
-   mark the run incomplete for them.
+   mark the run incomplete for them. `--plugin-load` can have an agent's own
+   loader stage the bundle instead (see
+   [How agents load the bundle](#how-agents-load-the-bundle)).
 3. Runs the existing Harbor engine on the wrapper with a with-bundle arm and a
    baseline arm, and removes the wrapper afterwards. Your bundle is never
    written, except the default `results/` folder.
@@ -43,7 +45,7 @@ them, the ones it adds, and the ones it does not offer.
 
 <Note>
 An authored `evals/config.yml` at the bundle root can change the defaults named
-above. This page describes the defaults.
+above, for example with `plugin.load`. This page describes the defaults.
 </Note>
 
 ## Add a dataset
@@ -86,6 +88,89 @@ skillevaluator tier3 compare ./my-bundle --results-dir ./bundle-results
 skillevaluator tier3 history ./my-bundle --results-dir ./bundle-results
 ```
 
+## How agents load the bundle
+
+Every agent receives the bundle through the generated wrapper unless you choose
+otherwise. `--plugin-load` changes how the **with-bundle arm** receives it; the
+baseline arm is the same ordinary run in every mode.
+
+| Value | What it does |
+| --- | --- |
+| `wrapper` | The default: the generated wrapper described in [What a run does](#what-a-run-does). Skills, rules and MCP servers are the only component types it loads. |
+| `native` | The agent harness's own loader stages the bundle the way that harness installs one. The run stops before any trial for an agent or environment that cannot do it. |
+| `auto` | `native` where the agent and environment support it. Otherwise the wrapper, with the reason recorded in the run and printed as `(fell back)`. Hermes stays on the wrapper. |
+
+The option overrides `plugin.load` in `evals/config.yml`; with neither, the
+wrapper is used. The run prints one line per agent when it finishes:
+
+```text
+Bundle loading (requested: auto):
+  claude-code: native (claude-code-plugin-dir)
+  hermes: wrapper (fell back): auto: hermes has no native ...; using the generated wrapper
+```
+
+```bash title="Load the bundle with each agent's own loader"
+skillevaluator tier3 evaluate-plugin ./my-bundle \
+  --agents claude-code,codex \
+  --plugin-load native \
+  --results-dir ./bundle-results
+```
+
+### What each agent loads
+
+| Agent (adapter) | Skills | Rules | MCP servers | Hooks | Subagents | Commands | Output styles | LSP servers | Settings |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `claude-code` (`claude-code-plugin-dir`) | native | native | native | native | native | native | native | native | native |
+| `codex` (`codex-home`) | native | native | native | not staged | not staged | not staged | not staged | not staged | not staged |
+| `opencode` (`opencode-config`) | native | native | native | not staged | native | native | not staged | not staged | not staged |
+| `hermes` (`hermes-home`) | wrapper | wrapper | wrapper | not staged | not staged | not staged | not staged | not staged | not staged |
+| `pi` (`pi-agents-home`) | native | wrapper | native | not staged | not staged | not staged | not staged | not staged | not staged |
+
+`native` means the harness loads the component itself, `wrapper` means the
+component stays in the generated wrapper skill or on the task's MCP list, and
+`not staged` means the run does not carry that component at all: the report
+lists it as not loaded, with the reason. No agent stages monitors. Hermes has no
+native path yet, so its adapter keeps the wrapper task and adds only a listing
+of what was staged; that is why `auto` keeps Hermes on the wrapper.
+
+Where each adapter puts the bundle, inside the task container:
+
+- **Claude Code** copies the whole bundle to `/skilleval/native/claude-code/plugin`
+  and starts with `--plugin-dir` pointing at it. Rules become user rules under
+  `$CLAUDE_CONFIG_DIR/rules/` (`$HOME/.claude` unless set). Claude Code names the
+  bundle's skills and commands `<bundle>:<skill>`, where `<bundle>` is the
+  manifest name; SkillEvaluator strips that prefix when it compares names.
+- **Codex** keeps member skills in `~/.agents/skills`, appends the rules to
+  `$CODEX_HOME/AGENTS.md` and appends each MCP server to
+  `$CODEX_HOME/config.toml` as an `[mcp_servers.<name>]` table (`$HOME/.codex`
+  unless `CODEX_HOME` is set).
+- **OpenCode** keeps member skills in its skills folder. `OPENCODE_CONFIG`
+  points at a file that carries the MCP servers and an instructions file with
+  the rules, and `OPENCODE_CONFIG_DIR` points at a folder with the subagents
+  (`agents/`) and commands (`commands/`). OpenCode has no namespace, so a
+  subagent named like one of its built-in agents (`build`, `plan`, and so on) is
+  staged as `<bundle>-<name>` instead of replacing it.
+- **Hermes** runs the wrapper task: the wrapper skill, the member skills in
+  `$HERMES_HOME/skills` and the MCP servers in `$HERMES_HOME/config.yaml`.
+  `native` is accepted for it but loads nothing natively, and the run summary
+  says so (`wrapper components ... nothing loaded natively`).
+- **pi** reads member skills from `$HOME/.agents/skills`, keeps the rules in the
+  generated wrapper skill, and has its MCP servers written into pi's config
+  folder by the agent. The pi agent is experimental.
+
+### What stops native loading
+
+- `--env-mode local`. Native loading adds the staged bundle to the task
+  container image, and local mode runs the agent on your machine. `native`
+  refuses it; `auto` falls back to the wrapper.
+- A component that enables a permission bypass in a type the adapter would stage
+  natively. Tier 1 normally blocks such a bundle first. A policy that accepts the
+  finding does not make the adapter stage it: `native` refuses, and `auto` falls
+  back. An agent that would not stage that type (Codex never stages hooks) is
+  not affected.
+
+A refusal or fallback is decided before any trial starts.
+
 ## Read the evidence
 
 The run directory holds the usual Tier 3 files (`result.json`, `run_config.json`,
@@ -101,7 +186,8 @@ card is retitled for a bundle. The runtime sections cover:
 | Run and source | The run, its execution status and setup attempts, the manifest and source-tree hashes the run started from, and the loading mode chosen for each agent and why. |
 | Evidence limitations | What the run could not establish, including why a package is incomplete. |
 | Arm execution coverage | Which arms ran, and how many cases and attempts each expected and scored. |
-| Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. |
+| Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. A note says that staged is not loaded and loaded is not behavior verified. |
+| Hook census | Per staged hook: how often it ran, failed, was blocked or did not start, and in how many trials. Only when a hook was staged. See [Hook census](#hook-census). |
 | Activation coverage | Which declared skills and MCP servers the recorded trajectories show the agent exercised, and at what rate. |
 | Behavior signals | Routing, tool selection, arguments, order, handoff and conflict results from the recorded trajectories, scored where the dataset declares an expectation and `not_applicable` otherwise. |
 | MCP proof and agent-observed MCP calls | Whether each declared MCP server was seen in use, and the calls the agent made to it, by outcome. |
@@ -122,6 +208,30 @@ skillevaluator tier3 report-plugin ./bundle-results/my-bundle/20261201_101500 \
 
 Replays show the saved observations only; canonical scores and publication
 eligibility are not recomputed.
+
+### Hook census
+
+Only native Claude Code loading stages hooks. The run wraps each staged command
+hook in a small census script that runs the original command unchanged and
+appends one line per run to the trial's agent folder. The Hook census section
+totals those lines for each hook and arm:
+
+| Column | Meaning |
+| --- | --- |
+| Runs | Times the hook ran, over all trials. |
+| Failures | Runs that exited non-zero, other than exit code 2. |
+| Blocked | Runs that exited with code 2, a deny decision rather than a failure. |
+| Not started | Runs whose command could not start (exit code 126 or 127). These also count as failures. |
+| Trials | Trials in which the hook ran at least once. |
+
+A staged hook that never ran is listed with 0 runs, so a staged hook is not read
+as a hook that ran. A note under the table says how many staged hooks ran and in
+how many trials a census was recorded.
+
+The census is best effort and not tamper-proof. Anything that runs in the
+container can write the file, and a hook whose record could not be written looks
+like a hook that did not run. The census never changes a score, and a run that
+staged no hook has no Hook census section.
 
 ## What INCOMPLETE means
 
@@ -152,6 +262,9 @@ The run stops, with a message that says why, when it finds any of these:
 - an `evals/config.yml` or grader file that is linked, unreadable or over
   256 KiB, or a `harbor.task_source` of `native_harbor`;
 - a results folder inside the bundle outside `results/`;
+- `--plugin-load native` for an agent or environment that cannot load natively
+  (see [What stops native loading](#what-stops-native-loading); `auto` falls
+  back to the wrapper instead);
 - `--max-cost-usd` without a price file, as for `tier3 evaluate`.
 
 ## Limits of the evidence
@@ -159,6 +272,11 @@ The run stops, with a message that says why, when it finds any of these:
 - Wrapper loading reports no per-component rows, so the report cannot show that
   the agent could use a component. Activation coverage shows only what the
   recorded trajectories exercised.
+- Staged is not loaded, and loaded is not behavior verified. Under native loading
+  only Claude Code's own startup listing can mark a component `loaded`; for the
+  other agents the strongest state is `listed`, which means the files were found
+  where the harness reads them. The behavior signals show what the agent used.
+- The Hook census shows that a hook ran, not that it did what its author meant.
 - Behavior signals need recorded trajectories. A trial without one is counted
   as missing, not as a pass or a failure.
 - A run that did not keep complete runtime evidence says so in the report.

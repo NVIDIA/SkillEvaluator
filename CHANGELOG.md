@@ -39,6 +39,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
+  saved comparison catalogs when switching from the retired hosted model.
 - Tier 3 computes baseline task identities without loading whole staged
   repository files into memory. Existing digests stay compatible, and a file
   that changes size while being hashed fails before baseline reuse.
@@ -96,6 +98,10 @@ All notable changes to SkillEvaluator are documented in this file.
   the includes-zero warning appear, MCP server fields and staged skill paths,
   the local-mode CLI version check, the model endpoint warning, and which token
   shapes Tier 3 results mask.
+- Document the active NVIDIA Build embedding model for installed releases,
+  bundle validation and overlap checks, and authenticated MCP setup. Correct
+  the Tier 3 verdict and native task walkthroughs, the GitHub collection
+  comment recipe, and the benchmark backfill and CI release instructions.
 
 ## 1.2.1 - 2026-11-24
 

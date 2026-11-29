@@ -131,16 +131,16 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
   `pip install skillevaluator` or `uv tool install skillevaluator` installs
   the lightweight CLI for quality scoring and basic static checks.
 
-  On PyPI 0.9.0, the base install does not include model clients for rubric
-  reviews or Tier 2, the Tier 3 agent runtime, Bandit, or pip-audit. Full static
+  The base package includes Harness Check, Bandit, and uv. Full static
   validation can report **INCOMPLETE** until scanner requirements are met.
-  `[all]` includes the `tier2`, `tier3`, and `security` extras; provider keys,
-  Docker, and the optional dashboard still have separate setup.
+  Model clients, the Tier 3 runtime, and pip-audit require extras. `[all]`
+  includes the `tier2`, `tier3`, and `security` extras. Provider keys,
+  Docker, and the optional dashboard have separate setup.
 
   Add [all evaluation dependencies](#all-tiers) later, or
   choose [individual extras](/skills/skillevaluator/installation-options#choosing-extras).
-  In 1.0.1, the base package also includes Harness Check, Bandit, and uv.
-  Model clients, the Tier 3 runtime, and pip-audit still require their extras.
+  See [release differences](/skills/skillevaluator/installation-options#release-and-source-differences)
+  for features and scanner versions that vary by release.
 </Accordion>
 
 ## Verify your install

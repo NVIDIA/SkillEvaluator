@@ -81,7 +81,19 @@ Direct `tier1 PATH`, `tier1 validate PATH`, and `tier2 PATH` default to
 | `-r, --report [cli\|json\|html\|markdown\|sarif\|junit\|github]` | `cli,json,html` for direct workflows; `cli` for focused commands | Report format(s). Accepts comma- or space-separated values (`-r cli,json,html` or `-r cli json html`) and may be repeated. The compact default view writes html+json unless `-r` is passed explicitly, which is honored exactly (including `cli`). `github` prints workflow commands to stdout and does not write a file. |
 | `-o, --output-dir DIRECTORY` | `reports` | Directory for generated reports. |
 
-In practice: a default `validate` run (no `-r`) shows the compact pipeline view **and** writes `json` + `html` report files; passing `-r` takes over completely — `-r cli` really means terminal output only, no files, and `-r github` prints GitHub Actions annotations to stdout without a report file. The focused expert commands take the `cli` default literally: they print the full terminal report and write files only for the formats you request with `-r`. A `validate` run writes `skillevaluator-output-<timestamp>.json` / `.html` (plus `.md` with `-r markdown`, `.sarif.json` with `-r sarif`, or `.junit.xml` with `-r junit`); standalone commands write a fixed `skillevaluator-<kind>` basename (for example `skillevaluator-quality.json`), so a re-run overwrites the previous report. Direct workflows write `skillevaluator-tier1` or `skillevaluator-tier2` reports in the selected formats and also overwrite previous files with that basename. Filename conventions and report anatomy live in [Reports & Results](/skills/skillevaluator/reports).
+A default `validate` run shows the compact pipeline view and writes JSON and
+HTML reports. Use `-r cli` for the terminal report or `-r github` for GitHub
+Actions annotations on stdout. For a skill target, `validate` also writes
+`BENCHMARK.md` regardless of the selected formats. Focused expert commands
+print the terminal report by default and write files for the formats you
+request with `-r`.
+
+File reports from `validate` use the basename
+`skillevaluator-output-<timestamp>`. Standalone commands use a fixed
+`skillevaluator-<kind>` basename, such as `skillevaluator-quality.json`.
+Direct Tier 1 and Tier 2 workflows use `skillevaluator-tier1` and
+`skillevaluator-tier2`. Re-running a command with a fixed basename overwrites
+its previous reports. See [Reports & Results](/skills/skillevaluator/reports).
 
 **Exit codes.** Commands communicate through a small exit-code contract — this is what your CI gates on (see [Gate Your CI](/skills/skillevaluator/ci-integration)):
 
@@ -765,19 +777,22 @@ skillevaluator init-custom-grader ./my-skill
 
 ## init-harbor-task
 
-Create a bring-your-own-task (BYOT) Harbor starter template under `evals/harbor/`. See [Custom Graders & Tasks](/skills/skillevaluator/custom-graders) for how case IDs map to eval entries.
+Create a bring-your-own-task (BYOT) Harbor starter under `evals/harbor/`. The scaffold adds `evals/evals.json` if there is no existing dataset. To use the native task, add `--with-config` or set `harbor.task_source: native_harbor` in your config. The `auto` policy selects the eval dataset when both sources exist. See [Custom Graders & Tasks](/skills/skillevaluator/custom-graders#bring-your-own-task-byot).
 
-```bash title="Scaffold a Harbor task"
-skillevaluator init-harbor-task ./my-skill
+Use the scaffold example on a skill with no existing `evals/harbor/`
+directory. The scaffold writes its README even when `--force` is off.
+
+```bash title="Scaffold and select a Harbor task"
+skillevaluator init-harbor-task ./my-skill --with-config
 ```
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--force` | off | Overwrite an existing starter case. |
 | `--case-id TEXT` | `case-001` | Harbor case directory and eval entry id. |
-| `--mode [default\|default_plus_custom\|custom_only]` | `custom_only` | Grading mode the starter configures. |
+| `--mode [default\|default_plus_custom\|custom_only]` | `custom_only` | Grading mode to write with `--with-config`. |
 | `--language [python\|shell]` | `python` | Grader language. |
-| `--with-config` | off | Create or update `evals/config.yml` for native Harbor mode. |
+| `--with-config` | off | Create or update `evals/config.yml` with `harbor.task_source: native_harbor` and the selected grading mode. |
 
 ## view
 
@@ -1018,9 +1033,9 @@ A preview needs no login. Setup in PR mode, `ci status` and `ci demo` use an aut
 
 ### ci init
 
-The options fall into three groups. The first two apply to every setup; the third applies only with `--tiers 1,2,3`.
+The options fall into three groups. The all-tier options apply only with `--tiers 1,2,3`. The wizard and apply options apply to both setups, except `--report-url`, `--checks-only` and `--channel`, which are for the Tier 1 setup only.
 
-**Wizard options.** Each one skips the matching prompt in the default GitHub Tier 1 wizard.
+**Wizard options.** `--paths`, `--min-score`, `--scan-mode` and `--full / --checks-only` each skip the matching prompt in the default GitHub Tier 1 wizard. The other options in this group skip no prompt.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
@@ -1063,7 +1078,7 @@ If the repository already has a recognized scan workflow, setup keeps its settin
 | `--tier3-provider [openai\|anthropic\|nv_build\|openai-compatible]` | unset | Provider for Tier 3 judging when it differs from `--provider`. |
 | `--tier3-model TEXT`, `--tier3-base-url TEXT` | empty | Judge model and its API root. |
 | `--agent-model AGENT=MODEL` | unset | Model for one native agent (repeatable): `claude-code`, `codex` or `opencode`. No whitespace, and one model per agent. |
-| `--gateway-secret TEXT` | `SKILL_EVAL_LLM_API_KEY` | Name of the CI secret that holds the key for an `openai-compatible` endpoint. Never pass the key itself. Letters, digits and underscores only, with no `GITHUB_` prefix. |
+| `--gateway-secret TEXT` | `SKILL_EVAL_LLM_API_KEY` | Name of the CI secret that holds the key for an `openai-compatible` endpoint. Never pass the key itself. Letters, digits and underscores only, not starting with a digit, with no `GITHUB_` prefix. |
 | `--benchmark-pr` | off | Propose benchmark cards through a dedicated update PR after default-branch runs. GitHub only, and needs a release that declares it. |
 | `--agents TEXT` | provider-native | Comma-separated agents for Tier 3, overriding the provider's native agent. |
 | `--runner TEXT` | `ubuntu-24.04` on GitHub, `docker` on GitLab | GitHub runner label or GitLab runner tag for Tiers 2 and 3. |
@@ -1081,12 +1096,12 @@ skillevaluator ci status
 skillevaluator ci status --platform gitlab --tiers 1,2,3
 ```
 
-Read the live setup state without changing settings or starting scans. The Tier 1 form reports whether the scan workflow, the optional publisher and GitHub Pages are configured on the default branch, whether the publisher's approval matches the scan file, and the latest scan and publication runs. The all-tier form reports the scan and trusted feedback configuration, warns about GitLab jobs that trusted feedback pipelines would also run, and shows the latest pipeline. A configured setup is not a verified scan: open a skill PR to inspect its check, comment and report.
+Read the live setup state without changing settings or starting scans. The Tier 1 form reports whether the scan workflow and the optional publisher are configured on the default branch, the GitHub Pages URL or that Pages is not enabled, whether the publisher's approval matches the scan file, and the latest scan and publication runs. The all-tier form reports the scan and trusted feedback configuration, warns about GitLab jobs that trusted feedback pipelines would also run, and shows the latest pipeline. A configured setup is not a verified scan: open a skill PR to inspect its check, comment and report.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--platform [auto\|github\|gitlab]` | `auto` | Platform of the repository's `origin`. |
-| `--tiers TEXT` | unset | Inspect an all-tier setup. Only `1,2,3` is accepted. `--platform gitlab`, or an all-tier scan or feedback file in the checkout, selects the all-tier form without it. |
+| `--platform [auto\|github\|gitlab]` | `auto` | Detected from the `origin` host: `github.com` is GitHub, any other host is GitLab. A value that does not match the origin is rejected. |
+| `--tiers TEXT` | unset | Inspect an all-tier setup. Only `1,2,3` is accepted. Without it, the all-tier form is used for `--platform gitlab`, when the checkout has `.github/workflows/skill-checks-all-tiers.yml`, or, on an origin other than `github.com`, when it has `.gitlab/skill-feedback.yml`. Otherwise a `github.com` origin gets the Tier 1 form, and any other origin exits `1` with a request to add `--tiers 1,2,3`. |
 | `--repo DIRECTORY` | current directory | Root of the checkout whose `origin` identifies the project. |
 
 ### ci demo
@@ -1100,8 +1115,8 @@ After the setup PR merges, open a small skill-change PR on a new branch to see t
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--platform [auto\|github\|gitlab]` | `auto` | Platform of the repository's `origin`. |
-| `--tiers TEXT` | unset | Try an all-tier setup. Only `1,2,3` is accepted. |
+| `--platform [auto\|github\|gitlab]` | `auto` | Detected from the `origin` host, as for [`ci status`](#ci-status). |
+| `--tiers TEXT` | unset | Try an all-tier setup. Only `1,2,3` is accepted. Without it, the form is selected as for [`ci status`](#ci-status). |
 | `--repo DIRECTORY` | current directory | Root of the checkout whose `origin` identifies the project. |
 | `--no-input` | off | Authorize opening the demo PR without the confirmation prompt. |
 
@@ -1123,7 +1138,7 @@ skillevaluator doctor --tier 1 --json
 ```
 
 - **Tier 1** reports each external scanner the selected checks run: SkillSpector for `security`, Bandit, Semgrep and Gitleaks for `code-integrity`, and pip-audit for `dependency`. Each row shows the resolved executable, the override variable when one selected it, and the version from a bounded version probe. The probe never starts a shell. A scanner fails when it is missing, its override is malformed, or the probe exits nonzero or times out. It also fails when it is older than the release the validators parse: Bandit 1.9.4 or Gitleaks 8. An unreported version is a warning.
-- **Tier 2** checks that the embedding provider and the LLM provider used for duplicate analysis resolve, without a network request. With `--verify-models`, it also sends one embedding request and one chat request, each bounded by `--timeout` and sent without retries. The chat request uses the same output ceiling as Tier 2 duplicate analysis. Failures show only the HTTP status and a remedy, never the provider's response body.
+- **Tier 2** checks that the embedding provider and the LLM provider used for duplicate analysis resolve, without a network request. With `--verify-models`, it also sends one embedding request and one chat request, each bounded by `--timeout` and sent without retries. The chat request uses the same output ceiling as a skill's duplicate-content verdict requests, listed under [Defaults and safety limits](/skills/skillevaluator/tier2-reference#defaults-and-safety-limits) in the Tier 2 reference. Failures show only the HTTP status and a remedy, never the provider's response body.
 - **all** runs Tiers 1, 2 and 3 in order. A failed tier does not stop the next, and the exit code is nonzero when any tier fails.
 
 An option for a tier that is not selected exits with a usage error before any check runs. For example, `--checks` without `--tier 1` or `all` is an error, and so is `--timeout` with `--tier 2` but no `--verify-models`, because offline Tier 2 sends no request.
@@ -1138,10 +1153,13 @@ An option for a tier that is not selected exits with a usage error before any ch
 | `--backend [harbor\|nemo-gym]` | `harbor` | Execution backend to check, as in [tier3 evaluate](#tier3-evaluate). `nemo-gym` checks the Gym CLI, the Docker daemon, the `SKILL_EVAL_NEMO_GYM_*` settings and each agent's policy endpoint. |
 | `--environment-kwarg`, `--ek` | none | `KEY=VALUE` non-secret constructor option for a Harbor-native non-Docker backend (repeatable). Pass the same values intended for evaluation. Docker and local reject all kwargs, and Kata accepts only `kata_runtime` and `kata_dns`; policy-owned fields are rejected for every eligible backend. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable) — check readiness with the model each agent will actually run. |
-| `--verify-models` | off | Tier 3: live per-agent catalog probe. Prints pass for verified access, warn for an inconclusive or non-authoritative result (success or failure), and fail only for a definitive credential, model, or configuration rejection. Tier 2: one embedding and one chat request. |
+| `--verify-models` | off | In Tier 3 with Harbor, probes each agent's model. Prints pass for verified access, warn for an inconclusive or non-authoritative result, and fail for a definitive credential, model, or configuration rejection. With NeMo Gym, prints a warning that model verification is unsupported. In Tier 2, sends one embedding and one chat request. |
 | `--json` | off | Write one JSON object to stdout instead of the table. Nothing else is written to stdout, including when a check fails. Click usage errors still exit `2` and print to stderr, not JSON. |
 
-`--json` uses this shape. `status` on each tier is the worst row (`fail` over `warn` over `pass`). The top-level `status` is the worst tier. `check` and `detail` have terminal escape sequences and control characters removed (tab and newline are kept), as in the table.
+This example shows the JSON format for the PyPI 1.2.1 release. `status` on each
+tier is the worst row (`fail` over `warn` over `pass`). The top-level `status`
+is the worst tier. `check` and `detail` have terminal escape sequences and
+control characters removed (tab and newline are kept), as in the table.
 
 ```json
 {
@@ -1152,8 +1170,8 @@ An option for a tier that is not selected exits with a usage error before any ch
       "tier": "1",
       "status": "fail",
       "checks": [
-        {"check": "CLI package", "status": "pass", "detail": "skillevaluator 1.0.1"},
-        {"check": "SkillSpector", "status": "pass", "detail": "2.13.4 at /usr/bin/skillspector"},
+        {"check": "CLI package", "status": "pass", "detail": "skillevaluator 1.2.1"},
+        {"check": "SkillSpector", "status": "pass", "detail": "2.13.6 at /usr/bin/skillspector"},
         {"check": "Semgrep", "status": "fail", "detail": "not installed. Optional; install separately with: uv tool install semgrep"}
       ]
     }

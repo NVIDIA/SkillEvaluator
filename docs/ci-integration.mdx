@@ -10,8 +10,7 @@ model-backed checks separately.
 
 For the prebuilt runtime and one-file consumer setup, see
 [GitHub Actions](/skills/skillevaluator/github-actions). The recipe below installs tools explicitly;
-its PR-comment step is separate from the reusable publisher's hosted-feedback
-setup.
+its PR-comment step posts a short summary and links to the report artifact.
 
 ## Exit codes
 
@@ -35,7 +34,7 @@ Each flag earns its place:
 
 - **`--profile default`** pins the standard validation policy explicitly instead of relying on the environment, so the gate behaves identically on every runner. The active profile name is stamped into the HTML and JSON reports (and printed in the run banner with `--verbose`), so a run always records which gate was applied.
 - **`--tiers 1`** runs static checks without provider-backed deduplication or live agent evaluation. Use `--tiers 1,2` once you add a provider secret, or omit the option to include live evaluation after configuring its runtime. `--no-dedup` alone skips only deduplication and still runs live evaluation.
-- **`-r json,markdown,sarif`** writes machine-readable JSON, a Markdown PR comment, and a SARIF file for GitHub Code Scanning.
+- **`-r json,markdown,sarif`** writes machine-readable JSON, a Markdown report, and a SARIF file for GitHub Code Scanning.
 - **`-o reports`** collects everything in one directory for artifact upload.
 - **`--min-score 70`** is the default quality bar, written out explicitly so raising it later is a visible one-line diff.
 
@@ -43,7 +42,7 @@ Each flag earns its place:
 
 A complete workflow: install with uv, add the external Semgrep, SkillSpector,
 and Gitleaks scanners for a complete security result, validate, upload the
-reports, and post the Markdown report on the pull request.
+reports, and post a summary with the artifact link on same-repository pull requests.
 
 ```yaml title="ci.yml"
 name: Validate skills
@@ -62,6 +61,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # v8.3.0
@@ -90,72 +91,107 @@ jobs:
           tar -xzf "${archive}" gitleaks
           sudo mv gitleaks /usr/local/bin/
 
+      - name: Create a fresh report directory
+        id: report-dir
+        run: |
+          report_dir="$(mktemp -d "$RUNNER_TEMP/skillevaluator-reports.XXXXXX")"
+          echo "path=$report_dir" >> "$GITHUB_OUTPUT"
+
       - name: Validate skills
+        id: validate
+        env:
+          REPORT_DIR: ${{ steps.report-dir.outputs.path }}
         run: |
           skillevaluator validate ./skills --profile default --tiers 1 \
-            -r json,markdown,sarif -o reports --min-score 70
+            -r json,markdown,sarif -o "$REPORT_DIR" --min-score 70
 
       - name: Upload reports
-        if: always()
+        id: reports
+        if: always() && steps.report-dir.outputs.path != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skillevaluator-reports
-          path: reports/
+          path: ${{ steps.report-dir.outputs.path }}
 
       - name: Find SARIF reports
-        if: always()
+        if: always() && steps.report-dir.outputs.path != ''
         id: sarif
+        env:
+          REPORT_DIR: ${{ steps.report-dir.outputs.path }}
         run: |
-          mapfile -t files < <(find reports -name '*.sarif.json' -type f 2>/dev/null | sort)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "count=0" >> "$GITHUB_OUTPUT"
+          if ! find "$REPORT_DIR" -name '*.sarif.json' -type f -print -quit | grep -q .; then
             exit 0
           fi
           skillevaluator_python="$(dirname "$(readlink -f "$(command -v skillevaluator)")")/python"
           "$skillevaluator_python" - <<'PY'
           import json
+          import os
           import pathlib
 
           from skillevaluator.reporting.sarif_reporter import merge_catalog_sarif_documents
 
+          report_dir = pathlib.Path(os.environ["REPORT_DIR"])
           documents = []
-          for raw in sorted(pathlib.Path("reports").rglob("*.sarif.json")):
+          for raw in sorted(report_dir.rglob("*.sarif.json")):
               if raw.name == "catalog-sarif.json":
                   continue
               documents.append(json.loads(raw.read_text(encoding="utf-8")))
           if not documents:
               raise SystemExit(0)
           merged = merge_catalog_sarif_documents(documents)
-          out = pathlib.Path("reports/catalog-sarif.json")
+          out = report_dir / "catalog-sarif.json"
           out.write_text(json.dumps(merged, indent=2), encoding="utf-8")
           print(f"merged {len(documents)} child report(s) into one run at {out}")
           PY
-          echo "count=${#files[@]}" >> "$GITHUB_OUTPUT"
-          echo "path=reports/catalog-sarif.json" >> "$GITHUB_OUTPUT"
+          if [ -f "$REPORT_DIR/catalog-sarif.json" ]; then
+            echo "path=$REPORT_DIR/catalog-sarif.json" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload SARIF to GitHub Code Scanning
-        if: always() && steps.sarif.outputs.count != '0'
+        if: always() && steps.sarif.outputs.path != ''
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: ${{ steps.sarif.outputs.path }}
           category: skillevaluator
 
-      - name: Post the Markdown report as a PR comment
-        if: always() && github.event_name == 'pull_request'
+      - name: Post the report summary as a PR comment
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.reports.outputs.artifact-url != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          REPORT_DIR: ${{ steps.report-dir.outputs.path }}
+          REPORT_ARTIFACT_URL: ${{ steps.reports.outputs.artifact-url }}
+          VALIDATION_OUTCOME: ${{ steps.validate.outcome }}
         with:
           script: |
             const fs = require("fs");
-            const [latest] = fs.readdirSync("reports")
-              .filter((f) => f.endsWith(".md"))
-              .sort()
-              .reverse();
-            if (!latest) return;
+            const path = require("path");
+            const reportDir = process.env.REPORT_DIR;
+            const artifactUrl = process.env.REPORT_ARTIFACT_URL;
+            if (!reportDir || !artifactUrl || !fs.existsSync(reportDir)) return;
+
+            let summary = process.env.VALIDATION_OUTCOME === "success"
+              ? "Validation passed."
+              : "Validation did not pass.";
+            const catalog = path.join(reportDir, "catalog-summary.json");
+            if (fs.existsSync(catalog)) {
+              try {
+                const { total, passed, failed } = JSON.parse(fs.readFileSync(catalog, "utf8"));
+                if ([total, passed, failed].every(n => Number.isSafeInteger(n) && n >= 0)
+                    && total === passed + failed) {
+                  summary += `\n\n${passed} passed · ${failed} failed · ${total} total.`;
+                }
+              } catch {
+                core.warning("Could not read the catalog summary. See the report artifact.");
+              }
+            }
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: fs.readFileSync(`reports/${latest}`, "utf8"),
+              body: `**SkillEvaluator**\n\n${summary}\n\n[Download the reports](${artifactUrl})`,
             });
 ```
 
@@ -169,11 +205,15 @@ update either, take the new commit or checksum from the release page.
 
 SkillEvaluator installs Bandit, and the `security` extra adds pip-audit. Semgrep and SkillSpector
 stay in separate uv tool environments, while Gitleaks is installed from its
-official [releases](https://github.com/gitleaks/gitleaks/releases). Report
-filenames embed a sortable timestamp (`skillevaluator-output-<timestamp>.md`),
-which is why a lexicographic sort finds the newest one. The `if: always()`
-conditions keep reports flowing even when validation fails — which is exactly
-when you want them.
+official [releases](https://github.com/gitleaks/gitleaks/releases). The
+`if: always()` conditions retain available reports even when validation fails.
+The workflow uses a fresh directory under `RUNNER_TEMP` for reports. The comment
+shows the validation step's result and links to the uploaded artifact. For a
+collection, it also lists the counts from `catalog-summary.json`. Individual
+reports live in skill subdirectories inside the artifact.
+Fork PRs can download available reports from the Actions run. The comment step
+skips those PRs because the standard fork token is read-only. For a comment
+that updates on new results, use the [reusable feedback workflow](/skills/skillevaluator/github-actions#enable-pr-comments).
 
 The same shape ports to any CI system: install, run `validate`, gate on the exit code, archive `reports/`.
 

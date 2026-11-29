@@ -5,7 +5,8 @@ description: "Prerequisites and reference for explicitly enabled all-tier CI."
 
 Standard repository onboarding runs quality and security checks without
 a model key. All-tier CI is a separate **explicit opt-in** for GitHub and GitLab.
-Install SkillEvaluator 1.2.0 or later to use the released setup. A committed
+Install SkillEvaluator 1.2.0 or later to use the released setup, including
+independent model routing and optional GitHub benchmark update PRs. A committed
 caller uses its existing pins until you update them. [Installation](/skills/skillevaluator/installation#install)
 
 ## Before you opt in
@@ -42,13 +43,16 @@ remain advisory even when failed or incomplete; deprecated Tier 3 required setti
 When a tier is selected, missing credentials, runtime or datasets remain visible
 as incomplete or needs-action evidence. A passing scan does not mean all
 evaluation stages passed.
-With `scan-mode: auto`, a pull request that changes no skill, such as a setup,
-pin, model or secret change, skips the provider-backed jobs. Their prerequisites
-are first checked by the push to the default branch after it merges, a manual
-run there, or the next skill change. To check them before merging, set
-`scan-mode: all` (GitLab: `SKILL_EVAL_SCAN_MODE: all`) on that pull request and
-restore `auto` before merging. `skillevaluator ci demo --tiers 1,2,3` works only after the setup
-has merged.
+With `scan-mode: auto`, a configuration-only change skips the provider-backed
+jobs. Verify the provider setup on the default branch, in a manual run there,
+or on the next eligible skill change. To verify it before merging, temporarily
+set `scan-mode: all` on an eligible same-repository GitHub pull request or
+`SKILL_EVAL_SCAN_MODE: all` on a detached same-project GitLab merge request.
+Inspect the job artifact, then restore `auto` before merging. GitLab's paid
+jobs require the current source commit. Merged-results and merge-train commits
+cannot use those jobs. GitLab feedback also requires the MR's root
+`.gitlab-ci.yml` to match the default branch exactly.
+`skillevaluator ci demo --tiers 1,2,3` works only after the setup has merged.
 
 Reports retain native evidence and an aggregate artifact for 14 days. Feedback
 links to the authenticated artifact for that run; download and extract it,
@@ -57,17 +61,18 @@ and demo commands do not prove provider-backed evaluation succeeded.
 
 ## Prebuilt Tier 2 image
 
-The 1.2.0 pins use the locked on-runner Tier 2 install. Newer workflow revisions
-that support the prebuilt runtime can run Tier 2 on a Linux x86-64 Docker runner
-with the same provider credentials and advisory policy.
+The all-tier workflow pins bundled with 1.2.1 support the prebuilt Tier 2
+runtime on a Linux x86-64 Docker runner. The 1.2.0 pins install Tier 2 on the
+runner. Use the same provider credentials and advisory policy for either runtime.
 
-- **GitHub:** update `jobs.skills.uses` to a supporting workflow revision and
-  set `tier2-image` under `jobs.skills.with`. If you use trusted feedback,
-  update its tools and producer workflow pins and refresh the approved caller
-  blob.
+- **GitHub:** set `tier2-image` under `jobs.skills.with`. If upgrading from
+  1.2.0, update `jobs.skills.uses` to a supporting revision. For trusted
+  feedback, keep its tools and producer workflow pins in sync with the scan
+  workflow and refresh the approved caller blob after editing the caller.
 - **GitLab:** set `SKILL_EVAL_TIER2_IMAGE` in the root CI variables so the job
   rules can select the image. Keep provider credentials scoped to the execution
-  environment and update the pinned remote include to a supporting revision.
+  environment. If upgrading from 1.2.0, update the pinned remote include to a
+  supporting revision.
 
 Set the image to `ghcr.io/nvidia/skillevaluator-tier2@sha256:<digest>` and the
 tools ref to the corresponding source commit. Use the digest and source commit

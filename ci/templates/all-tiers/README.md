@@ -5,9 +5,10 @@ no-key Tier 1 onboarding, use the [template catalog](../README.md),
 [GitHub guide](../../../docs/github-actions.mdx) or
 [GitLab guide](../../../docs/gitlab-ci.mdx).
 
-The all-tier CLI was already included in 0.9.0. The 1.2.0 release refreshes its
-verified pins; plain `skillevaluator ci init` and manual Tier 1 bundles retain
-their existing scope.
+Install SkillEvaluator 1.2.0 or later for the released all-tier setup.
+The bundled descriptor includes independent model routing and optional GitHub
+benchmark update PRs. The 1.2.1 pins also support a prebuilt Tier 2 image.
+Plain `skillevaluator ci init` and the manual Tier 1 bundles set up Tier 1.
 A successful setup command is configuration preparation, not a completed CI
 run. Inspect real provider-backed outputs before claiming all tiers passed.
 
@@ -58,10 +59,8 @@ cannot make Tier 3 block CI. Docker is the default. `--env-mode local` runs nati
 agent CLIs on the selected CI runner. This setup supports these two modes only.
 
 The default `ci init` setup remains Tier 1 only. Opt in with `--tiers 1,2,3`
-to select the installed release's bundled `ci-release-all-tiers.json`. For
-1.2.0 pins, install its release package after publication, or use the reviewed
-source installation before publication. Existing committed callers are not
-silently upgraded by installing a newer package.
+to select the installed release's bundled `ci-release-all-tiers.json`.
+Existing callers keep their committed pins when you upgrade the package.
 It must declare schema version 2 and `all-tiers-github` or `all-tiers-gitlab`,
 with immutable workflow, feedback, tools and image references. A Tier 1
 descriptor cannot enable all-tier setup.
@@ -144,9 +143,9 @@ NVIDIA Build uses OpenCode. CI installs Tier 2 or Tier 3 extras from the reviewe
 tools commit. Tier 3 checks the selected environment with `doctor`; local mode
 also installs pinned native CLIs into an isolated runtime directory.
 
-For a reviewed candidate with `ci-model-routing-v1`, independently configure
-Tier 1 LLM checks and Tier 3 gateway agents. These options run locally during
-setup; CI later reads the committed configuration:
+The bundled descriptor in 1.2.0 and later advertises `ci-model-routing-v1`.
+Use it to configure Tier 1 LLM checks and Tier 3 gateway agents independently.
+These options render the configuration locally for CI to read after commit:
 
 ```bash
 skillevaluator ci init --tiers 1,2,3 --mode preview --no-input \
@@ -173,9 +172,10 @@ selects each native agent's model without replacing it with the judge's model.
 `--tier1-model` also reaches SkillSpector; an empty value keeps the image's
 provider defaults. Confirm that the pinned image supports the selected model.
 
-Every combined report retains benchmark cards. On GitHub, add
-`--benchmark-pr` with a `ci-benchmark-pr-v1` candidate to propose eligible cards
-beside their skills through a dedicated update PR after default-branch runs.
+Every combined report retains benchmark cards. On GitHub, add `--benchmark-pr`
+to propose eligible cards beside their skills through a dedicated update PR
+after default-branch runs. The bundled descriptor in 1.2.0 and later advertises
+`ci-benchmark-pr-v1`.
 The setup still contains two entry files. GitLab retains cards in its aggregate
 artifact; automated benchmark-update MRs are not provided by this option.
 Older descriptors reject these new options before writing unsupported CI files.
@@ -393,7 +393,8 @@ separate opt-in; artifact feedback works without it.
 
 ### LLM security, gateway agents and benchmark cards
 
-A candidate descriptor advertising `ci-model-routing-v1` supports
+A release descriptor advertising `ci-model-routing-v1`, including the bundled
+1.2.0 and later descriptors, supports
 `--tier1-llm`, independent Tier 1 provider/model inputs, and separate Tier 3
 gateway and judge settings. The protected Tier 1 job reuses the hardened image
 with LLM security, SkillSpector semantic findings, verification and rubric
@@ -512,7 +513,7 @@ retains `skill-evaluator-results/ci-results.json`, `index.html`, `summary.md`,
 and each tier's native reports for 14 days. Reports stay behind your normal
 GitLab artifact access controls.
 
-A reviewed `ci-model-routing-v1` candidate can opt into
+A release descriptor advertising `ci-model-routing-v1` can opt into
 `SKILL_EVAL_TIER1_LLM: "true"`, with independent
 `SKILL_EVAL_TIER1_PROVIDER` and `SKILL_EVAL_TIER1_MODEL` settings. The additional
 Tier 1 image job runs in the protected execution environment, rechecks current
@@ -574,8 +575,16 @@ Git and Node/npm. Missing native tools must be installed by the runner
 administrator; system-package bootstrap is limited to root Linux containers. The
 trusted tools are installed from `SKILL_EVAL_TOOLS_REF`, an immutable commit.
 Local agent CLIs are pinned and bootstrapped before selected-mode readiness
-checks. The current same-project MR head is checked before model execution;
-fork MRs do not receive provider-backed jobs.
+checks. Provider jobs on an MR require a detached pipeline at the current
+same-project source commit. With `SKILL_EVAL_SCAN_MODE: all`, merged-results and
+merge-train pipelines can run the static Tier 1 scan. The synthetic merge
+commit fails the provider jobs' source-head check.
+
+To verify provider settings before merging a configuration-only MR, use
+`SKILL_EVAL_SCAN_MODE: all` in an eligible detached MR and inspect the aggregate
+artifact. Restore `auto` before merging. The publisher verifies that the MR's
+root `.gitlab-ci.yml` has the same Git blob as the default branch, so a config
+change can produce an artifact before it can receive automatic feedback.
 
 GitLab 17.0–18.3 requires a separate project access token with **Reporter** role
 and **read_api** scope for current-MR admission. Store it as masked
@@ -696,7 +705,7 @@ names it `skill-evaluator-results-attempt-N`; GitLab retains the aggregate job's
 actual artifact download for that run. Authentication and artifact expiry still
 apply; this link does not imply publicly hosted HTML.
 
-Current candidate aggregates also retain `benchmarks/skill-NNN/BENCHMARK.md`
+The all-tier aggregate also retains `benchmarks/skill-NNN/BENCHMARK.md`
 and `benchmarks/skill-NNN/skillevaluator.json` for each selected skill. The
 index links these source-bound cards and combined JSON alongside native tier
 reports. Cards retain failed and incomplete publication states. A passing

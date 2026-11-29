@@ -412,16 +412,20 @@ def _remaining_time(expires: float) -> float:
     return remaining
 
 
-def _wait_for_visibility(check: Callable[[], bool], began: float, deadline: float) -> float:
+def _measure_mutation_visibility(
+    check: Callable[[float], bool], *, kind: str, began: float, deadline: float, ack_ms: float
+) -> MutationTiming:
     expires = began + deadline
-    _remaining_time(expires)
-    while True:
-        visible = check()
-        remaining = _remaining_time(expires)
-        if visible:
-            return 1000 * (deadline - remaining)
-        time.sleep(min(VISIBILITY_INTERVAL, remaining))
-        _remaining_time(expires)
+    try:
+        while True:
+            _remaining_time(expires)
+            visible = check(expires)
+            remaining = _remaining_time(expires)
+            if visible:
+                return MutationTiming(kind, ack_ms, 1000 * (deadline - remaining))
+            time.sleep(min(VISIBILITY_INTERVAL, remaining))
+    except Exception as exc:
+        return MutationTiming(kind, ack_ms, None, type(exc).__name__)
 
 
 def _mutation_probe_vector(dimension: int, seed: int, index: int) -> VectorCorpus:
@@ -558,7 +562,6 @@ class MutationLoad:
                     # Preserve the scheduled write and report the failed observation separately.
                     probe_error = exc
             began = time.monotonic()
-            expires = began + DELETE_DEADLINE
             self.backend.remove(entry_id, sequence)
             self.live.pop(entry_id, None)
             ack = 1000 * (time.monotonic() - began)
@@ -567,20 +570,25 @@ class MutationLoad:
             if previous is None or not was_visible:
                 return MutationTiming("delete", ack, None)
             prior_sequence, vector = previous
-            elapsed = _wait_for_visibility(
-                lambda: self._observed(entry_id, prior_sequence, vector, expires, live=False), began, DELETE_DEADLINE
+            return _measure_mutation_visibility(
+                lambda expires: self._observed(entry_id, prior_sequence, vector, expires, live=False),
+                kind="delete",
+                began=began,
+                deadline=DELETE_DEADLINE,
+                ack_ms=ack,
             )
-            return MutationTiming("delete", ack, elapsed)
         vector = _mutation_probe_vector(self.dimension, self.seed, index)
         began = time.monotonic()
-        expires = began + UPSERT_DEADLINE
         self.backend.upsert(entry_id, sequence, vector)
         ack = 1000 * (time.monotonic() - began)
-        elapsed = _wait_for_visibility(
-            lambda: self._observed(entry_id, sequence, vector, expires, live=True), began, UPSERT_DEADLINE
-        )
         self.live[entry_id] = sequence, vector
-        return MutationTiming("upsert", ack, elapsed)
+        return _measure_mutation_visibility(
+            lambda expires: self._observed(entry_id, sequence, vector, expires, live=True),
+            kind="upsert",
+            began=began,
+            deadline=UPSERT_DEADLINE,
+            ack_ms=ack,
+        )
 
 
 def validate_stale_replay(backend, first_id: int, *, dimension: int, seed: int) -> dict[str, bool]:

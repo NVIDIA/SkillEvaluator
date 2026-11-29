@@ -614,8 +614,81 @@ def test_mutation_probe_requires_ann_suppression_after_keyed_removal(monkeypatch
     assert not np.array_equal(inserted, backend.indexed[1])
     monkeypatch.setattr(benchmark, "DELETE_DEADLINE", 0.02)
 
-    with pytest.raises(benchmark.VisibilityTimeout):
-        mutate(2)
+    timing = mutate(2)
+    assert timing.observation_error == "VisibilityTimeout"
+    assert timing.visibility_ms is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "indices", "failed_sequence"),
+    [("upsert", (0, 1, 2), 3), ("delete", (0, 2, 3, 5), 4)],
+)
+def test_failed_postwrite_probe_keeps_acknowledgement_and_fails_visibility_gate(kind, indices, failed_sequence):
+    from types import SimpleNamespace
+
+    np = pytest.importorskip("numpy")
+    from scripts import benchmark_registry_overlap as benchmark
+
+    corpus = np.eye(4, dtype=np.float32)
+
+    class Backend:
+        def __init__(self):
+            self.entries = {index: (0, vector) for index, vector in enumerate(corpus)}
+            self.fail_probe = False
+
+        def upsert(self, entry_id, sequence, vector):
+            self.entries[entry_id] = sequence, vector
+            self.fail_probe = sequence == failed_sequence
+
+        def remove(self, entry_id, sequence):
+            self.upsert(entry_id, sequence, None)
+
+        def visible(self, entry_id, sequence):
+            current, vector = self.entries[entry_id]
+            return current == sequence and vector is not None
+
+        def search(self, vector, k):
+            if self.fail_probe:
+                self.fail_probe = False
+                raise TimeoutError("post-write search failed")
+            scores = {
+                entry_id: candidate @ vector
+                for entry_id, (_, candidate) in self.entries.items()
+                if candidate is not None
+            }
+            return sorted(scores, key=lambda entry_id: (-scores[entry_id], entry_id))[:k]
+
+    mutate = benchmark.MutationLoad(Backend(), corpus, seed=41)
+    report = benchmark.run_stream(
+        lambda index: mutate(indices[index]),
+        start=time.monotonic(),
+        rate=1000,
+        duration=len(indices) / 1000,
+        workers=1,
+    )
+
+    assert report["completed"] == len(indices) - 1
+    assert report["dropped"] == 0
+    assert report["errors"] == {"TimeoutError": 1}
+    assert report["mutation_ack_ms"][kind]["count"] == 2
+    assert report["mutation_visibility_ms"][kind]["count"] == 1
+    assert report["mutation_visibility_after_ack_ms"][kind]["count"] == 1
+    assert report["mutation_visibility_unavailable"][kind] == 1
+    if kind == "upsert":
+        # The following delete can still confirm and probe the acknowledged replacement.
+        assert report["mutation_visibility_ms"]["delete"]["count"] == 1
+
+    searches = {"scheduled": 1, "dropped": 0, "errors": {}, "response_from_schedule_ms": {"p95": 1.0, "p99": 1.0}}
+    result = {
+        "backend": {"planner_uses_ann": True, "ann_indexed_count": 100_000},
+        "recall": {"mean": 1.0, "errors": {}},
+        "stale_replay": {"stale_upsert_after_delete": True},
+        "load": {"steady": {"search": searches, "mutations": report}},
+    }
+    args = SimpleNamespace(size=100_000, dimension=2048, queries=1000, k=10, duration=1800, burst_duration=60)
+    checks = benchmark.qualify_backend(result, args)["checks"]
+    assert checks[f"steady_{kind}_visibility"] is False
+    assert checks["steady_mutation_load_completed"] is False
 
 
 def test_dropped_mutations_do_not_shift_later_writes(monkeypatch):

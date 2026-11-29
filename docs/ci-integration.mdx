@@ -40,9 +40,10 @@ Each flag earns its place:
 
 ## GitHub Actions recipe
 
-A complete workflow: install with uv, add the external Semgrep, SkillSpector,
-and Gitleaks scanners for a complete security result, validate, upload the
-reports, and post a summary with the artifact link on same-repository pull requests.
+The workflow installs SkillEvaluator with uv and adds Semgrep, SkillSpector,
+and Gitleaks for a complete security result. It validates skills, uploads the
+reports, and posts a summary with the artifact link on same-repository pull
+requests. The downloadable artifact includes SARIF by default.
 
 ```yaml title="ci.yml"
 name: Validate skills
@@ -58,7 +59,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      security-events: write
+      # Uncomment both permissions to enable Code Scanning upload.
+      # actions: read
+      # security-events: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -114,7 +117,9 @@ jobs:
           path: ${{ steps.report-dir.outputs.path }}
 
       - name: Find SARIF reports
-        if: always() && steps.report-dir.outputs.path != ''
+        if: >-
+          always() && vars.SKILLEVALUATOR_UPLOAD_SARIF == 'true' &&
+          steps.report-dir.outputs.path != ''
         id: sarif
         env:
           REPORT_DIR: ${{ steps.report-dir.outputs.path }}
@@ -214,6 +219,14 @@ reports live in skill subdirectories inside the artifact.
 Fork PRs can download available reports from the Actions run. The comment step
 skips those PRs because the standard fork token is read-only. For a comment
 that updates on new results, use the [reusable feedback workflow](/skills/skillevaluator/github-actions#enable-pr-comments).
+
+<Accordion title="Enable Code Scanning upload">
+To publish SARIF to GitHub Code Scanning, uncomment `actions: read` and
+`security-events: write` in the job's `permissions` block and set the repository
+Actions variable `SKILLEVALUATOR_UPLOAD_SARIF` to `true`. Code Scanning supports
+public repositories on GitHub.com. Private and internal repositories must be
+organization-owned and have GitHub Code Security enabled. [GitHub's SARIF upload requirements](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file)
+</Accordion>
 
 The same shape ports to any CI system: install, run `validate`, gate on the exit code, archive `reports/`.
 
@@ -372,19 +385,33 @@ can be green when an advisory tier did not run, so do not use them as a
 publication signal. Require `publication_status == "pass"` (or
 `publication.eligible == true`) before publishing a benchmark.
 
-A step that enforces a stricter score than the built-in gate:
+A downstream job can apply a stricter score to the saved JSON reports.
 
 ```bash title="Gate on quality score with jq"
-mapfile -t reports < <(find reports -name 'skillevaluator-output-*.json' -type f)
-if [ "${#reports[@]}" -eq 0 ]; then
+found_report=false
+while IFS= read -r -d '' report; do
+  found_report=true
+  if ! jq -se '
+    length == 1 and (.[0] | [.quality_summary[]?.overall_score] |
+      length > 0 and all(.[]; type == "number" and . >= 80))
+  ' "$report" > /dev/null; then
+    printf 'Quality gate failed for %s\n' "$report" >&2
+    exit 1
+  fi
+done < <(find reports -name 'skillevaluator-output-*.json' -type f -print0)
+
+if [ "$found_report" = false ]; then
   echo "No SkillEvaluator JSON report under reports/" >&2
   exit 1
 fi
-jq -se --argjson n "${#reports[@]}" \
-  'length == $n and all(.[]; [.quality_summary[]?.overall_score] | length > 0 and min >= 80)' "${reports[@]}"
 ```
 
-A single-skill target writes its report at the top of `reports/`, and a folder target writes one per skill under `reports/<skill>/`, so the step checks every report it finds; write them to an empty `reports/` folder. The gate fails closed: a run with no report, an empty report file, or a report without a quality score fails it. `jq -e` exits non-zero when the expression is false, so the step fails the job on its own. For Tier 3 payloads and the full results-on-disk layout, see [Reports & Results](/skills/skillevaluator/reports).
+Write reports to an empty `reports/` directory for each run. A single-skill
+target writes its report at the top of the directory. A folder target writes
+one per skill under `reports/<skill>/`. The step checks every report it finds
+and fails if there are no reports, a report is empty, or a report lacks a numeric
+quality score. For Tier 3 payloads and the full results-on-disk layout, see
+[Reports & Results](/skills/skillevaluator/reports).
 
 ## Troubleshooting
 

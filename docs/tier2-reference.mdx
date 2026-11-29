@@ -44,7 +44,7 @@ Frontmatter over a [structure or length limit](#defaults-and-safety-limits)
 also stops the catalog, but with the reason that points at provider and
 embedding configuration, and the diagnostics then name no skill, not even one
 whose frontmatter is invalid as described above. Run `similarity-check` on the
-skill root to find the manifest over the limit.
+skill root with `--type skill` to find the manifest over the limit.
 
 The aggregate artifact preserves native Tier 2 JSON and HTML, including
 deduplication and catalog-similarity findings. Failed, missing or incomplete
@@ -67,9 +67,8 @@ skillevaluator tier2 ./my-skill --catalog ./skill-catalog.json
 
 Without `--catalog`, the output explicitly reports that inter-skill comparison
 did not run; it does not claim the skill is distinct from a catalog it never
-checked. Use `similarity-check ./skills --save-catalog ./skill-catalog.json` to
-build the catalog. Direct Tier 2 takes one skill directory; the expert
-`similarity-check` command also supports collection scans.
+checked. Direct Tier 2 takes one skill directory. Use `similarity-check` to
+[build a catalog](#use-a-local-catalog) or scan a collection.
 
 Direct Tier 2 prints the terminal report and writes JSON and HTML reports to
 `reports/` by default. Use `-r cli` for terminal-only output, or
@@ -282,12 +281,13 @@ configured model.
 
 ## Compare skills across a collection
 
-`similarity-check` recursively discovers skill manifests, embeds each skill's
-name and description by default, and reports pairs at or above the selected
-threshold.
+`similarity-check` takes a directory for skills, rules, and workflows. A
+pairwise skill scan requires at least two skills with valid manifests. The
+command discovers the manifests recursively, embeds each skill's name and
+description by default, and reports pairs at or above the selected threshold.
 
 ```bash title="Scan a collection for overlapping skills"
-skillevaluator similarity-check ./skills
+skillevaluator similarity-check ./skills --type skill
 ```
 
 Every match lands in one of five classifications:
@@ -309,7 +309,7 @@ matches.
 | `--threshold` | `0.75` | Minimum reported cosine score |
 | `--full-body` | off | Embed each discovered `SKILL.md` in full, including frontmatter, chunked at 512 tokens with 64-token overlap and average pooling — instead of only the name and description. Supporting files are not included |
 | `--model` | configured embedding model | Embedding model override for this run |
-| `--type skill` | `auto` | Explicit skill discovery when automatic detection is not suitable |
+| `--type skill` | `auto` | Discover skills under a collection directory with any name |
 | `--max-entries` | `1024` | Maximum selected manifests in a fresh collection; accepts `1` through `5000` |
 | `--max-scalar-comparisons` | `128000000` | Maximum comparisons multiplied by embedding dimensions; accepts a positive integer |
 
@@ -321,7 +321,8 @@ budget may also require increasing the comparison budget. For example, 500
 skills with 2,048-dimensional embeddings need 255,488,000 scalar comparisons:
 
 ```bash title="Allow a larger comparison workload"
-skillevaluator similarity-check ./skills --max-entries 500 --max-scalar-comparisons 256000000
+skillevaluator similarity-check ./skills --type skill \
+  --max-entries 500 --max-scalar-comparisons 256000000
 ```
 
 `similarity-check` reads `name` (`title` for rules and workflows) and
@@ -396,6 +397,11 @@ For a saved catalog query, `--max-entries` does not reduce the catalog's existin
 5,000-entry capacity. Its comparison work is `catalog entries * dimensions`,
 bounded by `--max-scalar-comparisons`.
 
+Pairwise skill scans and saved skill catalog queries allow up to 1,000 matches
+at or above the selected threshold. The 1,001st match stops the check with
+`Similarity match limit exceeded (1000)`. For a narrower review, raise
+`--threshold` to report stronger matches.
+
 ### Measured real-provider scale examples
 
 Qualification with public-skill fixtures and real 2,048-dimensional NVIDIA Build
@@ -461,12 +467,17 @@ existing set — save the collection once and query candidates against it.
 <Steps toc={true}>
   <Step title="Build the catalog">
     ```bash title="Save a reusable local catalog"
-    skillevaluator similarity-check ./skills --save-catalog ./skill-catalog.json
+    skillevaluator similarity-check ./skills --type skill --save-catalog ./skill-catalog.json
     ```
 
-    `--save-catalog` builds a versioned JSON catalog from the supplied
-    collection. Catalogs use compact JSON so formatting whitespace does not
-    consume the 32 MiB file budget; vector values and the schema are unchanged.
+    `--save-catalog` accepts a collection directory with one or more valid
+    skills. It compares every pair before saving the versioned JSON. If the
+    comparison finds more than 1,000 matches, the command stops before writing
+    the catalog. A build that saves the file can still exit `1` for HIGH or
+    CRITICAL findings. Look for `catalog_saved` in
+    `results[].success_details[].check` in the JSON report to confirm the current
+    build wrote the file. Skill catalogs use compact JSON and have a 32 MiB
+    file limit.
   </Step>
   <Step title="Screen a candidate">
     ```bash title="Compare one candidate against the catalog"
@@ -547,6 +558,13 @@ query also accepts a version 1 description catalog built from skills and uses
 it to compare bundled skills. Match the embedding provider, endpoint, model, and
 vector width used to build the catalog. Rebuild the catalog after changing the
 embedding model or the source collection.
+
+Building or loading a catalog for plugin comparison requires
+`(bundle entries + skill entries) * vector width` to be at most 1,000,000.
+This allows up to 488 total entries with 2,048-dimensional embeddings, even
+when `--max-entries` is higher. A build checks the vector width in the first
+embedding batch before it requests any remaining vectors. The same limit
+applies when a plugin query loads a version 1 skill catalog.
 
 The shared bundle context budget defaults to 512 chunks and 25,000,000 scalar
 comparisons across bundled skills. Context analysis also caps work at 32 bundled

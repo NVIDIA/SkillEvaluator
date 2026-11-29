@@ -71,6 +71,19 @@ operator, and a literal credential is rejected. The two allowlist variables,
 described in [Environment Variables](/skills/skillevaluator/environment-variables).
 They are set on the host that runs `skillevaluator`, never by the skill.
 
+### Check agent and task compatibility
+
+The declaration schema validates the fields. The selected runtime determines
+which fields reach the server. With generated Harbor tasks, use Claude Code
+for the `headers` and stdio `env` examples below. OpenCode, the default agent
+for NVIDIA Build, does not forward declared HTTP headers. Select a compatible
+agent when the endpoint needs those headers.
+
+Native Harbor tasks declare servers in their own `task.toml`. The pinned Harbor
+schema rejects per-server `env` in native declarations. Use the task's
+`[environment.env]` for environment-wide values when that scope fits, or use a
+generated task with a runtime that supports the stdio `env` map.
+
 ### Send an authentication header to a remote server
 
 The examples below use generated Harbor tasks with Claude Code. For an HTTP

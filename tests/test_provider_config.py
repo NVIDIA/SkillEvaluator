@@ -144,6 +144,14 @@ def test_skillspector_reasoning_effort_is_set_only_for_gpt_6_models(model: str, 
             False,
             False,
         ),
+        (
+            "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+            False,
+            False,
+            False,
+        ),
+        # A gateway catalog ID with the same words is not a Bedrock ARN and keeps its temperature.
+        ("openai/application-inference-profile/team-model", False, False, True),
         # A system inference profile or foundation model ARN still names the model.
         ("arn:aws:bedrock:eu-west-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-5", False, True, False),
         ("claude-3-5-sonnet-20241022", False, False, True),

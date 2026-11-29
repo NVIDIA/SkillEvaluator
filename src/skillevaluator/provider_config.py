@@ -103,8 +103,12 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _HEX_DIGIT_BYTES = frozenset(b"0123456789abcdefABCDEF")
 _UNRESERVED_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 _NO_CUSTOM_TEMPERATURE_MODEL_IDS = frozenset({"claude-mythos-preview"})
-# A Bedrock application inference profile ARN names an opaque profile ID, not its model.
-_BEDROCK_APPLICATION_PROFILE_RE = re.compile(r"(?:^|[:/])application-inference-profile/")
+# A Bedrock application inference profile ARN names an opaque profile ID, not its model:
+# ``[bedrock/]arn:<partition>:bedrock:<region>:<account>:application-inference-profile/<id>``,
+# where the partition is ``aws`` or ``aws-<name>`` (``aws-us-gov``, ``aws-cn``).
+_BEDROCK_APPLICATION_PROFILE_RE = re.compile(
+    r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9]+"
+)
 # Bedrock inference-profile geographies: two letters (``us``, ``eu``), a two-letter
 # ``-gov`` partition (``us-gov``), ``apac`` and ``global``.
 _BEDROCK_VENDOR_PREFIX_RE = re.compile(r"^(?:(?:[a-z]{2}(?:-gov)?|apac|global)\.)?(?:anthropic|openai)\.")
@@ -190,7 +194,7 @@ def _supports_custom_temperature(model: str) -> bool:
     """
     if is_openai_reasoning_model(model) or _model_leaf(model) in _NO_CUSTOM_TEMPERATURE_MODEL_IDS:
         return False
-    if _BEDROCK_APPLICATION_PROFILE_RE.search(str(model or "").strip().casefold()):
+    if _BEDROCK_APPLICATION_PROFILE_RE.fullmatch(str(model or "").strip().casefold()):
         return False
     version = _claude_version(model)
     return version is None or version < (4, 7)

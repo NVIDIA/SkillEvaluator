@@ -1256,3 +1256,5 @@ def test_application_inference_profile_request_sends_no_temperature() -> None:
     arn = "arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6"
     assert _temperature_kwargs(arn, 0.0) == {}
     assert _temperature_kwargs("claude-3-5-sonnet-20241022", 0.0) == {"temperature": 0.0}
+    # A gateway catalog ID that only contains the same words keeps the requested temperature.
+    assert _temperature_kwargs("openai/application-inference-profile/team-model", 0.2) == {"temperature": 0.2}

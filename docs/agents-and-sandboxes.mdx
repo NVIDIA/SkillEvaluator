@@ -27,7 +27,7 @@ with Hermes and pi available as explicit experimental options:
 | `codex` | OpenAI's Codex CLI. The OpenAI-provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
 | `opencode` | The OpenCode CLI. Harbor installs OpenCode 1.19.5. |
 | `hermes` | Experimental. Hermes v2026.9.24, Docker with NVIDIA Build only; no OpenRouter fallback. |
-| `pi` | Experimental. pi Coding Agent 1.6.0, Docker/local/GKE; MCP servers are staged through pi's native config-dir mcp.json and verified at startup. |
+| `pi` | Experimental, available from GitHub source. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
 
 ### Experimental Hermes
 
@@ -182,11 +182,13 @@ See the two credential roles in [Providers & Credentials](/skills/skillevaluator
 
 ### Experimental pi
 
-pi, the Earendil Works pi Coding Agent, runs as an explicit experimental option
-in Docker, [local mode](#local-mode), GKE, and the native plugin arm.
-SkillEvaluator pins pi 1.6.0 wherever it installs the agent; in local mode the
-host CLI's version is checked against that pin and drift is reported as a
-warning, never a hard failure.
+The experimental Earendil Works pi Coding Agent is available with a
+[GitHub source install](/skills/skillevaluator/installation#install). Select
+`--agents pi` in Docker, [local mode](#local-mode), or a Harbor environment
+such as GKE, Daytona, or E2B. Managed backends have their own prerequisites
+and may require setup for the selected agent. SkillEvaluator pins pi 1.6.0
+when it installs the agent. Local mode reports a warning if the host CLI
+version differs from the pin.
 
 ```bash title="Run pi on the OpenAI provider"
 skillevaluator doctor --agents pi
@@ -197,10 +199,9 @@ pi works on the OpenAI, OpenAI-compatible, and Anthropic providers:
 OpenAI-compatible custom endpoints are wired through pi's models.json with an
 explicit API style, and the Anthropic provider requires the public Anthropic
 endpoint (a base URL is rejected before execution). Other providers, including
-Bedrock and NVIDIA Build, reject pi before execution. Skills are staged to
-`$HOME/.agents/skills`, which pi reads natively, so in the native plugin arm
-member skills and plugin MCP servers load without a wrapper and only rules stay
-in the wrapper skill. Retained jobs include `trajectory.json` and `pi.txt`.
+Bedrock and NVIDIA Build, reject pi before execution. pi discovers the skills
+staged to `$HOME/.agents/skills`. Retained jobs include `trajectory.json` and
+`pi.txt`.
 
 MCP servers work through pi's native config: SkillEvaluator stages mcp.json in
 pi's isolated config dir (`PI_CODING_AGENT_DIR`), keeps HTTP headers as approved
@@ -931,9 +932,9 @@ skillevaluator doctor --agents codex --env-mode docker
 | `<env-mode>` prerequisite | The selected `--env-mode` is usable — Docker Compose responds, the local sandbox and agent CLIs are ready, or the selected Harbor backend's prerequisites are met. |
 
 `doctor` also accepts `--agent-model AGENT=MODEL` (repeatable), so you can
-check the exact model plan a run would use. Add `--verify-models` to probe
-each agent's resolved model live against the provider's catalog — one extra
-pass, warn, or fail row per agent. A warning means the catalog result is
+check the exact model plan a run would use. With Harbor, add `--verify-models`
+to probe each agent's resolved model live against the provider's catalog. The
+probe adds a pass, warn, or fail row per agent. A warning means the catalog result is
 non-authoritative, such as a public NVIDIA Build listing or an OpenAI catalog
 permission failure that does not decide inference access. Browse catalog
 membership with `skillevaluator models` (top 10 by default; `--limit` and
@@ -942,6 +943,11 @@ model before the measured matrix, opt into the extra Tier 3 execution with
 `--agent-runtime-preflight`. A different route used only by the
 standard grader is not exercised by that smoke and remains unproven until
 grading begins.
+
+With `--backend nemo-gym`, `doctor` checks whether the policy endpoint is
+reachable. `--verify-models` returns a warning that model verification is
+unsupported for that backend. See
+[NeMo Gym readiness](/skills/skillevaluator/nemo-gym).
 
 ### health-check
 

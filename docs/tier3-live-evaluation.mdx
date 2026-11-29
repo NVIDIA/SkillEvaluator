@@ -49,6 +49,9 @@ Native task bundles use the [custom task workflow](/skills/skillevaluator/custom
 instead of `evals.json`. New to skills? Try the
 [bundled keyless example](/skills/skillevaluator/quickstart) first.
 
+To evaluate a prepared runtime package (a manifest plus the skills and components
+it ships) as a whole, see [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+
 <Steps toc={true}>
 
 ### Connect a model
@@ -145,9 +148,14 @@ skillevaluator tier3 ./my-skill --env-mode docker --n-attempts 1
 
 ## Read the report
 
-```bash title="Open the latest report"
-skillevaluator view ./my-skill
-```
+Open `report.html` inside the results directory for the evaluation you just ran.
+The **Output** path under **Artifacts** ends in the run ID. With the default
+results location, open `./my-skill/evals/results/<run-id>/report.html`. For a
+custom results root, open `<results-root>/<skill-folder>/<run-id>/report.html`.
+Use the actual folder names because the terminal can collapse repeated spaces
+in displayed paths. If the command stops before it lists artifacts, start
+with its terminal output.
+[Results directory layout](/skills/skillevaluator/reports#tier-3-results-on-disk)
 
 Start with these three checks:
 
@@ -157,8 +165,10 @@ Start with these three checks:
 | **Skill Lift** | How the scored outcomes changed with the skill. Positive means improvement on the evaluated cases; negative means worse outcomes. |
 | **Individual trials** | What the agent did, whether the skill activated, and which cases failed. |
 
-The run prints its output directory. By default, reports are saved under
-`./my-skill/evals/results/`; open that run's `report.html` or inspect `result.json`.
+`skillevaluator view ./my-skill` browses a completed saved run. It can open an
+older report if the current attempt stopped before saving a completed result.
+[Report selection, rebuilding, and provider calls](/skills/skillevaluator/reports#view)
+
 [Understand scores and verdicts](/skills/skillevaluator/tier3-results).
 
 <div id="next-steps">

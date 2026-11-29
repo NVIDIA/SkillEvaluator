@@ -307,6 +307,15 @@ explicit zero call count. Missing or null measurements are unavailable, rather
 than zero. Hook census and canary runtime summaries still need separate producer
 integration and are not supplied by this display compatibility.
 
+### Runtime evidence from a bundle run
+
+A run of `tier3 evaluate-plugin` keeps its runtime evidence in the run directory
+and writes it into that run's own `report.html` and `tier3-benchmark.md`, so
+`tier3 view` shows it too. `tier3 report-plugin RUN_DIR` replays the same
+evidence in any report format without the bundle, a provider or an execution.
+Runs of a skill are unchanged. See
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+
 ### Dataset generation provenance
 
 When a Tier 3 dataset has a generation record, the CLI evaluate summary,

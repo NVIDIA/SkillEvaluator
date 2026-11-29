@@ -6,6 +6,23 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `tier3 evaluate-plugin PATH` runs Tier 3 live agent evaluation on a prepared
+  runtime package (a bundle: a manifest plus the skills and components it
+  ships). It accepts the bundle root or a supported manifest file, prepares a
+  private wrapper from the unchanged authored tree, and compares the
+  with-bundle arm against a baseline arm. It takes the run options of
+  `tier3 evaluate` except `--backend`, `--skip-with-skill`, `--autopilot`,
+  `--skill-workspace-mode`, `--include-skills`, `--reuse-baseline`,
+  `--compare-to` and `--copy-repo`, and adds `--policy`, `--profile`,
+  `--repo-root` and `--block-on-incomplete`. It stops before any trial on a
+  blocking static finding, a missing dataset or a setting the workflow cannot
+  honor, and an incomplete package prints its reasons and exits 0 unless
+  `--block-on-incomplete` is set. The run directory's `report.html` and
+  `tier3-benchmark.md` now include the retained runtime evidence, so
+  `tier3 view` shows it and `tier3 report-plugin RUN_DIR` replays the run;
+  reports for skill runs are unchanged. `EvaluationService.evaluate_plugin`
+  runs the same workflow from Python, and `PluginOptions` is exported from
+  `skillevaluator.evaluation`.
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native
@@ -90,6 +107,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- Added the Evaluate a Bundle guide and the `tier3 evaluate-plugin` section of the
+  CLI reference.
 - Configuration docs show how to use AI/ML API and other OpenAI-compatible
   gateways through the `openai-compatible` provider.
 - Added a guide to MCP servers and Docker Compose sidecars that explains where `localhost`,

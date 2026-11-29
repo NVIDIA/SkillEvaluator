@@ -92,7 +92,8 @@ Tier 3 from source.
 
 - On GitHub, set `tier3-image` under `jobs.skills.with`. The installer checks
   the image revision, then installs its wheels offline into a Python 3.12
-  environment on the runner. Use a glibc-based runner such as Ubuntu 24.04.
+  environment on the runner. Use a runner with glibc 2.28 or newer, such as
+  RHEL 8 or Ubuntu 24.04.
   Harbor uses its Docker engine for the paired agent trials. On a self-hosted
   runner that normally selects a named Docker context, set `DOCKER_HOST` to
   the daemon endpoint. For a TCP endpoint also set `DOCKER_TLS_VERIFY=1`

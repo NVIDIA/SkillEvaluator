@@ -13,17 +13,17 @@ import tempfile
 from pathlib import Path
 
 if __package__:
-    from ci.install_tier3_image import install_local_image
+    from ci.install_tier3_image import docker_connection_settings, install_local_image
     from ci.smoke_image import SmokeError, _commit, _git, _load, _require
 else:
-    from install_tier3_image import install_local_image
+    from install_tier3_image import docker_connection_settings, install_local_image
     from smoke_image import SmokeError, _commit, _git, _load, _require
 
 # The same immutable Python image used by the controller. The synthetic trial needs only a POSIX shell.
 TRIAL_IMAGE = "python:3.12-slim-bookworm@sha256:62ed8e07e544e8555c5d93748d5275015136b7f5c52b5e8679b4de339c3779d3"
 
 
-def _direct_worker(image: str, revision: str, scratch: Path, reports: Path) -> None:
+def _direct_worker(image: str, revision: str, scratch: Path, reports: Path, docker_env: dict[str, str]) -> None:
     workspace = scratch / "candidate"
     workspace.mkdir()
     _git(workspace, "init", "--quiet", "--template=")
@@ -54,10 +54,43 @@ def _direct_worker(image: str, revision: str, scratch: Path, reports: Path) -> N
             "-ec",
             'test "$(id -u)" = 10001; docker compose version >&2; docker buildx version >&2; cat /opt/skillevaluator/revision',
         ],
+        env=docker_env,
         text=True,
         timeout=60,
     )
     _require(marker.splitlines() == [revision], "Installed revision differs from the image label")
+    # Resolve from an empty installation so the Bookworm venv cannot mask a missing glibc 2.28 wheel.
+    subprocess.run(
+        [
+            *common,
+            "--entrypoint",
+            "/opt/skillevaluator/.venv/bin/python",
+            image,
+            "-I",
+            "-m",
+            "pip",
+            "--isolated",
+            "--disable-pip-version-check",
+            "install",
+            "--quiet",
+            "--dry-run",
+            "--ignore-installed",
+            "--no-index",
+            "--no-cache-dir",
+            "--only-binary=:all:",
+            "--find-links=/opt/skillevaluator/wheelhouse",
+            "--platform",
+            "manylinux_2_28_x86_64",
+            "--platform",
+            "manylinux_2_17_x86_64",
+            "--platform",
+            "manylinux2014_x86_64",
+            "skillevaluator[tier3]",
+        ],
+        env=docker_env,
+        check=True,
+        timeout=120,
+    )
     subprocess.run(
         [
             *common,
@@ -75,6 +108,7 @@ def _direct_worker(image: str, revision: str, scratch: Path, reports: Path) -> N
             "--reports",
             "/reports",
         ],
+        env=docker_env,
         check=True,
         timeout=120,
     )
@@ -92,7 +126,7 @@ def _direct_worker(image: str, revision: str, scratch: Path, reports: Path) -> N
     )
 
 
-def _oracle_trial(venv: Path, scratch: Path, output: Path) -> None:
+def _oracle_trial(venv: Path, scratch: Path, output: Path, docker_env: dict[str, str]) -> None:
     task = scratch / "oracle-smoke"
     for directory in ("environment", "solution", "tests"):
         (task / directory).mkdir(parents=True)
@@ -106,8 +140,8 @@ def _oracle_trial(venv: Path, scratch: Path, output: Path) -> None:
     (task / "solution/solve.sh").chmod(0o755)
     (task / "tests/test.sh").chmod(0o755)
     env = {
-        "PATH": f"{venv / 'bin'}:{os.environ['PATH']}",
-        "HOME": str(scratch),
+        **docker_env,
+        "PATH": f"{venv / 'bin'}:{docker_env['PATH']}",
         "HARBOR_TELEMETRY": "0",
         "PYTHON_DOTENV_DISABLED": "1",
         "NO_COLOR": "1",
@@ -157,26 +191,28 @@ def main() -> int:
     _require(not args.output.is_symlink() and not any(output.iterdir()), "Choose a fresh evidence directory")
     receipt = {"image": args.image, "verified": False}
     try:
-        revision = subprocess.check_output(
-            [
-                "docker",
-                "image",
-                "inspect",
-                "--format",
-                '{{index .Config.Labels "org.opencontainers.image.revision"}}',
-                args.image,
-            ],
-            text=True,
-            timeout=30,
-        ).strip()
-        _require(bool(re.fullmatch(r"[0-9a-f]{40}", revision)), "Image lacks a full source revision")
-        receipt["source_revision"] = revision
         with tempfile.TemporaryDirectory(prefix="skillevaluator-tier3-smoke-") as temporary:
             scratch = Path(temporary).resolve()
-            _direct_worker(args.image, revision, scratch, output / "reports")
+            docker_env = {"PATH": os.environ["PATH"], "HOME": str(scratch), **docker_connection_settings(scratch)}
+            revision = subprocess.check_output(
+                [
+                    "docker",
+                    "image",
+                    "inspect",
+                    "--format",
+                    '{{index .Config.Labels "org.opencontainers.image.revision"}}',
+                    args.image,
+                ],
+                env=docker_env,
+                text=True,
+                timeout=30,
+            ).strip()
+            _require(bool(re.fullmatch(r"[0-9a-f]{40}", revision)), "Image lacks a full source revision")
+            receipt["source_revision"] = revision
+            _direct_worker(args.image, revision, scratch, output / "reports", docker_env)
             venv = scratch / "venv"
             install_local_image(args.image, revision, venv)
-            _oracle_trial(venv, scratch, output)
+            _oracle_trial(venv, scratch, output, docker_env)
         receipt["verified"] = True
         return 0
     except (OSError, ValueError, KeyError, TypeError, SmokeError, subprocess.SubprocessError) as exc:

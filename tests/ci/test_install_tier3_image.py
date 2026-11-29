@@ -52,14 +52,14 @@ def install(tmp_path, monkeypatch):
 def test_installs_offline_from_verified_image_without_mounts_or_credentials(install):
     args, calls, target, _, _ = install
     assert installer.main(args) == 0
-    docker = [cmd[3:] for cmd, _ in calls if cmd[0] == "docker"]
+    docker = [cmd[1:] for cmd, _ in calls if cmd[0] == "docker"]
     assert [command[0] for command in docker] == ["pull", "image", "create", "cp", "rm"]
     assert docker[0][-1] == docker[1][-1] == docker[2][-1] == IMAGE
     assert "--pull=never" in docker[2]
     assert docker[3][1] == "c" * 64 + ":/opt/skillevaluator/wheelhouse"
     assert docker[4][-1] == "c" * 64
     assert not any("run" in command or "--privileged" in command or "--mount" in command for command in docker)
-    assert not Path(calls[0][0][2]).exists()
+    assert not Path(calls[0][1]["env"]["DOCKER_CONFIG"]).exists()
     expected = {
         str(target / "bin" / "python"),
         "--isolated",
@@ -88,9 +88,11 @@ def test_explicit_daemon_settings_reach_docker_only(install, monkeypatch, connec
     for argv, kwargs in calls:
         if argv[0] == "docker":
             assert connection.items() <= kwargs["env"].items()
+            assert not kwargs["env"]["DOCKER_CONFIG"].endswith("private-registry")
         else:
             assert not kwargs["env"].keys() & connection.keys()
-        assert not kwargs["env"].keys() & {"DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_AUTH_CONFIG"}
+            assert "DOCKER_CONFIG" not in kwargs["env"]
+        assert not kwargs["env"].keys() & {"DOCKER_CONTEXT", "DOCKER_AUTH_CONFIG"}
 
 
 def test_plain_tcp_never_supplies_executable_wheels(install, monkeypatch):
@@ -103,7 +105,7 @@ def test_plain_tcp_never_supplies_executable_wheels(install, monkeypatch):
 def test_release_smoke_installs_the_local_build_without_a_registry(install):
     _, calls, target, _, _ = install
     installer.install_local_image("skillevaluator-tier3:ci", REVISION, target)
-    assert [cmd[3] for cmd, _ in calls if cmd[0] == "docker"] == ["image", "create", "cp", "rm"]
+    assert [cmd[1] for cmd, _ in calls if cmd[0] == "docker"] == ["image", "create", "cp", "rm"]
 
 
 @pytest.mark.parametrize("bad", ["latest", "namespace", "revision", "platform", "python", "existing"])
@@ -130,7 +132,7 @@ def test_revision_mismatch_never_exports_or_installs_wheels(install):
     args, calls, target, revision, _ = install
     revision[0] = "f" * 40
     assert installer.main(args) == 1
-    assert [cmd[3] for cmd, _ in calls] == ["pull", "image"]
+    assert [cmd[1] for cmd, _ in calls] == ["pull", "image"]
     assert not target.exists()
 
 
@@ -139,5 +141,5 @@ def test_failure_removes_stopped_container_and_partial_venv(install, fail):
     args, calls, target, _, failing = install
     failing.append(fail)
     assert installer.main(args) == 1
-    assert any(cmd[3:4] == ["rm"] for cmd, _ in calls)
+    assert any(cmd[:2] == ["docker", "rm"] for cmd, _ in calls)
     assert not target.exists()

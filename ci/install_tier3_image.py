@@ -17,6 +17,25 @@ from pathlib import Path
 IMAGE = re.compile(r"ghcr\.io/nvidia/skillevaluator-tier3@sha256:[0-9a-f]{64}")
 
 
+def docker_connection_settings(scratch: Path) -> dict[str, str]:
+    """Use anonymous registry access and the runner's explicitly configured daemon."""
+    config = scratch / "docker"
+    config.mkdir()
+    (config / "config.json").write_text('{"auths":{"ghcr.io":{}}}', encoding="utf-8")
+    settings = {"DOCKER_CONFIG": str(config)}
+    # A named context lives in the private registry config. Select its endpoint explicitly.
+    endpoint = os.environ.get("DOCKER_HOST", "")
+    if endpoint.startswith("unix:///"):
+        settings["DOCKER_HOST"] = endpoint
+    elif endpoint:
+        if not endpoint.startswith("tcp://") or not all(
+            os.environ.get(k) for k in ("DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
+        ):
+            raise ValueError("Set DOCKER_HOST to a Unix socket, or to TCP with DOCKER_TLS_VERIFY and DOCKER_CERT_PATH.")
+        settings.update({key: os.environ[key] for key in ("DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")})
+    return settings
+
+
 def install_local_image(image: str, revision: str, venv: Path, *, pull: bool = False) -> None:
     """The release smoke uses a local build. Consumer jobs must pull an official immutable digest."""
     if pull and not IMAGE.fullmatch(image):
@@ -34,47 +53,27 @@ def install_local_image(image: str, revision: str, venv: Path, *, pull: bool = F
     env.setdefault("PATH", os.defpath)
     with tempfile.TemporaryDirectory(prefix="skillevaluator-tier3-") as temp:
         scratch = Path(temp)
-        config = scratch / "docker"
-        config.mkdir()
-        (config / "config.json").write_text('{"auths":{"ghcr.io":{}}}', encoding="utf-8")
-        docker = ["docker", "--config", str(config)]
-        # A named Docker context lives in the private registry config. Runners can
-        # select that engine explicitly with DOCKER_HOST and its TLS client certs.
-        docker_env = env.copy()
-        endpoint = os.environ.get("DOCKER_HOST", "")
-        if endpoint.startswith("unix:///"):
-            docker_env["DOCKER_HOST"] = endpoint
-        elif endpoint:
-            if not endpoint.startswith("tcp://") or not all(
-                os.environ.get(key) for key in ("DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
-            ):
-                raise ValueError(
-                    "Set DOCKER_HOST to a Unix socket, or to TCP with DOCKER_TLS_VERIFY and DOCKER_CERT_PATH."
-                )
-            docker_env.update(
-                {key: os.environ[key] for key in ("DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")}
-            )
-        opts = {"env": docker_env, "cwd": scratch, "check": True}
+        opts = {"env": {**env, **docker_connection_settings(scratch)}, "cwd": scratch, "check": True}
         if pull:
-            subprocess.run([*docker, "pull", image], **opts)
+            subprocess.run(["docker", "pull", image], **opts)
         label = '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
         inspected = subprocess.run(
-            [*docker, "image", "inspect", "--format", label, image], **opts, text=True, stdout=subprocess.PIPE
+            ["docker", "image", "inspect", "--format", label, image], **opts, text=True, stdout=subprocess.PIPE
         )
         if inspected.stdout.splitlines() != [f"linux/amd64 {revision}"]:
             raise ValueError("Tier 3 image platform and OCI revision must match linux/amd64 and tools-ref.")
 
         created = subprocess.run(
-            [*docker, "create", "--pull=never", "--network=none", image], **opts, text=True, stdout=subprocess.PIPE
+            ["docker", "create", "--pull=never", "--network=none", image], **opts, text=True, stdout=subprocess.PIPE
         )
         container = created.stdout.strip()
         if not re.fullmatch(r"[0-9a-f]{64}", container):
             raise ValueError("Docker did not return the ID of the stopped Tier 3 image container.")
         wheels = scratch / "wheelhouse"
         try:
-            subprocess.run([*docker, "cp", f"{container}:/opt/skillevaluator/wheelhouse", str(wheels)], **opts)
+            subprocess.run(["docker", "cp", f"{container}:/opt/skillevaluator/wheelhouse", str(wheels)], **opts)
         finally:
-            subprocess.run([*docker, "rm", container], **opts)
+            subprocess.run(["docker", "rm", container], **opts)
 
         # Construct it at its final location so installed console-script shebangs stay valid.
         venv.mkdir(mode=0o700)

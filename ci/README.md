@@ -416,9 +416,11 @@ python3.12 ci/smoke_tier3_image.py --image skillevaluator-tier3:verify \
   --output "$(mktemp -d)"
 ```
 
-The smoke checks the advisory missing-credential report and runs Harbor's
-oracle agent against a synthetic task in Docker. To roll out the image after
-the workflows reach `main`:
+The smoke checks offline installation compatibility with glibc 2.28, checks
+the advisory missing-credential report, and runs Harbor's oracle agent
+against a synthetic task. For local verification, the selected Docker daemon
+must be able to bind-mount the runner's temporary directory and the output
+directory. To roll out the image after the workflows reach `main`:
 
 1. Dispatch **Release Tier 3 image** on `main` with the reviewed source SHA.
    The protected publisher builds and smoke-tests that revision. Set the first

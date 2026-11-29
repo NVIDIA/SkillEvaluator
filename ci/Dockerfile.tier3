@@ -8,8 +8,11 @@ WORKDIR /opt/skillevaluator
 COPY ci/requirements/uv.txt ./uv-requirements.txt
 RUN python -m pip install --require-hashes -r uv-requirements.txt
 COPY pyproject.toml uv.lock ./
+# GitHub installs these wheels on the runner. Target the RHEL 8 glibc floor
+# explicitly so pip cannot select a wheel that only works on newer builders.
 RUN uv export --locked --no-dev --extra tier3 --no-emit-project --format requirements-txt -o tier3-requirements.txt \
     && python -m pip download --require-hashes --only-binary=:all: --no-deps \
+        --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 \
         -r tier3-requirements.txt --dest wheelhouse
 COPY README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 COPY src ./src

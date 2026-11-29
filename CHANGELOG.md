@@ -112,7 +112,9 @@ All notable changes to SkillEvaluator are documented in this file.
   Markdown section detection can change the `has_instructions` and
   `has_examples` metrics and recognize example headings such as `##  Examples`
   that previously lost points. Scoring for `## Instructions` and `## Usage`
-  uses literal heading lines. Scores can also change when
+  uses literal heading lines when no other configured section applies.
+  Parsed instruction sections require Markdown list syntax for list-format
+  scoring. Scores can also change when
   Unicode word boundaries alter keyword matches, such as `for` within `forêt`
   or `error` alongside Chinese characters. Canonically equivalent Unicode
   text matches in configured terms, headings, and reference filenames.

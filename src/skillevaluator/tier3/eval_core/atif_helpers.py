@@ -1191,19 +1191,6 @@ def _file_action_steps(traj: dict[str, Any], claims: set[str], run_claims: set[s
                 flag = flag is True or exit_code != 0
             elif flag is None and call.get("function_name") == "Read" and re.match(r"^ *\d+(?:\t|→)", result):
                 flag = False
-            command, payload = _behavior_command_texts(args.get("command") or args.get("cmd")) if shell else ("", "")
-            if shell and flag is not True:
-                run_line = command or args.get("code")
-                interpreter = args.get("shell")
-                for script in run_claims:
-                    if isinstance(run_line, str) and (
-                        script in (run_line.strip(), payload.strip())
-                        or (
-                            (interpreter is None or isinstance(interpreter, str))
-                            and _cmd_executes_script(run_line, script, _shell=interpreter) is True
-                        )
-                    ):
-                        actions.setdefault(script, {}).setdefault("run", idx)
             target = _tool_file_path(args)
             created = (
                 name in {"write", "write_file"}
@@ -1248,6 +1235,18 @@ def _file_action_steps(traj: dict[str, Any], claims: set[str], run_claims: set[s
                     call["function_name"], args, result
                 ):
                     continue
+                command, payload = _behavior_command_texts(args.get("command") or args.get("cmd"))
+                run_line = command or args.get("code")
+                interpreter = args.get("shell")
+                for script in run_claims:
+                    if isinstance(run_line, str) and (
+                        script in (run_line.strip(), payload.strip())
+                        or (
+                            (interpreter is None or isinstance(interpreter, str))
+                            and _cmd_executes_script(run_line, script, _shell=interpreter) is True
+                        )
+                    ):
+                        actions.setdefault(script, {}).setdefault("run", idx)
                 action, target = _shell_file_action(payload)
                 operations = [(target, action)] if action else []
                 literal = re.fullmatch(r"\s*printf\s+%s\s+([A-Za-z0-9_.-]+)\s*>\s*([/\w.\-]+)\s*", payload)

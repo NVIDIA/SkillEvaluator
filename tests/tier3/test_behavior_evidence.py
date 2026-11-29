@@ -1633,6 +1633,44 @@ def test_run_claim_accepts_recorded_command_and_script(tool, args, expected, ver
 
 
 @pytest.mark.parametrize(
+    ("result", "verified"),
+    [
+        (None, False),
+        ({"source_call_id": "other", "content": "Exit code: 0"}, False),
+        ({"source_call_id": "run", "content": "Exit code: 7"}, False),
+        (
+            {
+                "source_call_id": "run",
+                "content": "Process running with session ID 12\nOutput:\n",
+                "extra": {"tool_result_is_error": False},
+            },
+            False,
+        ),
+        ({"source_call_id": "run", "content": "Exit code: 0"}, True),
+    ],
+)
+def test_run_claim_requires_a_successful_scoped_receipt(result, verified):
+    trajectory = {
+        "steps": [
+            {
+                "source": "agent",
+                "tool_calls": [
+                    {
+                        "function_name": "exec_command",
+                        "arguments": {"cmd": "python scripts/validate.py"},
+                        "tool_call_id": "run",
+                    }
+                ],
+                "observation": {"results": [result] if result is not None else []},
+            }
+        ]
+    }
+    expectation = ["Run `validate.py`"]
+    facts = atif_helpers.build_verified_facts(trajectory, expectation, "")
+    assert atif_helpers._expected_behaviors_verified(expectation, facts) is verified
+
+
+@pytest.mark.parametrize(
     ("argv", "operation", "exit_code", "matched", "verified"),
     [
         (["cat", "/workspace/output/report.txt"], "Read", 0, True, True),

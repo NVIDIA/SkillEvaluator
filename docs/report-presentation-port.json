@@ -40,7 +40,7 @@
     "Absent, null and empty pass-at-k case outcomes display N/A with retained attempt counts; explicit recorded zero outcomes remain zero without recomputing scores or denominators.",
     "Concise Harbor labels use recorded agent and condition associations; exact job identifiers remain in Diagnostics and URLs are never inferred.",
     "Optional recorded native plugin completeness, composition, delivery, refusal/comparison basis and recovery notes use bounded typed display adapters; only active warnings appear in Overview and routine detail stays closed in Agent Details, Trials or Diagnostics.",
-    "Native compatibility does not add backend execution, collection, scoring, gate policy or public producer coverage; hook census and canary runtime summaries remain a separate producer integration gap.",
+    "Native compatibility does not add backend execution, collection, scoring, gate policy or public producer coverage; canary runtime summaries remain a separate producer integration gap.",
     "MCP failed-call and connected-unused interpretations require explicit recorded counts/status; missing measurements never become zero.",
     "Scope-level catalog skip reasons and repeated passive evidence qualifications have one owner, while local row/note omissions and shortened text remain disclosed.",
     "Embedded report JSON is compact and chart literals contain only consumed fields; canonical download reconstruction and escaping remain unchanged.",

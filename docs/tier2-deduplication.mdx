@@ -70,29 +70,35 @@ Open `reports/tier2-one/skillevaluator-tier2.html`.
   </Tab>
   <Tab title="Skill collection">
 
-**Find overlapping skills.** Point at a collection containing at least two
-skills, each with its own `SKILL.md`:
+**Find overlapping skills.** Pass a collection directory containing at least
+two skills, each with its own `SKILL.md`. Use `--type skill` to discover skills
+under a directory with any name.
 
 ```bash title="Compare skills in a collection"
-skillevaluator similarity-check ./skills \
+skillevaluator similarity-check ./skills --type skill \
   -r cli,json,html -o reports/tier2-collection
 ```
 
-This compares skill names and descriptions. The report lists matching pairs
-and their similarity scores; it does not inspect repeated sections inside each skill.
+The report lists pairs with similar names and descriptions and shows their
+similarity scores.
 Open `reports/tier2-collection/skillevaluator-similarity.html`.
 
   </Tab>
   <Tab title="Saved catalog">
 
-**Screen a candidate against an existing collection.** First save the collection:
+**Screen a candidate against an existing collection.** Start by saving a catalog.
 
 ```bash title="Build a reusable catalog"
-skillevaluator similarity-check ./skills --save-catalog ./skill-catalog.json \
+skillevaluator similarity-check ./skills --type skill --save-catalog ./skill-catalog.json \
   -r cli,json,html -o reports/tier2-catalog
 ```
 
-Once `skill-catalog.json` has been saved, compare a candidate against it:
+Check `reports/tier2-catalog/skillevaluator-similarity.json` for `catalog_saved`.
+HIGH or CRITICAL findings can make the build exit `1` after it saves the file.
+[How catalog builds handle findings and limits](/skills/skillevaluator/tier2-reference#use-a-local-catalog)
+
+Once the catalog is saved, pass the candidate skill's directory, which contains
+its root `SKILL.md`.
 
 ```bash title="Screen a candidate"
 skillevaluator similarity-check ./candidate-skill --catalog ./skill-catalog.json \

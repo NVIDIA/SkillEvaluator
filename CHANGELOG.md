@@ -6,6 +6,45 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Add a Tier 2 registry overlap pilot that replays verified skill revisions
+  into PostgreSQL with pgvector and returns bounded nearest-neighbor candidates
+  with provenance. The pilot includes generation rebuild and activation
+  commands, same-profile embedding reuse, and an index benchmark with pinned
+  proxy-corpus inputs. The benchmark validates mutation and stale-replay probes,
+  including in recall-only runs, and preserves write acknowledgements when
+  visibility probes fail or time out. Corpus generation stages the matrix and
+  its provenance together and serializes publication to the same destination.
+- `tier3 evaluate-plugin PATH` runs Tier 3 live agent evaluation on a prepared
+  runtime package (a bundle: a manifest plus the skills and components it
+  ships). It accepts the bundle root or a supported manifest file, prepares a
+  private wrapper from the unchanged authored tree, and compares the
+  with-bundle arm against a baseline arm. It takes the run options of
+  `tier3 evaluate` except `--backend`, `--skip-with-skill`, `--autopilot`,
+  `--skill-workspace-mode`, `--include-skills`, `--reuse-baseline`,
+  `--compare-to` and `--copy-repo`, and adds `--policy`, `--profile`,
+  `--repo-root`, `--block-on-incomplete` and `--plugin-load`. It stops before
+  any trial on a blocking static finding, a missing dataset or a setting the
+  workflow cannot honor, and an incomplete package prints its reasons and
+  exits 0 unless `--block-on-incomplete` is set. The run directory's
+  `report.html` and `tier3-benchmark.md` now include the retained runtime
+  evidence, so `tier3 view` shows it and `tier3 report-plugin RUN_DIR` replays
+  the run; reports for skill runs are unchanged.
+  `EvaluationService.evaluate_plugin` runs the same workflow from Python, and
+  `PluginOptions` is exported from `skillevaluator.evaluation`.
+- `tier3 evaluate-plugin --plugin-load wrapper|native|auto` chooses how each
+  agent receives the bundle: the generated wrapper (the default), the agent
+  harness's own loader (`native`), or native where supported with the reason
+  for any fallback recorded (`auto`; Hermes stays on the wrapper). It overrides
+  an authored `plugin.load`. An agent or environment that cannot load natively,
+  such as `--env-mode local`, is refused before any trial under `native`, and
+  the baseline arm is unchanged. The run prints each agent's load decision.
+  The run report's Hook census section counts the hooks that actually ran in
+  native trials, as recorded by the census wrapper around each staged hook
+  (best effort; absent when no hook was staged), so a staged hook is no longer
+  read as a hook that ran. The Component loading section notes that staged is
+  not loaded and loaded is not behavior verified. Saved snapshots without the
+  new section replay unchanged. The static MCP finding that advises
+  `--plugin-load native` now names a real option.
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native
@@ -95,6 +134,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- Added the Evaluate a Bundle guide and the `tier3 evaluate-plugin` section of the
+  CLI reference.
 - Configuration docs show how to use AI/ML API and other OpenAI-compatible
   gateways through the `openai-compatible` provider.
 - Added a guide to MCP servers and Docker Compose sidecars that explains where `localhost`,
@@ -117,6 +158,11 @@ All notable changes to SkillEvaluator are documented in this file.
   bundle validation and overlap checks, and authenticated MCP setup. Correct
   the Tier 3 verdict and native task walkthroughs, the GitHub collection
   comment recipe, and the benchmark backfill and CI release instructions.
+- Clarify timestamped report collisions, Tier 3 dataset-size preflight, and
+  the guidance file and Python interpreter used in the activation walkthrough.
+- Correct the CI quality gate and released workflow links, document setup and
+  runtime compatibility, and clarify Tier 2 catalog limits, Tier 3 verdicts,
+  report rebuilding, and trace promotion.
 
 ## 1.2.1 - 2026-11-24
 

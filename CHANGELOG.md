@@ -145,6 +145,8 @@ All notable changes to SkillEvaluator are documented in this file.
   bundle validation and overlap checks, and authenticated MCP setup. Correct
   the Tier 3 verdict and native task walkthroughs, the GitHub collection
   comment recipe, and the benchmark backfill and CI release instructions.
+- Clarify timestamped report collisions, Tier 3 dataset-size preflight, and
+  the guidance file and Python interpreter used in the activation walkthrough.
 
 ## 1.2.1 - 2026-11-24
 

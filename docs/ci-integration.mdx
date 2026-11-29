@@ -10,8 +10,7 @@ model-backed checks separately.
 
 For the prebuilt runtime and one-file consumer setup, see
 [GitHub Actions](/skills/skillevaluator/github-actions). The recipe below installs tools explicitly;
-its PR-comment step is separate from the reusable publisher's hosted-feedback
-setup.
+its PR-comment step posts a short summary and links to the report artifact.
 
 ## Exit codes
 
@@ -35,7 +34,7 @@ Each flag earns its place:
 
 - **`--profile default`** pins the standard validation policy explicitly instead of relying on the environment, so the gate behaves identically on every runner. The active profile name is stamped into the HTML and JSON reports (and printed in the run banner with `--verbose`), so a run always records which gate was applied.
 - **`--tiers 1`** runs static checks without provider-backed deduplication or live agent evaluation. Use `--tiers 1,2` once you add a provider secret, or omit the option to include live evaluation after configuring its runtime. `--no-dedup` alone skips only deduplication and still runs live evaluation.
-- **`-r json,markdown,sarif`** writes machine-readable JSON, a Markdown PR comment, and a SARIF file for GitHub Code Scanning.
+- **`-r json,markdown,sarif`** writes machine-readable JSON, a Markdown report, and a SARIF file for GitHub Code Scanning.
 - **`-o reports`** collects everything in one directory for artifact upload.
 - **`--min-score 70`** is the default quality bar, written out explicitly so raising it later is a visible one-line diff.
 
@@ -43,7 +42,7 @@ Each flag earns its place:
 
 A complete workflow: install with uv, add the external Semgrep, SkillSpector,
 and Gitleaks scanners for a complete security result, validate, upload the
-reports, and post the Markdown report on the pull request.
+reports, and post a summary with the artifact link on same-repository pull requests.
 
 ```yaml title="ci.yml"
 name: Validate skills
@@ -62,6 +61,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # v8.3.0
@@ -91,11 +92,13 @@ jobs:
           sudo mv gitleaks /usr/local/bin/
 
       - name: Validate skills
+        id: validate
         run: |
           skillevaluator validate ./skills --profile default --tiers 1 \
             -r json,markdown,sarif -o reports --min-score 70
 
       - name: Upload reports
+        id: reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -140,22 +143,41 @@ jobs:
           sarif_file: ${{ steps.sarif.outputs.path }}
           category: skillevaluator
 
-      - name: Post the Markdown report as a PR comment
-        if: always() && github.event_name == 'pull_request'
+      - name: Post the report summary as a PR comment
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.reports.outputs.artifact-url != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          REPORT_ARTIFACT_URL: ${{ steps.reports.outputs.artifact-url }}
+          VALIDATION_OUTCOME: ${{ steps.validate.outcome }}
         with:
           script: |
             const fs = require("fs");
-            const [latest] = fs.readdirSync("reports")
-              .filter((f) => f.endsWith(".md"))
-              .sort()
-              .reverse();
-            if (!latest) return;
+            const artifactUrl = process.env.REPORT_ARTIFACT_URL;
+            if (!artifactUrl || !fs.existsSync("reports")) return;
+
+            let summary = process.env.VALIDATION_OUTCOME === "success"
+              ? "Validation passed."
+              : "Validation did not pass.";
+            const catalog = "reports/catalog-summary.json";
+            if (fs.existsSync(catalog)) {
+              try {
+                const { total, passed, failed } = JSON.parse(fs.readFileSync(catalog, "utf8"));
+                if ([total, passed, failed].every(n => Number.isSafeInteger(n) && n >= 0)
+                    && total === passed + failed) {
+                  summary = `${passed} passed · ${failed} failed · ${total} total.`;
+                }
+              } catch {
+                core.warning("Could not read the catalog summary. See the report artifact.");
+              }
+            }
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: fs.readFileSync(`reports/${latest}`, "utf8"),
+              body: `**SkillEvaluator**\n\n${summary}\n\n[Download the reports](${artifactUrl})`,
             });
 ```
 
@@ -169,11 +191,14 @@ update either, take the new commit or checksum from the release page.
 
 SkillEvaluator installs Bandit, and the `security` extra adds pip-audit. Semgrep and SkillSpector
 stay in separate uv tool environments, while Gitleaks is installed from its
-official [releases](https://github.com/gitleaks/gitleaks/releases). Report
-filenames embed a sortable timestamp (`skillevaluator-output-<timestamp>.md`),
-which is why a lexicographic sort finds the newest one. The `if: always()`
-conditions keep reports flowing even when validation fails — which is exactly
-when you want them.
+official [releases](https://github.com/gitleaks/gitleaks/releases). The
+`if: always()` conditions retain available reports even when validation fails.
+For a collection, the comment uses the counts from `reports/catalog-summary.json`.
+Individual reports live in skill subdirectories. For a single skill, the
+comment shows the validation step's result. Both link to the uploaded artifact.
+Fork PRs can download available reports from the Actions run. The comment step
+skips those PRs because the standard fork token is read-only. For a comment
+that updates on new results, use the [reusable feedback workflow](/skills/skillevaluator/github-actions#enable-pr-comments).
 
 The same shape ports to any CI system: install, run `validate`, gate on the exit code, archive `reports/`.
 

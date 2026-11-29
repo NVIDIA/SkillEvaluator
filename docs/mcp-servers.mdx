@@ -69,6 +69,64 @@ operator, and a literal credential is rejected. The two allowlist variables,
 described in [Environment Variables](/skills/skillevaluator/environment-variables).
 They are set on the host that runs `skillevaluator`, never by the skill.
 
+### Send an authentication header to a remote server
+
+The examples below use generated Harbor tasks with Claude Code. For an HTTP
+server, use `headers` to define the request headers. Replace the URL with the
+endpoint that accepts your dedicated service token.
+
+```toml title="evals/environment/mcp_servers.toml"
+[[mcp_servers]]
+name = "service-tools"
+transport = "streamable-http"
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer ${MCP_SERVICE_TOKEN}" }
+```
+
+Add the variable name to `harbor.runtime_env` so SkillEvaluator passes its
+value from the host to the trial. Merge this setting into any existing config.
+
+```yaml title="evals/config.yml"
+schema_version: 1
+harbor:
+  runtime_env:
+    - MCP_SERVICE_TOKEN
+```
+
+In the shell running SkillEvaluator, export the token and approve both the
+variable name and the endpoint hostname. Keep any other approvals in the
+existing comma-separated lists.
+
+```bash
+export MCP_SERVICE_TOKEN="<dedicated service token>"
+export SKILLEVALUATOR_ALLOWED_MCP_SECRETS=MCP_SERVICE_TOKEN
+export SKILLEVALUATOR_ALLOWED_MCP_HOSTS=mcp.example.com
+skillevaluator tier3 validate ./my-skill --strict
+```
+
+The host allowlist matches the hostname without the scheme, port, or path.
+Agent and evaluator credentials are always blocked from this configuration.
+
+### Set the environment for a stdio server
+
+The generated-task Claude Code runtime supports an `env` map for variables
+supplied to the stdio process. Replace the earlier `local-tools` entry with
+this example if your trial image contains the Python module `my_mcp_server`
+and the module reads `TOOL_MODE`.
+
+```toml title="evals/environment/mcp_servers.toml"
+[[mcp_servers]]
+name = "local-tools"
+transport = "stdio"
+command = "python3"
+args = ["-m", "my_mcp_server"]
+env = { TOOL_MODE = "read-only" }
+```
+
+To take a value from the host, use a `${VAR}` reference and list `VAR` in
+`harbor.runtime_env`. For a dedicated credential, the operator must also
+approve the variable name with `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
+
 ## Add sidecar services
 
 A sidecar is a service that Docker Compose starts beside the agent: a mock API,

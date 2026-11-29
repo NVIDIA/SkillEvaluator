@@ -38,6 +38,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
+  saved comparison catalogs when switching from the retired hosted model.
 - Tier 1 accepts automatically discovered SkillSpector releases starting at
   2.13.7 that report a plain `X.Y.Z` version. Other versions, such as
   `2.13.7rc1` or `2.13.7.post1`, use the managed runtime. Managed installs and
@@ -78,8 +80,10 @@ All notable changes to SkillEvaluator are documented in this file.
   instead of as part of the command.
 - The CLI reference now covers `ci init`, `ci status`, `ci demo` and `--hook-waivers`. A test
   fails when a visible command or long option is missing from the page.
-- Document how to select `nvidia/nemotron-3.5-embed-1b` for Tier 2 CI on GitHub
-  and GitLab. NVIDIA Build retired the previous default's hosted endpoint.
+- Document the active NVIDIA Build embedding model for installed releases,
+  bundle validation and overlap checks, and authenticated MCP setup. Correct
+  the Tier 3 verdict and native task walkthroughs, the GitHub collection
+  comment recipe, and the benchmark backfill and CI release instructions.
 
 ## 1.2.1 - 2026-11-24
 

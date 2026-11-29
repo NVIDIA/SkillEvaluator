@@ -81,7 +81,19 @@ Direct `tier1 PATH`, `tier1 validate PATH`, and `tier2 PATH` default to
 | `-r, --report [cli\|json\|html\|markdown\|sarif\|junit\|github]` | `cli,json,html` for direct workflows; `cli` for focused commands | Report format(s). Accepts comma- or space-separated values (`-r cli,json,html` or `-r cli json html`) and may be repeated. The compact default view writes html+json unless `-r` is passed explicitly, which is honored exactly (including `cli`). `github` prints workflow commands to stdout and does not write a file. |
 | `-o, --output-dir DIRECTORY` | `reports` | Directory for generated reports. |
 
-In practice: a default `validate` run (no `-r`) shows the compact pipeline view **and** writes `json` + `html` report files; passing `-r` takes over completely — `-r cli` really means terminal output only, no files, and `-r github` prints GitHub Actions annotations to stdout without a report file. The focused expert commands take the `cli` default literally: they print the full terminal report and write files only for the formats you request with `-r`. A `validate` run writes `skillevaluator-output-<timestamp>.json` / `.html` (plus `.md` with `-r markdown`, `.sarif.json` with `-r sarif`, or `.junit.xml` with `-r junit`); standalone commands write a fixed `skillevaluator-<kind>` basename (for example `skillevaluator-quality.json`), so a re-run overwrites the previous report. Direct workflows write `skillevaluator-tier1` or `skillevaluator-tier2` reports in the selected formats and also overwrite previous files with that basename. Filename conventions and report anatomy live in [Reports & Results](/skills/skillevaluator/reports).
+A default `validate` run shows the compact pipeline view and writes JSON and
+HTML reports. Use `-r cli` for the terminal report or `-r github` for GitHub
+Actions annotations on stdout. For a skill target, `validate` also writes
+`BENCHMARK.md` regardless of the selected formats. Focused expert commands
+print the terminal report by default and write files for the formats you
+request with `-r`.
+
+File reports from `validate` use the basename
+`skillevaluator-output-<timestamp>`. Standalone commands use a fixed
+`skillevaluator-<kind>` basename, such as `skillevaluator-quality.json`.
+Direct Tier 1 and Tier 2 workflows use `skillevaluator-tier1` and
+`skillevaluator-tier2`. Re-running a command with a fixed basename overwrites
+its previous reports. See [Reports & Results](/skills/skillevaluator/reports).
 
 **Exit codes.** Commands communicate through a small exit-code contract — this is what your CI gates on (see [Gate Your CI](/skills/skillevaluator/ci-integration)):
 
@@ -765,19 +777,19 @@ skillevaluator init-custom-grader ./my-skill
 
 ## init-harbor-task
 
-Create a bring-your-own-task (BYOT) Harbor starter template under `evals/harbor/`. See [Custom Graders & Tasks](/skills/skillevaluator/custom-graders) for how case IDs map to eval entries.
+Create a bring-your-own-task (BYOT) Harbor starter under `evals/harbor/`. The scaffold adds `evals/evals.json` if there is no existing dataset. To use the native task, add `--with-config` or set `harbor.task_source: native_harbor` in your config. The `auto` policy selects the eval dataset when both sources exist. See [Custom Graders & Tasks](/skills/skillevaluator/custom-graders#bring-your-own-task-byot).
 
-```bash title="Scaffold a Harbor task"
-skillevaluator init-harbor-task ./my-skill
+```bash title="Scaffold and select a Harbor task"
+skillevaluator init-harbor-task ./my-skill --with-config
 ```
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--force` | off | Overwrite an existing starter case. |
 | `--case-id TEXT` | `case-001` | Harbor case directory and eval entry id. |
-| `--mode [default\|default_plus_custom\|custom_only]` | `custom_only` | Grading mode the starter configures. |
+| `--mode [default\|default_plus_custom\|custom_only]` | `custom_only` | Grading mode to write with `--with-config`. |
 | `--language [python\|shell]` | `python` | Grader language. |
-| `--with-config` | off | Create or update `evals/config.yml` for native Harbor mode. |
+| `--with-config` | off | Create or update `evals/config.yml` with `harbor.task_source: native_harbor` and the selected grading mode. |
 
 ## view
 
@@ -1138,10 +1150,13 @@ An option for a tier that is not selected exits with a usage error before any ch
 | `--backend [harbor\|nemo-gym]` | `harbor` | Execution backend to check, as in [tier3 evaluate](#tier3-evaluate). `nemo-gym` checks the Gym CLI, the Docker daemon, the `SKILL_EVAL_NEMO_GYM_*` settings and each agent's policy endpoint. |
 | `--environment-kwarg`, `--ek` | none | `KEY=VALUE` non-secret constructor option for a Harbor-native non-Docker backend (repeatable). Pass the same values intended for evaluation. Docker and local reject all kwargs, and Kata accepts only `kata_runtime` and `kata_dns`; policy-owned fields are rejected for every eligible backend. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable) — check readiness with the model each agent will actually run. |
-| `--verify-models` | off | Tier 3: live per-agent catalog probe. Prints pass for verified access, warn for an inconclusive or non-authoritative result (success or failure), and fail only for a definitive credential, model, or configuration rejection. Tier 2: one embedding and one chat request. |
+| `--verify-models` | off | In Tier 3 with Harbor, probes each agent's model. Prints pass for verified access, warn for an inconclusive or non-authoritative result, and fail for a definitive credential, model, or configuration rejection. With NeMo Gym, prints a warning that model verification is unsupported. In Tier 2, sends one embedding and one chat request. |
 | `--json` | off | Write one JSON object to stdout instead of the table. Nothing else is written to stdout, including when a check fails. Click usage errors still exit `2` and print to stderr, not JSON. |
 
-`--json` uses this shape. `status` on each tier is the worst row (`fail` over `warn` over `pass`). The top-level `status` is the worst tier. `check` and `detail` have terminal escape sequences and control characters removed (tab and newline are kept), as in the table.
+This example shows the JSON format for the PyPI 1.2.1 release. `status` on each
+tier is the worst row (`fail` over `warn` over `pass`). The top-level `status`
+is the worst tier. `check` and `detail` have terminal escape sequences and
+control characters removed (tab and newline are kept), as in the table.
 
 ```json
 {
@@ -1152,8 +1167,8 @@ An option for a tier that is not selected exits with a usage error before any ch
       "tier": "1",
       "status": "fail",
       "checks": [
-        {"check": "CLI package", "status": "pass", "detail": "skillevaluator 1.0.1"},
-        {"check": "SkillSpector", "status": "pass", "detail": "2.13.4 at /usr/bin/skillspector"},
+        {"check": "CLI package", "status": "pass", "detail": "skillevaluator 1.2.1"},
+        {"check": "SkillSpector", "status": "pass", "detail": "2.13.6 at /usr/bin/skillspector"},
         {"check": "Semgrep", "status": "fail", "detail": "not installed. Optional; install separately with: uv tool install semgrep"}
       ]
     }

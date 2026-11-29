@@ -137,7 +137,7 @@ class TestEmbed:
 
         assert result == expected
         mock_openai.embeddings.create.assert_called_once_with(
-            model="nvidia/nemotron-3-embed-1b",
+            model="nvidia/nemotron-3.5-embed-1b",
             input=["hello", "world"],
             encoding_format="float",
             extra_body={"input_type": "passage"},
@@ -153,8 +153,17 @@ class TestEmbed:
         assert client.embed(["text"]) == [[1.0, 0.0]]
         sdk.embeddings.create.assert_called_once_with(model=model, input=["text"], encoding_format="float")
 
-    @pytest.mark.parametrize("model", [None, "publisher/nvidia/nemotron-3-embed-1b"])
-    def test_nvidia_default_at_explicit_endpoint_includes_passage_type(self, model) -> None:
+    @pytest.mark.parametrize(
+        "model",
+        [
+            None,
+            "nvidia/nemotron-3-embed-1b",
+            "publisher/nvidia/nemotron-3-embed-1b",
+            "nvidia/nemotron-3.5-embed-1b",
+            "publisher/nvidia/nemotron-3.5-embed-1b",
+        ],
+    )
+    def test_nvidia_model_at_explicit_endpoint_includes_passage_type(self, model: str | None) -> None:
         client = EmbeddingClient(model=model, api_key="test-key", base_url="http://127.0.0.1:12345/v1")
         sdk = MagicMock()
         sdk.embeddings.create.return_value = _make_fake_response([[1.0, 0.0]])

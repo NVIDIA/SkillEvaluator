@@ -95,9 +95,10 @@ embeddings; no separate embedding variables are needed. See
 </CardGroup>
 
 <Note>
-`dedup-scan` is an alias for `context-optimization-check` with the
-same analysis options. The default report basenames identify which command name
-was invoked.
+For skills, `dedup-scan` is an alias for `context-optimization-check`.
+For bundles, `dedup-scan` also accepts catalog options. The report basename
+matches the command you ran.
+[Plugin deduplication and catalogs](#plugin-deduplication-and-catalogs)
 </Note>
 
 The two checks differ in what they call out to:
@@ -105,7 +106,7 @@ The two checks differ in what they call out to:
 | | Intra-skill (`context-optimization-check`) | Inter-skill (`similarity-check`) |
 | --- | --- | --- |
 | **Scope** | Within one skill directory | Across a collection, or one candidate against a local catalog |
-| **Needs** | Embeddings provider **and** a chat LLM | Embeddings provider only — no chat LLM is ever called |
+| **Needs** | Embeddings provider **and** a chat LLM | Embeddings provider for skill comparisons |
 | **Comparison** | Pairwise cosine similarity, then Union-Find clustering, then LLM verification | Pairwise cosine similarity, or one target compared with catalog entries |
 | **Embedding storage** | Ephemeral, in memory per run | Ephemeral for a direct scan, or a versioned local JSON catalog |
 
@@ -519,6 +520,43 @@ Catalogs stay local unless you explicitly share them. Because they contain
 embeddings and other data derived from skill content, review them before
 sharing like any other generated project artifact.
 
+## Plugin deduplication and catalogs
+
+Use the current GitHub source for these checks. Direct `tier2 PATH` takes a
+single skill directory. For plugin folders or manifest files, use the commands
+in the [plugin walkthrough](/skills/skillevaluator/tier2-deduplication#check-plugin-overlap).
+
+- `tier2 dedup-scan PLUGIN` checks duplicate skill and rule references in
+  `agent_plugin.yaml` or `agent_plugin.yml` and repeated content within each
+  bundled skill. A bundle with no catalog records cross-catalog comparisons as
+  skipped. If you supply a catalog that cannot be used, the report gives the
+  reason and shows the requested comparisons did not run.
+- `tier2 similarity-check COLLECTION --type plugin --save-catalog FILE` builds
+  a description catalog. Use a destination outside the collection. This
+  indexes plugin names and descriptions and comparable bundled skills. If a
+  bundle lacks a description, only its comparable skills can be indexed.
+- `tier2 similarity-check PLUGIN --catalog FILE` compares the bundle and its
+  skills with the saved entries. Bundles can match on description similarity,
+  member-name overlap, or name collision. Add `--llm` to this command or to
+  `dedup-scan` for optional verdicts on bundle matches. Findings remain
+  advisory. Unsafe inputs can fail the scan.
+
+Plugin catalogs use description mode. Catalogs that contain plugin entries
+use JSON schema version 2, which requires a plugin query command. A plugin
+query also accepts a version 1 description catalog built from skills and uses
+it to compare bundled skills. Match the embedding provider, endpoint, model, and
+vector width used to build the catalog. Rebuild the catalog after changing the
+embedding model or the source collection.
+
+The shared bundle context budget defaults to 512 chunks and 25,000,000 scalar
+comparisons across bundled skills. Context analysis also caps work at 32 bundled
+skills, 256 files, 8 MiB of text, 100 chat reviews and 1,000,000 prompt
+characters. A budget stop leaves the affected context check incomplete.
+Review `plugin_context_budget` and `work_limit` in the JSON result. The
+`--plugin-context-max-chunks` and
+`--plugin-context-max-scalar-comparisons` flags adjust the shared chunk and
+comparison limits.
+
 ## Inside validate
 
 `validate` runs the intra-skill deduplication pass by default as part of a full
@@ -534,16 +572,20 @@ skillevaluator validate ./my-skill --no-dedup
 This still runs Tier 3 with autopilot. For keyless static checks only, select
 `skillevaluator validate ./my-skill --tiers 1`.
 
-All Tier 2 commands accept the standard report options (`-r cli,json,html,markdown`
-and `-o`). HIGH and CRITICAL findings, along with blocking analysis errors,
+Tier 2 commands accept the standard report options (`-r cli,json,html,markdown`
+and `-o`). For skills, HIGH and CRITICAL findings and blocking analysis errors
 produce a non-zero exit code; MEDIUM and LOW findings are advisory. Exit
 behavior is identical in every output mode, so these commands work as CI gates
 — see [Gate Your CI](/skills/skillevaluator/ci-integration).
 
-Inside the combined `validate` pipeline, Tier 2 also gates by default. Pass
+Inside the combined `validate` pipeline, skill deduplication gates by default. Pass
 `--no-block-on-dedup` to keep the scan and its findings in every report without
 letting those findings change `validate`'s exit code. Use `--no-dedup` only when
 you intend to skip Tier 2 entirely.
+
+To include bundle overlap in a plugin validation on current GitHub source,
+run `validate PLUGIN --tiers 1,2`. The Tier 2 overlap findings are advisory
+for plugins. Unsafe bundle inputs can still fail validation.
 
 ## Defaults and safety limits
 
@@ -558,7 +600,7 @@ you intend to skip Tier 2 entirely.
 | Frontmatter structure | 100 nesting levels, 20,000 nodes, 1,024 alias references, 1,024 items per mapping, sequence or `!!set`, 65,536 characters per value, integers up to 14,000 bits (about 4,200 digits), 4,194,304 characters in total across the document, counting an aliased value once per reference (or four times the length of the YAML text, if larger) | Bounds every Markdown mapping frontmatter Tier 2 parses; aliases and merge keys count after expansion. A `!!set` is written as a mapping, so it counts against the item limit, and its members count like any other value toward the per-value, integer and total-text limits. A decimal integer longer than 4,300 digits, Python's default limit for converting text to an integer, counts as invalid YAML, not as a limit failure |
 | Inter-skill name and description | 16,384 characters each | Per-field catalog text limit, in every embedding mode; description mode also caps `name: description` at 16,384 characters. A value that is not a string excludes the manifest and makes the scan incomplete |
 | Intra-skill content chunks | 1,024 | Per-skill ceiling, checked before any embedding request |
-| Intra-skill comparison work | 536,346,624 scalar comparisons | Bounds all-pairs clustering; allows all 1,024 chunks with embeddings of up to 1,024 dimensions, 836 chunks at 1,536 (OpenAI's default `text-embedding-3-small`), 724 at 2,048 (NVIDIA Build's default `nvidia/nemotron-3-embed-1b` and the OpenAI-compatible default `nvidia/nvidia/nemotron-3-embed-1b`), 591 at 3,072, and 512 at 4,096 |
+| Intra-skill comparison work | 536,346,624 scalar comparisons | Bounds all-pairs clustering; allows all 1,024 chunks with embeddings of up to 1,024 dimensions, 836 chunks at 1,536 (OpenAI's default `text-embedding-3-small`), 724 at 2,048 (NVIDIA Build's default `nvidia/nemotron-3.5-embed-1b` and the OpenAI-compatible default `nvidia/nvidia/nemotron-3-embed-1b`), 591 at 3,072, and 512 at 4,096 |
 | Intra-skill LLM review clusters | 50 | Most candidate clusters sent for chat-LLM review in one skill |
 | Intra-skill cluster members | 1,024 | Same as the chunk ceiling, so it never stops a scan on its own; the review prompt limits decide |
 | Intra-skill review prompt | 64,000 characters | One cluster's request, system prompt included; exactly repeated text (a Markdown section's body after its heading line) is listed once before this limit applies, when that shortens the request |
@@ -612,7 +654,10 @@ scan.
 - Intra-skill analysis sends retained content chunks to the configured
   embeddings provider. Only candidate clusters found by the embedding stage are
   sent to the configured chat LLM for classification.
-- `similarity-check` never calls a chat LLM.
+- Plugin catalog comparisons send bundle and member-skill names and descriptions
+  to the embeddings provider. With `--llm`, candidates for bundle verdicts
+  also send bundle names, descriptions, member names, the relative catalog
+  path, and similarity and member-overlap scores to the chat provider.
 - Catalog files are read and written locally; SkillEvaluator does not upload
   them to a catalog service.
 

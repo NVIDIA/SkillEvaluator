@@ -199,17 +199,16 @@ class EmbeddingClient:
         from openai import APIConnectionError, APIStatusError
 
         config = self._resolved_config()
+        model = self.model
         kwargs: dict[str, Any] = {}
-        if (
-            config.provider == "nv_build"
-            or self.model == EMBEDDING_DEFAULT_NVIDIA
-            or self.model.endswith("/" + EMBEDDING_DEFAULT_NVIDIA)
+        if config.provider == "nv_build" or f"/{model}".endswith(
+            (f"/{EMBEDDING_DEFAULT_NVIDIA}", f"/{SIMILARITY_DEFAULT_MODEL}")
         ):
             # Deduplication compares documents symmetrically, not queries to documents.
             kwargs["extra_body"] = {"input_type": "passage"}
         try:
             response = client.embeddings.create(
-                model=self.model,
+                model=model,
                 input=texts,
                 encoding_format="float",
                 **kwargs,

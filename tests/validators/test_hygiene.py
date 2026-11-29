@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.reporting import SARIFReporter
+from skillevaluator.validators import hygiene
 from skillevaluator.validators.hygiene import HygieneValidator
 
 
@@ -623,6 +624,7 @@ class TestRequirementsSymlinkBoundary:
 
         assert result.warnings == ["requirements.txt:1 - Unpinned: requests"]
 
+
 class TestRequirementsAuditEdgeCases:
     def test_utf8_bom_does_not_bypass_requirements_audit(self, tmp_path: Path):
         """A leading UTF-8 BOM must not hide banned or unpinned packages on line 1."""
@@ -653,3 +655,15 @@ class TestRequirementsAuditEdgeCases:
 
         assert result.errors == []
         assert result.warnings == ["requirements.txt:1 - Unpinned: zope.interface"]
+
+    @pytest.mark.parametrize("banned_name", ["demo-package", "Demo__Package"])
+    def test_banned_package_names_match_equivalent_spellings(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, banned_name: str
+    ):
+        monkeypatch.setattr(hygiene, "BANNED_PACKAGES", [banned_name])
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text("Demo._Package==1\n", encoding="utf-8")
+
+        result = HygieneValidator()._audit_dependencies(tmp_path)
+
+        assert result.errors == ["requirements.txt:1 - Banned package: demo._package"]

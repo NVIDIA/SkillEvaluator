@@ -65,6 +65,9 @@ All notable changes to SkillEvaluator are documented in this file.
   model they name. Claude 4.7 and later on those profiles no longer receive a
   `temperature` the provider rejects, and the Tier 3 Bedrock refusal fallback
   keeps the request's geography prefix.
+- Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
+  original line numbers and full dotted package names, and match equivalent
+  spellings of banned package names.
 
 ### Documentation
 

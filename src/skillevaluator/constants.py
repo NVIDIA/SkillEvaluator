@@ -6,7 +6,7 @@
 Based on SkillEvaluator HOW_TO_CONTRIBUTE_SKILLS.md, HOW_TO_CONTRIBUTE_WORKFLOW_RULES.md specifications.
 """
 
-from skillevaluator.provider_config import CHAT_DEFAULT_OPENAI, EMBEDDING_DEFAULT_NVIDIA, MAX_COMPLETION_TOKENS
+from skillevaluator.provider_config import CHAT_DEFAULT_OPENAI, MAX_COMPLETION_TOKENS
 
 # =============================================================================
 # SKILLS CONSTANTS
@@ -258,8 +258,8 @@ SIMILARITY_LOW_THRESHOLD = 0.50  # LOOSELY_RELATED
 # Default --threshold flag: reports CRITICAL + HIGH + MEDIUM by default
 SIMILARITY_DEFAULT_THRESHOLD = 0.75
 
-# Embedding model configuration
-SIMILARITY_DEFAULT_MODEL = EMBEDDING_DEFAULT_NVIDIA
+# Fallback for explicit embedding endpoints other than NVIDIA Build.
+SIMILARITY_DEFAULT_MODEL = "nvidia/nemotron-3-embed-1b"
 SIMILARITY_CHUNK_SIZE = 512  # tokens per chunk for full-body mode
 SIMILARITY_CHUNK_OVERLAP = 64  # token overlap between chunks
 

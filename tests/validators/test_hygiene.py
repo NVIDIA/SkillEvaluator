@@ -622,3 +622,34 @@ class TestRequirementsSymlinkBoundary:
         result = HygieneValidator()._audit_dependencies(skill)
 
         assert result.warnings == ["requirements.txt:1 - Unpinned: requests"]
+
+class TestRequirementsAuditEdgeCases:
+    def test_utf8_bom_does_not_bypass_requirements_audit(self, tmp_path: Path):
+        """A leading UTF-8 BOM must not hide banned or unpinned packages on line 1."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_bytes(b"\xef\xbb\xbfpycrypto==2.6.1\nrequests\n")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == ["requirements.txt:1 - Banned package: pycrypto"]
+        assert result.warnings == ["requirements.txt:2 - Unpinned: requests"]
+
+    def test_leading_blank_lines_preserve_accurate_line_numbers(self, tmp_path: Path):
+        """Leading blank lines must not shift reported requirement line numbers."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text("\n\nrequests\n", encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == []
+        assert result.warnings == ["requirements.txt:3 - Unpinned: requests"]
+
+    def test_dotted_package_name_is_not_truncated(self, tmp_path: Path):
+        """PEP 508 dotted distribution names must be preserved in diagnostics."""
+        requirements = tmp_path / "requirements.txt"
+        requirements.write_text("zope.interface\n", encoding="utf-8")
+
+        result = HygieneValidator()._check_requirements_file(requirements)
+
+        assert result.errors == []
+        assert result.warnings == ["requirements.txt:1 - Unpinned: zope.interface"]

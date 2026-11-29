@@ -44,6 +44,8 @@ All notable changes to SkillEvaluator are documented in this file.
   Retain the evaluated source digest and Tier 3 run identity in its benchmark,
   withhold the private provider identifier, and use the released Tier 1 image
   for CI inspection of its generated signature.
+- NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
+  saved comparison catalogs when switching from the retired hosted model.
 - Tier 3 computes baseline task identities without loading whole staged
   repository files into memory. Existing digests stay compatible, and a file
   that changes size while being hashed fails before baseline reuse.
@@ -63,6 +65,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 grading now credits successful Hermes skill reads and shell commands in
+  trajectories from other runners. OpenCode file reads, writes, and edits keep
+  their paths and replacement text in grading evidence. An unfinished Hermes
+  retry does not clear a failure, and a terminal's explicit working directory
+  applies only to that call. Failed OpenCode writes and edits do not verify
+  expected behavior. A Claude background-start receipt no longer counts as a
+  successful process exit. Grading uses the recorded result for Pi and OpenCode
+  file reads, even when the file contains a JSON error message.
 - Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
   original line numbers and full dotted package names, and match equivalent
   spellings of banned package names.
@@ -85,6 +95,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- Configuration docs show how to use AI/ML API and other OpenAI-compatible
+  gateways through the `openai-compatible` provider.
 - Added a guide to MCP servers and Docker Compose sidecars that explains where `localhost`,
   service names and commands resolve in Docker and local runs, and a cookbook for evaluating
   a CLI skill that needs a short-lived login using the configured provider's default agent.
@@ -101,6 +113,10 @@ All notable changes to SkillEvaluator are documented in this file.
   the includes-zero warning appear, MCP server fields and staged skill paths,
   the local-mode CLI version check, the model endpoint warning, and which token
   shapes Tier 3 results mask.
+- Document the active NVIDIA Build embedding model for installed releases,
+  bundle validation and overlap checks, and authenticated MCP setup. Correct
+  the Tier 3 verdict and native task walkthroughs, the GitHub collection
+  comment recipe, and the benchmark backfill and CI release instructions.
 
 ## 1.2.1 - 2026-11-24
 

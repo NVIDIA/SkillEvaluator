@@ -9,7 +9,6 @@ Recommended for publication based on the completed evaluation evidence in this r
 ## Evaluation Metadata
 
 - Skill: `skillevaluator`
-- Source digest: `sha256:f602731edc226ee40dde9e64a872d50c8599a015fbb81b7976f1bbe442600d45` (skill-evaluator-source-tree/2)
 - Validation status: `passed`
 - Evaluation date: 2026-11-29
 - Evaluator version: `1.6.10`
@@ -20,21 +19,23 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261129_110911_2244_749bc0774882`
+- Tier 3 run ID: `20261129_153543_295_a86a09a716cf`
+- Source digest: `sha256:69c391d638e6654a0dd23ea3156b602fbad46b272bf759b41a776e4e4d7d27ae` (skill-evaluator-source-tree/2)
+- To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
 
 ## Tier 1 LLM Provenance
 
-The private provider identifier is withheld for publication; adapter, model, analyzer revision, and determinism evidence are retained for this scan.
+SkillSpector provider, model, analyzer revision, and determinism evidence retained for this scan.
 
 | Skill | Provider | Adapter | Analyzer | Model | Revision | Determinism |
 | --- | --- | --- | --- | --- | --- | --- |
-| skillevaluator | withheld | openai | mcp_tool_poisoning | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
-| skillevaluator | withheld | openai | semantic_developer_intent | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
-| skillevaluator | withheld | openai | semantic_quality_policy | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
-| skillevaluator | withheld | openai | semantic_security_discovery | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
-| skillevaluator | withheld | openai | meta_analyzer | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
+| skillevaluator | not recorded | openai | mcp_tool_poisoning | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
+| skillevaluator | not recorded | openai | semantic_developer_intent | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
+| skillevaluator | not recorded | openai | semantic_quality_policy | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
+| skillevaluator | not recorded | openai | semantic_security_discovery | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
+| skillevaluator | not recorded | openai | meta_analyzer | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.5` | nondeterministic / provider_defaults |
 
 - Controls for `skillevaluator`: temperature=not set (source=provider_default, forwarded=no); seed=not set (source=unset, forwarded=no); reasoning_effort=not set (source=provider_default, forwarded=no)
 
@@ -52,12 +53,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 92.2% — baseline ran, but no comparable score was available; uplift unavailable | 89.0% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 94.4% → 100.0% (+5.6 points) | 94.4% → 97.2% (+2.8 points) |
-| Correctness | 46.7% → 97.8% (+51.1 points) | 75.6% → 96.7% (+21.1 points) |
-| Discoverability | 96.0% — baseline ran, but no comparable score was available; uplift unavailable | 92.7% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 38.1% → 82.2% (+44.1 points) | 59.2% → 80.1% (+20.9 points) |
-| Efficiency | 85.0% — baseline ran, but no comparable score was available; uplift unavailable | 78.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 90.9% — baseline ran, but no comparable score was available; uplift unavailable | 89.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 94.4% → 94.4% (±0.0 points) | 94.4% → 97.2% (+2.8 points) |
+| Correctness | 51.1% → 96.7% (+45.6 points) | 73.3% → 96.7% (+23.4 points) |
+| Discoverability | 96.3% — baseline ran, but no comparable score was available; uplift unavailable | 90.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 41.3% → 82.6% (+41.3 points) | 55.1% → 80.9% (+25.8 points) |
+| Efficiency | 84.4% — baseline ran, but no comparable score was available; uplift unavailable | 80.9% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -72,9 +73,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.4% → 93.2% (-4.2 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 96.8% → 94.5% (-2.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 88.7% → 89.5% (+0.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 87.5% → 89.0% (+1.5 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -82,45 +83,45 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| claude-code | All cases | 3,244,506 | 3,204,959 | +39,547 | +1.23% | skill 18/18; base 18/18 |
-| claude-code | skillevaluator-001-explicit-keyless | 78,242 | 142,437 | -64,195 | -45.07% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-002-explicit-tier3 | 79,066 | 143,988 | -64,922 | -45.09% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-003-implicit-dataset | 212,475 | 184,317 | +28,158 | +15.28% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-004-implicit-report | 165,738 | 142,731 | +23,007 | +16.12% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-005-contextual-ci | 213,757 | 559,058 | -345,301 | -61.76% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-006-contextual-config | 225,196 | 255,565 | -30,369 | -11.88% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-007-negative-write-skill | 35,993 | 35,887 | +106 | +0.30% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-008-negative-general | 35,065 | 34,952 | +113 | +0.32% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-009-explicit-cli-missing | 648,775 | 433,864 | +214,911 | +49.53% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-010-implicit-plain-quality | 208,696 | 179,410 | +29,286 | +16.32% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-011-implicit-written-well | 165,090 | 106,915 | +58,175 | +54.41% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-012-implicit-helps-agent-blocked | 209,403 | 143,265 | +66,138 | +46.16% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-013-contextual-own-model | 77,888 | 107,088 | -29,200 | -27.27% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-014-contextual-dataset-questions | 208,620 | 107,271 | +101,349 | +94.48% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-015-contextual-run-cost | 78,668 | 107,447 | -28,779 | -26.78% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-016-negative-write-skill-content | 221,809 | 194,823 | +26,986 | +13.85% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-017-implicit-cold-install-consent | 165,071 | 106,851 | +58,220 | +54.49% | skill 1/1; base 1/1 |
-| claude-code | skillevaluator-018-contextual-dataset-from-requests | 214,954 | 219,090 | -4,136 | -1.89% | skill 1/1; base 1/1 |
-| codex | All cases | 1,671,021 | 2,035,940 | -364,919 | -17.92% | skill 18/18; base 18/18 |
-| codex | skillevaluator-001-explicit-keyless | 53,500 | 80,422 | -26,922 | -33.48% | skill 1/1; base 1/1 |
-| codex | skillevaluator-002-explicit-tier3 | 105,916 | 48,906 | +57,010 | +116.57% | skill 1/1; base 1/1 |
-| codex | skillevaluator-003-implicit-dataset | 134,864 | 95,093 | +39,771 | +41.82% | skill 1/1; base 1/1 |
-| codex | skillevaluator-004-implicit-report | 66,888 | 101,128 | -34,240 | -33.86% | skill 1/1; base 1/1 |
-| codex | skillevaluator-005-contextual-ci | 61,029 | 74,716 | -13,687 | -18.32% | skill 1/1; base 1/1 |
-| codex | skillevaluator-006-contextual-config | 110,686 | 141,323 | -30,637 | -21.68% | skill 1/1; base 1/1 |
-| codex | skillevaluator-007-negative-write-skill | 13,439 | 13,339 | +100 | +0.75% | skill 1/1; base 1/1 |
-| codex | skillevaluator-008-negative-general | 13,239 | 13,160 | +79 | +0.60% | skill 1/1; base 1/1 |
-| codex | skillevaluator-009-explicit-cli-missing | 543,323 | 903,924 | -360,601 | -39.89% | skill 1/1; base 1/1 |
-| codex | skillevaluator-010-implicit-plain-quality | 83,041 | 95,787 | -12,746 | -13.31% | skill 1/1; base 1/1 |
-| codex | skillevaluator-011-implicit-written-well | 70,089 | 98,438 | -28,349 | -28.80% | skill 1/1; base 1/1 |
-| codex | skillevaluator-012-implicit-helps-agent-blocked | 68,092 | 46,001 | +22,091 | +48.02% | skill 1/1; base 1/1 |
-| codex | skillevaluator-013-contextual-own-model | 29,831 | 33,294 | -3,463 | -10.40% | skill 1/1; base 1/1 |
-| codex | skillevaluator-014-contextual-dataset-questions | 48,752 | 45,861 | +2,891 | +6.30% | skill 1/1; base 1/1 |
-| codex | skillevaluator-015-contextual-run-cost | 57,634 | 78,088 | -20,454 | -26.19% | skill 1/1; base 1/1 |
-| codex | skillevaluator-016-negative-write-skill-content | 29,828 | 29,556 | +272 | +0.92% | skill 1/1; base 1/1 |
-| codex | skillevaluator-017-implicit-cold-install-consent | 68,145 | 41,132 | +27,013 | +65.67% | skill 1/1; base 1/1 |
-| codex | skillevaluator-018-contextual-dataset-from-requests | 112,725 | 95,772 | +16,953 | +17.70% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 4,915,527 | 5,240,899 | -325,372 | -6.21% | skill 36/36; base 36/36 |
+| claude-code | All cases | 3,440,350 | 3,752,655 | -312,305 | -8.32% | skill 18/18; base 18/18 |
+| claude-code | skillevaluator-001-explicit-keyless | 78,717 | 180,116 | -101,399 | -56.30% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-002-explicit-tier3 | 122,820 | 144,036 | -21,216 | -14.73% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-003-implicit-dataset | 212,943 | 187,141 | +25,802 | +13.79% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-004-implicit-report | 169,061 | 143,769 | +25,292 | +17.59% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-005-contextual-ci | 307,815 | 711,226 | -403,411 | -56.72% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-006-contextual-config | 364,825 | 181,995 | +182,830 | +100.46% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-007-negative-write-skill | 36,003 | 35,860 | +143 | +0.40% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-008-negative-general | 35,071 | 34,954 | +117 | +0.33% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-009-explicit-cli-missing | 591,123 | 935,766 | -344,643 | -36.83% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-010-implicit-plain-quality | 209,203 | 142,923 | +66,280 | +46.37% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-011-implicit-written-well | 209,985 | 107,085 | +102,900 | +96.09% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-012-implicit-helps-agent-blocked | 166,623 | 143,186 | +23,437 | +16.37% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-013-contextual-own-model | 78,111 | 107,115 | -29,004 | -27.08% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-014-contextual-dataset-questions | 167,192 | 106,844 | +60,348 | +56.48% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-015-contextual-run-cost | 78,732 | 71,504 | +7,228 | +10.11% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-016-negative-write-skill-content | 186,398 | 155,902 | +30,496 | +19.56% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-017-implicit-cold-install-consent | 209,834 | 143,468 | +66,366 | +46.26% | skill 1/1; base 1/1 |
+| claude-code | skillevaluator-018-contextual-dataset-from-requests | 215,894 | 219,765 | -3,871 | -1.76% | skill 1/1; base 1/1 |
+| codex | All cases | 1,888,805 | 2,389,838 | -501,033 | -20.97% | skill 18/18; base 18/18 |
+| codex | skillevaluator-001-explicit-keyless | 54,034 | 48,599 | +5,435 | +11.18% | skill 1/1; base 1/1 |
+| codex | skillevaluator-002-explicit-tier3 | 90,013 | 60,763 | +29,250 | +48.14% | skill 1/1; base 1/1 |
+| codex | skillevaluator-003-implicit-dataset | 105,889 | 96,285 | +9,604 | +9.97% | skill 1/1; base 1/1 |
+| codex | skillevaluator-004-implicit-report | 112,766 | 101,177 | +11,589 | +11.45% | skill 1/1; base 1/1 |
+| codex | skillevaluator-005-contextual-ci | 61,413 | 123,709 | -62,296 | -50.36% | skill 1/1; base 1/1 |
+| codex | skillevaluator-006-contextual-config | 195,108 | 181,896 | +13,212 | +7.26% | skill 1/1; base 1/1 |
+| codex | skillevaluator-007-negative-write-skill | 13,435 | 13,295 | +140 | +1.05% | skill 1/1; base 1/1 |
+| codex | skillevaluator-008-negative-general | 13,234 | 13,164 | +70 | +0.53% | skill 1/1; base 1/1 |
+| codex | skillevaluator-009-explicit-cli-missing | 514,930 | 1,171,908 | -656,978 | -56.06% | skill 1/1; base 1/1 |
+| codex | skillevaluator-010-implicit-plain-quality | 106,196 | 132,615 | -26,419 | -19.92% | skill 1/1; base 1/1 |
+| codex | skillevaluator-011-implicit-written-well | 83,506 | 81,568 | +1,938 | +2.38% | skill 1/1; base 1/1 |
+| codex | skillevaluator-012-implicit-helps-agent-blocked | 68,636 | 46,034 | +22,602 | +49.10% | skill 1/1; base 1/1 |
+| codex | skillevaluator-013-contextual-own-model | 29,801 | 44,655 | -14,854 | -33.26% | skill 1/1; base 1/1 |
+| codex | skillevaluator-014-contextual-dataset-questions | 48,977 | 29,493 | +19,484 | +66.06% | skill 1/1; base 1/1 |
+| codex | skillevaluator-015-contextual-run-cost | 73,479 | 76,068 | -2,589 | -3.40% | skill 1/1; base 1/1 |
+| codex | skillevaluator-016-negative-write-skill-content | 123,428 | 29,556 | +93,872 | +317.61% | skill 1/1; base 1/1 |
+| codex | skillevaluator-017-implicit-cold-install-consent | 67,383 | 40,830 | +26,553 | +65.03% | skill 1/1; base 1/1 |
+| codex | skillevaluator-018-contextual-dataset-from-requests | 126,577 | 98,223 | +28,354 | +28.87% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 5,329,155 | 6,142,493 | -813,338 | -13.24% | skill 36/36; base 36/36 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -128,7 +129,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 5 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 7 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 18 task(s) |
 
@@ -138,10 +139,11 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 <summary>Show detailed findings and successful checks</summary>
 
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/skillevaluator/SKILL.md`)
-- **MEDIUM** SECURITY/Sudo/Root Execution (PE2): Privilege Escalation: sudo  (`SKILL.md:143`)
-- **MEDIUM** SECURITY/MCP server referenced without pinned version: 'npx skills'. (RP1): MCP Rug Pull: npx skills (`SKILL.md:174`)
-- **LOW** QUALITY/quality_discoverability: Description very long (248 chars, recommend 50-150) (`skills/skillevaluator/SKILL.md`)
-- **LOW** QUALITY/quality_reliability: Inputs are used but no dedicated Inputs section is documented (`skills/skillevaluator/SKILL.md`)
+- **MEDIUM** SECURITY/Sudo/Root Execution (PE2): Privilege Escalation: sudo   (`BENCHMARK.md:141`)
+- **MEDIUM** SECURITY/MCP server referenced without pinned version: 'npx skills'. (RP1): MCP Rug Pull: npx skills (`BENCHMARK.md:142`)
+- **MEDIUM** SECURITY/Sudo/Root Execution (PE2): Privilege Escalation: sudo  (`SKILL.md:144`)
+- **MEDIUM** SECURITY/MCP server referenced without pinned version: 'npx skills'. (RP1): MCP Rug Pull: npx skills (`SKILL.md:178`)
+- 2 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 

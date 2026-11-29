@@ -133,6 +133,9 @@ All notable changes to SkillEvaluator are documented in this file.
   comment recipe, and the benchmark backfill and CI release instructions.
 - Clarify timestamped report collisions, Tier 3 dataset-size preflight, and
   the guidance file and Python interpreter used in the activation walkthrough.
+- Correct the CI quality gate and released workflow links, document setup and
+  runtime compatibility, and clarify Tier 2 catalog limits, Tier 3 verdicts,
+  report rebuilding, and trace promotion.
 
 ## 1.2.1 - 2026-11-24
 

@@ -474,7 +474,12 @@ skillevaluator lint-scripts ./my-skill
 
 ## harness-check
 
-Show whether each agent harness loads, degrades or drops a skill. This is the Tier 1 `harness` check on its own, and it is static and keyless: no agent or model runs. `TARGET_PATH` is a skill folder, a folder of skills, or a plugin folder, which also gets a plugin panel. See [Harness Check](/skills/skillevaluator/harness-check) for a walkthrough with example output, and [Tier 1: Validation](/skills/skillevaluator/tier1-validation) for every rule.
+Show whether each agent harness loads, degrades or drops a skill. This runs the
+static, keyless Tier 1 `harness` check on its own. `TARGET_PATH` can be a skill
+folder, a folder of skills, or a plugin folder with a
+[supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
+See [Harness Check](/skills/skillevaluator/harness-check) for example output and
+[Tier 1: Validation](/skills/skillevaluator/tier1-validation) for the rules.
 
 ```bash title="Check one skill against two harnesses"
 skillevaluator harness-check ./my-skill --harness codex,claude-code
@@ -527,15 +532,18 @@ skillevaluator dedup-scan ./my-skill
 
 ## similarity-check
 
-Detect duplicate content across a collection with embedding similarity (inter-skill deduplication). Takes a content path — a single item or a folder of them.
+Detect duplicate content across a collection with embedding similarity
+(inter-skill deduplication). For skills, rules, or workflows, pass a collection
+directory. To query a skill catalog, pass the directory containing the
+candidate's `SKILL.md`. Plugin targets also accept supported manifest files.
 
 ```bash title="Compare a collection"
-skillevaluator similarity-check ./skills
+skillevaluator similarity-check ./my-collection --type skill
 ```
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--type [skill\|rules\|workflows\|plugin\|auto]` | `auto` | Content type of the target. Use `--type plugin` when building a catalog from a folder of bundles. |
+| `--type [skill\|rules\|workflows\|plugin\|auto]` | `auto` | Content type of the target. Use `--type skill` for skill collections with custom folder names and `--type plugin` for bundle collections. |
 | `--threshold FLOAT` | `0.75` | Minimum similarity to report. |
 | `--full-body` | off | Embed full file bodies instead of descriptions. Plugin catalogs use descriptions only. |
 | `--model TEXT` | provider default | Embedding model override. |
@@ -798,7 +806,10 @@ skillevaluator init-harbor-task ./my-skill --with-config
 
 ## view
 
-Open the latest HTML live-evaluation report for a skill. If the results exist but `report.html` is missing, `view` regenerates it before opening. It reuses the feedback the run saved in `result.json`, and the run's `what_to_fix.json` when there is one, and makes no LLM call. A run that saved no feedback still has its feedback rebuilt, with the LLM when a provider is configured, and its `what_to_fix.json` rewritten.
+Open the latest HTML live-evaluation report for a skill. If `report.html` is
+missing, `view` rebuilds it from the stored run. Complete saved feedback can be
+reused without provider calls. Missing, partial, or unusable feedback can trigger
+a call to a configured provider. See [report rebuilding](/skills/skillevaluator/reports#view).
 
 ```bash title="Open the latest report"
 skillevaluator view ./my-skill
@@ -1258,7 +1269,11 @@ skillevaluator health-check --tier 1 --json
 
 ## models
 
-List models visible through the selected provider's catalog. It uses the same provider and credential resolution as evaluation (see [Providers & Credentials](/skills/skillevaluator/configuration)), so it checks catalog reachability and model membership. NVIDIA Build and some compatible gateways expose public catalogs, so a listed model does **not** prove that the inference key works or that the model is compatible with the evaluation harness. `doctor --verify-models` reports such successful but non-authoritative checks as warnings. Top-level only; there is no tier-prefixed twin.
+List a bounded, filtered set of chat model candidates from the selected
+provider's catalog. A successful call confirms catalog reachability. Inference
+access and harness compatibility require their own checks. See
+[Providers & Credentials](/skills/skillevaluator/configuration#inspect-the-provider-model-catalog) for catalog
+transport requirements, gateway routing, and runtime verification.
 
 ```bash title="List the provider's models"
 skillevaluator models --limit 20

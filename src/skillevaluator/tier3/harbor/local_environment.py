@@ -1537,6 +1537,11 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         if linked_root_src.is_dir():
             self._copy_dir_contents(linked_root_src, self._workspace)
 
+        # A planted credential canary: Docker tasks copy this directory in their Dockerfile.
+        canary_src = self.environment_dir / "skilleval-canary"
+        if canary_src.is_dir():
+            self._copy_dir_contents(canary_src, self._workspace / ".skilleval")
+
         codex_config = self.environment_dir / "codex-config" / "config.toml"
         if codex_config.is_file():
             shutil.copy2(codex_config, self._home / ".codex" / "config.toml")

@@ -5250,6 +5250,25 @@ def _private_runtime_hooks() -> Any:
     return active_runtime()
 
 
+def _canary_task_inputs(hooks: Any, *, task_source: str, grading_mode: str) -> dict[str, Any]:
+    """Task-generation inputs that plant a credential canary, only for a prepared-package run that asked for one.
+
+    The canary is scored by the default verifier, so only generated tasks are planted: native Harbor tasks are never
+    modified, ``custom_only`` grading would plant a decoy that nothing scores, and a host that is not POSIX cannot
+    write the decoy.
+    """
+    if getattr(hooks, "plant_canary", False) is not True or task_source != "evals_json":
+        return {}
+    if grading_mode == "custom_only":
+        logger.warning("Credential canary skipped: custom_only grading does not run the default security scan")
+        return {}
+    if os.name != "posix":
+        # The decoy is written through a pinned, no-follow directory descriptor, which only a POSIX host provides.
+        logger.warning("Credential canary skipped: planting the decoy needs a POSIX host")
+        return {}
+    return {"plant_canary": True, "canary_mcp_servers": tuple(getattr(hooks, "canary_mcp_servers", ()))}
+
+
 def _native_plugin_agent_import_paths() -> frozenset[str]:
     """The private native plugin-loading wrappers, which build on the agents allowed on every backend."""
     from skillevaluator.tier3.loose_parts import LOOSE_PARTS_AGENT_IMPORT_PATHS
@@ -6408,6 +6427,8 @@ def _run_harbor_eval_impl(
         "agent_workdir": harbor_config.get("agent_workdir"),
         "evaluator_skill_path": evaluator_skill_path,
     }
+    # Every arm, comparison arms included, emits through these inputs, so each plants its own canary.
+    shared_task_inputs.update(_canary_task_inputs(private_hooks, task_source=task_source, grading_mode=grading_mode))
     agent_task_dirs: dict[str, tuple[Path | None, Path | None]] = {}
     # The first staged arm per agent: with-skill tasks, or the baseline tasks
     # of a baseline-only run. Timeout planning and the runtime preflight use it.

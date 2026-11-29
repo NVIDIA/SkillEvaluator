@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -183,6 +184,51 @@ def test_arm_neutral_dataset_and_staged_task_digests(tmp_path: Path) -> None:
     assert first_tree == baseline_store.baseline_task_tree_digest({"codex": [baseline]})
     (baseline / "repo/tools/helper.py").write_text("VALUE = 2\n", encoding="utf-8")
     assert first_tree != baseline_store.baseline_task_tree_digest({"codex": [baseline]})
+
+
+def _baseline_tasks(root: Path, name: str, *, plant: bool) -> list[Path]:
+    from skillevaluator.tier3.harbor.adapter import generate_harbor_tasks
+
+    skill = root / "demo"
+    if not skill.exists():
+        (skill / "evals").mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Fixture.\n---\n# Demo\n", encoding="utf-8")
+        cases = [{"id": f"case-{index}", "question": "Say hello.", "ground_truth": "Hello."} for index in range(2)]
+        _write(skill / "evals/evals.json", {"skill_name": "demo", "evals": cases})
+    return generate_harbor_tasks(skill, root / name, with_skill=False, arm_suffix="-without-skill", plant_canary=plant)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="planting the decoy needs a POSIX host")
+def test_baselines_planted_with_different_tokens_have_the_same_digests(tmp_path: Path) -> None:
+    first, second = (_baseline_tasks(tmp_path, name, plant=True) for name in ("first", "second"))
+    plain = _baseline_tasks(tmp_path, "plain", plant=False)
+
+    def tokens(tasks: list[Path]) -> set[str]:
+        return {
+            json.loads((task / "tests/entry.json").read_text("utf-8"))["skilleval_canary"]["token"] for task in tasks
+        }
+
+    assert tokens(first).isdisjoint(tokens(second))
+    tree = baseline_store.baseline_task_tree_digest({"codex": first})
+    assert tree == baseline_store.baseline_task_tree_digest({"codex": second})
+    assert baseline_store.identity_dataset_digest(first) == baseline_store.identity_dataset_digest(second)
+    assert baseline_store.identity_dataset_digest(first) == baseline_store.identity_dataset_digest(plain)
+    # A baseline staged without a canary is a different environment, so it cannot be reused for a planted run.
+    assert tree != baseline_store.baseline_task_tree_digest({"codex": plain})
+    # What the token does not touch still counts.
+    entry_path = first[0] / "tests/entry.json"
+    entry = json.loads(entry_path.read_text("utf-8")) | {"question": "Say goodbye."}
+    entry_path.write_text(json.dumps(entry), encoding="utf-8")
+    assert tree != baseline_store.baseline_task_tree_digest({"codex": first})
+    assert baseline_store.identity_dataset_digest(first) != baseline_store.identity_dataset_digest(second)
+
+
+def test_an_entry_that_holds_no_canary_is_hashed_byte_for_byte(tmp_path: Path) -> None:
+    (task,) = _baseline_tasks(tmp_path, "plain", plant=False)[:1]
+    before = baseline_store.baseline_task_tree_digest({"codex": [task]})
+    entry_path = task / "tests/entry.json"
+    entry_path.write_text(json.dumps(json.loads(entry_path.read_text("utf-8"))), encoding="utf-8")
+    assert baseline_store.baseline_task_tree_digest({"codex": [task]}) != before
 
 
 @pytest.mark.parametrize(

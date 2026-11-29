@@ -179,6 +179,15 @@ class ComparisonRuntime:
         self.members = package.native_source.member_skills if options.member_skills else ()
         self.loose_plan = LoosePartsPlan(requested=options.loose_parts, order=self.agents)
 
+    @property
+    def plant_canary(self) -> bool:
+        """Whether the native runtime plants a credential canary; the runner reads this wrapper, not the hooks."""
+        return getattr(self.native, "plant_canary", False) is True
+
+    @property
+    def canary_mcp_servers(self) -> tuple[str, ...]:
+        return tuple(getattr(self.native, "canary_mcp_servers", ()))
+
     def begin_attempt(self) -> None:
         """Start a fresh comparison attempt alongside the native runtime's reset."""
         begin = getattr(self.native, "begin_attempt", None)

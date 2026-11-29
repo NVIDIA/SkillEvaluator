@@ -264,6 +264,7 @@ def evaluate_plugin(
             evidence_options=evidence,
             observer_factory=observer_factory,
             max_setup_retries=retries,
+            canary_check=True,
         )
     result = outcome.result
     result["plugin_inventory"] = validation.metadata.get("plugin", {})

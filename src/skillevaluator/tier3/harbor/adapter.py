@@ -89,6 +89,11 @@ _VERIFIER_FILES = (
     _EVAL_CORE_DIR.parent.parent / "evidence.py",
 )
 _EVALUATOR_TESTS_SUBDIR = "skill_evaluator"
+# The verifier-only entry key that carries a planted credential canary. Kept as a literal so task generation never
+# imports the scanner; tests pin it to plugin_security.CANARY_ENTRY_KEY.
+_CANARY_ENTRY_KEY = "skilleval_canary"
+# The canary scanner is staged beside the verifier only for tasks that plant a canary.
+_CANARY_SCANNER_FILE = _EVAL_CORE_DIR / "plugin_security.py"
 # Harbor's agent setup checks each prerequisite command (curl, bash, pgrep, rg,
 # stdbuf) in every trial and apt-installs the missing ones. Claude Code's setup
 # needs pgrep, so procps in every generated image removes that per-trial apt
@@ -2248,6 +2253,7 @@ def _write_task_toml(
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     arm_suffix: str = "",
+    canary_env: dict[str, str] | None = None,
 ) -> None:
     entry_id = entry.get("id", "unknown")
     expected_skill = entry.get("expected_skill") or "none"
@@ -2295,7 +2301,9 @@ network_mode = "public"
 skills_dir = "/workspace/skills"
 """
 
-    content += _runtime_env_toml_block(runtime_env)
+    # The planted canary variable reaches the agent's environment only: MCP validation below and the verifier
+    # environment keep the operator's own variables.
+    content += _runtime_env_toml_block({**(runtime_env or {}), **(canary_env or {})})
     content += _pre_agent_setup_healthcheck_toml_block(pre_agent_setup)
 
     if mcp_servers:
@@ -2386,6 +2394,7 @@ def _write_entry_json(
     custom_grader: bool = False,
     evaluated_skill: str | None = None,
     agent_workdir: str | None = "/workspace",
+    canary: dict[str, Any] | None = None,
 ) -> None:
     tests_dir = task_dir / "tests"
     tests_dir.mkdir(parents=True, exist_ok=True)
@@ -2395,7 +2404,8 @@ def _write_entry_json(
             raise ValueError("SkillEvaluator default grading requires a trusted evaluated skill identity")
         trusted_identity["evaluated_skill"] = evaluated_skill
     entry_with_flag = {
-        **entry,
+        # Only the evaluator plants a canary: the verifier reads this key, so an authored one is never kept.
+        **{key: value for key, value in entry.items() if key != _CANARY_ENTRY_KEY},
         **trusted_identity,
         "has_skill": has_skill,
         "skill_workspace_mode": workspace_mode,
@@ -2406,6 +2416,8 @@ def _write_entry_json(
         # determines the security check's immutable output-directory scope.
         "agent_workdir": _validated_agent_workdir(agent_workdir),
     }
+    if canary is not None:
+        entry_with_flag[_CANARY_ENTRY_KEY] = canary
     (tests_dir / "entry.json").write_text(json.dumps(entry_with_flag, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -2458,12 +2470,16 @@ def _replace_evaluator_tests_dir(task_dir: Path) -> Path:
     return evaluator_dir
 
 
-def _copy_verifier(task_dir: Path) -> None:
-    """Copy verifier code into a clean evaluator-owned tests subdirectory."""
+def _copy_verifier(task_dir: Path, *, canary_scanner: bool = False) -> None:
+    """Copy verifier code into a clean evaluator-owned tests subdirectory.
+
+    ``canary_scanner`` also stages the credential canary scanner, for tasks that plant a canary.
+    """
     tests_dir = task_dir / "tests"
     tests_dir.mkdir(parents=True, exist_ok=True)
     evaluator_dir = _replace_evaluator_tests_dir(task_dir)
-    for src in _VERIFIER_FILES:
+    sources = (*_VERIFIER_FILES, _CANARY_SCANNER_FILE) if canary_scanner else _VERIFIER_FILES
+    for src in sources:
         if src.exists():
             shutil.copy2(src, evaluator_dir / src.name)
         else:
@@ -4228,6 +4244,7 @@ def _write_dockerfile(
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     grading_mode: str = "default",
+    canary: dict[str, Any] | None = None,
 ) -> None:
     """Generate a Dockerfile that installs skills into the container.
 
@@ -4236,6 +4253,9 @@ def _write_dockerfile(
       2. Pre-built base image (when *base_image* is set) -- only COPY layers
       3. ``scripts/requirements.txt`` + ``scripts/apt-packages.txt`` -- auto-detected deps
       4. Default generic Dockerfile
+
+    ``canary`` is a planted credential canary spec: its decoy is staged into the build context and copied into the
+    workspace by every one of these Dockerfiles.
     """
     env_dir = task_dir / "environment"
     env_dir.mkdir(parents=True, exist_ok=True)
@@ -4316,6 +4336,12 @@ def _write_dockerfile(
         _check_staged_baseline_does_not_contain_target(env_dir, skill_path)
 
     agent_config_lines = _write_agent_configs(env_dir)
+    if canary is not None:
+        from skillevaluator.tier3.plugin_canary import stage_canary_context
+
+        # These lines reach the default, base-image and custom Dockerfiles alike, and are repeated after the
+        # final input projection.
+        agent_config_lines += stage_canary_context(env_dir, canary)
     include_repo = (env_dir / "repo").exists()
     include_repo_linked_root = (env_dir / "repo-linked-root").exists()
 
@@ -6250,6 +6276,8 @@ def _generate_harbor_tasks_into(
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     arm_suffix: str = "",
+    plant_canary: bool = False,
+    canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
     """Generate Harbor task directories inside a private output directory.
 
@@ -6278,6 +6306,9 @@ def _generate_harbor_tasks_into(
             defaults.
         agent_workdir: Optional default working directory for agent command
             execution inside the Harbor task environment.
+        plant_canary: Plant a random credential canary in every generated task: a decoy file in the workspace, an
+            environment variable and a verifier-only entry that the verifier scores. Off by default.
+        canary_mcp_servers: Names of the MCP servers a planted canary's spec covers.
 
     Returns:
         List of generated task directory paths.
@@ -6337,6 +6368,18 @@ def _generate_harbor_tasks_into(
             shutil.rmtree(task_dir)
         task_dir.mkdir(parents=True)
 
+        # Every task gets its own token. The decoy's roots are /workspace and a non-root agent working directory.
+        canary = None
+        if plant_canary:
+            from skillevaluator.tier3.plugin_canary import prepare_canary_entry
+
+            canary = prepare_canary_entry(
+                {},
+                plant=True,
+                workspace_roots=("/workspace", *((agent_workdir,) if agent_workdir not in (None, "/") else ())),
+                mcp_servers=canary_mcp_servers,
+            )
+
         _write_instruction(task_dir, normalized_entry.get("question", ""))
         _write_task_toml(
             task_dir,
@@ -6349,8 +6392,9 @@ def _generate_harbor_tasks_into(
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             arm_suffix=arm_suffix,
+            canary_env=canary.environment if canary is not None else None,
         )
-        _copy_verifier(task_dir)
+        _copy_verifier(task_dir, canary_scanner=canary is not None)
         custom_grader = _copy_custom_grader(task_dir, skill_path, grading_mode, evals_dir=evals_dir)
         _write_entry_json(
             task_dir,
@@ -6362,6 +6406,7 @@ def _generate_harbor_tasks_into(
             custom_grader=custom_grader,
             evaluated_skill=(skill_path.name if grading_mode in ("default", "default_plus_custom") else None),
             agent_workdir=agent_workdir or "/workspace",
+            canary=canary.spec if canary is not None else None,
         )
         _write_test_sh(task_dir, grading_mode=grading_mode, custom_grader=custom_grader)
 
@@ -6384,6 +6429,7 @@ def _generate_harbor_tasks_into(
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             grading_mode=grading_mode,
+            canary=canary.spec if canary is not None else None,
         )
 
         task_dirs.append(case_id)
@@ -6774,8 +6820,13 @@ def generate_harbor_tasks(
     evaluator_skill_path: Path | None = None,
     _baseline_alias_validation: _BaselineAliasValidation | None = None,
     arm_suffix: str = "",
+    plant_canary: bool = False,
+    canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
-    """Generate tasks from one private evals snapshot, then publish exactly."""
+    """Generate tasks from one private evals snapshot, then publish exactly.
+
+    ``plant_canary`` plants a random credential canary in every task (see ``_generate_harbor_tasks_into``).
+    """
     _reject_baseline_pre_agent_setup(with_skill=with_skill, pre_agent_setup=pre_agent_setup)
 
     if not isinstance(arm_suffix, str):
@@ -6805,6 +6856,8 @@ def generate_harbor_tasks(
                 evaluator_skill_path=private_skill_path,
                 _baseline_alias_validation=_baseline_alias_validation,
                 arm_suffix=arm_suffix,
+                plant_canary=plant_canary,
+                canary_mcp_servers=canary_mcp_servers,
             )
     if find_evals_file(evaluator_skill_path) is None:
         raise FileNotFoundError(f"No evals dataset found in {evaluator_skill_path / 'evals'}")
@@ -6874,6 +6927,8 @@ def generate_harbor_tasks(
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             arm_suffix=arm_suffix,
+            plant_canary=plant_canary,
+            canary_mcp_servers=canary_mcp_servers,
         )
         relative_tasks = [task.relative_to(private_output) for task in private_tasks]
         if output_requires_provenance:

@@ -35,7 +35,11 @@ _NON_COMPARISON_FIELDS = frozenset(
 )
 _ARM_TASK_NAME_SUFFIX = re.compile(r"(?m)^(\s*name\s*=\s*['\"][^'\"\r\n]*)-(?:with|without)-skill(['\"]\s*(?:#.*)?)$")
 _ARM_TASK_DIR_SUFFIX = re.compile(r"-(?:with|without)-skill$")
-_ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names"})
+# A planted credential canary holds a fresh random token in every task, so no baseline could ever match without this.
+_CANARY_ENTRY_KEY = "skilleval_canary"
+_ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names", _CANARY_ENTRY_KEY})
+_CANARY_CONTEXT_PREFIX = "environment/skilleval-canary/"
+_CANARY_ENV_LINE = re.compile(r'(?m)^"SKILLEVAL_CANARY_API_KEY" = "[^"\r\n]*"\r?\n')
 BASELINE_ANNOTATION_KEYS = (
     "_trial_name",
     "_trial_root_name",
@@ -109,6 +113,18 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
+def _entry_without_canary(content: bytes) -> bytes:
+    """A staged entry without its planted canary; an entry that holds none is hashed as it is."""
+    try:
+        entry = json.loads(content.decode("utf-8"))
+    except ValueError:
+        return content
+    if not isinstance(entry, dict) or _CANARY_ENTRY_KEY not in entry:
+        return content
+    del entry[_CANARY_ENTRY_KEY]
+    return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
 def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> str:
     """Hash the staged without-skill task trees, normalizing arm-specific task names."""
     digest = hashlib.sha256()
@@ -120,14 +136,16 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> 
             digest.update(header)
             for path in sorted(task_dir.rglob("*")):
                 relative = path.relative_to(task_dir).as_posix()
-                if relative == "environment/repo-context.json":
+                if relative == "environment/repo-context.json" or relative.startswith(_CANARY_CONTEXT_PREFIX):
                     continue
                 if path.is_symlink():
                     content = b"symlink\0" + path.readlink().as_posix().encode("utf-8")
                 elif path.is_file():
                     if relative == "task.toml":
-                        content = path.read_bytes()
-                        content = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", content.decode("utf-8"), count=1).encode("utf-8")
+                        text = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", path.read_bytes().decode("utf-8"), count=1)
+                        content = _CANARY_ENV_LINE.sub("", text).encode("utf-8")
+                    elif relative == "tests/entry.json":
+                        content = _entry_without_canary(path.read_bytes())
                     else:
                         content = None
                 else:

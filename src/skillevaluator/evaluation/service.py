@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 # These lightweight imports intentionally remain available at runtime so API
 # frameworks and callers can resolve the public method annotations.
-from skillevaluator.evaluation.options import DatasetOptions, EvaluationOptions  # noqa: TC001
+from skillevaluator.evaluation.options import DatasetOptions, EvaluationOptions, PluginOptions
 from skillevaluator.evaluation.results import DatasetGenerationResult  # noqa: TC001
 
 if TYPE_CHECKING:
@@ -39,6 +39,26 @@ class EvaluationService:
 
         reporter = progress_reporter or NullProgressReporter()
         return _evaluate(options.skill_path, progress_reporter=reporter, **options.engine_kwargs())
+
+    def evaluate_plugin(
+        self,
+        options: EvaluationOptions,
+        *,
+        plugin_options: PluginOptions | None = None,
+        progress_reporter: ProgressReporter | None = None,
+    ) -> dict[str, Any]:
+        """Run live agent evaluation on a prepared runtime package and keep its runtime evidence.
+
+        ``options.skill_path`` is the package root or a supported manifest file. The package is
+        prepared privately from an unchanged authored tree, then run through :meth:`evaluate`.
+        """
+        from skillevaluator.tier3.plugin_workflow import evaluate_plugin
+
+        return evaluate_plugin(
+            options,
+            plugin_options=plugin_options or PluginOptions(),
+            evaluate=lambda prepared: self.evaluate(prepared, progress_reporter=progress_reporter),
+        )
 
     @staticmethod
     def failure_reason(result: object) -> str | None:

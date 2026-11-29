@@ -62,6 +62,10 @@ class PreparationError(ValueError):
     """The inventory cannot be prepared for a runtime evaluation."""
 
 
+class MissingDatasetError(PreparationError):
+    """The package supplies no evaluation cases, so there is nothing to run."""
+
+
 @dataclass(frozen=True)
 class SourceIdentity:
     """The analyzed source a prepared package was built from."""
@@ -611,7 +615,7 @@ def stage_wrapper_skill(
     try:
         entries, sources, fixtures = _collect_dataset(package, evals_source, max_cases=max_cases)
         if not entries:
-            raise PreparationError("plugin has no evaluation dataset: pass an eval source or add member evals")
+            raise MissingDatasetError("plugin has no evaluation dataset: pass an eval source or add member evals")
         if len(entries) > max_cases:
             raise PreparationError(f"plugin dataset has {len(entries)} cases, over the {max_cases}-case limit")
         evals_dir = temp / "evals"

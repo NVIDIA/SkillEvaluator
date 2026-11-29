@@ -388,6 +388,13 @@ publication signal. Require `publication_status == "pass"` (or
 A downstream job can apply a stricter score to the saved JSON reports.
 
 ```bash title="Gate on quality score with jq"
+report_list=$(mktemp) || exit 1
+trap 'rm -f "$report_list"' EXIT
+if ! find reports -name 'skillevaluator-output-*.json' -type f -print0 > "$report_list"; then
+  echo "Could not enumerate SkillEvaluator reports under reports/" >&2
+  exit 1
+fi
+
 found_report=false
 while IFS= read -r -d '' report; do
   found_report=true
@@ -398,7 +405,7 @@ while IFS= read -r -d '' report; do
     printf 'Quality gate failed for %s\n' "$report" >&2
     exit 1
   fi
-done < <(find reports -name 'skillevaluator-output-*.json' -type f -print0)
+done < "$report_list"
 
 if [ "$found_report" = false ]; then
   echo "No SkillEvaluator JSON report under reports/" >&2
@@ -408,9 +415,9 @@ fi
 
 Write reports to an empty `reports/` directory for each run. A single-skill
 target writes its report at the top of the directory. A folder target writes
-one per skill under `reports/<skill>/`. The step checks every report it finds
-and fails if there are no reports, a report is empty, or a report lacks a numeric
-quality score. For Tier 3 payloads and the full results-on-disk layout, see
+one per skill under `reports/<skill>/`. The step requires successful report
+discovery and at least one report. Empty reports and reports that lack a numeric
+quality score fail the gate. For Tier 3 payloads and the full results-on-disk layout, see
 [Reports & Results](/skills/skillevaluator/reports).
 
 ## Troubleshooting

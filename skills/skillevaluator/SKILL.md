@@ -151,12 +151,13 @@ do. Report no score, lift or verdict for that tier.
 2. **Locate the target.** Confirm the path has `SKILL.md` and that its
    frontmatter `name` matches the directory name. For a folder of skills, the
    commands evaluate each skill inside it.
-3. **Check readiness.** Run `skillevaluator health-check --tier 1`
-   for scanners, `skillevaluator doctor --tier 2` for providers, and
-   `skillevaluator doctor --env-mode docker` (add `--verify-models`) for Tier 3.
-   `health-check --tier 1` and keyless scans download pinned SkillSpector and
-   Gitleaks when they are missing. Get installation permission before probing
-   or scanning when those tools are missing.
+3. **Check readiness.** Before running direct Tier 1, run
+   `skillevaluator health-check --tier 1 --checks security,code-integrity,dependency`
+   to include pip-audit. Omit `dependency` when the selected scan leaves it out.
+   Run `skillevaluator doctor --tier 2` for providers and `skillevaluator doctor
+   --env-mode docker` (add `--verify-models`) for Tier 3. The readiness probe and
+   keyless scans download pinned SkillSpector and Gitleaks when they are missing.
+   Get installation permission before probing or scanning when those tools are missing.
    Fix failed checks required for the selected run. The readiness probe reports
    missing Semgrep as a failure. Local validation skips missing Semgrep by
    default. Set `SKILLEVALUATOR_REQUIRE_SEMGREP=1` to require it.
@@ -269,7 +270,7 @@ skillevaluator tier3 evaluate <skill-dir> --skip-with-skill
 | --- | --- | --- |
 | `skillevaluator: command not found` | CLI not installed or not on `PATH` | Workflow step 1: install with `uv tool install`, `pipx`, or `pip` in a virtual environment, or use `uvx` |
 | Exit `2` | Unknown flag, bad value, or missing path | Check `skillevaluator <command> --help`; prefix paths named like commands with `./` |
-| Check shows `INCOMPLETE` | A required scanner is missing or a scan failed | Run `skillevaluator health-check --tier 1` and fix the reported scanner issue. Ask before installing a missing tool. Add the `security` extra for `pip-audit` when dependency auditing is enabled. |
+| Check shows `INCOMPLETE` | A required scanner is missing or a scan failed | Use the scanner readiness command in Workflow step 3. Include `dependency` when auditing dependencies. Ask before installing a missing tool. Add the `security` extra for `pip-audit` when dependency auditing is enabled. |
 | "provider is required" / exit `1` before reports | No `SKILL_EVAL_LLM_PROVIDER` or key, or several keys exported | Set exactly one provider and its key; see providers reference |
 | Quality below 70 | Missing `## Prerequisites`, `## Limitations`, `## Troubleshooting`, vague description, no examples | Read each finding's suggestion; do not stuff keywords |
 | `INCONCLUSIVE: skill never activated` | Description does not match the prompts | Make the description name the tasks; add explicit-bucket cases |

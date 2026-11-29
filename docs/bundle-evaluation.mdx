@@ -102,7 +102,7 @@ baseline arm is the same ordinary run in every mode.
 | Value | What it does |
 | --- | --- |
 | `wrapper` | The default: the generated wrapper described in [What a run does](#what-a-run-does). Skills, rules and MCP servers are the only component types it loads. |
-| `native` | The agent harness's own loader stages the bundle the way that harness installs one. The run stops before any trial for an agent or environment that cannot do it. |
+| `native` | Each component the agent's adapter supports is staged where that harness reads it (see the matrix below). The run stops before any trial for an agent or environment that cannot do it. |
 | `auto` | `native` where the agent and environment support it. Otherwise the wrapper, with the reason recorded in the run and printed as `(fell back)`. Hermes stays on the wrapper. |
 
 The option overrides `plugin.load` in `evals/config.yml`; with neither, the
@@ -111,8 +111,10 @@ wrapper is used. The run prints one line per agent when it finishes:
 ```text
 Bundle loading (requested: auto):
   claude-code: native (claude-code-plugin-dir)
-  hermes: wrapper (fell back): auto: hermes has no native ...; using the generated wrapper
+  hermes: wrapper (fell back): auto: hermes has no native plugin path yet (the hermes-home adapter stages the wrapper task and adds only the load census); using the generated wrapper
 ```
+
+The block prints after the results table and before the run directory paths.
 
 ```bash title="Load the bundle with each agent's own loader"
 skillevaluator tier3 evaluate-plugin ./my-bundle \
@@ -134,31 +136,37 @@ skillevaluator tier3 evaluate-plugin ./my-bundle \
 `native` means the harness loads the component itself, `wrapper` means the
 component stays in the generated wrapper skill or on the task's MCP list, and
 `not staged` means the run does not carry that component at all: the report
-lists it as not loaded, with the reason. No agent stages monitors. Hermes has no
-native path yet, so its adapter keeps the wrapper task and adds only a listing
-of what was staged; that is why `auto` keeps Hermes on the wrapper.
+lists it as not loaded, with the reason. No agent stages monitors. For Claude
+Code, settings means only the `agent` and `subagentStatusLine` keys of the
+bundle's root `settings.json`. Hermes has no native path yet, so its adapter
+keeps the wrapper task and adds only the load census; that is why `auto` keeps
+Hermes on the wrapper.
 
 Where each adapter puts the bundle, inside the task container:
 
-- **Claude Code** copies the whole bundle to `/skilleval/native/claude-code/plugin`
-  and starts with `--plugin-dir` pointing at it. Rules become user rules under
+- **Claude Code** copies the bundle to `/skilleval/native/claude-code/plugin`
+  (without its `evals/` folders, earlier results or `.env` files) and starts with
+  `--plugin-dir` pointing at it. Rules become user rules under
   `$CLAUDE_CONFIG_DIR/rules/` (`$HOME/.claude` unless set). Claude Code names the
   bundle's skills and commands `<bundle>:<skill>`, where `<bundle>` is the
-  manifest name; SkillEvaluator strips that prefix when it compares names.
-- **Codex** keeps member skills in `~/.agents/skills`, appends the rules to
+  manifest name in lowercase kebab-case; SkillEvaluator strips that prefix when
+  it compares names. A bundle with an OpenClaw manifest is the exception: the
+  adapter stages its member skills and the generated files without copying the
+  rest of the bundle.
+- **Codex** keeps member skills in `$HOME/.agents/skills`, appends the rules to
   `$CODEX_HOME/AGENTS.md` and appends each MCP server to
   `$CODEX_HOME/config.toml` as an `[mcp_servers.<name>]` table (`$HOME/.codex`
   unless `CODEX_HOME` is set).
 - **OpenCode** keeps member skills in its skills folder. `OPENCODE_CONFIG`
-  points at a file that carries the MCP servers and an instructions file with
-  the rules, and `OPENCODE_CONFIG_DIR` points at a folder with the subagents
-  (`agents/`) and commands (`commands/`). OpenCode has no namespace, so a
-  subagent named like one of its built-in agents (`build`, `plan`, and so on) is
-  staged as `<bundle>-<name>` instead of replacing it.
+  points at a config file that lists the MCP servers and names an instructions
+  file holding the rules, and `OPENCODE_CONFIG_DIR` points at a folder with the
+  subagents (`agents/`) and commands (`commands/`). OpenCode has no namespace, so
+  a subagent named like one of its built-in agents (`build`, `plan`, and so on)
+  is staged as `<bundle>-<name>` instead of replacing it.
 - **Hermes** runs the wrapper task: the wrapper skill, the member skills in
   `$HERMES_HOME/skills` and the MCP servers in `$HERMES_HOME/config.yaml`.
   `native` is accepted for it but loads nothing natively, and the run summary
-  says so (`wrapper components ... nothing loaded natively`).
+  says so (`hermes: wrapper components (hermes-home); nothing loaded natively`).
 - **pi** reads member skills from `$HOME/.agents/skills`, keeps the rules in the
   generated wrapper skill, and has its MCP servers written into pi's config
   folder by the agent. The pi agent is experimental.
@@ -167,14 +175,19 @@ Where each adapter puts the bundle, inside the task container:
 
 - `--env-mode local`. Native loading adds the staged bundle to the task
   container image, and local mode runs the agent on your machine. `native`
-  refuses it; `auto` falls back to the wrapper.
+  refuses it; `auto` falls back to the wrapper. The loading decision checks no
+  other `--env-mode`.
 - A component that enables a permission bypass in a type the adapter would stage
   natively. Tier 1 normally blocks such a bundle first. A policy that accepts the
   finding does not make the adapter stage it: `native` refuses, and `auto` falls
   back. An agent that would not stage that type (Codex never stages hooks) is
   not affected.
 
-A refusal or fallback is decided before any trial starts.
+A refusal or fallback is decided before any trial starts. A component the adapter
+cannot stage is a different case: it fails while the run stages its tasks, for
+example an MCP server that references a host environment variable the operator
+has not approved. That also stops the run before any trial, and `auto` does not
+fall back for it.
 
 ## Read the evidence
 
@@ -196,8 +209,8 @@ qualifies. The runtime sections cover:
 | Run and source | The run ID, its execution status and setup attempts, the manifest path and the manifest and source-tree SHA-256 hashes the run started from, and the loading mode chosen for each agent and why. |
 | Evidence limitations | What the run could not establish, including why a package is incomplete. |
 | Arm execution coverage | Which arms ran (named `with_skill` and `without_skill`), and how many cases and attempts each expected and scored. |
-| Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. A note says that staged is not loaded and loaded is not behavior verified. |
-| Hook census | Per staged hook: how often it ran, failed, was blocked or did not start, and in how many trials. Only when a hook was staged. See [Hook census](#hook-census). |
+| Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. When there are rows, a note says that staged is not loaded and loaded is not behavior verified. |
+| Hook census | Per staged command hook: how often it ran, failed, was blocked or did not start, and in how many trials. Only when a hook was staged. See [Hook census](#hook-census). |
 | Activation coverage | For each declared skill, MCP server, agent and command, whether the recorded trajectories show the agent exercised it (`exercised`) or not (`unverified`), and at what rate. |
 | Behavior signals | Trial counts, then routing, tool selection, arguments, order, handoff and conflict results from the recorded trajectories. The with-bundle arm is scored where the dataset declares an expectation and `not_applicable` otherwise; the baseline arm is not scored for them. |
 | MCP proof and agent-observed MCP calls | Per declared MCP server, a proof status (`used-successfully` when a call succeeded, `called-no-success` when calls were made but none succeeded, `declared` when none was seen) and the calls the agent made to it, by outcome. The command does not probe servers from the host. |
@@ -223,8 +236,12 @@ eligibility are not recomputed.
 
 Only native Claude Code loading stages hooks. The run wraps each staged command
 hook in a small census script that runs the original command unchanged and
-appends one line per run to the trial's agent folder. The Hook census section
-totals those lines for each hook and arm:
+appends one line per run to the trial's agent folder. A hook handler of any other
+type, such as `prompt`, `agent`, `http` or `mcp_tool`, is staged without the
+wrapper and has no census row. The Hook census section totals those lines for
+each hook in the with-bundle arm (`with_skill`). A row names the agent, the arm,
+the hook by its identifier (such as `hooks/hooks.json#PreToolUse[0].hooks[0]`)
+and its event, then gives these counts:
 
 | Column | Meaning |
 | --- | --- |
@@ -234,14 +251,19 @@ totals those lines for each hook and arm:
 | Not started | Runs whose command could not start (exit code 126 or 127). These also count as failures. |
 | Trials | Trials in which the hook ran at least once. |
 
-A staged hook that never ran is listed with 0 runs, so a staged hook is not read
-as a hook that ran. A note under the table says how many staged hooks ran and in
-how many trials a census was recorded.
+A staged hook that never ran is listed with 0 runs and an unknown event, so a
+staged hook is not read as a hook that ran. Notes above the table say how many
+staged hooks ran and in how many trials a census was recorded (for example
+`2 of 3 staged hooks ran; census recorded in 10 of 10 trials`), with one such
+note for each agent and arm. The note also counts trials whose census could not
+be read and lines that were invalid, and says when the census was truncated.
 
 The census is best effort and not tamper-proof. Anything that runs in the
 container can write the file, and a hook whose record could not be written looks
-like a hook that did not run. The census never changes a score, and a run that
-staged no hook has no Hook census section.
+like a hook that did not run. Only the with-bundle arm is read. The baseline arm
+stages no census wrapper, and a census file in any other arm is ignored. The
+census never changes a score, and a run that staged no hook has no Hook census
+section.
 
 ## What INCOMPLETE means
 
@@ -290,9 +312,15 @@ when its quality verdict is FAIL.
   the agent could use a component. Activation coverage reports what the recorded
   trajectories exercised; a component none of them exercised is `unverified`.
 - Staged is not loaded, and loaded is not behavior verified. Under native loading
-  only Claude Code's own startup listing can mark a component `loaded`; for the
-  other agents the strongest state is `listed`, which means the files were found
-  where the harness reads them. The behavior signals show what the agent used.
+  only Claude Code's own startup listing can mark a component `loaded`, and it
+  covers skills, subagents, commands and MCP servers. Every other component, and
+  every component of the other agents, is at most `listed`, which means the files
+  were found where the harness reads them. The behavior signals show what the
+  agent used.
+- A native run that leaves any component at `listed` or `staged` says so under
+  Evidence limitations (`Some trials have only staging evidence; harness loading
+  is unverified`) and shows `Evidence status: incomplete`. That is separate from
+  an INCOMPLETE package and does not trigger `--block-on-incomplete`.
 - The Hook census shows that a hook ran, not that it did what its author meant.
 - Behavior signals need recorded trajectories. A trial without one is counted
   as missing, not as a pass or a failure.

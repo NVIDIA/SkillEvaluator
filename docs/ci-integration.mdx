@@ -282,11 +282,39 @@ You do not have to turn on the strictest gate on day one. A path that works well
 
   ### Add LLM-backed checks
 
-  Add a provider key as a masked CI secret, set `SKILL_EVAL_LLM_PROVIDER`, then add `--llm` (and `--llm-verify` to suppress false positives) and select `--tiers 1,2` so overlap checks run too. Once dedup runs, its findings gate alongside quality and security checks by default; add `--no-block-on-dedup` if you want evidence without enforcing it yet. See [Providers & Credentials](/skills/skillevaluator/configuration) for provider setup.
+  Keep keyless validation available to fork PRs. Run model-backed checks in a
+  trusted job with access to repository secrets, such as a manual workflow.
+  Change the install step in that job to use
+  `"skillevaluator[tier2] @ git+https://github.com/NVIDIA/SkillEvaluator.git"`
+  as the package argument. The Tier 2 extra installs the model clients.
+
+  Set `SKILL_EVAL_LLM_PROVIDER` and any embedding settings in the validation
+  step. Pass the provider keys as masked CI secrets. Add `--llm` for model-backed
+  Tier 1 security checks and `--llm-verify` to review findings for false positives.
+  Select `--tiers 1,2` to check repeated content inside each skill. Deduplication
+  findings gate by default. Add `--no-block-on-dedup` to keep them advisory.
+  [Providers & Credentials](/skills/skillevaluator/configuration)
+
+  For overlap across the collection, run
+  `skillevaluator similarity-check ./skills --type skill` as a separate step.
+  Make the embedding provider settings and key available to that step too.
+  To compare each selected skill with a catalog in CI, use the
+  [all-tier workflow](/skills/skillevaluator/advanced-ci).
 
   ### Add an advisory Tier 3 job
 
-  Run live agent evaluation as a separate job with `skillevaluator tier3 ./my-skill`, or remove `--tiers 1,2` from `validate` to run all three tiers. Both workflows reuse existing evaluation sources and generate one starter case when none exists. Attached Tier 3 is advisory by default; add `--block-on-agent-eval` when the team is ready for its findings or invalid source evidence to fail the merge gate. Standalone Tier 3 exits non-zero when the run itself fails to complete. Expose agent credentials as CI secrets in the job environment — the `env:` block of the workflow step — because SkillEvaluator reads operator credentials from the host environment only. With the `nv_build` provider and `--env-mode docker`, a single `NVIDIA_API_KEY` secret covers the evaluator and all three agents. See [Tier 3: Live Agent Evaluation](/skills/skillevaluator/tier3-live-evaluation).
+  For a separate trusted job, install `skillevaluator[tier3]` and run
+  `skillevaluator tier3 ./my-skill`. To run the combined pipeline, install
+  `skillevaluator[all]` and remove `--tiers 1,2` from `validate`. Both workflows
+  reuse existing evaluation sources and generate one starter case when none
+  exists. Tier 3 in the combined pipeline is advisory by default. Add
+  `--block-on-agent-eval` to make its findings or invalid source evidence fail
+  the merge gate. Standalone Tier 3 exits nonzero when the run fails to complete.
+
+  Supply agent credentials as CI secrets in the workflow step's `env:` block.
+  With NVIDIA Build and the default OpenCode agent in Docker, one `NVIDIA_API_KEY`
+  covers both the evaluator and the agent.
+  [Tier 3: Live Agent Evaluation](/skills/skillevaluator/tier3-live-evaluation)
 </Steps>
 
 <Note>

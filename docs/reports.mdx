@@ -1849,12 +1849,20 @@ every agent.
 
 ### view
 
-Opens the newest `report.html` for a skill in your browser. If the file is
-missing, `view` rebuilds it from the stored run data. It reuses complete feedback
-for that run from `result.json` without calling a model. If the saved feedback
-is missing, partial, malformed, or belongs to a different run or feedback schema,
-`view` rebuilds the feedback and can call a configured provider. This path can
-also rewrite `what_to_fix.json`.
+`view` opens the HTML report for a completed saved run. It checks results roots
+in [lookup order](#tier-3-results-on-disk) and uses the first root with an
+eligible run. Within that root, it follows a valid `latest` symlink to a
+completed run. Otherwise it selects the newest completed run in that root.
+
+To open a specific run, find `report.html` in that run's results directory.
+The **Output** path under **Artifacts** ends in the run ID. Use the results
+directory on disk when the terminal display collapses spaces in the path.
+
+If `report.html` is missing, `view` rebuilds it from the stored run data. It
+reuses complete feedback for that run from `result.json` without calling a
+model. If the saved feedback is missing, partial, malformed, or belongs to a
+different run or feedback schema, `view` rebuilds the feedback and can call a
+configured provider. This path can also rewrite `what_to_fix.json`.
 
 When it reuses feedback, `view` also reuses a usable `what_to_fix.json`. If that
 file is missing or unusable, it writes rule-based fixes, which can differ from

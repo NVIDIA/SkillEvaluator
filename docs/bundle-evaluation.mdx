@@ -10,6 +10,15 @@ on a whole bundle: real agents attempt your eval cases **with the bundle** and
 **without it**, and the run keeps what it observed about how the bundle loaded
 and behaved.
 
+Bundle evaluation, native loading, and hook census are available from GitHub
+source. PyPI 1.2.1 predates the bundle commands. Follow the **GitHub source** tab
+under [Add all tiers](/skills/skillevaluator/installation#all-tiers), then check
+that this command lists `--plugin-load`.
+
+```bash title="Verify bundle evaluation support"
+skillevaluator tier3 evaluate-plugin --help
+```
+
 ## What a run does
 
 1. Reads the bundle and runs its schema and component checks. A blocking
@@ -467,8 +476,8 @@ launched the member-skills or loose-parts arm also writes
 `private_comparisons.json`, the record of those comparisons.
 
 `report.html` and `tier3-benchmark.md` in the run directory include the runtime
-evidence next to the scores, and `tier3 view` opens that report. The benchmark
-card is retitled for a bundle: its title reads `Plugin Benchmark: NAME`
+evidence next to the scores. Open the HTML report path printed for this run.
+The benchmark card is retitled for a bundle: its title reads `Plugin Benchmark: NAME`
 instead of `Skill Benchmark: NAME`, where `NAME` is the bundle's folder name,
 because report wording that says `plugin` still says it for a bundle. In the card
 the runtime sections follow the `Plugin runtime evidence` heading; in
@@ -481,7 +490,7 @@ qualifies. The runtime sections cover:
 | Evidence limitations | What the run could not establish, including why a package is incomplete. |
 | Arm execution coverage | Which arms ran (`with_skill` and `without_skill`, plus `sum_of_parts` and `loose_parts` when a lift mode launched them), and how many cases and attempts each expected and scored. An arm the run skipped, such as the baseline under `integration`, shows `skipped`. |
 | Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. When there are rows, a note says that staged is not loaded and loaded is not behavior verified. A `ladder` run that measured the loose parts adds a `comparison piece` row for each compared piece, such as `skill:member` or `mcp:fixture`, in the `with_skill`, `sum_of_parts` and `loose_parts` arms (the arm is in the Mode column). The state is `not_loaded` if any trial did not load it, `unverified` if any could not be verified, `unknown` if none reported it and `loaded` otherwise; the evidence counts the trials. |
-| Hook census | Per staged command hook: how often it ran, failed, was blocked or did not start, and in how many trials. Only when a hook was staged. See [Hook census](#hook-census). |
+| Hook census | Recorded invocations and exit-code counts for staged command hooks, with trial coverage. See [Hook census](#hook-census). |
 | Activation coverage | For each declared skill, MCP server, agent and command, whether the recorded trajectories show the agent exercised it (`exercised`) or not (`unverified`), and at what rate. A lift run lists each arm that stages the component. |
 | Behavior signals | Trial counts, then routing, tool selection, arguments, order, handoff and conflict results from the recorded trajectories. Tool selection also lists precision and recall (means over the scored trials) and the total of decoy calls, when it was scored, and arguments list up to five of the most frequent failures, one row each with the tool and argument, the rule that failed, its count and a detail. The with-bundle arm is scored where the dataset declares an expectation and `not_applicable` otherwise; with `--probe-mcp`, arguments are also scored for a call to an MCP tool whose input schema was probed, with no dataset rule. A lift run also scores the member-skills arm, only for what it stages (its skills), and `ladder` scores the loose-parts arm the same way as the with-bundle arm; the baseline arm is not scored for them. |
 | MCP proof and agent-observed MCP calls | Per declared URL MCP server, a proof status and the calls the agent made to it, by outcome, under a headline of how many servers were proven reachable. Without `--probe-mcp` the status is `used-successfully` when a call succeeded, `called-no-success` when calls were made but none succeeded, `not-loaded-in-agent` when the agent's harness reported that it did not load the server, and `declared` otherwise. With it, each server also has the host probe's result (see [Probe URL MCP servers](#probe-url-mcp-servers)). |
@@ -505,23 +514,29 @@ eligibility are not recomputed.
 
 ### Hook census
 
-Only native Claude Code loading stages hooks. The run wraps each staged command
-hook in a small census script that runs the original command unchanged and
-appends one line per run to the trial's agent folder. A hook handler of any other
-type, such as `prompt`, `agent`, `http` or `mcp_tool`, is staged without the
-wrapper and has no census row. The Hook census section totals those lines for
-each hook in the with-bundle arm (`with_skill`). A row names the agent, the arm,
+Only native Claude Code loading stages hooks. Staging can translate hook events
+and rewrite plugin-relative paths for Claude Code. The census wrapper runs the
+staged command, preserves its exit code, and appends one line per invocation to
+the trial's agent folder. Shell-form commands use `/bin/sh -c` regardless of
+the authored `shell` field. The census covers command handlers. Other handlers,
+such as `prompt`, `agent`, `http` or `mcp_tool`, are staged without the wrapper.
+The section totals the records for each hook in the with-bundle arm
+(`with_skill`). A row names the agent, the arm,
 the hook by its identifier (such as `hooks/hooks.json#PreToolUse[0].hooks[0]`)
 and its event, then gives these counts. Long identifiers and identifiers with
 characters the logger cannot preserve use a `sha256:` label.
 
 | Column | Meaning |
 | --- | --- |
-| Runs | Times the hook ran in inspected trials. |
+| Runs | Recorded hook invocations in inspected trials. |
 | Failures | Runs that exited non-zero, other than exit code 2. |
-| Blocked | Runs that exited with code 2, a deny decision rather than a failure. |
-| Not started | Runs whose command could not start (exit code 126 or 127). These also count as failures. |
-| Trials | Trials in which the hook ran at least once. |
+| Blocked | Runs that exited with code 2. |
+| Not started | Runs that exited with code 126 or 127. These also count as failures. |
+| Trials | Trials with at least one recorded invocation of this hook. |
+
+The effect of exit code 2 depends on the hook event and structured output. For
+example, a `PostToolUse` hook can report an error after the tool has already run.
+[Claude Code behavior by event](https://code.claude.com/docs/en/hooks#exit-code-2-behavior-per-event)
 
 A staged hook with no record in the inspected trials is listed with 0 runs
 and an unknown event. Notes above the table say how many
@@ -603,7 +618,8 @@ when its quality verdict is FAIL.
   Evidence limitations (`Some trials have only staging evidence; harness loading
   is unverified`) and shows `Evidence status: incomplete`. That is separate from
   an INCOMPLETE package and does not trigger `--block-on-incomplete`.
-- The Hook census shows that a hook ran, not that it did what its author meant.
+- The Hook census counts recorded invocations and classifies them by exit code.
+  Check trial evidence to see whether a hook had its intended effect.
 - Only native Claude Code measures the loose-parts arm, so only it can reach an
   integration verdict. Under wrapper loading, `both` compares the full bundle with
   its member skills and makes no integration claim.

@@ -38,8 +38,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
-- Tier 1 accepts automatically discovered stable SkillSpector releases
-  starting at 2.13.7. Managed installs and the Tier 1 CI image pin 2.13.7.
+- Tier 1 accepts automatically discovered SkillSpector releases starting at
+  2.13.7 that report a plain `X.Y.Z` version. Other versions, such as
+  `2.13.7rc1` or `2.13.7.post1`, use the managed runtime. Managed installs and
+  the Tier 1 CI image pin 2.13.7.
 - Tier 1 plugin reports label the validator `Plugin Schema & Component Checks` and
   use `manifest_missing_or_unsafe` for absent or unsafe manifests. Manifest schema
   validation runs even when `--checks` selects other checks. Auto-detection
@@ -55,6 +57,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - The Tier 1 schema check no longer treats a `# comment` inside a fenced code
   block or an HTML comment as the SKILL.md title, so a skill without a
   `# Title` heading gets the HIGH `body_heading` finding again.
+- Finding verification reads only the first 100 context lines from each source
+  file instead of loading and splitting the complete file. Large unused tails
+  no longer increase preview memory; newline and decoding behavior are unchanged.
 - `make lint` checks the whole repository, as CI does, instead of only `src` and `tests`, so a
   lint error in `scripts/` or `ci/` no longer passes the documented local gate and then fails CI.
 - Tier 2 deduplication verdict requests carry the documented output ceiling,

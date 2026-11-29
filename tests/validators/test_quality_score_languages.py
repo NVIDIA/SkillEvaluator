@@ -364,6 +364,41 @@ def test_instruction_rules_use_real_markdown_sections_and_keep_legacy_example_cr
     assert "No examples provided" not in [finding.message for finding in result.findings]
 
 
+@pytest.mark.parametrize("legacy_heading", ["## Instructions for translators", "## Instructions ##", "## Usage notes"])
+def test_localized_instructions_are_scored_after_a_legacy_heading_substring(tmp_path: Path, legacy_heading: str):
+    skill = _write_localized_skill(
+        tmp_path,
+        name="localized-instruction-selection",
+        description="Use when checking build reports.",
+        body=f"{legacy_heading}\n\nTranslator notes.\n\n## 使用说明\n\n探针结果记录在报告中。\n",
+    )
+
+    result = _validate_with(skill, tmp_path)
+
+    messages = {finding.message for finding in result.findings if finding.check_name == "quality_efficiency"}
+    assert messages == {"Instructions lack clear action verbs", "Instructions not in list format"}
+
+
+def test_custom_instruction_selection_skips_a_legacy_substring_only_for_action_verbs(tmp_path: Path):
+    skill = _write_localized_skill(
+        tmp_path,
+        name="custom-instruction-selection",
+        description="Use when checking build reports.",
+        body=(
+            "## Instructions for reviewers\n\nEditorial notes.\n\n"
+            "## Steps\n\nThe report shows build times.\n\n"
+            "## Usage\n\nThe report shows build failures.\n"
+        ),
+    )
+
+    result = _validate_with(
+        skill, tmp_path, 'efficiency: {action_verbs: {headings: ["## Instructions", "## Steps"]}}\n'
+    )
+
+    messages = {finding.message for finding in result.findings if finding.check_name == "quality_efficiency"}
+    assert messages == {"Instructions lack clear action verbs"}
+
+
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
@@ -371,6 +406,9 @@ def test_instruction_rules_use_real_markdown_sections_and_keep_legacy_example_cr
         ("## Usage ###\n\nAn overview appears here.\n", set()),
         ("## Instructions ##\n\nAn overview appears here.\n\n## Usage\n\nAn overview appears here.\n", set()),
         ("## Instructions for reviewers\n\nAn overview here.\n\n## Usage\n\nAn overview appears here.\n", set()),
+        ("## Instructions\n\n## 使用说明\n\n探针结果记录在报告中。\n", set()),
+        ("## Instructions\n\n- Run the report.\n\n## 使用说明\n\n探针结果记录在报告中。\n", set()),
+        ("## 使用说明\n\n探针结果记录在报告中。\n\n## Instructions", set()),
         ("## Instructions\n\nAn overview appears here.\n\n# Appendix\n\n- Run the report.\n", set()),
         (
             "## Instructions\n\nAn overview appears here.\n\n```markdown\n## Example\n- Run the report.\n```\n",

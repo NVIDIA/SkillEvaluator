@@ -231,17 +231,30 @@ def _validate_text(value: object, source: str, location: str) -> str:
     return value
 
 
-def _validate_entries(value: object, source: str, location: str, *, ignore_case: bool) -> list[str]:
+def _validate_entries(
+    value: object, source: str, location: str, *, matching: Literal["literal", "regex", "casefold"]
+) -> list[str]:
     if not isinstance(value, list) or not value:
         raise QualityConfigError(f"{source}: {location} must be a non-empty list")
     seen: set[str] = set()
+    seen_by_fold: dict[int, list[str]] = {}
     for index, entry in enumerate(value):
         if not isinstance(entry, str) or not entry.strip():
             raise QualityConfigError(f"{source}: {location}[{index}] must be a non-blank string")
-        key = entry.casefold() if ignore_case else entry
-        if key in seen:
+        if matching == "regex":
+            term = normalize("NFC", entry)
+            # Fold each character separately to retain the boundaries used by re.IGNORECASE.
+            # That mode also equates dotted and dotless I with ASCII I.
+            folded = hash(tuple("i" if char in "İı" else char.casefold() for char in term))
+            candidates = seen_by_fold.setdefault(folded, [])
+            duplicate = any(re.fullmatch(re.escape(term), candidate, re.IGNORECASE) for candidate in candidates)
+            candidates.append(term)
+        else:
+            key = normalize("NFC", entry).casefold() if matching == "casefold" else entry
+            duplicate = key in seen
+            seen.add(key)
+        if duplicate:
             raise QualityConfigError(f"{source}: duplicate entry '{entry}' in {location}")
-        seen.add(key)
     return list(value)
 
 
@@ -303,8 +316,8 @@ def _validate_positive_int(value: object, source: str, location: str) -> int:
 # Sections made of named rules. Every rule takes points, message and suggestion, plus the
 # rule-specific keys listed here, each with the function that validates it.
 _RuleSettings = dict[str, Callable[[object, str, str], object]]
-_TERMS: _RuleSettings = {"terms": partial(_validate_entries, ignore_case=True)}
-_MARKERS: _RuleSettings = {"markers": partial(_validate_entries, ignore_case=False)}
+_TERMS: _RuleSettings = {"terms": partial(_validate_entries, matching="regex")}
+_MARKERS: _RuleSettings = {"markers": partial(_validate_entries, matching="literal")}
 _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
     "error_handling": {
         "mentioned": _TERMS,
@@ -316,7 +329,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "action_verbs": {**_TERMS, "headings": _validate_headings},
         "buzzwords": _TERMS,
         "reference_names": {
-            **_TERMS,
+            "terms": partial(_validate_entries, matching="casefold"),
             "min_chars": _validate_positive_int,
             "min_unspaced_chars": _validate_positive_int,
         },
@@ -328,8 +341,8 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "vague_words": _TERMS,
         "person_phrases": _TERMS,
         "broad_description": {
-            "terms": partial(_validate_entries, ignore_case=True),
-            "negatives": partial(_validate_entries, ignore_case=True),
+            **_TERMS,
+            "negatives": partial(_validate_entries, matching="regex"),
             "longer_than": _validate_positive_int,
         },
         "purpose_heading": {"headings": _validate_headings},

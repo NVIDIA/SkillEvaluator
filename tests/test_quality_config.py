@@ -1047,6 +1047,36 @@ def test_custom_file_replaces_one_word_list_and_keeps_every_other_packaged_value
 
 
 @pytest.mark.parametrize(
+    ("section", "rule", "setting"),
+    [
+        ("efficiency", "action_verbs", "terms"),
+        ("error_handling", "mentioned", "terms"),
+        ("discoverability", "broad_description", "negatives"),
+    ],
+)
+def test_regex_word_lists_accept_distinct_spellings(tmp_path: Path, section: str, rule: str, setting: str) -> None:
+    config = _write_config(tmp_path, f"{section}:\n  {rule}:\n    {setting}: [schließe, schliesse]\n")
+
+    assert load_quality_config(config)[section][rule][setting] == ["schließe", "schliesse"]
+
+
+@pytest.mark.parametrize("terms", ["Schließe, SCHLIEẞE", "ISLE, \u0131sle", "Évite, E\u0301vite"])
+def test_regex_word_lists_reject_equivalent_spellings(tmp_path: Path, terms: str) -> None:
+    config = _write_config(tmp_path, f"efficiency:\n  action_verbs:\n    terms: [{terms}]\n")
+
+    with pytest.raises(QualityConfigError, match=r"duplicate entry .* in efficiency\.action_verbs\.terms"):
+        load_quality_config(config)
+
+
+@pytest.mark.parametrize("terms", ["schließe, schliesse", "Résumé, Re\u0301sume\u0301"])
+def test_reference_name_terms_reject_casefolded_canonical_duplicates(tmp_path: Path, terms: str) -> None:
+    config = _write_config(tmp_path, f"efficiency:\n  reference_names:\n    terms: [{terms}]\n")
+
+    with pytest.raises(QualityConfigError, match=r"duplicate entry .* in efficiency\.reference_names\.terms"):
+        load_quality_config(config)
+
+
+@pytest.mark.parametrize(
     ("body", "match"),
     [
         ("discoverability:\n  trigger_words:\n    terms: []\n", r"trigger_words\.terms must be a non-empty list"),

@@ -475,24 +475,32 @@ class QualityScoreValidator(ValidatorBase):
         qs.has_instructions = any(heading in sections for heading in instruction_headings)
 
         instruction_sections = {heading: bodies[0] if bodies[0].strip() else "" for heading, bodies in sections.items()}
+        nonlegacy_sections = sections.keys() - _LEGACY_ENGLISH_INSTRUCTION_HEADINGS
+        substring_only_headings: set[str] = set()
         for heading in _LEGACY_ENGLISH_INSTRUCTION_HEADINGS:
             # Keep the original English heading priority and section boundaries for scoring.
             if heading in content:
                 body = content.partition(f"\n{heading}\n")[2]
                 instruction_sections[heading] = body.partition("\n## ")[0]
+                if heading not in lines:
+                    substring_only_headings.add(heading)
             else:
                 instruction_sections.pop(heading, None)
-        instructions = next(
-            (instruction_sections[heading] for heading in instruction_headings if heading in instruction_sections), None
-        )
-        list_section = next(
-            (
-                (heading, instruction_sections[heading])
-                for heading in self._list_format_headings
-                if heading in instruction_sections
-            ),
-            ("", ""),
-        )
+
+        def first_instruction_section(headings: list[str]) -> tuple[str, str]:
+            # Skip legacy substring matches only when this rule has a parsed nonlegacy section.
+            skipped_headings = substring_only_headings if nonlegacy_sections.intersection(headings) else ()
+            return next(
+                (
+                    (heading, instruction_sections[heading])
+                    for heading in headings
+                    if heading in instruction_sections and heading not in skipped_headings
+                ),
+                ("", ""),
+            )
+
+        _, instructions = first_instruction_section(instruction_headings)
+        list_section = first_instruction_section(self._list_format_headings)
         self._check_correctness(qs, content, skill_path, frontmatter_data, sections)
         self._check_discoverability(qs, content, frontmatter_data)
         self._check_reliability(qs, content, skill_path)

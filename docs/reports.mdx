@@ -307,6 +307,15 @@ explicit zero call count. Missing or null measurements are unavailable, rather
 than zero. Hook census and canary runtime summaries still need separate producer
 integration and are not supplied by this display compatibility.
 
+### Runtime evidence from a bundle run
+
+A run of `tier3 evaluate-plugin` keeps its runtime evidence in the run directory
+and writes it into that run's own `report.html` and `tier3-benchmark.md`, so
+`tier3 view` shows it too. `tier3 report-plugin RUN_DIR` replays the same
+evidence in any report format without the bundle, a provider or an execution.
+Runs of a skill are unchanged. See
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+
 ### Dataset generation provenance
 
 When a Tier 3 dataset has a generation record, the CLI evaluate summary,
@@ -330,7 +339,7 @@ Report filenames follow two patterns, both under the output directory:
 
 | Command | Basename | Overwrites? |
 | --- | --- | --- |
-| `validate` (full run) | `skillevaluator-output-<timestamp>` | No — each run gets a new, sortable name |
+| `validate` (full run) | `skillevaluator-output-<timestamp>` | Possible when reports share an output directory and UTC timestamp |
 | `quality-check` | `skillevaluator-quality` | Yes — fixed name per format |
 | `rubric-eval` | `skillevaluator-rubric` | Yes |
 | `security-scan` | `skillevaluator-security` | Yes |
@@ -340,11 +349,16 @@ Report filenames follow two patterns, both under the output directory:
 | `context-optimization-check` | `skillevaluator-context` | Yes |
 | `dedup-scan` | `skillevaluator-dedup` | Yes |
 
-The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`); the `cli` and `github` formats
-print to the terminal and never write a file. `github` has no file extension and no catalog-collision check, because it does not create a report path. A full `validate` run's
-timestamp is `YYYYMMDDHHMMSS`, so
-`-r json` produces something like `skillevaluator-output-20260709141530.json`
-and never clobbers the previous run.
+The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`).
+The `cli` and `github` formats write to the terminal. The `github` format
+has no catalog-collision check because it has no report path.
+
+A full `validate` run uses a UTC timestamp with one-second resolution
+(`YYYYMMDDHHMMSS`). For example, `-r json` can write
+`skillevaluator-output-20260709141530.json`. Two runs that generate reports
+of the same format in the same second and use the same output directory can
+replace the earlier file. Use a separate `--output-dir` per concurrent run
+to retain each report.
 
 ## JUnit report
 

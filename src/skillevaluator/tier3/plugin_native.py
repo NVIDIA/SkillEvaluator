@@ -35,6 +35,7 @@ in :mod:`skillevaluator.tier3.harbor.native_agents`.
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -67,7 +68,7 @@ from skillevaluator.tier3.toml_utils import toml_quote
 from skillevaluator.utils.secure_fs import SecurePathError, read_bounded, stat_is_link_or_reparse
 from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_json, load_bounded_yaml
 
-#: Private loading modes; no public option exposes them yet.
+#: Loading modes, selected with ``--plugin-load`` (or an authored ``plugin.load``).
 PLUGIN_LOAD_CHOICES = ("wrapper", "native", "auto")
 #: Evidence strength of a component row: staged < loaded (harness-confirmed) < exercised.
 COVERAGE_STATE_RANK: dict[str, int] = {"staged": 1, "loaded": 2, "exercised": 3}
@@ -95,6 +96,8 @@ WRAPPER_COMPONENTS: dict[str, str] = {
 MAX_HOOK_EVENTS = 64
 MAX_HOOK_GROUPS = 64
 MAX_HOOK_HANDLERS = 256
+# The POSIX census logger strips control bytes and keeps at most 256 bytes.
+_HOOK_CENSUS_ID_BYTES = 256
 MAX_CENSUS_BYTES = 256 * 1024
 MAX_CENSUS_ENTRIES = 512
 MAX_CENSUS_TEXT = 300
@@ -367,6 +370,15 @@ def hook_id(source: str, event: str, group_index: int, handler_index: int) -> st
     Matches the Tier 1 ``hook_risk`` rows, so census rows join to them.
     """
     return f"{source}#{event}[{group_index}].hooks[{handler_index}]"
+
+
+def _hook_census_id(source: str, event: str, group_index: int, handler_index: int) -> str:
+    """Use an ID the logger can emit without changing or conflating it."""
+    identifier = hook_id(source, event, group_index, handler_index)
+    encoded = identifier.encode("utf-8", errors="surrogatepass")
+    if len(encoded) <= _HOOK_CENSUS_ID_BYTES and identifier.isprintable():
+        return identifier
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def iter_hook_handlers(config: Any) -> Iterator[tuple[str, int, Any, int, Any]]:
@@ -644,7 +656,7 @@ def wrap_hook_sources(sources: Sequence[NativeHookSource], *, plugin_root: Path 
                 rebuilt[key] = fields | {"hooks": []}
                 targets[key] = staged_event
                 order.append(key)
-            identifier = hook_id(source.name, event, group_index, handler_index)
+            identifier = _hook_census_id(source.name, event, group_index, handler_index)
             wrapped = wrap_hook_handler(handler, hook_id_value=identifier, event=staged_event)
             if wrapped is not handler:
                 ids.append((source.name, staged_event, identifier))
@@ -711,7 +723,7 @@ def _wrapped_frontmatter_hooks(hook: NativeHookSource, ids: list[tuple[str, str,
                     break
                 emitted += 1
                 rooted = _claude_root_vars(handler, foreign_root) if foreign_root is not None else handler
-                identifier = hook_id(hook.name, str(event), group_index, handler_index)
+                identifier = _hook_census_id(hook.name, str(event), group_index, handler_index)
                 wrapped = wrap_hook_handler(rooted, hook_id_value=identifier, event=str(event))
                 if wrapped is not rooted:
                     ids.append((hook.name, str(event), identifier))

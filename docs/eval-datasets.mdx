@@ -735,15 +735,21 @@ negative or positive examples and missing judge references: without an expected
 output, accuracy and goal_accuracy are N/A; without assertions, expected
 behaviors or valid nonempty declarative checks, behavior_check is N/A.
 
-A single-case dataset is labelled **a starting point, not a representative
-evaluation**. Larger datasets show their counts and concrete gaps without any
-claim of sufficiency. Counts alone do not establish representative coverage;
-review task diversity, failure modes and outcomes independently.
+A single-case dataset gets a starter label in the coverage block. Review task
+diversity, failure modes, and outcomes alongside the counts and gaps.
 
-Coverage is informational and does not add warnings or change `--strict` exit
-codes. `--json` remains a list of check objects. It adds an entry with path
-`evals/evals.json#coverage` (or the actual dataset filename), status `ok`, a
-human-readable `message` and a structured `coverage` object containing
+`tier3 validate` also reports a separate **Dataset size** row. It labels size
+`sufficient` with at least 10 distinct cases and one negative case, and
+`provisional` below either minimum. After evaluation, the
+[report's sufficiency assessment](/skills/skillevaluator/reports) also checks
+the pass-rate interval and how many cases have paired lift evidence.
+
+Both preflight entries are informational and leave `--strict` exit codes
+unchanged. `--json` returns them as check objects with status `ok`. The
+`Dataset size` object carries the size status in its `message`. The
+`evals/evals.json#coverage` object (or the actual dataset filename with
+`#coverage`) has a human-readable `message` and a structured `coverage`
+object containing
 `case_count`, `starter`, `positive_cases`, `negative_cases`,
 `unlabeled_trigger_cases`, `cases_with_expected_outcome`,
 `cases_with_expected_behaviors` and `gaps`. Native Harbor task sources do not

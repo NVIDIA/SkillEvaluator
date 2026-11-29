@@ -64,11 +64,14 @@ unscored rather than converted to `0.0`.
 A metric can also be N/A (not applicable) for an eval case. It never counts as
 `1.0` or `0.0`:
 
-- `behavior_check` is N/A when the case has no `assertions` (legacy
-  `expected_behavior`), and `accuracy` and `goal_accuracy` when it has no
+- `behavior_check` is N/A when there are no non-empty `assertions` (legacy
+  `expected_behavior`) and none of the case's declarative checks could be
+  evaluated. A case with only [declarative checks](/skills/skillevaluator/eval-datasets#deterministic-checks)
+  scores the checks that ran and skips the behavior judge.
+- `accuracy` and `goal_accuracy` are N/A when the case has no
   `expected_output` (legacy `ground_truth`). An empty or whitespace-only
-  reference, or an empty list, counts as missing. The verifier does not call
-  those judges. `skillevaluator tier3 ./my-skill` and `tier3 init-harbor-task`
+  reference, or an empty list, counts as missing. The verifier skips those
+  judges. `skillevaluator tier3 ./my-skill` and `tier3 init-harbor-task`
   reject an empty `expected_output` only in a `{"skill_name", "evals"}`
   dataset. A flat dataset (a JSON or YAML list, `{"cases": [...]}`, or any
   `evals.jsonl`) is legacy: there an empty or whitespace-only
@@ -1332,33 +1335,51 @@ judge-model agreement. Reused baseline measurements remain historical rather
 than fresh or independent evidence. These diagnostics do not change the graded
 Efficiency score or establish a cost claim.
 
-Each dimension receives a score and a diagnostic band: **PASS** at 0.50 or
-above, **NEUTRAL** from 0.40 to below 0.50, and **FAIL** below 0.40. A supported
-agent passes only when every dimension passes. The top-level Tier 3 verdict is:
+### Agent and run verdicts
+
+For a completed agent with standard grading, the quality verdict uses the
+with-skill arm. Confirmed non-activation on every positive trial yields **INCONCLUSIVE**.
+A failed required goal or security check in a with-skill case yields **FAIL**
+even when every dimension scores at least 0.50. The report's **Required checks
+passed** row shows the counts behind that verdict. See
+[Reports & Results](/skills/skillevaluator/reports).
+
+Each dimension has a diagnostic band of **PASS** at 0.50 or above, **NEUTRAL**
+from 0.40 to below 0.50, and **FAIL** below 0.40. When the agent clears the
+required checks, a dimension below 0.40 yields an agent verdict of **FAIL**.
+A missing dimension or a score from 0.40 to below 0.50 yields **NEUTRAL** if
+no other dimension fails. Every dimension must score at least 0.50 for **PASS**.
+
+For a successful standard-grading run, the Tier 3 verdict combines eligible
+agent verdicts. If any agent with a complete baseline has a rankable score,
+agents retained by `--tolerate-baseline-timeouts` remain visible but do not
+set the run verdict.
 
 | Verdict | Condition |
 | --- | --- |
-| Pass | At least one successful agent has every dimension ≥ 0.50 |
-| Neutral | No agent passes, but at least one has no dimension below 0.40 |
-| Fail | Every successful agent has a dimension below 0.40 |
-
-A dimension with no score, such as Correctness when no case defines
-`ground_truth`, keeps that agent from passing. It does not hide another
-dimension below 0.40: that agent still counts as Fail, unless its skill never
-activated. A never-activated agent stays INCONCLUSIVE (see
-[What a live eval measures](/skills/skillevaluator/tier3-results#what-a-live-eval-measures)).
+| Pass | At least one eligible agent passes. |
+| Neutral | No eligible agent passes and at least one is neutral. |
+| Inconclusive | Every eligible agent is inconclusive. |
+| Fail | At least one eligible agent fails and the other eligible agents fail or are inconclusive. |
 
 Skill Lift compares Overall on the metrics and cases both arms scored, so it can differ from the displayed with-skill Overall minus baseline Overall when the baseline has N/A dimensions. Judge-model exclusions can make it differ from subtracting the displayed arm means; when no complete comparison with matching judges remains, lift is unavailable. It uses the same score units as the two arms;
 because it is a difference, it ranges
 from -1.0 to +1.0. Its independent band is **PASS** at +0.05 or above,
 **NEUTRAL** between -0.10 and +0.05, and **FAIL** at -0.10 or below. Lift is
-diagnostic evidence and does not override the every-dimension gate.
+diagnostic evidence alongside the required checks and dimension scores.
 
-With multiple attempts, pass@k shows whether at least one attempt per case met
-`--pass-threshold` — reliability context alongside Skill Lift, not a
-replacement for the dimensions. In `custom_only` mode, pass@k uses the custom
-overall reward; the dimension rows stay visible but read **NO SCORE**, and
-custom metrics are never re-labeled as standard dimensions.
+**pass@k** is the share of cases with at least one passing attempt. An attempt
+must meet the Overall `--pass-threshold` and clear any applicable required
+checks. The default threshold for scored `goal_accuracy` is 1.0. A scored
+security check also requires 1.0 when the evaluator supports the evidence.
+A low `behavior_check` can add a trial warning and contributes to Overall.
+For repeated attempts, **pass^k** shows the share of cases where every planned
+attempt passed, when the full attempt counts are available. It is unavailable
+when `--stop-on-pass` is enabled. See
+[reliability across attempts](/skills/skillevaluator/metrics-reference#reliability-across-attempts).
+
+In `custom_only` mode, pass@k uses the custom overall reward and the dimension
+rows read **NO SCORE**.
 
 Missing metrics are never coerced to `0.0`: an unscored run reports an
 `overall_score` of `None`, averages omit unscored metrics, and the affected

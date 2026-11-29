@@ -16,9 +16,8 @@ Use a folder containing `SKILL.md`. Replace `./my-skill` below with that folder.
 Need an example? Start with the [bundled skill](/skills/skillevaluator/quickstart#get-the-example).
 
 Before full static validation, complete [scanner setup](/skills/skillevaluator/installation-options#system-tools).
-Add the `security` extra for the full scanner workflow. PyPI 0.9.0 also needs
-uv for SkillSpector provisioning; 1.0.1 includes Bandit and uv but
-still uses the extra for Python dependency audits. First-use downloads need network access.
+Add the `security` extra for the dependency audit included in this walkthrough.
+The first run may need network access to prepare the scanners.
 
 ### Run static validation
 
@@ -60,13 +59,14 @@ LLM stages are skipped in this walkthrough. The quality threshold defaults to
 <AccordionGroup>
   <Accordion title="Check scanner readiness">
     ```bash
-    skillevaluator doctor --tier 1
+    skillevaluator doctor --tier 1 --checks security,code-integrity,dependency
     ```
 
-    Inspect scanner paths and versions. Semgrep is optional unless
-    `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set; its absence alone does not make
-    validation incomplete. See [scanner setup](/skills/skillevaluator/installation-options#system-tools)
-    for provisioning, offline preparation, and missing-tool fixes.
+    This probes the scanners used above, including pip-audit. The readiness
+    probe fails if it cannot find Semgrep. During validation, missing Semgrep
+    is skipped by default and makes the code-integrity check incomplete when
+    `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
+    [Scanner setup](/skills/skillevaluator/installation-options#system-tools)
   </Accordion>
   <Accordion title="Start with structure and quality only">
     ```bash
@@ -92,9 +92,31 @@ LLM stages are skipped in this walkthrough. The quality threshold defaults to
   </Accordion>
 </AccordionGroup>
 
+## Validate a plugin bundle
+
+Use a [current GitHub source install](/skills/skillevaluator/installation#install)
+for this workflow. Point both commands at your candidate plugin folder, here
+`./candidate-plugin`. For a Claude Code bundle, that folder contains
+`.claude-plugin/plugin.json` and can contain member skills such as
+`skills/summarize-notes/SKILL.md`.
+
+```bash title="Validate a candidate plugin and check native loading"
+skillevaluator validate ./candidate-plugin --tiers 1 --no-llm \
+  -r cli,json,html -o reports/tier1-plugin
+skillevaluator harness-check ./candidate-plugin --harness claude-code
+```
+
+The validation reports under `reports/tier1-plugin` include the component
+inventory and applicable checks on bundled skills. Read the Harness Check
+panel for Claude Code's predicted loading behavior.
+[Supported manifests and policy options](/skills/skillevaluator/tier1-reference#content-types)
+
+To review repeated instructions and compare this candidate with existing
+bundles, continue to [Tier 2 plugin overlap](/skills/skillevaluator/tier2-deduplication#check-plugin-overlap).
+
 ## Next steps
 
-- [Harness Check](/skills/skillevaluator/harness-check): see how agents load the skill. Included in 1.0.1; see [Installation](/skills/skillevaluator/installation#install) for availability.
+- [Harness Check](/skills/skillevaluator/harness-check) predicts how agents load the skill.
 - [Tier 2: Deduplication](/skills/skillevaluator/tier2-deduplication): find repeated or overlapping guidance.
 - [Add a CI gate](/skills/skillevaluator/ci-integration): enforce the result on changes to your skills.
 

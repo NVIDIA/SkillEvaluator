@@ -110,7 +110,7 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
 
 
 def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> str:
-    """Hash staged file kinds, permissions and contents, normalizing arm-specific task names."""
+    """Hash staged entry kinds, permissions and contents, normalizing arm-specific task names."""
     digest = hashlib.sha256(b"skillevaluator-baseline-task-tree-v2\0")
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
         for task_dir in sorted(task_dirs, key=lambda path: path.name):
@@ -129,6 +129,8 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> 
                     content = path.read_bytes()
                     if relative == "task.toml":
                         content = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", content.decode("utf-8"), count=1).encode("utf-8")
+                elif stat.S_ISDIR(metadata.st_mode):
+                    content = b""
                 else:
                     continue
                 file_header = relative.encode("utf-8")

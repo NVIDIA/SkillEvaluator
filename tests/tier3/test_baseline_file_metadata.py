@@ -1,16 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Staged file metadata that changes execution must invalidate baseline reuse."""
+"""Staged entry metadata that changes execution must invalidate baseline reuse."""
 
 import os
+import stat
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from skillevaluator.tier3.baseline_store import baseline_task_tree_digest, comparison_mismatches
-from skillevaluator.tier3.harbor.secure_copy import copy_file_secure
+from skillevaluator.tier3.harbor.adapter import _stage_task_inputs
+from skillevaluator.tier3.harbor.secure_copy import copy_file_secure, copytree_secure
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX executable permission bits")
@@ -37,6 +39,56 @@ def test_staged_executable_permission_change_rejects_the_old_baseline(tmp_path: 
         {"config": {}, "baseline_task_tree_digest": after},
         {"config": {}, "baseline_task_tree_digest": before},
     ) == ["staged baseline task tree changed"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permission bits")
+def test_staged_read_only_directory_change_rejects_the_old_baseline(tmp_path: Path) -> None:
+    skill = tmp_path / "skill"
+    evals = skill / "evals"
+    files = evals / "files"
+    authored = files / "fixtures"
+    authored.mkdir(parents=True)
+    (authored / "seed.txt").write_text("unchanged input", encoding="utf-8")
+    authored.chmod(0o755)
+    task = tmp_path / "case-001"
+    environment = task / "environment"
+    environment.mkdir(parents=True)
+    staged = environment / "input" / "fixtures"
+    read_only_runtime = tmp_path / "read-only-runtime" / "fixtures"
+
+    try:
+        assert _stage_task_inputs(
+            environment, input_files_dir=files, entry={"id": "case-001"}, source_skill_path=skill, evals_dir=evals
+        )
+        # The local runtime's _copy_dir_contents uses this same secure tree copy.
+        runtime = tmp_path / "writable-runtime"
+        copytree_secure(environment / "input", runtime, dirs_exist_ok=True)
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o755 for path in (authored, staged, runtime / "fixtures"))
+        (runtime / "fixtures" / "result.txt").write_text("writable", encoding="utf-8")
+        before = baseline_task_tree_digest({"codex": [task]})
+
+        authored.chmod(0o555)
+        assert _stage_task_inputs(
+            environment, input_files_dir=files, entry={"id": "case-001"}, source_skill_path=skill, evals_dir=evals
+        )
+        copytree_secure(environment / "input", read_only_runtime.parent, dirs_exist_ok=True)
+        for path in (authored, staged, read_only_runtime):
+            assert stat.S_IMODE(path.stat().st_mode) == 0o555
+            assert (path / "seed.txt").read_text(encoding="utf-8") == "unchanged input"
+        if os.geteuid() != 0:
+            with pytest.raises(PermissionError):
+                (read_only_runtime / "result.txt").write_text("not writable", encoding="utf-8")
+
+        after = baseline_task_tree_digest({"codex": [task]})
+        assert after != before, "a staged directory mode change must change baseline identity"
+        assert comparison_mismatches(
+            {"config": {}, "baseline_task_tree_digest": after},
+            {"config": {}, "baseline_task_tree_digest": before},
+        ) == ["staged baseline task tree changed"]
+    finally:
+        for path in (authored, staged, read_only_runtime):
+            if path.exists():
+                path.chmod(0o755)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes and symlinks")

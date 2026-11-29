@@ -304,8 +304,25 @@ or comparison denominators. Existing public recovery, MCP and plugin comparison
 evidence remains available. An MCP warning needs recorded failed-call counts;
 a connected-but-unused interpretation needs a recorded connected status and an
 explicit zero call count. Missing or null measurements are unavailable, rather
-than zero. Hook census and canary runtime summaries still need separate producer
-integration and are not supplied by this display compatibility.
+than zero. Canary runtime summaries still need separate producer integration and
+are not supplied by this display compatibility.
+
+### Runtime evidence from a bundle run
+
+A run of `tier3 evaluate-plugin` keeps its runtime evidence in the run directory
+and writes it into that run's own `report.html` and `tier3-benchmark.md`, so
+`tier3 view` shows it too. `tier3 report-plugin RUN_DIR` replays the same
+evidence in any report format without the bundle, a provider or an execution.
+Runs of a skill are unchanged. See
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+
+When a run loaded the bundle natively, the Component loading section notes that
+staged is not loaded and loaded is not behavior verified. When a hook was
+staged, a Hook census section counts the hooks that actually ran, as recorded by
+a census wrapper around each staged hook command; a staged hook that never ran
+appears with 0 runs. The census is best effort, never changes a score, and is
+absent when no hook was staged. See
+[How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle).
 
 ### Dataset generation provenance
 
@@ -330,7 +347,7 @@ Report filenames follow two patterns, both under the output directory:
 
 | Command | Basename | Overwrites? |
 | --- | --- | --- |
-| `validate` (full run) | `skillevaluator-output-<timestamp>` | No — each run gets a new, sortable name |
+| `validate` (full run) | `skillevaluator-output-<timestamp>` | Possible when reports share an output directory and UTC timestamp |
 | `quality-check` | `skillevaluator-quality` | Yes — fixed name per format |
 | `rubric-eval` | `skillevaluator-rubric` | Yes |
 | `security-scan` | `skillevaluator-security` | Yes |
@@ -340,11 +357,16 @@ Report filenames follow two patterns, both under the output directory:
 | `context-optimization-check` | `skillevaluator-context` | Yes |
 | `dedup-scan` | `skillevaluator-dedup` | Yes |
 
-The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`); the `cli` and `github` formats
-print to the terminal and never write a file. `github` has no file extension and no catalog-collision check, because it does not create a report path. A full `validate` run's
-timestamp is `YYYYMMDDHHMMSS`, so
-`-r json` produces something like `skillevaluator-output-20260709141530.json`
-and never clobbers the previous run.
+The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`).
+The `cli` and `github` formats write to the terminal. The `github` format
+has no catalog-collision check because it has no report path.
+
+A full `validate` run uses a UTC timestamp with one-second resolution
+(`YYYYMMDDHHMMSS`). For example, `-r json` can write
+`skillevaluator-output-20260709141530.json`. Two runs that generate reports
+of the same format in the same second and use the same output directory can
+replace the earlier file. Use a separate `--output-dir` per concurrent run
+to retain each report.
 
 ## JUnit report
 
@@ -1219,12 +1241,10 @@ counts, small deltas are kept neutral. The verdict bands:
 | between −0.10 and +0.05 | Neutral | Within the neutral band; raise `--n-attempts` for more evidence |
 | ≤ −0.10 | Fail | The skill makes the agent worse — investigate before shipping |
 
-These bands color-code Skill Lift as diagnostic evidence. They do not determine
-the combined `validate --tier3` or `BENCHMARK.md` verdict. The overall verdict
-comes from the five dimensions: **PASS** when at least one successful agent has
-all five dimensions at 0.50 or above; **NEUTRAL** when no agent passes but at
-least one has no dimension below 0.40; and **FAIL** when every successful agent
-has a dimension below 0.40.
+These bands color-code Skill Lift as diagnostic evidence. The Tier 3 verdict
+combines eligible agent verdicts after required checks and dimension scores.
+A failed required goal or security check can yield **FAIL** even when all
+dimension scores pass. See [Agent and run verdicts](/skills/skillevaluator/tier3-results#agent-and-run-verdicts).
 
 A +0.03 lift therefore remains neutral under these bands. Lift requires both
 arms; if you ran with `--skip-baseline`, there is no lift to report. In
@@ -1675,27 +1695,17 @@ In HTML, an absent, null or empty case-outcome collection leaves the pass rate
 **N/A**, while recorded attempt counts remain available. A nonempty collection
 that records no passed cases still shows the measured **0%**. This display rule
 does not change pass@k eligibility, scoring or case denominators.
-With `--n-attempts k`, each eval case runs k times per arm, and a case
-counts as passed when at least one attempt clears the `--pass-threshold`
-score using the same overall formula above. A scored `goal_accuracy` must also
-meet its default 1.0 pass threshold; a below-threshold attempt fails with a
-goal-not-met reason even when its Overall score passes. Scored security must
-also be 1.0: a below-threshold result fails with a security-issue reason.
-Missing or errored metrics preserve the previous behavior, and unsupported
-native Codex wrapper evidence is treated as an evaluator limitation rather than
-a security failure.
-`behavior_check` is warning-only; a score below 1.0 lists the missed expected
-steps without changing the attempt verdict. The existing Overall threshold is
-applied after the required checks.
+An attempt must meet the Overall `--pass-threshold` and clear any applicable
+required checks. See [Agent and run verdicts](/skills/skillevaluator/tier3-results#agent-and-run-verdicts)
+for the pass@k and pass^k rules. The report shows goal-not-met and security-issue
+reasons when a required check fails. Unsupported native Codex wrapper evidence
+appears as an evaluator limitation. A `behavior_check` warning lists the missed
+expected steps.
 
 Each arm reports **Required checks passed**, **Goals met**, and
 **Security clean** as counts over scored cases or attempts, with the
 with-skill-minus-no-skill difference. Goals-met counts include scored
-attempts whose `goal_accuracy` meets its threshold. A completed agent's quality
-verdict fails when any with-skill case fails a required goal-accuracy or
-security check; failures in the no-skill arm do not change that verdict. A
-positive Skill Lift remains available for reference, but does not override
-that quality failure.
+attempts whose `goal_accuracy` meets its threshold.
 Comparing pass@k across arms (in
 `pass_at_k_lift.json`) tells you
 whether the skill makes success more *repeatable*, not just whether the average
@@ -1839,18 +1849,27 @@ every agent.
 
 ### view
 
-Opens the newest `report.html` for a skill in your browser, regenerating it
-from the stored run data if the file is missing. The regenerated report reuses
-the conclusions, recommendations, and suggestions the run saved in
-`result.json`, so it shows the advice the run produced and makes no LLM call.
-It also reuses the run's `what_to_fix.json`. When that file is missing or
-unusable, `view` writes the rule-based fixes, which can differ from the
-recommendations the run saved. The report also takes the run's duration and any
-Harbor log links recorded in `result.json`. Feedback saved by 0.6.0 or earlier
-has no per-case verdict, so the report adds the verdict and lists the case
-fixes as its recommendations and suggestions, without the LLM, as a new report
-does. A run that saved no feedback still has its feedback rebuilt, with the LLM
-when a provider is configured, and its `what_to_fix.json` rewritten.
+`view` opens the HTML report for a completed saved run. It checks results roots
+in [lookup order](#tier-3-results-on-disk) and uses the first root with an
+eligible run. Within that root, it follows a valid `latest` symlink to a
+completed run. Otherwise it selects the newest completed run in that root.
+
+To open a specific run, find `report.html` in that run's results directory.
+The **Output** path under **Artifacts** ends in the run ID. Use the results
+directory on disk when the terminal display collapses spaces in the path.
+
+If `report.html` is missing, `view` rebuilds it from the stored run data. It
+reuses complete feedback for that run from `result.json` without calling a
+model. If the saved feedback is missing, partial, malformed, or belongs to a
+different run or feedback schema, `view` rebuilds the feedback and can call a
+configured provider. This path can also rewrite `what_to_fix.json`.
+
+When it reuses feedback, `view` also reuses a usable `what_to_fix.json`. If that
+file is missing or unusable, it writes rule-based fixes, which can differ from
+the saved recommendations. For complete feedback saved before the per-case
+verdict was introduced, `view` adds the verdict and lists the case fixes as its
+recommendations and suggestions without calling a model. The rebuilt report
+includes the duration and any Harbor log links stored in `result.json`.
 
 ```bash title="Open the latest HTML report"
 skillevaluator view ./my-skill

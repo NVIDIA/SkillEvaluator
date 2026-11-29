@@ -54,16 +54,18 @@ when you want to retain their support.
 
 ## Release and source differences
 
-[PyPI 0.9.0](https://pypi.org/project/skillevaluator/0.9.0/) supports the direct
-Tier 1, Tier 2, and Tier 3 workflows. **Harness Check, JUnit reports, and the
-experimental NeMo Gym adapter** are included in **1.0.1**. Use its published
-package when available, or the reviewed GitHub source before publication.
-Check a command's `--help` against your installed version.
+The current [PyPI release is 1.2.1](https://pypi.org/project/skillevaluator/1.2.1/).
+Check both the installation source and `skillevaluator --version` when
+following a guide. GitHub main may include unreleased changes under the same
+package version.
 
-Source checkouts can be newer than the published PyPI package; check the
-installation source as well as the version. NVIDIA Build's evaluator
-default also differs: PyPI 0.9.0 uses `nvidia/nemotron-3-super-120b-a12b`, while
-1.0.1 uses `nvidia/nemotron-3.5-lightning-30b-a3b`.
+| Installation | Managed SkillSpector | Capabilities and setup |
+| --- | --- | --- |
+| PyPI 1.2.1 | 2.13.6 | Includes Harness Check and JUnit reports. The experimental NeMo Gym integration uses the Tier 3 extra and its own [runtime setup](/skills/skillevaluator/nemo-gym). Set the [active NVIDIA Build embedding model](/skills/skillevaluator/configuration#embeddings) explicitly for Tier 2. |
+| PyPI 1.2.0 | 2.13.6 | Includes Harness Check and JUnit reports. See the [all-tier CI guide](/skills/skillevaluator/advanced-ci) for differences between committed 1.2.0 and 1.2.1 workflow pins. |
+| PyPI 1.0.1 | 2.13.4 | Includes Harness Check, JUnit reports, Bandit, and uv. |
+| PyPI 0.9.0 | 2.13.3 | Includes the direct tier workflows. Install Bandit via `[security]` or `[all]` and install uv separately if needed. |
+| GitHub main | 2.13.7 | Defaults to the active NVIDIA Build embedding model and includes the experimental [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi). Use this source for [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) with `tier3 evaluate-plugin`, `--plugin-load`, and `tier3 report-plugin`. |
 
 ## Other installation methods
 
@@ -124,11 +126,11 @@ For an editable checkout and contributor tools, use the
 
   | Selection | Includes |
   | --- | --- |
-  | Base (no extra) | Quality and structural checks; Bandit and uv in 1.0.1; no model clients |
+  | Base (no extra) | Harness Check, quality and structural checks, Bandit, and uv |
   | `[llm]` | Model clients for rubric reviews and other LLM-backed checks |
-  | `[tier2]` | Deduplication and similarity checks; includes `llm` |
+  | `[tier2]` | [Deduplication and similarity checks](/skills/skillevaluator/installation#add-tier-2-dependencies), including the model clients from `llm` |
   | `[tier3]` | Live agent evaluation; includes `llm` and `harbor[gke]==0.25.0` |
-  | `[security]` | Bandit and pip-audit on PyPI 0.9.0; 1.0.1 includes Bandit in the base package and retains pip-audit in this extra |
+  | `[security]` | pip-audit for the opt-in Python dependency audit |
   | `[all]` | `tier2`, `tier3`, and `security` |
   | `[all,dashboard]` | All evaluation extras plus the local Streamlit dashboard |
   | `[dev]` | Contributor tools for builds, tests, and formatting |
@@ -142,10 +144,9 @@ For an editable checkout and contributor tools, use the
 
 ## System tools
 
-A quality check needs no external scanner setup. For full static checks on
-PyPI 0.9.0, add `[security]` to the lightweight install (or choose `[all]`).
-1.0.1 also needs this extra for pip-audit when running Python
-dependency audits:
+A quality check needs no external scanner setup. On the current release, add
+`[security]` or `[all]` for Python dependency audits. PyPI 0.9.0 also needs
+one of these extras for Bandit.
 
 <Tabs>
   <Tab title="pip (PyPI)">
@@ -185,7 +186,7 @@ support the scanner setup below:
 
 | Tool | Setup |
 | --- | --- |
-| Bandit | Included with `[all]` or `[security]` on PyPI 0.9.0; included with the base package in 1.0.1. |
+| Bandit | Included with the base package starting in 1.0.1. On PyPI 0.9.0, use `[all]` or `[security]`. |
 | SkillSpector | Uses a supported installed version or provisions the pinned release on first use; requires uv. |
 | Gitleaks | Downloads the pinned release on first use on Linux and macOS. |
 | Semgrep | Optional unless required by your policy; install separately. |
@@ -198,7 +199,7 @@ python -m pip install --upgrade uv
 ```
 
 Run this in the same activated environment. If you installed SkillEvaluator
-with `uv tool`, uv is already available. SkillEvaluator 1.0.1 includes uv
+with `uv tool`, uv is already available. Releases starting in 1.0.1 include uv
 as a base dependency. See [Installation](/skills/skillevaluator/installation#install)
 for the supported installation paths.
 
@@ -206,20 +207,18 @@ The first scanner run needs network access; later runs use cached downloads.
 Missing required scanner evidence is reported as `INCOMPLETE`.
 
 <Accordion title="Preinstall or troubleshoot security scanners">
-  Tier 1 verifies the SHA-256 checksums of its downloaded scanners. PyPI 0.9.0
-  pins SkillSpector 2.13.3, and SkillEvaluator 1.0.1 pins 2.13.4. The current
-  GitHub source provisions SkillSpector 2.13.7. All three pin Gitleaks 8.30.0.
-  In 1.0.1, uv is installed with SkillEvaluator as a base dependency
-  and runs SkillSpector in its own environment. PyPI 0.9.0 needs uv installed
-  separately, as shown above. An existing uv on PATH is used first.
+  Tier 1 verifies the SHA-256 checksums of its downloaded scanners. See
+  [the version table](#release-and-source-differences) for the SkillSpector pin.
+  These versions pin Gitleaks 8.30.0. Starting in 1.0.1,
+  uv is installed with SkillEvaluator. PyPI 1.2.0, PyPI 1.2.1, and GitHub main run managed
+  SkillSpector in a separate Python 3.12 or 3.13 environment. An existing uv
+  on `PATH` takes precedence.
 
-  SkillEvaluator 1.0.1 uses an automatically discovered SkillSpector when it
-  matches the pinned version. The current GitHub source accepts automatically
-  discovered `X.Y.Z` releases 2.13.7 or newer. If no eligible installation is
-  found, SkillEvaluator provisions its pinned release. Use
-  `SKILLEVALUATOR_SKILLSPECTOR_PATH` to select an executable explicitly.
-  To preinstall the scanners for a GitHub source install, run the following commands.
-  For a published SkillEvaluator release, use its corresponding SkillSpector version above.
+  GitHub main accepts automatically discovered plain `X.Y.Z` SkillSpector
+  releases 2.13.7 or newer and otherwise uses its managed pin. An absolute
+  executable path in `SKILLEVALUATOR_SKILLSPECTOR_PATH` bypasses automatic
+  selection. To preinstall for GitHub main, use the commands below. For a PyPI
+  release, replace the SkillSpector tag with the pin from the version table.
 
   ```bash title="Optional scanner installation"
   uv tool install semgrep
@@ -237,13 +236,33 @@ Missing required scanner evidence is reported as `INCOMPLETE`.
   CI image enables it. Otherwise, its absence is reported as skipped.
 
   ```bash title="Inspect scanner readiness"
-  skillevaluator doctor --tier 1
+  skillevaluator doctor --tier 1 --checks security,code-integrity,dependency
   ```
 
-  This checks scanner paths and versions; it does not run a skill evaluation.
-  Add `--checks security,code-integrity,dependency` to include pip-audit.
-  SkillSpector 2.13.4 can report JSON files containing a `timeout` key as
-  partial analysis. Inspect those diagnostics before treating a skill as validated.
+  This checks scanner paths and versions, including pip-audit. Omit
+  `,dependency` when you are leaving dependency auditing out of your run.
+  Readiness reports missing Semgrep as a failed probe even when validation
+  would skip it under your current policy.
+</Accordion>
+
+<Accordion title="Prepare scanners for offline runs">
+  While connected, install the same SkillEvaluator release you will use offline
+  and run its static scanner checks on a public sample. This warms the managed
+  SkillSpector wheel, its uv environment, and the Gitleaks executable when
+  built-in provisioning is selected.
+
+  ```bash title="Warm the scanner caches"
+  skillevaluator validate ./sample-skill --tiers 1 --checks security,code-integrity -r cli
+  ```
+
+  Keep the managed scanner files under `SKILLEVALUATOR_RUNTIME_DIR` and the uv
+  cache and Python installations on the target machine. Run the same command
+  once with networking disabled to confirm the cached tools work. For a
+  separately prepared machine, an alternative is to install both scanners
+  before going offline. Put Gitleaks on `PATH` and set
+  `SKILLEVALUATOR_SKILLSPECTOR_PATH` to the absolute path of the SkillSpector
+  executable. Python dependency auditing may still contact package and
+  vulnerability services.
 </Accordion>
 
 ## Troubleshooting
@@ -261,10 +280,8 @@ Missing required scanner evidence is reported as `INCOMPLETE`.
     automatically; pip needs an existing Python 3.12–3.14 interpreter.
   </Accordion>
   <Accordion title="harness-check is not recognized">
-    Harness Check is included in 1.0.1 and is absent from 0.9.0. Check
-    `skillevaluator --version`, then use the published 1.0.1 package when
-    available or the reviewed GitHub source option on
-    [Installation](/skills/skillevaluator/installation#install).
+    Harness Check is available starting in 1.0.1. Check
+    `skillevaluator --version` and [upgrade](#upgrade) if your install is older.
   </Accordion>
   <Accordion title="health-check fails even though the CLI installed">
     `skillevaluator --version` verifies the CLI installation.

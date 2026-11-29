@@ -6,6 +6,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Add a Tier 2 registry overlap pilot that replays verified skill revisions
+  into PostgreSQL with pgvector and returns bounded nearest-neighbor candidates
+  with provenance. The pilot includes generation rebuild and activation
+  commands, same-profile embedding reuse, and an index benchmark with pinned
+  proxy-corpus inputs. The benchmark validates mutation and stale-replay probes,
+  including in recall-only runs, and preserves write acknowledgements when
+  visibility probes fail or time out. Corpus generation stages the matrix and
+  its provenance together and serializes publication to the same destination.
 - `tier3 evaluate-plugin PATH` runs Tier 3 live agent evaluation on a prepared
   runtime package (a bundle: a manifest plus the skills and components it
   ships). It accepts the bundle root or a supported manifest file, prepares a

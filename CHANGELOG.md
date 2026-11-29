@@ -6,6 +6,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Add a Tier 2 registry overlap pilot that replays verified skill revisions
+  into PostgreSQL with pgvector and returns bounded nearest-neighbor candidates
+  with provenance. The pilot includes generation rebuild and activation
+  commands, same-profile embedding reuse, and an index benchmark with pinned
+  proxy-corpus inputs. The benchmark validates mutation and stale-replay probes,
+  including in recall-only runs, and preserves write acknowledgements when
+  visibility probes fail or time out. Corpus generation stages the matrix and
+  its provenance together and serializes publication to the same destination.
 - `tier3 evaluate-plugin PATH` runs Tier 3 live agent evaluation on a prepared
   runtime package (a bundle: a manifest plus the skills and components it
   ships). It accepts the bundle root or a supported manifest file, prepares a
@@ -141,6 +149,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Bump the bundled `skillevaluator` skill to 1.0.1 for NVSkills signing and
+  move guided Tier 3 dataset generation into a directly linked reference.
+  Retain the evaluated source digest and Tier 3 run identity in its benchmark,
+  withhold the private provider identifier, and use the released Tier 1 image
+  for CI inspection of its generated signature.
 - NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
   saved comparison catalogs when switching from the retired hosted model.
 - Tier 3 computes baseline task identities without loading whole staged
@@ -219,6 +232,14 @@ All notable changes to SkillEvaluator are documented in this file.
   bundle validation and overlap checks, and authenticated MCP setup. Correct
   the Tier 3 verdict and native task walkthroughs, the GitHub collection
   comment recipe, and the benchmark backfill and CI release instructions.
+- Clarify timestamped report collisions, Tier 3 dataset-size preflight, and
+  the guidance file and Python interpreter used in the activation walkthrough.
+- Correct the CI quality gate and released workflow links, document setup and
+  runtime compatibility, and clarify Tier 2 catalog limits, Tier 3 verdicts,
+  report rebuilding, and trace promotion.
+- Scope Tier 1 examples to static checks, clarify Tier 2 installation and
+  comparison scope, and document the source requirement for bundle evaluation,
+  saved-run selection, and hook census counts.
 
 ## 1.2.1 - 2026-11-24
 

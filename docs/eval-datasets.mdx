@@ -172,9 +172,10 @@ before rerunning CI.
 not `false`), and `assertions` (legacy `expected_behavior`) must be a list of
 strings. `tier3 validate`, the Tier 3 step of `validate` and CI's strict dataset
 preflight report anything else, and a whitespace-only `expected_skill`, as an
-error before the run. Without the check, a number or list in `expected_skill`
-fails late with a `TypeError` while tasks are generated, and a whitespace-only
-name is scored as a positive case that never matches.
+error before the run. An empty string is accepted and counts as a negative
+case, as `null` does. Without the check, a nonzero number or a non-empty list
+in `expected_skill` fails late with a `TypeError` while tasks are generated, and
+a whitespace-only name is scored as a positive case that never matches.
 
 Use JSON `null` when no script is expected. Case-insensitive whole-value
 placeholders such as `"None"`, `"null"`, `"N/A"`, `"-"`, empty strings, and

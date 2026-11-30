@@ -250,7 +250,10 @@ def _sarif_document(rule):
         "version": "2.1.0",
         "runs": [{
             "tool": {"driver": {"name": "SkillEvaluator", "rules": [{"id": rule}]}},
-            "results": [{"ruleId": rule, "message": {"text": "finding"}}],
+            "results": [{
+                "ruleId": rule, "message": {"text": "finding"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": "SKILL.md"}}}],
+            }],
             "invocations": [{"executionSuccessful": True}],
         }],
     }
@@ -367,14 +370,35 @@ def test_merged_rule_descriptions_do_not_name_one_skill(tmp_path):
     assert [item["message"]["text"] for item in run["results"]] == ["finding for skill 1", "finding for skill 2"]
 
 
-def test_results_without_a_location_are_reported_at_the_skill_directory(tmp_path):
-    # GitHub displays a result only when it has a location; the CI reporter has
-    # no scan root, so dependency CVE findings without a file arrive location-less.
+SKILL_WIDE_NOTE = "This finding applies to the whole skill and is reported at its manifest."
+MANIFEST_LINE_1 = {"physicalLocation": {"artifactLocation": {"uri": "skills/1/SKILL.md"}, "region": {"startLine": 1}}}
+
+
+def test_skill_wide_results_are_reported_at_line_1_of_the_skill_manifest(tmp_path):
+    # GitHub displays a result only when it has a location, and annotates and
+    # fingerprints it only at a file and line. The CI reporter has no scan root,
+    # so dependency CVE findings without a file arrive location-less, and some
+    # validators name the skill directory itself.
     reports, output, _summary = _sarif_evidence(tmp_path)
     document = _sarif_document("DEPENDENCIES/python-vulnerability")
     document["runs"][0]["results"] = [
         {"ruleId": "DEPENDENCIES/python-vulnerability", "message": {"text": "no locations key"}},
         {"ruleId": "DEPENDENCIES/python-vulnerability", "message": {"text": "empty locations"}, "locations": []},
+        {
+            "ruleId": "DEPENDENCIES/python-vulnerability",
+            "message": {"text": "relative skill directory", "markdown": "relative skill directory\n\n**Suggestion:** fix"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "."}, "region": {"startLine": 7}}}],
+        },
+        {
+            "ruleId": "DEPENDENCIES/python-vulnerability",
+            "message": {"text": "absolute skill directory"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file:///workspace/skills/1/"}}}],
+        },
+        {
+            "ruleId": "DEPENDENCIES/python-vulnerability",
+            "message": {"text": "a file keeps its own location"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "SKILL.md"}}}],
+        },
     ]
     (reports / "skill-001" / "skillevaluator-tier1.sarif.json").write_text(json.dumps(document))
 
@@ -382,18 +406,64 @@ def test_results_without_a_location_are_reported_at_the_skill_directory(tmp_path
 
     assert result.returncode == 0, result.stderr
     run = json.loads((output / "catalog.sarif.json").read_text())["runs"][0]
-    anchored = [item for item in run["results"] if item["ruleId"] == "DEPENDENCIES/python-vulnerability"]
-    assert [item["message"]["text"] for item in anchored] == ["no locations key", "empty locations"]
-    for item in anchored:
-        assert item["locations"] == [{"physicalLocation": {"artifactLocation": {"uri": "skills/1"}}}]
+    items = [item for item in run["results"] if item["ruleId"] == "DEPENDENCIES/python-vulnerability"]
+    assert [item["locations"] for item in items[:4]] == [[MANIFEST_LINE_1]] * 4
+    assert [item["message"]["text"] for item in items[:4]] == [
+        f"no locations key {SKILL_WIDE_NOTE}",
+        f"empty locations {SKILL_WIDE_NOTE}",
+        f"relative skill directory {SKILL_WIDE_NOTE}",
+        f"absolute skill directory {SKILL_WIDE_NOTE}",
+    ]
+    assert items[2]["message"]["markdown"] == f"relative skill directory\n\n**Suggestion:** fix\n\n{SKILL_WIDE_NOTE}"
+    assert items[4]["locations"] == [{"physicalLocation": {"artifactLocation": {"uri": "skills/1/SKILL.md"}}}]
+    assert items[4]["message"] == {"text": "a file keeps its own location"}
 
 
-def test_skill_directory_fallback_cannot_escape_the_workspace(tmp_path):
+@pytest.mark.parametrize(
+    "location,reason",
+    [
+        ({}, "no physical location"),
+        ({"physicalLocation": {}}, "no valid URI"),
+        ({"physicalLocation": {"artifactLocation": {}}}, "no valid URI"),
+    ],
+    ids=["empty-location", "empty-physical-location", "artifact-without-uri"],
+)
+def test_supplied_locations_without_a_file_are_rejected(tmp_path, location, reason):
+    # These are neither an attributable file nor the explicit skill-wide fallback.
+    reports, output, _summary = _sarif_evidence(tmp_path, count=1)
+    document = _sarif_document("rule-1")
+    document["runs"][0]["results"][0]["locations"] = [location]
+    (reports / "skill-001" / "skillevaluator-tier1.sarif.json").write_text(json.dumps(document))
+
+    result = _prepare_sarif(reports, output)
+
+    assert result.returncode != 0
+    assert reason in result.stderr
+    assert not (output / "catalog.sarif.json").exists()
+
+
+def test_skill_wide_result_without_message_text_is_rejected(tmp_path):
+    reports, output, _summary = _sarif_evidence(tmp_path, count=1)
+    document = _sarif_document("rule-1")
+    del document["runs"][0]["results"][0]["locations"]
+    document["runs"][0]["results"][0]["message"] = {"markdown": "only markdown"}
+    (reports / "skill-001" / "skillevaluator-tier1.sarif.json").write_text(json.dumps(document))
+
+    result = _prepare_sarif(reports, output)
+
+    assert result.returncode != 0
+    assert "no message text" in result.stderr
+    assert not (output / "catalog.sarif.json").exists()
+
+
+def test_skill_wide_fallback_cannot_escape_the_workspace(tmp_path):
     reports, output, summary = _sarif_evidence(tmp_path, count=1)
     summary["skills"][0]["path"] = "../outside"
     summary["selection"]["selected"] = ["../outside"]
     (reports / "summary.json").write_text(json.dumps(summary))
-    # _sarif_document results carry no locations, so the skill-directory fallback applies.
+    document = _sarif_document("rule-1")
+    del document["runs"][0]["results"][0]["locations"]
+    (reports / "skill-001" / "skillevaluator-tier1.sarif.json").write_text(json.dumps(document))
 
     result = _prepare_sarif(reports, output)
 

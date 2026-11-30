@@ -1824,25 +1824,70 @@ class TestSARIFReporter:
         [item] = json.loads(reporter.render_all([result]))["runs"][0]["results"]
         return item
 
-    def test_finding_without_a_file_is_reported_at_the_skill_directory(self, tmp_path: Path) -> None:
+    def test_finding_without_a_file_is_reported_at_line_1_of_the_skill_manifest(self, tmp_path: Path) -> None:
         skill = tmp_path / "repo" / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
+
+        item = self._skill_wide_result(workspace_root=tmp_path / "repo", scan_root=skill)
+
+        # GitHub annotates and fingerprints a result only at a file and line. The
+        # finding's own line number is meaningless without a file and is not used.
+        assert item["locations"] == [
+            {"physicalLocation": {"artifactLocation": {"uri": "skills/demo/SKILL.md"}, "region": {"startLine": 1}}}
+        ]
+        assert item["message"]["text"] == (
+            "requests 2.0.0 has a known vulnerability "
+            "This finding applies to the whole skill and is reported at its manifest."
+        )
+
+    def test_finding_naming_the_skill_directory_is_reported_at_the_manifest(self, tmp_path: Path) -> None:
+        skill = tmp_path / "repo" / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "skill.md").write_text("# demo\n", encoding="utf-8")
+        result = ValidationResult(validator_name="QUALITY", validator_description="quality")
+        result.add_finding(
+            Finding(
+                category="QUALITY",
+                severity=Severity.LOW,
+                check_name="quality_reliability",
+                message="No limitations documented",
+                suggestion="Add a Limitations section",
+                file_path=str(skill),
+            )
+        )
+        reporter = SARIFReporter(include_timestamp=False, workspace_root=tmp_path / "repo", scan_root=skill)
+
+        [item] = json.loads(reporter.render_all([result]))["runs"][0]["results"]
+
+        assert item["locations"] == [
+            {"physicalLocation": {"artifactLocation": {"uri": "skills/demo/skill.md"}, "region": {"startLine": 1}}}
+        ]
+        assert item["message"]["markdown"] == (
+            "No limitations documented This finding applies to the whole skill and is reported at its manifest."
+            "\n\n**Suggestion:** Add a Limitations section"
+        )
+
+    def test_finding_without_a_file_falls_back_to_the_directory_without_a_manifest(self, tmp_path: Path) -> None:
+        skill = tmp_path / "repo" / "plugins" / "demo"
         skill.mkdir(parents=True)
 
         item = self._skill_wide_result(workspace_root=tmp_path / "repo", scan_root=skill)
 
-        # GitHub displays a result only when it has a location; the line number
-        # is meaningless without a file and must not be attached to the directory.
-        assert item["locations"] == [{"physicalLocation": {"artifactLocation": {"uri": "skills/demo"}}}]
+        assert item["locations"] == [{"physicalLocation": {"artifactLocation": {"uri": "plugins/demo"}}}]
         assert item["message"]["text"] == "requests 2.0.0 has a known vulnerability"
 
     def test_finding_without_a_file_is_a_file_uri_outside_a_workspace(self, tmp_path: Path) -> None:
         skill = tmp_path / "skills" / "demo"
         skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# demo\n", encoding="utf-8")
 
         item = self._skill_wide_result(workspace_root=None, scan_root=skill)
 
-        uri = item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
-        assert uri.startswith("file:///") and uri.endswith("/skills/demo")
+        location = item["locations"][0]["physicalLocation"]
+        assert location["artifactLocation"]["uri"].startswith("file:///")
+        assert location["artifactLocation"]["uri"].endswith("/skills/demo/SKILL.md")
+        assert location["region"] == {"startLine": 1}
 
     def test_finding_without_a_file_or_scan_root_has_no_location(self) -> None:
         item = self._skill_wide_result(workspace_root=None, scan_root=None)

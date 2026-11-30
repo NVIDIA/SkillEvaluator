@@ -61,12 +61,14 @@ All notable changes to SkillEvaluator are documented in this file.
   to every result for that rule, including results from other skills in a
   merged upload. The reusable Tier 1 workflow also drops that field from
   reports produced by earlier images before merging them.
-- SARIF results for findings without a file, such as dependency CVE findings,
-  are reported at the scanned skill directory instead of without a location.
-  GitHub Code Scanning does not display a result that has no location, so
-  those findings were accepted by the upload and then silently absent. The
-  reusable Tier 1 workflow applies the same fallback to reports from earlier
-  images.
+- SARIF results for findings about the skill as a whole, such as dependency
+  CVE findings without a file or findings that name the skill directory, are
+  reported at line 1 of the skill manifest with a note in the message. GitHub
+  Code Scanning does not display a result that has no location and annotates
+  or fingerprints one only at a file and line, so those findings were accepted
+  by the upload and then absent or untracked. The reusable Tier 1 workflow
+  applies the same anchor to reports from earlier images and rejects a
+  supplied location that names no file.
 - Finding verification reads only the first 100 context lines from each source
   file instead of loading and splitting the complete file. Large unused tails
   no longer increase preview memory; newline and decoding behavior are unchanged.

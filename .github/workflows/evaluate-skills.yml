@@ -284,19 +284,20 @@ jobs:
           MAX_DISPLAYED_RESULTS = 5_000
           MAX_RESULTS_PER_RUN = 25_000
 
+          SKILL_WIDE_NOTE = "This finding applies to the whole skill and is reported at its manifest."
+
           reports, output = map(pathlib.Path, sys.argv[1:])
 
           def normalize_location(location, skill):
+              """Map one location onto the workspace; return whether it is skill-wide."""
               if not isinstance(location, dict):
                   raise ValueError("a SARIF location is not an object")
-              if "physicalLocation" not in location:
-                  return
-              physical = location["physicalLocation"]
+              # GitHub annotates a result only at a file, so a location without one
+              # is not attributable evidence rather than a skill-wide fallback.
+              physical = location.get("physicalLocation")
               if not isinstance(physical, dict):
-                  raise ValueError("a SARIF physical location is not an object")
-              if "artifactLocation" not in physical:
-                  return
-              artifact = physical["artifactLocation"]
+                  raise ValueError("a SARIF location has no physical location")
+              artifact = physical.get("artifactLocation")
               if not isinstance(artifact, dict) or not isinstance(artifact.get("uri"), str):
                   raise ValueError("a SARIF artifact location has no valid URI")
               uri = urllib.parse.urlsplit(artifact["uri"])
@@ -313,7 +314,14 @@ jobs:
                   path = pathlib.PurePosixPath(skill) / path
               if ".." in path.parts:
                   raise ValueError("a SARIF location escapes the workspace")
+              skill_wide = path == pathlib.PurePosixPath(skill)
+              if skill_wide:
+                  # GitHub annotates and fingerprints a result only at a file and line.
+                  # Every selected skill was discovered by its SKILL.md.
+                  path = path / "SKILL.md"
+                  physical["region"] = {"startLine": 1}
               artifact["uri"] = urllib.parse.quote(os.fsencode(str(path)), safe="/")
+              return skill_wide
 
           try:
               summary = json.loads((reports / "summary.json").read_text(encoding="utf-8"))
@@ -367,8 +375,17 @@ jobs:
                           # without a file describes the skill as a whole; report it there.
                           locations = [{"physicalLocation": {"artifactLocation": {"uri": "."}}}]
                           result["locations"] = locations
+                      skill_wide = False
                       for location in locations:
-                          normalize_location(location, row["path"])
+                          skill_wide = normalize_location(location, row["path"]) or skill_wide
+                      if skill_wide:
+                          message = result.get("message")
+                          if not isinstance(message, dict) or not isinstance(message.get("text"), str):
+                              raise ValueError("a SARIF result has no message text")
+                          # Keep the finding's wider scope visible once it is anchored to one line.
+                          message["text"] = f"{message['text']} {SKILL_WIDE_NOTE}"
+                          if isinstance(message.get("markdown"), str):
+                              message["markdown"] = f"{message['markdown']}\n\n{SKILL_WIDE_NOTE}"
                   documents.append(document)
               merged = merge_catalog_sarif_documents(documents)
               # upload-sarif only applies its category when automationDetails is absent.

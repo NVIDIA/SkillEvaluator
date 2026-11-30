@@ -207,6 +207,11 @@ error, 10 warning, and 10 notice annotations per step; see
     for same-repository PRs and ensure the event's token can upload. Fork PRs
     do not publish; run a full scan on the default branch after merging.
 
+    Each alert's title is the finding's own message; the rule shown with it is
+    the check name. A finding about the skill as a whole, such as a dependency
+    advisory with no file, is reported at line 1 of the skill's `SKILL.md`
+    with a note in its message, so GitHub can annotate and track it.
+
     All findings share one SARIF run. GitHub rejects runs over 25,000 results
     and includes only the 5,000 highest-priority results when a run exceeds
     that display limit. The workflow warns in the run and step summary before

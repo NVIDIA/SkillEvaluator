@@ -43,6 +43,14 @@ def test_a_server_grant_goes_only_to_that_server():
     assert lines[1:] == [SENDS, "  docs -> docs.example.com: DOCS_TOKEN", "  wiki -> wiki.example.com: WIKI_KEY"]
 
 
+def test_a_header_with_an_ungranted_variable_does_not_qualify_for_the_send_plan():
+    server = {**SERVERS[0], "headers": {"X-Both": "${DOCS_TOKEN}/${OTHER_TOKEN}"}}
+
+    lines = probe_plan_lines([server], ["DOCS_TOKEN@docs"])
+
+    assert lines[1:] == ["No server header has a complete set of grants, so no header variable is sent."]
+
+
 def test_a_bare_grant_goes_to_every_server_that_references_it_and_draws_a_warning():
     lines = probe_plan_lines(SERVERS, ["DOCS_TOKEN", "DOCS_TOKEN"])
 
@@ -51,7 +59,7 @@ def test_a_bare_grant_goes_to_every_server_that_references_it_and_draws_a_warnin
         "  docs -> docs.example.com: DOCS_TOKEN",
         # The blast radius of a bare grant: wiki's header references the same variable.
         "  wiki -> wiki.example.com: DOCS_TOKEN",
-        "Warning: a bare grant (DOCS_TOKEN) goes to every URL MCP server whose declared headers reference it. "
+        "Warning: a bare grant (DOCS_TOKEN) can go to every URL MCP server with a fully granted header that references it. "
         "Prefer NAME=HOST or NAME@SERVER.",
     ]
 

@@ -88,17 +88,16 @@ All notable changes to SkillEvaluator are documented in this file.
   characters) lets the probe send a host variable in a header a server declares
   as `${NAME}`; it is validated when the command line is parsed, refuses a
   model-provider, agent or cloud credential name as the run's own staging does,
-  and is a usage error without `--probe-mcp`. A grant reaches only a server
-  whose declared headers reference the variable, and a bare `NAME` reaches every
-  such server, so the run warns and the guide recommends `NAME=HOST` or
-  `NAME@SERVER`. Before any request the run prints which variable names would
-  be sent to which host (names only, never values; a server that echoes a value
-  back in an error message can still put it in the report). After the run it
-  prints one `MCP proof <server>: <status>` line per server. The MCP proof
-  section of the run report and of every `tier3 report-plugin` format puts a
-  headline such as `1 of 3 URL MCP servers proven reachable` above its rows. A
-  server that was not probed now says how to request a probe. The probe is
-  advisory and changes no score.
+  and is a usage error without `--probe-mcp`. A bare `NAME` can reach every
+  server with a fully granted header that references it, so the run warns and
+  the guide recommends `NAME=HOST` or `NAME@SERVER`. Before any request the run
+  prints which variable names would be sent to which host. Proof errors redact
+  reflected grant values, and the proof omits tool names or schemas containing
+  them. After the run it prints one `MCP proof <server>: <status>` line per
+  server. The MCP proof section of the run report and every `tier3 report-plugin`
+  format puts a headline such as `1 of 3 URL MCP servers proven reachable` above
+  its rows. A server that was not probed now says how to request a probe. The
+  probe is advisory and changes no score.
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native

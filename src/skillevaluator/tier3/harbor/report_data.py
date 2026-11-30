@@ -1343,6 +1343,8 @@ def load_staged_harbor_dataset(results_dir: Path) -> list[dict[str, Any]]:
         entry = _load_bounded_json(entry_file, diagnostics, artifact="staged_entry")
         if not isinstance(entry, dict):
             continue
+        # A planted credential canary is verifier-only: its token must never reach a dataset snapshot or a report.
+        entry.pop("skilleval_canary", None)
         entry_id = entry.get("id")
         identity = f"id:{entry_id}" if entry_id is not None else f"payload:{json.dumps(entry, sort_keys=True)}"
         if identity in seen:

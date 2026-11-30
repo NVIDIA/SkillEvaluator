@@ -207,9 +207,9 @@ MCP servers work through pi's native config: SkillEvaluator stages mcp.json in
 pi's isolated config dir (`PI_CODING_AGENT_DIR`), keeps HTTP headers as approved
 `${VAR}` references, and verifies after staging that `pi mcp list` reports every
 configured server — a trial fails at startup when pi did not read the config.
-Harbor 0.25.0's own pi-mcp-adapter path targets pi 0.85.x only, so SkillEvaluator
-skips the adapter install and stages a no-op extension at the path the launch
-line references; the servers themselves load natively from mcp.json.
+Harbor 0.27.0's stock `pi-mcp-adapter` requires pi 0.84.1 or later and below
+0.86.0. SkillEvaluator uses pi 1.6.0 with a no-op extension at the path the
+launch line references. Pi loads the servers from its native `mcp.json`.
 
 ## One NVIDIA Build key for everything
 
@@ -285,38 +285,40 @@ Anthropic evaluator with `opencode` also does not support local mode.
 
 SkillEvaluator exposes 27 environment modes: 26 Harbor-native backends,
 including Docker, plus SkillEvaluator's own `local` host-execution mode.
-Docker is the default. The `tier3` extra installs `harbor[gke]==0.25.0`, including
-GKE/ACK dependencies. Install the environment extra shown below when another
-managed backend needs one.
+Docker is the default. On GitHub main, the `tier3` extra installs
+`harbor[gke]==0.27.0`, including GKE/ACK dependencies. The matrix shows the
+extras for that source build. With a PyPI install, use the Harbor version
+pinned by your [SkillEvaluator release](/skills/skillevaluator/installation-options#release-and-source-differences)
+when adding a backend extra.
 
 | Mode | Type | Harbor extra or system prerequisite |
 | --- | --- | --- |
 | `docker` | Harbor-native | No additional Python extra. Requires Docker Engine and Docker Compose v2 — see [Docker mode](#docker-mode). |
 | `kata` | Harbor-native | No additional Python extra. Requires a Linux host with `/dev/kvm` and a Kata Containers runtime registered with Docker — see [Kata mode](#kata-mode). |
-| `daytona` | Harbor-native | `harbor[daytona]==0.25.0` |
-| `e2b` | Harbor-native | `harbor[e2b]==0.25.0` |
-| `modal` | Harbor-native | `harbor[modal]==0.25.0` |
-| `runloop` | Harbor-native | `harbor[runloop]==0.25.0` |
-| `langsmith` | Harbor-native | `harbor[langsmith]==0.25.0` |
-| `ec2` | Harbor-native | `harbor[ec2]==0.25.0` |
-| `gke` | Harbor-native | `harbor[gke]==0.25.0` |
-| `ack` | Harbor-native | `harbor[gke]==0.25.0` |
+| `daytona` | Harbor-native | `harbor[daytona]==0.27.0` |
+| `e2b` | Harbor-native | `harbor[e2b]==0.27.0` |
+| `modal` | Harbor-native | `harbor[modal]==0.27.0` |
+| `runloop` | Harbor-native | `harbor[runloop]==0.27.0` |
+| `langsmith` | Harbor-native | `harbor[langsmith]==0.27.0` |
+| `ec2` | Harbor-native | `harbor[ec2]==0.27.0` |
+| `gke` | Harbor-native | `harbor[gke]==0.27.0` |
+| `ack` | Harbor-native | `harbor[gke]==0.27.0` |
 | `openshift` | Harbor-native | No Harbor Python extra; install and authenticate the OpenShift `oc` CLI. |
-| `novita` | Harbor-native | `harbor[novita]==0.25.0` |
+| `novita` | Harbor-native | `harbor[novita]==0.27.0` |
 | `apple-container` | Harbor-native | No Harbor Python extra; install the Apple `container` CLI. |
 | `singularity` | Harbor-native | No Harbor Python extra; install the `singularity` CLI Harbor invokes. |
-| `islo` | Harbor-native | `harbor[islo]==0.25.0` |
-| `tensorlake` | Harbor-native | `harbor[tensorlake]==0.25.0` |
-| `cwsandbox` | Harbor-native | `harbor[cwsandbox]==0.25.0` |
-| `wandb` | Harbor-native | `harbor[cwsandbox]==0.25.0` |
-| `use-computer` | Harbor-native | `harbor[use-computer]==0.25.0` |
-| `blaxel` | Harbor-native | `harbor[blaxel]==0.25.0` |
-| `beam` | Harbor-native | `harbor[beam]==0.25.0` |
-| `skypilot` | Harbor-native | `harbor[skypilot]==0.25.0` |
-| `hyperbrowser` | Harbor-native | `harbor[hyperbrowser]==0.25.0` |
-| `vercel` | Harbor-native | `harbor[vercel]==0.25.0` |
-| `runta` | Harbor-native | `harbor[runta]==0.25.0` |
-| `mosaic` | Harbor-native | `harbor[mosaic]==0.25.0` |
+| `islo` | Harbor-native | `harbor[islo]==0.27.0` |
+| `tensorlake` | Harbor-native | `harbor[tensorlake]==0.27.0` |
+| `cwsandbox` | Harbor-native | `harbor[cwsandbox]==0.27.0` |
+| `wandb` | Harbor-native | `harbor[cwsandbox]==0.27.0` |
+| `use-computer` | Harbor-native | `harbor[use-computer]==0.27.0` |
+| `blaxel` | Harbor-native | `harbor[blaxel]==0.27.0` |
+| `beam` | Harbor-native | `harbor[beam]==0.27.0` |
+| `skypilot` | Harbor-native | `harbor[skypilot]==0.27.0` |
+| `hyperbrowser` | Harbor-native | `harbor[hyperbrowser]==0.27.0` |
+| `vercel` | Harbor-native | `harbor[vercel]==0.27.0` |
+| `runta` | Harbor-native | `harbor[runta]==0.27.0` |
+| `mosaic` | Harbor-native | `harbor[mosaic]==0.27.0` |
 | `local` | SkillEvaluator | Your machine, under an OS sandbox policy — see [Local mode](#local-mode). |
 
 Installed packages can add more modes, for example an organization's internal
@@ -335,8 +337,9 @@ authentication (`auth=wandb`), using `WANDB_API_KEY` or the netrc file that
 `wandb login` writes. Because SkillEvaluator sets `auth` itself, `--ek auth=...`
 is rejected for both `cwsandbox` and `wandb`.
 
-Harbor 0.25 also defines `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`,
-`prime`, `smol`, `sbx`, `sail`, and `kernel`, but those backends are not exposed
+Harbor 0.27 also defines `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`,
+`prime`, `smol`, `sbx`, `sail`, `kernel`, `snowflake`, `boxd`, `superserve`,
+and `aca-sandbox`, but those backends are not exposed
 until SkillEvaluator can project the complete task bundle — skill, verifier, dependencies, and
 inputs — through a trusted image or backend-native provisioning path, with
 credentials and constructor options reviewed per backend. Selecting one of those
@@ -418,7 +421,7 @@ in-cluster service account and performs a bounded, namespaced pod-list probe
 before launching trials. `KUBERNETES_SERVICE_HOST` and
 `KUBERNETES_SERVICE_PORT` are forwarded only for this ACK client path.
 
-Harbor 0.25 Modal preflight requires `~/.modal.toml` or `MODAL_TOKEN_ID` plus
+Harbor Modal preflight requires `~/.modal.toml` or `MODAL_TOKEN_ID` plus
 `MODAL_TOKEN_SECRET`. SkillEvaluator validates and forwards an explicitly set
 `MODAL_CONFIG_PATH`, but Harbor's child-process preflight does not recognize a
 custom config path by itself; configure one of Harbor's supported credential
@@ -461,9 +464,9 @@ SkillEvaluator's runtime policy. The `cwsandbox` and `wandb` modes also reserve
 task's Compose configuration. Credentials continue to use the evaluator's
 controlled handoff.
 
-Other eligible, backend-specific constructor options are forwarded after
-validation. A key that the selected backend's Harbor 0.25.0 constructor does not
-accept is rejected before the run starts; for example, Harbor 0.24 removed
+Other eligible backend options are forwarded after validation. A key outside the
+selected backend's Harbor 0.27.0 options model is rejected before the run starts.
+For example, Harbor 0.24 removed
 Modal's `modal_sandbox_v2` option, so drop it from existing `--ek` flags. ACK
 scheduling options such as `node_selector` and `tolerations` are accepted, and
 `image_pull_secret` accepts only the name of an existing Kubernetes Secret
@@ -472,9 +475,10 @@ object—not credential contents. Credential-bearing options such as LangSmith's
 `--environment-kwarg` values and eligible non-Docker mode with `doctor` or
 `health-check` to preflight the configuration you intend to evaluate.
 
-Harbor 0.25 adds eligible `dockerd_wait_sec` for Daytona,
-`sandbox_timeout_secs` for E2B, `connection_pool_maxsize` for Runta, and
-`dind_image` for `cwsandbox` and `wandb`.
+Eligible options include `dockerd_wait_sec` for Daytona,
+`connection_pool_maxsize` for Runta, and `dind_image` for `cwsandbox` and `wandb`.
+E2B uses a fixed lease of 86,400 seconds by default. Set `sandbox_timeout_sec` to
+override it. The previous spelling, `sandbox_timeout_secs`, remains accepted.
 
 A few Harbor options contain provider-managed secret **references**, not secret
 values. These narrow shapes are allowed; every other credential-shaped kwarg,
@@ -525,8 +529,9 @@ directory, verifier, and trial paths as a Harbor-native backend.
 
 ### What a backend must provide
 
-- Support the Harbor release SkillEvaluator pins (`harbor==0.25.0`), including
-  its environment constructor options.
+- Support the Harbor release SkillEvaluator pins (`harbor==0.27.0`), including
+  its environment options. If the backend overrides `preflight`, the method
+  must accept the `kwargs` keyword Harbor passes.
 - Run the evaluator-staged image: build each task's `environment/Dockerfile` as
   written, or an equivalent image with the same layers. Do not substitute a
   generic image.

@@ -764,14 +764,30 @@ def render_agent_eval_html_report(
         # on a case- or normalization-insensitive filesystem need not match.
         expected_skill_name=publication_target_name(skill_path) or skill_path.name,
     )
+
+    # A run that kept runtime evidence shows it in the run's own report and card. A skill run keeps
+    # the single-format save, so its documents are unchanged.
+    def write(document_reporter: Any, destination: Path) -> None:
+        if "plugin_runtime_report" not in result.metadata:
+            document_reporter.save([result], destination)
+            return
+        from skillevaluator.reporting.base import _write_report_atomically
+        from skillevaluator.reporting.plugin_reports import render_plugin_report
+
+        document = render_plugin_report(document_reporter, [result])
+        _write_report_atomically(destination, document.encode("utf-8", "backslashreplace"))
+
     written: list[Path] = []
     try:
-        reporter.save([result], target)
+        write(reporter, target)
         written.append(target)
         if include_benchmark:
-            BenchmarkReporter(
-                skill_name=publication_target_name(skill_path) or skill_path.name, report_scope="tier3"
-            ).save([result], target.with_name("tier3-benchmark.md"))
+            write(
+                BenchmarkReporter(
+                    skill_name=publication_target_name(skill_path) or skill_path.name, report_scope="tier3"
+                ),
+                target.with_name("tier3-benchmark.md"),
+            )
     except Exception:
         # Do not advertise half of a newly generated report pair. An unsafe
         # destination that the writer rejected is never followed or removed.

@@ -43,6 +43,15 @@ sys.meta_path.insert(0, _Blocker())
 from click.testing import CliRunner
 
 from skillevaluator.cli import cli
+from skillevaluator.tier3.mcp_proof import parse_env_grant
+
+assert parse_env_grant("DOCS_TOKEN@docs").name == "DOCS_TOKEN"
+try:
+    parse_env_grant("GEMINI_API_KEY@docs")
+except ValueError as exc:
+    assert "names a model-provider" in str(exc)
+else:
+    raise AssertionError("protected grant was accepted")
 
 help_result = CliRunner().invoke(cli, ["--help"])
 assert help_result.exit_code == 0, help_result.output

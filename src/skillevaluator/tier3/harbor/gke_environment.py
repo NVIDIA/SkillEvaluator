@@ -31,13 +31,13 @@ from skillevaluator.provider_config import (
     refresh_host_vertex_adc_environment,
     sync_refreshed_adc_persistent_env,
 )
+from skillevaluator.tier3.harbor.credential_policy import GKE_ALLOW_WORKLOAD_IDENTITY_ENV
 from skillevaluator.tier3.harbor.secret_redaction import redact_secrets_in_log_line
 from skillevaluator.utils.redaction import is_sensitive_key, redact_sensitive_text
 
 if TYPE_CHECKING:
     from harbor.environments.base import ExecResult
 
-GKE_ALLOW_WORKLOAD_IDENTITY_ENV = "SKILLEVALUATOR_GKE_ALLOW_WORKLOAD_IDENTITY"
 GKE_AUTOPILOT_ENV = "SKILLEVALUATOR_GKE_AUTOPILOT"
 GKE_BOUND_SERVICE_ACCOUNT_ERROR_TEMPLATE = (
     "GKE namespace '{namespace}' ServiceAccount '{service_account}' is bound to GCP service account "

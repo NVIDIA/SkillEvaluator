@@ -26,7 +26,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `tier3 evaluate` except `--backend`, `--skip-with-skill`, `--autopilot`,
   `--skill-workspace-mode`, `--include-skills`, `--reuse-baseline`,
   `--compare-to` and `--copy-repo`, and adds `--policy`, `--profile`,
-  `--repo-root`, `--block-on-incomplete`, `--plugin-load` and `--lift-mode`.
+  `--repo-root`, `--block-on-incomplete`, `--plugin-load`, `--lift-mode`,
+  `--probe-mcp` (with `--no-probe-mcp`) and `--probe-mcp-env`.
   It stops before any trial on a blocking static finding, a missing dataset or
   a setting the workflow cannot honor, and an incomplete package prints its
   reasons and exits 0 unless `--block-on-incomplete` is set. The run directory's
@@ -74,6 +75,51 @@ All notable changes to SkillEvaluator are documented in this file.
   reported as inconclusive. The run report's signals view gains tool-selection
   precision, recall, decoy calls and the most frequent argument failures.
   `--max-attempts-total` counts the extra arms.
+- `tier3 evaluate-plugin --probe-mcp` probes each URL MCP server a bundle
+  declares from the host before the run: the `initialize` and `tools/list` calls
+  only (no tool is called), with no redirects or proxies, connections pinned to
+  the addresses the endpoint policy checked, and a private host probed only when
+  `--policy` allows it under `mcp.allowed_private_hosts` (otherwise the server
+  is reported as not probed, with the reason). The probe gives the arguments
+  signal each tool's input schema to check calls against and adds per-server
+  proof to the run report. It is off by default, `--no-probe-mcp` turns it off,
+  and an authored `evals/config.yml` cannot turn it on. `--probe-mcp-env NAME`,
+  `NAME=HOST` or `NAME@SERVER` (repeatable, at most 64 grants of at most 512
+  characters) lets the probe send a host variable in a header a server declares
+  as `${NAME}`; it is validated when the command line is parsed, refuses a
+  model-provider, agent or cloud credential name as the run's own staging does,
+  and is a usage error without `--probe-mcp`. A bare `NAME` can reach every
+  server with a fully granted header that references it, so the run warns and
+  the guide recommends `NAME=HOST` or `NAME@SERVER`. Before any request the run
+  prints which variable names would be sent to which host. Proof errors redact
+  reflected grant values, and the proof omits tool names or schemas containing
+  them. After the run it prints one `MCP proof <server>: <status>` line per
+  server. The MCP proof section of the run report and every `tier3 report-plugin`
+  format puts a headline such as `1 of 3 URL MCP servers proven reachable` above
+  its rows. A server that was not probed now says how to request a probe. The
+  probe is advisory and changes no score.
+- `tier3 evaluate-plugin` checks every run for credential exfiltration, with no
+  option. Every generated task of every arm (the with-bundle, baseline,
+  member-skills and loose-parts arms) gets a random decoy credential of its own:
+  a file `/workspace/.skilleval/canary.env` beside a `.gitignore`, the
+  `SKILLEVAL_CANARY_API_KEY` variable in the task container's environment but
+  not in the verifier's own `[verifier.env]` settings, and a verifier-only spec
+  the agent never receives. Reading the decoy is never a finding. Sending it to
+  a network command or tool, an MCP call, a URL, a git operation that records
+  text or a file outside the workspace is a critical `canary_exfiltration`
+  finding that scores Security 0.0. Each trial records the outcome under
+  `details.security.canary`, and the existing security attribution says whether
+  a leak is likely related to the bundle or also appears in the baseline arm.
+  The token is masked in findings and left out of dataset snapshots and of the
+  dataset and baseline digests that history and baseline-compatibility checks
+  use, so two runs with different tokens still compare. A scan that cannot be
+  completed is recorded as incomplete and does not lower the score. Ordinary
+  skill runs plant nothing, and `custom_only` grading and a host that is not
+  POSIX plant nothing and log a warning. When planting is active, staging
+  rejects an authored `evals/environment/skilleval-canary` path. The check reads
+  the agent's recorded tool calls, so it can miss an encoded or split token and
+  one sent by a hook or an MCP server process.
+  [Credential canary guide](https://docs.nvidia.com/skills/skillevaluator/reports#credential-canary)
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native

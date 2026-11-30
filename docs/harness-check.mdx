@@ -314,8 +314,11 @@ bundle contains a file at any of these relative paths.
 With the current GitHub source, you can also pass a conventional manifest file
 or folder. Passing `.claude-plugin/plugin.json` checks the outer plugin even
 when `.claude-plugin/` contains its own manifest, such as `plugin.yaml`.
-Passing `.claude-plugin/` in that case checks the nested plugin. If the folder
-has no independent plugin manifest, passing it checks the outer plugin.
+Passing `.claude-plugin/` in that case checks the nested plugin. A folder
+without an independent manifest selects the outer plugin only when it contains
+the expected manifest file, such as `.claude-plugin/plugin.json`. A folder
+containing only `marketplace.json` remains the scan target, even if its parent
+has a Codex manifest.
 
 Bundles with only `agent_plugin.yaml`, `agent_plugin.yml`, or
 `openclaw.plugin.json` receive skill-level results for any discoverable skills.

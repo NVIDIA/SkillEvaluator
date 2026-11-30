@@ -174,7 +174,7 @@ errors, such as an option the workflow does not accept, exit `2`.
 | `--skip CHECKS` | none | Comma-separated checks to leave out, e.g. `secrets` for the Gitleaks scan. Skipped checks are shown and reported as skipped, nothing is installed for them, and the run cannot certify Tier 1 for publication |
 | `--llm / --no-llm` | Enabled when a provider is configured | Enable or skip rubric, LLM security, and finding verification; explicit `--llm` requires valid provider configuration |
 | `--min-score INTEGER` | `70` | Minimum passing quality and rubric score, from 0 to 100; quality severity overrides cannot waive the minimum |
-| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
+| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 | `--profile TEXT` | `SKILLEVALUATOR_PROFILE`, then `default` | Validation policy: `default` or `registry`. `external` is a compatibility alias for `default`. |
 | `--policy FILE` | none | Explicit policy overlay, including reviewed ownership-contact severity. See [Tier 1 policies](/skills/skillevaluator/tier1-reference#validation-profiles-and-policies). |
@@ -336,7 +336,7 @@ Static checks; LLM-free by default. Tier 1 gates the exit code and always runs.
 | `--skillspector-baseline FILE` | unset | Audited SkillSpector suppression baseline for the `security` check; never discovered from the skill. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
 | `--min-score INTEGER` | `70` | Minimum quality score (0–100) required per skill when the `quality` check runs; policy severity overrides cannot waive this gate. |
-| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
+| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check; forwarded to each skill of a catalog run. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 | `--repo-root DIRECTORY` | unset | Repository root used to resolve same-repository plugin component references. |
 | `--resolve-endpoints` | off | Opt into bounded DNS and redirect checks for declared plugin endpoints. |
@@ -415,7 +415,7 @@ skillevaluator quality-check ./my-skill
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--min-score INTEGER` | `70` | Minimum composite score required per skill; passing also requires no HIGH or CRITICAL quality findings. |
-| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the expected headings, error-handling rules, token budget, description length limits, and reserved name words used for grading; settings it omits keep their packaged values. |
+| `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words used for grading; settings it omits keep their packaged values. |
 
 Plus the standard report options. A collection's displayed average does not
 replace the minimum required of each skill. Scoring weights, grade bands, the
@@ -482,6 +482,13 @@ Show whether each agent harness loads, degrades or drops a skill. This runs the
 static, keyless Tier 1 `harness` check on its own. `TARGET_PATH` can be a skill
 folder, a folder of skills, or a plugin folder with a
 [supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
+A plugin gets its own compatibility panel. Passing an explicit manifest file
+such as `.claude-plugin/plugin.json` checks the owning plugin even when the
+manifest folder is itself a plugin. Passing the folder checks the nested plugin
+if the folder has an independent manifest. Without an independent manifest,
+the folder selects the owning plugin only when it contains the expected file,
+such as `plugin.json` in `.claude-plugin/`. Use the plugin root with
+SkillEvaluator 1.2.1 or earlier.
 See [Harness Check](/skills/skillevaluator/harness-check) for example output and
 [Tier 1: Validation](/skills/skillevaluator/tier1-validation) for the rules.
 
@@ -668,9 +675,9 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents. Defaults: NVIDIA Build=`opencode`, OpenAI=`codex`, Anthropic=`claude-code`. Supported: `claude-code`, `codex`, `opencode`; Experimental: `hermes` (Docker with NVIDIA Build only; see [Experimental Hermes](/skills/skillevaluator/agents-and-sandboxes#experimental-hermes)), `pi` (see [Experimental pi](/skills/skillevaluator/agents-and-sandboxes#experimental-pi)). The alias `claude` is accepted for `claude-code`. See [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes). |
-| `--env-mode` | `docker` | Where trials run. SkillEvaluator exposes 27 environment modes: 26 Harbor-native modes — `docker`, `daytona`, `e2b`, `modal`, `runloop`, `langsmith`, `ec2`, `gke`, `ack`, `openshift`, `novita`, `apple-container`, `singularity`, `islo`, `tensorlake`, `cwsandbox`, `wandb`, `use-computer`, `blaxel`, `beam`, `skypilot`, `hyperbrowser`, `vercel`, `kata`, `runta`, `mosaic` — plus SkillEvaluator `local` mode. `wandb` runs Harbor's `cwsandbox` backend with W&B authentication, so it needs the `harbor[cwsandbox]==0.25.0` extra; Harbor 0.25 has no `wandb` extra. Harbor's `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`, `prime`, `smol`, `sbx`, `sail`, and `kernel` backends are not selectable. See the complete extras and prerequisites matrix in [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#where-trials-run). Installed packages can add more modes; see [Custom execution backends](/skills/skillevaluator/agents-and-sandboxes#custom-execution-backends). |
+| `--env-mode` | `docker` | Where trials run. SkillEvaluator exposes 27 environment modes: 26 Harbor-native modes — `docker`, `daytona`, `e2b`, `modal`, `runloop`, `langsmith`, `ec2`, `gke`, `ack`, `openshift`, `novita`, `apple-container`, `singularity`, `islo`, `tensorlake`, `cwsandbox`, `wandb`, `use-computer`, `blaxel`, `beam`, `skypilot`, `hyperbrowser`, `vercel`, `kata`, `runta`, `mosaic` — plus SkillEvaluator `local` mode. `wandb` runs Harbor's `cwsandbox` backend with W&B authentication, so it needs the `harbor[cwsandbox]` extra at the Harbor version pinned by your SkillEvaluator release. Harbor's `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`, `prime`, `smol`, `sbx`, `sail`, `kernel`, `snowflake`, `boxd`, `superserve`, and `aca-sandbox` backends are not selectable. See the complete extras and prerequisites matrix in [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#where-trials-run). Installed packages can add more modes; see [Custom execution backends](/skills/skillevaluator/agents-and-sandboxes#custom-execution-backends). |
 | `--backend` | `harbor` | Execution backend: `harbor`, or the experimental `nemo-gym` task-folder adapter. Public Gym 0.7.0 is incompatible; see [NeMo Gym integration](/skills/skillevaluator/nemo-gym). |
-| `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Values accept JSON-compatible types; skill-owned `evals/config.yml` cannot set them. Never pass secrets. Docker and local reject all kwargs, Kata accepts only `kata_runtime` and `kata_dns`, and Harbor runtime-policy fields for overrides, mounts, networks, extra Compose, lifecycle, and pod security are reserved, as are `stream`, `enable_environment_dir_upload`, `auto_mounts`, `auto_mounting`, and `auth`/`forward_compose_env` for `cwsandbox`/`wandb`. Names the selected backend does not accept in Harbor 0.25.0 are rejected. See [Native backend constructor options](/skills/skillevaluator/agents-and-sandboxes#native-backend-constructor-options). |
+| `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Values accept JSON-compatible types; skill-owned `evals/config.yml` cannot set them. Never pass secrets. Docker and local reject all kwargs, Kata accepts only `kata_runtime` and `kata_dns`, and Harbor runtime-policy fields for overrides, mounts, networks, extra Compose, lifecycle, and pod security are reserved, as are `stream`, `enable_environment_dir_upload`, `auto_mounts`, `auto_mounting`, and `auth`/`forward_compose_env` for `cwsandbox`/`wandb`. Option names must be accepted by the selected backend. E2B also accepts the legacy `sandbox_timeout_secs` spelling. See [Native backend constructor options](/skills/skillevaluator/agents-and-sandboxes#native-backend-constructor-options). |
 | `--autopilot` | off | Create one eval case when no dataset/task source exists, then evaluate. The case is LLM-generated with the configured provider, with a deterministic keyless template fallback; an existing source is never overwritten. |
 | `--skip-baseline` | off | Skip the without-skill baseline (no lift analysis, faster). |
 | `--skip-with-skill` | off | Run only the without-skill baseline, for example to calibrate a task set or measure a model change before running the skill. The report is marked baseline-only: the overall score is the baseline score, with-skill and lift are unavailable (shown as `skipped` or N/A, never 0.0), and no skill verdict is given. Mutually exclusive with `--skip-baseline`. Not available on `validate`. |
@@ -847,7 +854,8 @@ the command takes no `-r` or `-o`: it writes to the run directory, and [tier3 re
 exports a saved run.
 
 Defaults: wrapper loading (`--plugin-load` or an authored `plugin.load` in `evals/config.yml` changes it),
-effectiveness lift (with-bundle arm against a baseline arm), agents chosen from the provider as in
+effectiveness lift (with-bundle arm against a baseline arm; `--lift-mode` or an authored `plugin.lift_mode` changes
+it), agents chosen from the provider as in
 `tier3 evaluate`, Docker, and results in the `results/` folder of the bundle root unless `--results-dir` or
 `SKILLEVALUATOR_RESULTS_DIR` names another folder (use one outside the bundle in CI). A run is written to
 `<results>/<bundle folder name>/<run ID>`.
@@ -861,6 +869,9 @@ Options it adds to the run options of `tier3 evaluate`:
 | `--repo-root DIRECTORY` | unset | Repository root for same-repository component references. |
 | `--block-on-incomplete` | off | Exit with status 1 when the package is incomplete, for example when referenced skills or rules were not staged. Without it the reasons are printed and the exit status is unaffected. |
 | `--plugin-load [wrapper\|native\|auto]` | authored `plugin.load`, else `wrapper` | How each agent receives the bundle. `wrapper` is the generated wrapper skill. `native` is the agent harness's own loader and stops the run before any trial for an agent or environment that cannot load natively, such as `--env-mode local` (the guide has the matrix of what each agent loads). `auto` loads natively where supported and otherwise uses the wrapper with the reason recorded; Hermes stays on the wrapper. Only the with-bundle arm changes. The option overrides an authored `plugin.load`. |
+| `--lift-mode [effectiveness\|integration\|both\|ladder]` | authored `plugin.lift_mode`, else `effectiveness` | What to measure. `effectiveness` compares the full bundle with a baseline. `integration` compares the full bundle with its member skills and runs no baseline arm. `both` runs both comparisons. `ladder` adds the bundle's loose parts, which are measured only for Claude Code with native loading; any other run reports them as not measured, with the reason. Every extra arm repeats every case and attempt. The option overrides an authored `plugin.lift_mode`. |
+| `--probe-mcp` / `--no-probe-mcp` | off | Before the run, probe each URL MCP server the bundle declares from this host: the `initialize` and `tools/list` calls only (no tool is called), no redirects, no proxies, and connections pinned to the addresses the endpoint policy checked. A private, loopback or link-local host is probed only when `--policy` lists it under `mcp.allowed_private_hosts`; otherwise the server is reported as not probed, with that reason. The probe gives the arguments signal each tool's input schema to check calls against and puts per-server proof in the report. Off by default, and an authored `evals/config.yml` cannot turn it on; with both flags the last one wins. |
+| `--probe-mcp-env GRANT` | none | Let the probe send a host environment variable in a header a URL server declares as `${NAME}`. Repeat it, up to 64 grants of up to 512 characters. `GRANT` is `NAME@SERVER` (only the server with that name), `NAME=HOST` (only URL servers at that host, given without a port) or a bare `NAME` (every URL server with a fully granted header that references it, so prefer the other two). A usage error (exit status 2) without `--probe-mcp` or when a grant is malformed, over the bounds or names a model-provider, agent or cloud credential (the run's own staging refuses those names too), before the bundle is read. Before the first request the run prints which variable names would go to which host. The proof redacts exact grant values in probe errors and omits tool names and input schemas that contain them. |
 
 Every other run option of `tier3 evaluate` is shared, so its options table applies. `--results-dir` differs only in
 where it may point and what it defaults to, described above and in
@@ -870,6 +881,26 @@ The run prints one line per agent under `Bundle loading`, saying whether the age
 through the `wrapper`, and the reason when `auto` fell back. See
 [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle) for the per-agent
 matrix and the limits of the evidence.
+
+Before any agent starts, the run checks the cases it will run (the dataset the wrapper will stage, cut to the first
+`--max-cases` or `harbor.max_cases` cases) and prints the arms each agent will launch and,
+when `--n-attempts` is given, the trials they multiply to (cases, attempts and arms). `integration` without a
+cross-component case is refused (exit status 1), `both` and `ladder` fall back to `effectiveness` with the reason printed,
+`--skip-baseline` with `both` or `ladder` is a usage error (exit status 2), and a behavior-signal field that cannot be
+scored stops the run in any mode
+([Dataset readiness](/skills/skillevaluator/bundle-evaluation#dataset-readiness) has the rules). After a run that kept a
+lift mode other than `effectiveness`, it prints the integration verdict (`real_integration`, `cosmetic_bundling`,
+`negative_integration` or `inconclusive`) and the reason when the comparison was not eligible, or says why no verdict was
+measured. One cross-component case is enough to start a run, but a verdict needs a `ladder` run with at least five paired
+cross-component cases; with fewer, every arm still runs and the verdict is `inconclusive`.
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#measure-what-the-bundle-adds) explains the modes and what each
+can answer.
+
+With `--probe-mcp`, the run prints what the probe will do, then probes before the first trial. After the run it prints
+one `MCP proof <server>: <status>` line per server and a headline such as `1 of 3 URL MCP servers proven reachable`;
+the report's MCP proof section holds the same rows and headline in every format.
+[Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers) has the statuses, the grant
+table and the limits.
 
 Options of `tier3 evaluate` this command does not offer:
 
@@ -883,9 +914,11 @@ Options of `tier3 evaluate` this command does not offer:
 | `--copy-repo` | It would change the workspace identity the workflow fixes: the wrapper is built from the bundle, not from the surrounding repository. |
 
 Exit status is `0` when the run completes (even when its quality verdict is FAIL), `1` when it fails or the workflow
-stops it before any trial, and `2` for a usage error. A linked or unparseable `evals/config.yml` and `--max-cost-usd`
-without `--price-file` are usage errors. [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what
-stops a run before any trial, the dataset rules, the results location and how to read the evidence.
+stops it before any trial, and `2` for a usage error. A linked or unparseable `evals/config.yml`, `--max-cost-usd`
+without `--price-file`, `--skip-baseline` with lift mode `both` or `ladder`, `--probe-mcp-env` without `--probe-mcp`
+and a grant that is malformed, over the bounds or names a provider credential are usage errors.
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what stops a run before any trial, the dataset rules,
+the results location and how to read the evidence.
 
 ## tier3 report-plugin
 

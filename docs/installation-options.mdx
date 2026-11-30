@@ -67,6 +67,9 @@ package version.
 | PyPI 0.9.0 | 2.13.3 | Includes the direct tier workflows. Install Bandit via `[security]` or `[all]` and install uv separately if needed. |
 | GitHub main | 2.13.7 | Defaults to the active NVIDIA Build embedding model and includes the experimental [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi). Use this source for [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) with `tier3 evaluate-plugin`, `--plugin-load`, and `tier3 report-plugin`. |
 
+PyPI 1.2.1 pins Harbor 0.25.0 for Tier 3. GitHub main pins Harbor 0.27.0
+and requires MCP SDK 2.
+
 ## Other installation methods
 
 Pip, uv, and direct repository installs are on
@@ -129,15 +132,15 @@ For an editable checkout and contributor tools, use the
   | Base (no extra) | Harness Check, quality and structural checks, Bandit, and uv |
   | `[llm]` | Model clients for rubric reviews and other LLM-backed checks |
   | `[tier2]` | [Deduplication and similarity checks](/skills/skillevaluator/installation#add-tier-2-dependencies), including the model clients from `llm` |
-  | `[tier3]` | Live agent evaluation; includes `llm` and `harbor[gke]==0.25.0` |
+  | `[tier3]` | Live agent evaluation, including `llm` and Harbor with GKE/ACK support |
   | `[security]` | pip-audit for the opt-in Python dependency audit |
   | `[all]` | `tier2`, `tier3`, and `security` |
   | `[all,dashboard]` | All evaluation extras plus the local Streamlit dashboard |
   | `[dev]` | Contributor tools for builds, tests, and formatting |
 
   [Harbor](https://github.com/harbor-framework/harbor) is the open-source agent
-  evaluation framework installed by `tier3`; that extra also requires
-  `python-dotenv>=1.2.0`. GKE/ACK dependencies are included; other managed
+  evaluation framework installed by `tier3`. The SkillEvaluator package version
+  pins the Harbor version. The extra also requires `python-dotenv>=1.2.0`. Other managed
   backends may need additional dependencies. See
   [backend setup](/skills/skillevaluator/agents-and-sandboxes#where-trials-run).
 </Accordion>

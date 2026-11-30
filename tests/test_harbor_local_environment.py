@@ -422,20 +422,28 @@ def test_raw_path_rewrite_ignores_url_and_local_path_suffixes(tmp_path: Path) ->
 @pytest.mark.skipif(os.name == "nt", reason="local subprocess backend requires POSIX")
 @pytest.mark.parametrize("quote", ["", "'", '"'])
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "option,suffix", [("", "/answer.txt"), ("-I", "/include"), ("-C", ""), ("-o", "/a.out"), ("-abc", "/answer.txt")]
+)
 def test_shell_paths_are_mapped_once_with_overlapping_roots(
-    local_output_environment: SkillEvaluatorLocalEnvironment, tmp_path: Path, quote: str, reverse: bool
+    local_output_environment: SkillEvaluatorLocalEnvironment,
+    tmp_path: Path,
+    quote: str,
+    reverse: bool,
+    option: str,
+    suffix: str,
 ) -> None:
     environment = local_output_environment
     target = tmp_path / "workspace" / "tests" / "quote ' \" $ `"
     mappings = [("/logs", target / "logs"), ("/logs/agent", target / "agent"), ("/workspace", target / "workspace")]
     environment._path_map = lambda: list(reversed(mappings)) if reverse else mappings
-    operands = [f"{quote}{remote}/answer.txt{quote}" for remote, _ in mappings]
+    operands = [f"{quote}{option}{remote}{suffix}{quote}" for remote, _ in mappings]
     rewritten = environment._rewrite_command("printf '%s\\n' " + " ".join(operands))
 
     result = subprocess.run(["bash", "-c", rewritten], capture_output=True, text=True, timeout=10)
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [str(local / "answer.txt") for _, local in mappings]
+    assert result.stdout.splitlines() == [f"{option}{local}{suffix}" for _, local in mappings]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="local subprocess backend requires POSIX")
@@ -447,8 +455,13 @@ def test_shell_paths_preserve_host_paths_and_adjacent_text(
         str(environment._tmp / "tests" / "archive.tar"),
         str(environment._workspace / "logs" / "answer.txt"),
         str(environment._runtime_root / "workspace" / "bin"),
+        "-I" + str(environment._workspace / "include"),
         "https://example.invalid/tests/eval.py",
+        "https://example.invalid/-I/workspace/include",
         "prefix/workspace/answer.txt",
+        "prefix-I/workspace/include",
+        "./-I/workspace/include",
+        "--include/workspace/include",
         "项目/workspace/answer.txt",
         "/workspace-other/answer.txt",
         "/testsuite/eval.py",
@@ -461,6 +474,22 @@ def test_shell_paths_preserve_host_paths_and_adjacent_text(
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == operands
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal POSIX host roots")
+def test_resolve_path_preserves_host_root_before_virtual_mapping(
+    local_output_environment: SkillEvaluatorLocalEnvironment,
+) -> None:
+    environment = local_output_environment
+    environment._root = Path("/workspace/ci/run")
+    environment._workspace = environment._root / "workspace"
+    environment.trial_paths = TrialPaths(environment._root / "trial")
+    host_path = environment.trial_paths.trial_dir / "agent" / "work"
+
+    assert environment._resolve_path(str(host_path)) == host_path
+    assert environment._resolve_path("/workspace/other/x") == environment._workspace / "other/x"
+    with pytest.raises(ValueError, match="outside the local run directory"):
+        environment._resolve_path("/workspace/ci/run/trial/../../../etc/passwd")
 
 
 @pytest.mark.integration

@@ -116,7 +116,17 @@ def rewrite_local_command_paths(
     shell_boundaries = "/ \t\r\n'\";&|<>"
     while index < len(command):
         match = None
-        if index == 0 or not (command[index - 1].isalnum() or command[index - 1] in "_.-/"):
+        option_start = index
+        if command[index] == "/":
+            while option_start and command[option_start - 1].isascii() and command[option_start - 1].isalpha():
+                option_start -= 1
+        short_option = (
+            option_start < index
+            and option_start > 0
+            and command[option_start - 1] == "-"
+            and (option_start == 1 or command[option_start - 2] in shell_boundaries[1:])
+        )
+        if index == 0 or short_option or not (command[index - 1].isalnum() or command[index - 1] in "_.-/"):
             match = next(
                 (
                     (remote, replacement)

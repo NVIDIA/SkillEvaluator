@@ -136,7 +136,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Local Tier 3 shell commands map virtual paths once, preserving existing host
   paths when a run or installed runtime is under `/workspace` or contains
   another virtual root. Artifact directory checks and collection retain the
-  intended host locations, including quoted paths.
+  intended host locations, including quoted paths and paths attached to short
+  options such as `-I`, `-C`, and `-o`.
+- On Windows, a `Harbor process-tree cleanup could not be confirmed` error
+  now reports `taskkill`'s exit code and bounded output, whether its deadline
+  elapsed, or whether a second interrupt cancelled the wait.
 - `quality-check` recognizes English, Russian, and Chinese vocabulary for
   triggers, instructions, examples, error handling, expected headings, and
   documentation for scripts, APIs, and resources. The packaged `quality_config`

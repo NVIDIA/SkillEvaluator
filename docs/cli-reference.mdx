@@ -863,6 +863,8 @@ Options it adds to the run options of `tier3 evaluate`:
 | `--block-on-incomplete` | off | Exit with status 1 when the package is incomplete, for example when referenced skills or rules were not staged. Without it the reasons are printed and the exit status is unaffected. |
 | `--plugin-load [wrapper\|native\|auto]` | authored `plugin.load`, else `wrapper` | How each agent receives the bundle. `wrapper` is the generated wrapper skill. `native` is the agent harness's own loader and stops the run before any trial for an agent or environment that cannot load natively, such as `--env-mode local` (the guide has the matrix of what each agent loads). `auto` loads natively where supported and otherwise uses the wrapper with the reason recorded; Hermes stays on the wrapper. Only the with-bundle arm changes. The option overrides an authored `plugin.load`. |
 | `--lift-mode [effectiveness\|integration\|both\|ladder]` | authored `plugin.lift_mode`, else `effectiveness` | What to measure. `effectiveness` compares the full bundle with a baseline. `integration` compares the full bundle with its member skills and runs no baseline arm. `both` runs both comparisons. `ladder` adds the bundle's loose parts, which are measured only for Claude Code with native loading; any other run reports them as not measured, with the reason. Every extra arm repeats every case and attempt. The option overrides an authored `plugin.lift_mode`. |
+| `--probe-mcp` / `--no-probe-mcp` | off | Before the run, probe each URL MCP server the bundle declares from this host: the `initialize` and `tools/list` calls only (no tool is called), no redirects, no proxies, and connections pinned to the addresses the endpoint policy checked. A private, loopback or link-local host is probed only when `--policy` lists it under `mcp.allowed_private_hosts`; otherwise the server is reported as not probed, with that reason. The probe gives the arguments signal each tool's input schema to check calls against and puts per-server proof in the report. Off by default, and an authored `evals/config.yml` cannot turn it on; with both flags the last one wins. |
+| `--probe-mcp-env GRANT` | none | Let the probe send a host environment variable in a header a URL server declares as `${NAME}`. Repeat it, up to 64 grants of up to 512 characters. `GRANT` is `NAME@SERVER` (only the server with that name), `NAME=HOST` (only URL servers at that host, given without a port) or a bare `NAME` (every URL server with a fully granted header that references it, so prefer the other two). A usage error (exit status 2) without `--probe-mcp` or when a grant is malformed, over the bounds or names a model-provider, agent or cloud credential (the run's own staging refuses those names too), before the bundle is read. Before the first request the run prints which variable names would go to which host. The proof redacts exact grant values in probe errors and omits tool names and input schemas that contain them. |
 
 Every other run option of `tier3 evaluate` is shared, so its options table applies. `--results-dir` differs only in
 where it may point and what it defaults to, described above and in
@@ -887,6 +889,12 @@ cross-component cases; with fewer, every arm still runs and the verdict is `inco
 [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#measure-what-the-bundle-adds) explains the modes and what each
 can answer.
 
+With `--probe-mcp`, the run prints what the probe will do, then probes before the first trial. After the run it prints
+one `MCP proof <server>: <status>` line per server and a headline such as `1 of 3 URL MCP servers proven reachable`;
+the report's MCP proof section holds the same rows and headline in every format.
+[Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers) has the statuses, the grant
+table and the limits.
+
 Options of `tier3 evaluate` this command does not offer:
 
 | Flag | Why |
@@ -900,7 +908,8 @@ Options of `tier3 evaluate` this command does not offer:
 
 Exit status is `0` when the run completes (even when its quality verdict is FAIL), `1` when it fails or the workflow
 stops it before any trial, and `2` for a usage error. A linked or unparseable `evals/config.yml`, `--max-cost-usd`
-without `--price-file` and `--skip-baseline` with lift mode `both` or `ladder` are usage errors.
+without `--price-file`, `--skip-baseline` with lift mode `both` or `ladder`, `--probe-mcp-env` without `--probe-mcp`
+and a grant that is malformed, over the bounds or names a provider credential are usage errors.
 [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what stops a run before any trial, the dataset rules,
 the results location and how to read the evidence.
 

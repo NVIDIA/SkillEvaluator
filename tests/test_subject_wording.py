@@ -140,3 +140,28 @@ def test_budget_reason_uses_the_render_scope_without_changing_saved_run_wording(
     with bundle_run_wording():
         assert "Lift over baseline cover only admitted attempts" in budget_incomplete_reason(budget)
     assert "Skill Lift cover only admitted attempts" in budget_incomplete_reason(budget)
+
+
+def test_the_trial_coverage_lines_name_the_with_arm_after_the_bundle():
+    from skillevaluator.reporting.presentation import ConditionCoverage, TrialCoverage
+
+    scored = ConditionCoverage("complete", scored=5, expected=5)
+    cases = {
+        "both arms scored": (TrialCoverage(scored, scored, {}), "10 scored trials: 5 with skill, 5 baseline"),
+        "with-arm skipped": (
+            TrialCoverage(ConditionCoverage("skipped"), scored, {}),
+            "5 scored trials: with skill skipped, 5 baseline",
+        ),
+        "with-arm unscored": (
+            TrialCoverage(ConditionCoverage("failed", scored=None, expected=5, observed=3), scored, {}),
+            "with skill scored trials unavailable; 5 baseline scored trials; 3 retained with-skill rows",
+        ),
+    }
+    for name, (coverage, text) in cases.items():
+        assert coverage.text == text, name
+        with bundle_run_wording():
+            assert coverage.text == text.replace("with skill", "with bundle").replace("with-skill", "with-bundle"), name
+    both = cases["both arms scored"][0]
+    assert both.details == ("With skill: 5 of 5 scored (complete)", "Baseline: 5 of 5 scored (complete)")
+    with bundle_run_wording():
+        assert both.details[0] == "With bundle: 5 of 5 scored (complete)"

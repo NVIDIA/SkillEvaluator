@@ -108,11 +108,20 @@ def visible_text(document: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "\n", document))
 
 
+def flattened(console_output: str) -> str:
+    """Console text on one line: the terminal's wrapping and the panels' borders removed."""
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", console_output).split())
+
+
 def test_console_summary_names_the_arms_and_the_lift_after_the_bundle(bundle_run):
     _root, _run_dir, output = bundle_run
 
     assert "OVERALL LIFT OVER BASELINE" in output
     assert "with bundle" in output and "without bundle" in output
+    # The run-level next steps name the bundle too; the console wraps them to the terminal's width.
+    flat = flattened(output)
+    for sentence in ("the bundle showed no clear gain", "without loading the bundle", "pass with the bundle installed"):
+        assert sentence in flat, sentence
     assert SKILL_WORDING.findall(output) == []
 
 
@@ -231,8 +240,14 @@ def test_result_tables_show_bundle_labels_and_align_stacked_scores(bundle_run, w
     output = console_text(result, width=width, skill_path=root)
 
     assert "With Bundle" in output and "No Bundle" in output
-    assert "Lift over baseline" in output
+    assert "Lift over baseline compares Overall on the metrics and cases both arms scored" in flattened(output)
     assert SKILL_WORDING.findall(output) == []
+    if width == 120:
+        # Neither table cuts the longer column label short: Results by Evaluator and Dimension Scores both show it.
+        assert (
+            sum("With Bundle" in line for line in output.splitlines() if "Evaluator" in line or "Dimension" in line)
+            == 2
+        )
     if width == 80:
         rows = [line for line in output.splitlines() if re.search(r"(?:With Bundle|No Bundle|Lift)\s+[-+0-9]", line)]
         assert {re.search(r"With Bundle|No Bundle|Lift", row).group() for row in rows} == {

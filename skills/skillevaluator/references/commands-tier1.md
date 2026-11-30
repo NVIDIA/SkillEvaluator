@@ -12,7 +12,7 @@ Global options go before the command: `skillevaluator -v validate <skill-dir>`.
 | `-o, --output-dir` | `reports` | Report directory |
 
 Passing `-r` is honored exactly: `-r cli` writes no files. Basenames:
-`validate` writes `skillevaluator-output-<timestamp>.*`; `tier1`/`tier2` write
+`validate` writes `skillevaluator-output-<timestamp>-<run-id>.*`; `tier1`/`tier2` write
 `skillevaluator-tier1.*`/`skillevaluator-tier2.*`; focused commands write
 `skillevaluator-<kind>.*` (for example `skillevaluator-quality.json`) and
 overwrite earlier runs.
@@ -31,7 +31,7 @@ rubric, LLM security and finding verification when a provider is configured.
 | `--skip CHECKS` | none | Leave checks out (also `secrets` for Gitleaks); the run cannot certify Tier 1 |
 | `--llm / --no-llm` | on when a provider is configured | Explicit `--llm` requires a valid provider |
 | `--min-score INTEGER` | `70` | Quality and rubric minimum |
-| `--quality-config PATH` | packaged | Adjust expected-heading, error-handling, token-budget, description-length (minimum and maximum), and reserved-name rules |
+| `--quality-config PATH` | packaged | Adjust expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words. Omitted settings use packaged defaults |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers |
 | `--profile TEXT` | `default` | Validation policy |
 

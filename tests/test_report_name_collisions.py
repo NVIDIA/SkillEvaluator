@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,10 @@ def test_report_names_stay_distinct_with_an_identical_clock(monkeypatch, suffix:
     names = [helpers.make_timestamped_basename("skillevaluator-output", suffix) for _ in range(32)]
 
     assert len(set(names)) == len(names)
-    assert all(name.startswith("skillevaluator-output-20260709141530") for name in names)
+    assert all(
+        re.fullmatch(r"skillevaluator-output-20260709141530123456-[0-9a-f]{12}" + re.escape(suffix), name)
+        for name in names
+    )
     assert all(name.endswith(suffix) for name in names)
     assert all(Path(name).name == name for name in names)
 

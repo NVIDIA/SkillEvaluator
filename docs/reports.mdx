@@ -362,9 +362,9 @@ The `cli` and `github` formats write to the terminal. The `github` format
 has no catalog-collision check because it has no report path.
 
 A full `validate` run's basename includes a UTC timestamp with microseconds
-(`YYYYMMDDHHMMSSffffff`) and a random run identifier. For example, `-r json`
+(`YYYYMMDDHHMMSSffffff`) and a 12-character random hexadecimal run identifier. For example, `-r json`
 can write
-`skillevaluator-output-20260709141530123456-5e4a1670b53b4ea7b30ae2d74dad7c70.json`.
+`skillevaluator-output-20260709141530123456-5e4a1670b53b.json`.
 The identifier keeps simultaneous runs distinct even when their clock readings match.
 All formats from one run share the same basename. Existing
 `skillevaluator-output-*.json` glob patterns still find these reports.
@@ -1937,7 +1937,7 @@ For CI and tooling, two JSON entry points matter:
   Unscored metrics stay unscored rather than defaulting to 0.0, so
   `overall_score` can be `null`.
 - **`validate --tier3` runs** — the combined
-  `skillevaluator-output-<timestamp>.json` report embeds the Tier 3 payload
+  `skillevaluator-output-<timestamp>-<run-id>.json` report embeds the Tier 3 payload
   alongside the Tier 1 and Tier 2 results, so one file covers all three
   tiers. Each built-in Tier 1 or Tier 2 result carries its validated
   `publication_evidence` producer marker alongside finalized gating metadata,

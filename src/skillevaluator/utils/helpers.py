@@ -26,7 +26,7 @@ def make_timestamped_basename(prefix: str, suffix: str = "") -> str:
     """
     stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S%f")
     # A finer clock alone still collides across processes or repeated clock readings.
-    return f"{prefix}-{stamp}-{uuid4().hex}{suffix}"
+    return f"{prefix}-{stamp}-{uuid4().hex[:12]}{suffix}"
 
 
 def _linked_directory_contains_skill(directory: Path) -> bool:

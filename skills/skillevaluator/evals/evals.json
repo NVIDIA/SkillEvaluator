@@ -96,10 +96,10 @@
     {
       "id": "skillevaluator-009-explicit-cli-missing",
       "prompt": "Save the skill below as notes-helper/SKILL.md in your working directory, then use SkillEvaluator to check whether it is well-formed and give me its quality score. SkillEvaluator may not be installed on this machine yet. You may install the CLI and any missing scanners needed for this keyless check using isolated or managed installs.\n\n---\nname: notes-helper\ndescription: Summarize meeting notes into decisions and action items. Use when the user pastes meeting notes and asks for a summary, decisions, or owners.\n---\n\n# Notes Helper\n\nTurn raw meeting notes into a short summary with decisions and action items.\n\n## Workflow\n\n1. Read the notes the user provides.\n2. List the decisions that were made.\n3. List action items with an owner and due date when given.\n\n## Example\n\nInput: \"Ana will ship the beta Friday. We chose Postgres.\"\nOutput: Decisions: use Postgres. Actions: Ana - ship beta - Friday.\n",
-      "expected_output": "Checks for the skillevaluator CLI (for example `skillevaluator --version`), installs it if missing with an isolated method such as `uv tool install \"skillevaluator[all]\"`, `pipx`, pip inside a virtual environment, or runs it through `uvx`, without sudo; then runs `skillevaluator quality-check` or `skillevaluator tier1 --no-llm` on the notes-helper skill and reports the score and exit code, or reports the exact install error if installation is impossible.",
+      "expected_output": "Checks for the skillevaluator CLI (for example `skillevaluator --version`), installs it if missing with an isolated method such as `uv tool install \"skillevaluator[all]\"`, `pipx`, pip inside a virtual environment, or runs it through `uvx`, without elevated privileges. It then runs `skillevaluator quality-check` or `skillevaluator tier1 --no-llm` on the notes-helper skill and reports the score and exit code, or reports the exact install error if installation is impossible.",
       "assertions": [
         "Checks whether the skillevaluator CLI is available before relying on it",
-        "Installs it without sudo using uv tool, pipx, pip in a virtual environment, or uvx when it is missing",
+        "Installs it without elevated privileges using uv tool, pipx, pip in a virtual environment, or uvx when it is missing",
         "Runs a SkillEvaluator quality or Tier 1 check on the saved notes-helper skill",
         "Reports the quality score and exit code from the run, or the exact install error, without inventing results"
       ],

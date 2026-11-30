@@ -5303,7 +5303,7 @@ def test_evaluator_python_path_uses_only_selected_runtime_prefix(
 def test_shell_path_rewrite_quotes_unquoted_path_with_spaces(tmp_path: Path) -> None:
     target = tmp_path / "result with spaces"
     target.mkdir()
-    environment = object.__new__(SkillEvaluatorLocalEnvironment)
+    environment = _local_environment(tmp_path)
     environment._path_map = lambda: [("/logs", target)]
 
     rewritten = environment._rewrite_command("printf ok > /logs/output.txt")
@@ -5317,7 +5317,7 @@ def test_shell_path_rewrite_quotes_unquoted_path_with_spaces(tmp_path: Path) -> 
 def test_shell_path_rewrite_preserves_existing_quotes(tmp_path: Path) -> None:
     target = tmp_path / "result with spaces"
     target.mkdir()
-    environment = object.__new__(SkillEvaluatorLocalEnvironment)
+    environment = _local_environment(tmp_path)
     environment._path_map = lambda: [("/logs", target)]
 
     rewritten = environment._rewrite_command('printf ok > "/logs/output.txt"')
@@ -5331,7 +5331,7 @@ def test_shell_path_rewrite_preserves_existing_quotes(tmp_path: Path) -> None:
 def test_shell_path_rewrite_handles_exact_path_before_shell_separator(tmp_path: Path) -> None:
     target = tmp_path / "result with spaces"
     target.mkdir()
-    environment = object.__new__(SkillEvaluatorLocalEnvironment)
+    environment = _local_environment(tmp_path)
     environment._path_map = lambda: [("/workspace", target)]
 
     rewritten = environment._rewrite_command("cd /workspace && printf ok > output.txt")

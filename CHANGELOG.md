@@ -104,6 +104,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Local Tier 3 shell commands map virtual paths once, preserving existing host
+  paths when a run or installed runtime is under `/workspace` or contains
+  another virtual root. Artifact directory checks and collection retain the
+  intended host locations, including quoted paths.
 - Tier 3 grading now credits successful Hermes skill reads and shell commands in
   trajectories from other runners. OpenCode file reads, writes, and edits keep
   their paths and replacement text in grading evidence. An unfinished Hermes

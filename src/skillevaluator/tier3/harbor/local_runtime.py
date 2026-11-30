@@ -90,6 +90,62 @@ _AGENT_INSTALL_HINTS: dict[str, str] = {
 }
 
 
+def rewrite_local_command_paths(
+    command: str, path_map: Sequence[tuple[str, Path]], *, host_roots: Sequence[Path] = ()
+) -> str:
+    """Map original shell paths once, preserving quotes and known host paths."""
+
+    def quote_path(path: str, quote: str) -> str:
+        if quote == "'":
+            return path.replace("'", "'\"'\"'")
+        if quote == '"':
+            return path.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+        return shlex.quote(path)
+
+    mappings: dict[str, list[tuple[str, str]]] = {}
+    for quote in ("", "'", '"'):
+        entries = [(remote, quote_path(str(local), quote)) for remote, local in path_map]
+        for root in (*host_roots, *(local for _, local in path_map)):
+            spelling = quote_path(str(root), quote) if quote else str(root)
+            entries.append((spelling, spelling))
+        mappings[quote] = sorted(entries, key=lambda entry: len(entry[0]), reverse=True)
+
+    output: list[str] = []
+    index = 0
+    quote = ""
+    shell_boundaries = "/ \t\r\n'\";&|<>"
+    while index < len(command):
+        match = None
+        if index == 0 or not (command[index - 1].isalnum() or command[index - 1] in "_.-/"):
+            match = next(
+                (
+                    (remote, replacement)
+                    for remote, replacement in mappings[quote]
+                    if command.startswith(remote, index)
+                    and (index + len(remote) == len(command) or command[index + len(remote)] in shell_boundaries)
+                ),
+                None,
+            )
+        if match is not None:
+            remote, replacement = match
+            output.append(replacement)
+            index += len(remote)
+            continue
+
+        char = command[index]
+        output.append(char)
+        if char == "\\" and quote != "'" and index + 1 < len(command):
+            index += 1
+            output.append(command[index])
+        elif char in {"'", '"'}:
+            if not quote:
+                quote = char
+            elif quote == char:
+                quote = ""
+        index += 1
+    return "".join(output)
+
+
 def validate_runtime_root(root: Path | str) -> Path:
     """Return a canonical dedicated runtime root without exposing host home."""
     resolved = Path(root).expanduser().resolve(strict=False)

@@ -8,6 +8,74 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - The reusable Tier 1 workflow can opt in to uploading complete full-scan
   SARIF results to GitHub Code Scanning with a caller-selected category.
+- All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
+  on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
+  `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
+
+- Add a Tier 2 registry overlap pilot that replays verified skill revisions
+  into PostgreSQL with pgvector and returns bounded nearest-neighbor candidates
+  with provenance. The pilot includes generation rebuild and activation
+  commands, same-profile embedding reuse, and an index benchmark with pinned
+  proxy-corpus inputs. The benchmark validates mutation and stale-replay probes,
+  including in recall-only runs, and preserves write acknowledgements when
+  visibility probes fail or time out. Corpus generation stages the matrix and
+  its provenance together and serializes publication to the same destination.
+- `tier3 evaluate-plugin PATH` runs Tier 3 live agent evaluation on a prepared
+  runtime package (a bundle: a manifest plus the skills and components it
+  ships). It accepts the bundle root or a supported manifest file, prepares a
+  private wrapper from the unchanged authored tree, and compares the
+  with-bundle arm against a baseline arm. It takes the run options of
+  `tier3 evaluate` except `--backend`, `--skip-with-skill`, `--autopilot`,
+  `--skill-workspace-mode`, `--include-skills`, `--reuse-baseline`,
+  `--compare-to` and `--copy-repo`, and adds `--policy`, `--profile`,
+  `--repo-root`, `--block-on-incomplete`, `--plugin-load` and `--lift-mode`.
+  It stops before any trial on a blocking static finding, a missing dataset or
+  a setting the workflow cannot honor, and an incomplete package prints its
+  reasons and exits 0 unless `--block-on-incomplete` is set. The run directory's
+  `report.html` and `tier3-benchmark.md` now include the retained runtime
+  evidence, so `tier3 view` shows it and `tier3 report-plugin RUN_DIR` replays
+  the run; reports for skill runs are unchanged.
+  `EvaluationService.evaluate_plugin` runs the same workflow from Python, and
+  `PluginOptions` is exported from `skillevaluator.evaluation`.
+- `tier3 evaluate-plugin --plugin-load wrapper|native|auto` chooses how each
+  agent receives the bundle: the generated wrapper (the default), the agent
+  harness's own loader (`native`), or native where supported with the reason
+  for any fallback recorded (`auto`; Hermes stays on the wrapper). It overrides
+  an authored `plugin.load`. An agent or environment that cannot load natively,
+  such as `--env-mode local`, is refused before any trial under `native`, and
+  the baseline arm is unchanged. The run prints each agent's load decision.
+  The run report's Hook census section counts the hooks that actually ran in
+  native trials, as recorded by the census wrapper around each staged hook
+  (best effort; absent when no hook was staged), so a staged hook is no longer
+  read as a hook that ran. The Component loading section notes that staged is
+  not loaded and loaded is not behavior verified. Saved snapshots without the
+  new section replay unchanged. The static MCP finding that advises
+  `--plugin-load native` now names a real option.
+- `tier3 evaluate-plugin --lift-mode effectiveness|integration|both|ladder`
+  asks whether a bundle adds anything beyond the skills it contains.
+  `integration` compares the full bundle with its member skills (it runs no
+  baseline arm), `both` runs that and the effectiveness comparison, and
+  `ladder` adds the bundle's loose parts, which are measured only for native
+  Claude Code (any other run reports them as not measured, with the reason).
+  An authored `plugin.lift_mode` still applies when the option is unset, and a
+  run with neither still launches two arms. Before any agent starts, the run
+  checks the cases it will run (the dataset the wrapper will stage, cut to the
+  first `--max-cases`, or `harbor.max_cases`, when either is set):
+  `integration` is refused, and `both` and `ladder` fall back to
+  `effectiveness` with the reason printed, when none of them is marked
+  `cross_component` and names two or more member skills; `--skip-baseline`
+  with `both` or `ladder` is a usage error; and a behavior-signal field
+  (`expected_tools`, `acceptable_tools`, `decoy_tools`, `tool_arguments`,
+  `expected_order`, `handoffs`, `conflict_probes`) that cannot be scored stops
+  the run in any mode, listing the first five problems. The console prints the
+  arms each agent will launch before the run, with their trial count when
+  `--n-attempts` is given and the multiple of an effectiveness run for an agent
+  that runs more than two arms, and the integration verdict and its eligibility
+  reason after it. One cross-component case is enough to start a run, but the
+  verdict of a `ladder` run needs at least five paired ones; with fewer it is
+  reported as inconclusive. The run report's signals view gains tool-selection
+  precision, recall, decoy calls and the most frequent argument failures.
+  `--max-attempts-total` counts the extra arms.
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,
   Daytona, and the rest route pi through the pinned wrapper), and the native
@@ -34,12 +102,23 @@ All notable changes to SkillEvaluator are documented in this file.
   installed Claude Code and Codex CLI against the selected models and stop
   before any trial when one is too old. Use `--agent-model AGENT=MODEL` to
   choose an older model.
-- Tier 3 results flag a run in which at least 80 percent of trials timed out
-  with no observed model tokens. The console shows a warning, and
-  `result.json` records `model_endpoint_diagnostic`.
+- Tier 3 results on the Harbor backend flag a run in which at least 80 percent
+  of trials ended in an agent timeout (`AgentTimeoutError`) with no observed
+  model tokens. The console shows a warning, and `result.json` records
+  `model_endpoint_diagnostic`.
 
 ### Changed
 
+- Bump the bundled `skillevaluator` skill to 1.0.1 for NVSkills signing and
+  move guided Tier 3 dataset generation into a directly linked reference.
+  Retain the evaluated source digest and Tier 3 run identity in its benchmark,
+  withhold the private provider identifier, and use the released Tier 1 image
+  for CI inspection of its generated signature.
+- NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
+  saved comparison catalogs when switching from the retired hosted model.
+- Tier 3 computes baseline task identities without loading whole staged
+  repository files into memory. Existing digests stay compatible, and a file
+  that changes size while being hashed fails before baseline reuse.
 - Tier 1 accepts automatically discovered SkillSpector releases starting at
   2.13.7 that report a plain `X.Y.Z` version. Other versions, such as
   `2.13.7rc1` or `2.13.7.post1`, use the managed runtime. Managed installs and
@@ -69,23 +148,62 @@ All notable changes to SkillEvaluator are documented in this file.
   by the upload and then absent or untracked. The reusable Tier 1 workflow
   applies the same anchor to reports from earlier images and rejects a
   supplied location that names no file.
+- `quality-check` recognizes English, Russian, and Chinese vocabulary for
+  triggers, instructions, examples, error handling, expected headings, and
+  documentation for scripts, APIs, and resources. The packaged `quality_config`
+  digest changes. The following rules now accept `--quality-config` overrides.
+  - `discoverability` has `trigger_words`, `vague_words`, `person_phrases`,
+    `broad_description`, and `purpose_heading`.
+  - `efficiency` has `action_verbs`, `buzzwords`, and `reference_names`.
+  - `correctness` has `resource_docs`, `lib_resource_docs`, `examples`,
+    `script_docs`, and `api_docs`.
+
+  Markdown section detection can change the `has_instructions` and
+  `has_examples` metrics and recognize example headings such as `##  Examples`
+  that previously lost points. Scoring for `## Instructions` and `## Usage`
+  uses literal heading lines when no other configured section applies.
+  Parsed instruction sections require Markdown list syntax for list-format
+  scoring. Scores can also change when
+  Unicode word boundaries alter keyword matches, such as `for` within `forêt`
+  or `error` alongside Chinese characters. Canonically equivalent Unicode
+  text matches in configured terms, headings, and reference filenames.
+- Tier 3 grading now credits successful Hermes skill reads and shell commands in
+  trajectories from other runners. OpenCode file reads, writes, and edits keep
+  their paths and replacement text in grading evidence. An unfinished Hermes
+  retry does not clear a failure, and a terminal's explicit working directory
+  applies only to that call. Failed OpenCode writes and edits do not verify
+  expected behavior. A Claude background-start receipt no longer counts as a
+  successful process exit. Grading uses the recorded result for Pi and OpenCode
+  file reads, even when the file contains a JSON error message.
+- Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
+  original line numbers and full dotted package names, and match equivalent
+  spellings of banned package names.
 - Finding verification reads only the first 100 context lines from each source
   file instead of loading and splitting the complete file. Large unused tails
   no longer increase preview memory; newline and decoding behavior are unchanged.
 - `make lint` checks the whole repository, as CI does, instead of only `src` and `tests`, so a
   lint error in `scripts/` or `ci/` no longer passes the documented local gate and then fails CI.
-- Tier 2 deduplication verdict requests carry the documented output ceiling,
-  16,384 tokens or 32,768 for GPT-5 and GPT-6 reasoning models. Only Anthropic
-  requests sent it. NVIDIA Build, OpenAI, OpenAI-compatible and Bedrock requests
-  sent none, so the provider default set the limit. `doctor --tier 2
-  --verify-models` sends the same ceiling.
+- Tier 2 skill content-deduplication verdict requests carry the documented
+  output ceiling, 16,384 tokens or 32,768 for GPT-5 and GPT-6 reasoning models
+  (8,192 for Claude Opus 4 and 4.1 on the Anthropic API, the Anthropic SDK's
+  limit for them). Only Anthropic requests sent it. NVIDIA Build, OpenAI,
+  OpenAI-compatible and Bedrock requests sent none, so the provider default set
+  the limit. `doctor --tier 2 --verify-models` sends the same ceiling.
 - Bedrock `apac.` and `us-gov.` inference-profile IDs are recognized as the
   model they name. Claude 4.7 and later on those profiles no longer receive a
-  `temperature` the provider rejects, and the Tier 3 Bedrock refusal fallback
-  keeps the request's geography prefix.
+  `temperature` the provider rejects, and the Tier 3 Bedrock refusal retry now
+  runs for Claude 5.5 or later requests on those profiles, on Claude Opus 4.8 in
+  the same geography.
 
 ### Documentation
 
+- Added the Evaluate a Bundle guide and the `tier3 evaluate-plugin` section of the
+  CLI reference.
+- Configuration docs show how to use AI/ML API and other OpenAI-compatible
+  gateways through the `openai-compatible` provider.
+  CLI reference. The dataset reference covers cross-component cases and the
+  behavior-signal fields of a bundle run, and the run reference notes that the
+  extra arms of `--lift-mode` multiply the trials.
 - Added a guide to MCP servers and Docker Compose sidecars that explains where `localhost`,
   service names and commands resolve in Docker and local runs, and a cookbook for evaluating
   a CLI skill that needs a short-lived login using the configured provider's default agent.
@@ -95,6 +213,25 @@ All notable changes to SkillEvaluator are documented in this file.
   fails when a visible command or long option is missing from the page.
 - Document how to select `nvidia/nemotron-3.5-embed-1b` for Tier 2 CI on GitHub
   and GitLab. NVIDIA Build retired the previous default's hosted endpoint.
+- Corrected pages that misstated current behavior: how `ci status` and `ci demo`
+  choose the all-tier form and which `ci init` options skip a prompt, the output
+  ceiling of Tier 2 verdict requests and the `doctor` chat probe, which
+  `expected_skill` values fail validation, where the run statistics tables and
+  the includes-zero warning appear, MCP server fields and staged skill paths,
+  the local-mode CLI version check, the model endpoint warning, and which token
+  shapes Tier 3 results mask.
+- Document the active NVIDIA Build embedding model for installed releases,
+  bundle validation and overlap checks, and authenticated MCP setup. Correct
+  the Tier 3 verdict and native task walkthroughs, the GitHub collection
+  comment recipe, and the benchmark backfill and CI release instructions.
+- Clarify timestamped report collisions, Tier 3 dataset-size preflight, and
+  the guidance file and Python interpreter used in the activation walkthrough.
+- Correct the CI quality gate and released workflow links, document setup and
+  runtime compatibility, and clarify Tier 2 catalog limits, Tier 3 verdicts,
+  report rebuilding, and trace promotion.
+- Scope Tier 1 examples to static checks, clarify Tier 2 installation and
+  comparison scope, and document the source requirement for bundle evaluation,
+  saved-run selection, and hook census counts.
 
 ## 1.2.1 - 2026-11-24
 

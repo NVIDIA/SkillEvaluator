@@ -386,7 +386,8 @@ reporting it as evidence of no effect.
 scores, and no score, dimension, verdict, gate or exit code reads it. It is
 written per agent to `<run>/<agent>/statistics.json` under `reliability`, and
 shown in the "Reliability (advisory)" table of the Markdown and HTML reports and
-of the full terminal report (`validate --verbose`, `tier3 evaluate --verbose`)
+of the full terminal report (`validate --verbose`, or the detailed view of
+`tier3 evaluate`: `--verbose`, or when no per-case summary is shown)
 when the run made more than one attempt per case and did not stop early.
 With one attempt pass^k equals pass@k, and after an early stop it is `null`, so
 the table is left out. An arm that did not complete has no reliability, so a
@@ -449,14 +450,17 @@ estimate only.
 The interval is **report-only**. It is written to `<run>/<agent>/statistics.json`
 under `lift_uncertainty.effectiveness` and shown as the "Lift Uncertainty
 (advisory)" table in the Markdown and HTML reports and in the full terminal
-report (`validate --verbose`, `tier3 evaluate --verbose`). The collector
-withholds it when an arm fails, the skill fails to activate, or an arm's cases
-make different numbers of attempts, as after `--stop-on-pass`. The
-**precision** label is `insufficient` below 5
+report (`validate --verbose`, or the detailed view of `tier3 evaluate`:
+`--verbose`, or when no per-case summary is shown). The collector
+withholds it when an arm fails, the recorded activation evidence shows the skill
+never activated in any with-skill trial, or an arm's cases make different
+numbers of attempts, as after `--stop-on-pass`. The **precision** label is `insufficient` below 5
 paired cases, `low` below 10 paired cases or when the interval is wider than
 0.20, and `adequate` otherwise. `partial` is true when fewer cases were paired
-than expected or an arm did not complete. When the interval includes zero the
-report warns, "Paired-case lift interval includes zero".
+than expected. When the interval includes zero, the Lift Uncertainty table marks
+it "includes zero", and the HTML report and the JSON report add the warning
+"Paired-case lift interval includes zero" to their conclusions for the best
+agent.
 
 Lift needs both arms. With `--skip-baseline` there is no lift to report, and the
 report says `no baseline` rather than `0.00`.
@@ -511,9 +515,13 @@ type. Only one block below can fire on a given skill:
 
 Some rules are configurable with `--quality-config`, so their deductions and
 thresholds are defaults rather than fixed: the Reliability rules and the
-expected-heading list, the reserved-name words (Correctness), the
-description length limits (Discoverability) and the token budget (Efficiency). The
-token budget in force is reported as `metrics.recommended_max_tokens`; see
+expected-heading list, the reserved-name words and resource-documentation terms
+(Correctness), the description length limits and the description word lists
+(Discoverability), and the token budget and instruction word lists (Efficiency).
+Packaged prose and heading rules use English, Russian, and Chinese alternatives.
+The evaluator applies the same configured vocabulary to every skill without
+language detection.
+The token budget in force is reported as `metrics.recommended_max_tokens`; see
 [Tier 1 reference](/skills/skillevaluator/tier1-reference#the-checks).
 
 **Range and units:** 0–100 points. Grades are A at 90 or above, B at 80, C at

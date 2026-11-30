@@ -54,6 +54,7 @@ from skillevaluator.reporting.base import (
     source_validation_preview,
 )
 from skillevaluator.reporting.presentation import result_execution_status
+from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
     AMBER,
     BRIGHT,
@@ -67,6 +68,7 @@ from skillevaluator.reporting.terminal_styles import (
     grade_style,
     lift_style,
 )
+from skillevaluator.reporting.tier2_views import tier2_scope_views
 from skillevaluator.skillspector_references import reference_summary_message
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 
@@ -103,6 +105,7 @@ PENDING = "pending"
 RUNNING = "running"
 PASS = "pass"
 FAIL = "fail"
+INCOMPLETE = "incomplete"
 SKIP = "skip"
 WARN = "warn"
 
@@ -622,14 +625,16 @@ class ValidateView:
             self._progress_event(index, "running", detail, stage=stage)
         self._refresh()
 
-    def tier_done(self, index: int, *, failed: bool = False, rows: list[TierRow] | None = None) -> None:
+    def tier_done(
+        self, index: int, *, failed: bool = False, incomplete: bool = False, rows: list[TierRow] | None = None
+    ) -> None:
         if not self.enabled:
             return
         block = self.blocks[index]
-        block.status = FAIL if failed else PASS
+        block.status = INCOMPLETE if incomplete else FAIL if failed else PASS
         block.duration = time.time() - block.started_at if block.started_at else None
         block.rows = rows or []
-        self._complete_progress(index, "failed" if failed else "complete")
+        self._complete_progress(index, "incomplete" if incomplete else "failed" if failed else "complete")
         self._flush_static()
         self._refresh()
 
@@ -732,6 +737,7 @@ class ValidateView:
             RUNNING: (SPIN[tick % len(SPIN)], f"bold {BRIGHT}"),
             PASS: ("●", f"bold {GREEN}"),
             FAIL: ("●", f"bold {RED}"),
+            INCOMPLETE: ("●", f"bold {AMBER}"),
         }
         g = Text(" " * indent)
         for i, block in enumerate(self.blocks):
@@ -753,7 +759,7 @@ class ValidateView:
         pos = 0
         for i, block in enumerate(self.blocks):
             offset = i * (seg + 1)
-            style = {FAIL: RED, RUNNING: BRIGHT}.get(block.status, MUTED)
+            style = {FAIL: RED, INCOMPLETE: AMBER, RUNNING: BRIGHT}.get(block.status, MUTED)
             # Clamp every caption but the last to its segment so a long
             # caption on a narrow terminal can neither run into its neighbor
             # nor shift the neighbor off its node.
@@ -772,6 +778,9 @@ class ValidateView:
             duration = time.time() - block.started_at if block.started_at else 0.0
         elif block.status == PASS:
             status = Text("✓ pass", f"bold {GREEN}")
+            duration = block.duration
+        elif block.status == INCOMPLETE:
+            status = Text("! incomplete", f"bold {AMBER}")
             duration = block.duration
         elif block.status == SKIP:
             status = Text("· skipped", MUTED)
@@ -1590,7 +1599,7 @@ def _skip_name(validator_name: str) -> str:
     return _check_key(validator_name) or _short_name(validator_name)
 
 
-def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[TierRow], str]:
+def summarize_tier2(results: list[ValidationResult], *, bundle: bool = False) -> tuple[bool, bool, list[TierRow], str]:
     """Return (ran, passed, rows, skip_reason) for the dedup results."""
     if not results:
         return False, True, [], "no deduplication results returned"
@@ -1621,7 +1630,10 @@ def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[T
         # structured findings, but they mean duplicate analysis did not finish.
         found_duplicates = any(label == "duplicate" for label, _message in details)
         headline = "duplicates found" if found_duplicates else "scan failed"
-        rows.append(TierRow("context", [(headline, f"bold {RED}")]))
+        if bundle and not found_duplicates and all(result_status(result) == Status.INCOMPLETE for result in failed):
+            rows.append(TierRow("scan", [("incomplete", f"bold {AMBER}")]))
+        else:
+            rows.append(TierRow("scan" if bundle else "context", [(headline, f"bold {RED}")]))
         errors = [message for label, message in details if label == "error"]
         for message in errors[:3]:
             rows.append(TierRow("error", [(message[:110], TEXT)], glyph="✗", glyph_style=f"bold {RED}"))
@@ -1633,9 +1645,27 @@ def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[T
         fix_rows = fix_section_rows([_tier2_fix(finding) for finding in duplicates])
     else:
         fix_rows = []
-        rows.append(TierRow("context", [("clean", TEXT), ("  no duplicate guidance", MUTED)]))
+        if not bundle:
+            rows.append(TierRow("context", [("clean", TEXT), ("  no duplicate guidance", MUTED)]))
+    if bundle:
+        within, across, *other = tier2_scope_views(results, bundle=True)
+        if not failed:
+            if within.completed:
+                completed = f"{within.completed} comparison{'s' if within.completed != 1 else ''} completed"
+                if within.duplicates is not None:
+                    completed += f" · {within.duplicates} duplicate finding{'s' if within.duplicates != 1 else ''}"
+                rows.append(detail_row("context", completed))
+            elif not within.skips and within.completed is None:
+                rows.append(detail_row("context", "comparison coverage unavailable"))
+            if other and any(result.passed and not _is_skipped(result) for result in other[0].results):
+                rows.append(detail_row("dependencies", "checks completed"))
+        for label, scope in (("context", within), ("catalog", across)):
+            rows.extend(detail_row(label, skip.reason) for skip in scope.skips)
+        rows.extend(
+            detail_row("context", note) for note in within.notes if note.startswith("Comparison not applicable:")
+        )
     if advisories:
-        rows.append(TierRow("advisories", [(str(advisories), TEXT), ("  catalog", MUTED)]))
+        rows.append(TierRow("advisories", [(str(advisories), TEXT)] + ([] if bundle else [("  catalog", MUTED)])))
     return True, not failed, rows + fix_rows, ""
 
 

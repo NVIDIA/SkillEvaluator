@@ -109,7 +109,7 @@ from skillevaluator.reporting.presentation import (
 )
 from skillevaluator.reporting.run_status import Status, result_status, result_tier
 from skillevaluator.reporting.telemetry_view import build_telemetry_view
-from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views
+from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views, tier2_target_label
 from skillevaluator.reporting.tier3_scope import (
     completed_agent_result,
     tolerated_baseline_agents,
@@ -2271,6 +2271,7 @@ class HTMLReporter(ReporterBase):
         environment.filters["finding_verification"] = finding_verification
         environment.filters["additional_errors"] = additional_errors
         environment.filters["catalog_setup_record"] = is_catalog_setup_record
+        environment.filters["tier2_target_label"] = tier2_target_label
         environment.filters["adaptive_percent"] = _adaptive_percent
         environment.filters["adaptive_interval_percent"] = _adaptive_interval_percent
         environment.filters["skip_reason"] = get_skip_reason
@@ -2435,6 +2436,18 @@ class HTMLReporter(ReporterBase):
         )
 
         return {skill_name: skill_data}
+
+    def _reorganize_bundle_checks(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
+        scopes: dict[str, list[ValidationResult]] = {}
+        for result in results:
+            member = result.metadata.get("plugin_member")
+            label = member if isinstance(member, str) and member not in {"", "."} else "Bundle checks"
+            scopes.setdefault(label, []).append(result)
+        return {
+            scope: evidence
+            for label, checks in scopes.items()
+            for scope, evidence in self._reorganize_single_skill(checks, label).items()
+        }
 
     def _reorganize_by_skill(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
         """Reorganize validation results by skill instead of by validator.
@@ -3527,8 +3540,24 @@ class HTMLReporter(ReporterBase):
         if self.include_timestamp:
             timestamp = datetime.now(tz=UTC).strftime("%B %d, %Y at %I:%M %p UTC")
 
-        # Reorganize results by skill for the new view
-        skills_by_name = self._reorganize_by_skill(results)
+        bundle_report = self.content_label == "Plugin"
+        # Bundle reports group Tier 1 checks by recorded scope. Check IDs,
+        # catalog setup records, and member paths are never bundle counts.
+        skills_by_name = (
+            self._reorganize_bundle_checks(tier1_results) if bundle_report else self._reorganize_by_skill(results)
+        )
+        bundle_name = None
+        if bundle_report and tier1_results:
+            bundle_name = next(
+                (
+                    name
+                    for result in tier1_results
+                    if isinstance(plugin := result.metadata.get("plugin"), dict)
+                    and isinstance(name := plugin.get("name"), str)
+                    and name
+                ),
+                self.expected_skill_name,
+            )
 
         # Count total skills
         total_skills = len(skills_by_name)
@@ -3648,7 +3677,7 @@ class HTMLReporter(ReporterBase):
         # dedicated tabs; including an advisory Tier 3 skip here would make
         # the dashboard report a failure even though it does not gate Tier 1.
         tier1_display_results = tier1_results
-        tier1_skills = self._reorganize_by_skill(tier1_display_results)
+        tier1_skills = skills_by_name if bundle_report else self._reorganize_by_skill(tier1_display_results)
         tier1_top_issues = self._compute_top_issues(tier1_skills)
         tier1_contributors = self._extract_contributors(tier1_skills, tier1_display_results)
         tier1_display_skipped = sum(1 for result in tier1_display_results if is_cleanly_skipped(result))
@@ -3856,16 +3885,22 @@ class HTMLReporter(ReporterBase):
                 "distinct_finding_occurrences": finding_summary["distinct_occurrences"],
                 "duplicates_removed": finding_summary["duplicates_removed"],
                 "pass_percentage": pass_percentage,
-                "total_skills": total_skills,
-                "passed_skills": passed_skills,
-                "failed_skills": failed_skills,
+                **(
+                    {}
+                    if bundle_report
+                    else {"total_skills": total_skills, "passed_skills": passed_skills, "failed_skills": failed_skills}
+                ),
                 "publication_status": publication.status,
             },
             "results": self._results_to_dict(results),
             "finding_counts": finding_counts(finding_summary),
             "finding_groups": finding_summary["groups"],
             "message_counts": message_summary,
-            "skills": skills_by_name,
+            "skills": (
+                {name: group for name, group in skills_by_name.items() if name != "Bundle checks"}
+                if bundle_report
+                else skills_by_name
+            ),
             "top_issues": top_issues,
             "contributors": contributors,
             "quality_scores": quality_scores_by_skill,
@@ -3946,6 +3981,8 @@ class HTMLReporter(ReporterBase):
             target_path=self.target_path,
             target_display=target_display,
             friendly_label=friendly_label,
+            bundle_name=bundle_name,
+            bundle_report=bundle_report,
             profile=self.profile or self._infer_profile_from_results(results),
             all_passed=all_passed,
             has_incomplete=has_incomplete,
@@ -4042,7 +4079,7 @@ class HTMLReporter(ReporterBase):
             tier1_contributors=tier1_contributors,
             tier1_display_summary=tier1_display_summary,
             tier2_results=tier2_results,
-            tier2_scopes=tier2_scope_views(tier2_results),
+            tier2_scopes=tier2_scope_views(tier2_results, bundle=bundle_report),
             harbor_jobs=harbor_job_display_links(tier3_data or {}),
             dataset_provenance=agent_eval_publication_dataset_provenance(tier3_data),
             evaluated_source=recorded_evaluated_source(result.metadata for result in results),

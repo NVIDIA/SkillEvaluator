@@ -2268,6 +2268,8 @@ def _finish_pipeline_view(
         advisory_failed = any(block.status == "fail" and block.number in {2, 3} for block in view.blocks)
         if advisory_failed:
             details += ("advisory tier reported findings (see report)",)
+        if any(block.status == "incomplete" and block.number in {2, 3} for block in view.blocks):
+            details += ("advisory tier did not complete (see report)",)
         lift = summary.get("overall_lift")
         if agent_eval and isinstance(lift, int | float) and not isinstance(lift, bool) and math.isfinite(lift):
             details += (f"skill lift {lift:+.2f}",)
@@ -3190,15 +3192,22 @@ def validate(
         if not quiet:
             _print_tier_banner(_TIER_BANNERS["tier2"])
         view.tier_start(tier2_index)
-        view.tier_progress(tier2_index, [stage_hint_row("stages", "chunk · embed · cluster · llm-judge")])
+        stages = "bundle dependencies · bundled skill context" if plugin_scan else "chunk · embed · cluster · llm-judge"
+        view.tier_progress(tier2_index, [stage_hint_row("stages", stages)])
         tier2_results = _run_dedup_or_skip(scan_source, **tier2_options)
         results.extend(tier2_results)
         tier2_gate_results.extend(tier2_results)
         if quiet:
             apply_policy(tier2_results, policy)
-        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results)
+        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results, bundle=plugin_scan)
         if tier2_ran:
-            view.tier_done(tier2_index, failed=not tier2_ok, rows=tier2_rows)
+            incomplete = False
+            if plugin_scan and not tier2_ok:
+                from skillevaluator.reporting.run_status import Status, result_status
+
+                statuses = {result_status(result) for result in tier2_results}
+                incomplete = Status.INCOMPLETE in statuses and Status.FAILED not in statuses
+            view.tier_done(tier2_index, failed=not tier2_ok, incomplete=incomplete, rows=tier2_rows)
         else:
             view.tier_skip(tier2_index, tier2_skip)
     elif dedup:
@@ -3854,7 +3863,7 @@ def similarity_check(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=similarity_basename,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "target_path": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("similarity check failed")
@@ -3901,7 +3910,7 @@ def context_optimization_check(
         output_dir=output_dir,
         basename=report_basename("context"),
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "target_path": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("context optimization check failed")
@@ -3972,7 +3981,7 @@ def dedup_scan(
         output_dir=output_dir,
         basename=dedup_basename,
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "target_path": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("dedup scan failed")

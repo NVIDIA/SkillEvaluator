@@ -1714,7 +1714,7 @@
             collapses repository URLs to ``repo / skills/<name>``), then the raw
             title — every step is opportunistic so the hero never goes blank.
         -#}
-        {% set hero_title = explicit_skill_name | default(none) or friendly_label or (tier3.skill_name if has_tier3 and tier3.skill_name else (target_display or title)) %}
+        {% set hero_title = bundle_name or explicit_skill_name | default(none) or friendly_label or (tier3.skill_name if has_tier3 and tier3.skill_name else (target_display or title)) %}
         {% set hero_score = completed_agent.score if completed_agent else (tier3.overall_score if has_tier3 and tier3.overall_score is not none else none) %}
         {% set hero_trials = presentation.coverage.text %}
         {% set overview_coverage = namespace(known=true, scored=0, expected=0) %}
@@ -1734,7 +1734,7 @@
                     {% if presentation.required_failed or presentation.required_incomplete %}<p class="hero-decision-reason">{{ presentation.required_failed }} failed · {{ presentation.required_incomplete }} incomplete required check(s). See tier evidence for reasons.</p>{% endif %}
                     {% if presentation.advisory_unfavorable %}<p class="hero-decision-reason">{{ presentation.advisory_unfavorable }} advisory check(s) failed or incomplete; advisory checks do not change the required result.</p>{% endif %}
                     {#- In a folder scan this is the only sign that some skills were not reported. -#}
-                    {% if has_tier1 or has_tier2 %}<p class="hero-skills">{{ content_label_plural }}: {{ passed_skills }} of {{ total_skills }} passed</p>{% endif %}
+                    {% if not bundle_report and (has_tier1 or has_tier2) %}<p class="hero-skills">{{ content_label_plural }}: {{ passed_skills }} of {{ total_skills }} passed</p>{% endif %}
                 </div>
                 {#-
                     Right-side block: the Tier 3 verdict and score when Tier 3
@@ -2081,14 +2081,14 @@
 
         <div class="report-searchbar">
             <label for="report-search">Search evidence</label>
-            <input id="report-search" type="search" placeholder="Find a skill, check, or finding…" oninput="applyReportSearch()" autocomplete="off">
+            <input id="report-search" type="search" placeholder="{{ 'Find a scope, check, or finding…' if bundle_report else 'Find a skill, check, or finding…' }}" oninput="applyReportSearch()" autocomplete="off">
             <button type="button" class="bulk-action-btn" onclick="resetReportFilters()">Reset filters</button>
             <span id="report-search-count" role="status" aria-live="polite"></span>
         </div>
         <p id="report-no-matches" class="report-no-matches" hidden>No matching evidence. Try a different search or reset filters.</p>
         <div class="view-toggle-section">
             <span style="font-size: 0.875rem; color: var(--text-secondary); margin-right: 0.5rem;">View by:</span>
-            <button class="view-toggle-btn active" id="view-skill" onclick="switchView('skill')">By {{ content_label | lower }}</button>
+            <button class="view-toggle-btn active" id="view-skill" onclick="switchView('skill')">By {{ 'scope' if bundle_report else content_label | lower }}</button>
             <button class="view-toggle-btn" id="view-validator" onclick="switchView('validator')">By check</button>
         </div>
         {% for result in results if not result.passed %}
@@ -2100,7 +2100,7 @@
         <div id="results-by-skill" class="results-view active">
             {% if skills %}
             <div class="filter-group">
-                <button class="filter-btn active" id="skill-filter-all" onclick="filterSkills('all')">All {{ content_label_plural }}</button>
+                <button class="filter-btn active" id="skill-filter-all" onclick="filterSkills('all')">All {{ 'scopes' if bundle_report else content_label_plural }}</button>
                 <button class="filter-btn success" id="skill-filter-pass" onclick="filterSkills('pass')">Passed</button>
                 <button class="filter-btn danger" id="skill-filter-fail" onclick="filterSkills('fail')">Changes required</button>
                 <button class="filter-btn" id="skill-filter-incomplete" onclick="filterSkills('incomplete')">Incomplete</button>
@@ -2114,12 +2114,15 @@
                     <button class="severity-filter-btn" id="sev-filter-low" onclick="filterSeverity('low')">Low+Info</button>
                 </div>
             </div>
+            {% if not bundle_report %}
             <div class="skills-summary-bar"{% if total_skills < 2 %} hidden{% endif %}>
                 <div class="summary-item"><span>Total {{ content_label_plural }}:</span> <strong>{{ total_skills }}</strong></div>
                 <div class="summary-item pass"><span>Passed:</span> <strong>{{ passed_skills }}</strong></div>
                 <div class="summary-item fail"><span>Changes required:</span> <strong>{{ failed_skills }}</strong></div>
                 {% if incomplete_skills %}<div class="summary-item"><span>Incomplete:</span> <strong>{{ incomplete_skills }}</strong></div>{% endif %}
             </div>
+
+            {% endif %}
 
             {# ==================== CONTRIBUTOR SUMMARY ==================== #}
             {% if contributors and not (contributors | length == 1 and (contributors[0].author | lower) == 'unknown') %}
@@ -2179,7 +2182,7 @@
             {% endif %}
 
             <div id="skill-filter-banner" class="skill-filter-banner">
-                <span id="skill-filter-banner-text">Showing skills affected by: ...</span>
+                <span id="skill-filter-banner-text">Showing {{ 'scopes' if bundle_report else 'skills' }} affected by: ...</span>
                 <button class="clear-filter" onclick="clearSkillFilter()">Clear filter</button>
             </div>
 
@@ -2493,7 +2496,7 @@
             <div class="dashboard-card">
                 <h3 class="dashboard-card-title">Reported checks</h3>
                 <p class="dashboard-card-value">{{ tier2_results | length }}</p>
-                <p class="dashboard-card-subtitle">Intra-Skill + Inter-Skill</p>
+                <p class="dashboard-card-subtitle">{{ 'Bundle dependencies, member context, and catalog comparisons' if bundle_report else 'Intra-Skill + Inter-Skill' }}</p>
             </div>
             <div class="dashboard-card{{ ' danger' if tier2_summary.issue_count else '' }}">
                 <h3 class="dashboard-card-title">Findings</h3>
@@ -2502,8 +2505,8 @@
             </div>
         </div>
         <div class="nav-tabs tier2-subtabs" style="margin-top:1rem;" role="tablist" aria-label="Tier 2 comparison scopes">
-            <button class="nav-tab active" id="dedup-tab-intra" type="button" role="tab" aria-controls="dedup-intra" aria-selected="true" tabindex="0" onclick="showDedupTab('intra')">Intra-Skill</button>
-            <button class="nav-tab" id="dedup-tab-inter" type="button" role="tab" aria-controls="dedup-inter" aria-selected="false" tabindex="-1" onclick="showDedupTab('inter')">Inter-Skill</button>
+            <button class="nav-tab active" id="dedup-tab-intra" type="button" role="tab" aria-controls="dedup-intra" aria-selected="true" tabindex="0" onclick="showDedupTab('intra')">{{ 'Bundled skills' if bundle_report else 'Intra-Skill' }}</button>
+            <button class="nav-tab" id="dedup-tab-inter" type="button" role="tab" aria-controls="dedup-inter" aria-selected="false" tabindex="-1" onclick="showDedupTab('inter')">{{ 'Catalog comparisons' if bundle_report else 'Inter-Skill' }}</button>
             {% if tier2_scopes | selectattr('id', 'equalto', 'other') | list %}<button class="nav-tab" id="dedup-tab-other" type="button" role="tab" aria-controls="dedup-other" aria-selected="false" tabindex="-1" onclick="showDedupTab('other')">Other checks</button>{% endif %}
         </div>
         {% for scope in tier2_scopes %}
@@ -2511,7 +2514,7 @@
         <div id="dedup-{{ dedup_id }}" class="dedup-subtab" style="display:{{ 'block' if loop.first else 'none' }};" role="tabpanel" aria-labelledby="dedup-tab-{{ dedup_id }}" tabindex="0">
         <section id="tier2-{{ scope.id }}" aria-labelledby="tier2-{{ scope.id }}-title">
             <h2 id="tier2-{{ scope.id }}-title">{{ scope.label }}</h2>
-            <p>{{ 'Redundant content among files in the evaluated skill.' if scope.id == 'within' else ('Semantic overlap with catalog entries or among a collection of skills.' if scope.id == 'across' else 'Additional recorded Tier 2 checks.') }}</p>
+            <p>{% if bundle_report and scope.id == 'within' %}Repeated content within each effective bundled skill.{% elif bundle_report and scope.id == 'across' %}Overlap between bundles or between their effective skills and the catalog.{% elif scope.id == 'within' %}Redundant content among files in the evaluated skill.{% elif scope.id == 'across' %}Semantic overlap with catalog entries or among a collection of skills.{% else %}Additional recorded Tier 2 checks.{% endif %}</p>
             {% if not scope.not_run and scope.id != 'other' %}
             <dl class="tier2-scope-summary">
                 {% for label, value in [('Checks completed', scope.completed), ('Duplicate findings' if scope.id == 'within' else 'Similarity matches', scope.duplicates), ('Affected files' if scope.id == 'within' else 'Affected entries', scope.affected), ('Catalog entries compared', scope.catalog_entries)] %}
@@ -2523,10 +2526,11 @@
             {% for skip in scope.skips %}
             <div class="tier2-skip-notice">
                 <strong>Skip reason:</strong> {{ skip.reason }}
-                <div class="t3-dim-hint">Checks: {% for result in skip.results %}{{ result.validator_name }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+                <div class="t3-dim-hint">Checks: {% for result in skip.results %}{{ result.validator_name }}{% if bundle_report and result | tier2_target_label %} · {{ result | tier2_target_label }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</div>
             </div>
             {% endfor %}
             {% for result in scope.results %}
+                {% if bundle_report and not (result | cleanly_skipped) and result | tier2_target_label %}<p class="t3-section-hint"><strong>{{ result | tier2_target_label }}</strong> · {{ result.validator_name }}</p>{% endif %}
                 {% set execution_errors = result | additional_errors %}
                 {# A catalog setup record compares nothing; it is titled by its own name, like other checks. #}
                 {% set titled = scope.id == 'other' or result | catalog_setup_record %}

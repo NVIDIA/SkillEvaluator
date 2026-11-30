@@ -542,7 +542,8 @@ in the [plugin walkthrough](/skills/skillevaluator/tier2-deduplication#check-plu
   `agent_plugin.yaml` or `agent_plugin.yml` and repeated content within each
   bundled skill. A bundle with no catalog records cross-catalog comparisons as
   skipped. If you supply a catalog that cannot be used, the report gives the
-  reason and shows the requested comparisons did not run.
+  reason, marks the affected comparisons incomplete, and exits with status
+  `1`. Completed overlap findings remain advisory.
 - `tier2 similarity-check COLLECTION --type plugin --save-catalog FILE` builds
   a description catalog. Use a destination outside the collection. This
   indexes plugin names and descriptions and comparable bundled skills. If a

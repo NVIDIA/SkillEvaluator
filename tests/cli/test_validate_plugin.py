@@ -5,6 +5,9 @@
 
 from pathlib import Path
 
+from click.testing import CliRunner
+
+from skillevaluator.cli import cli
 from skillevaluator.constants import CONTENT_TYPE_PLUGIN
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.reporting.console_ui import final_check_ticker_row
@@ -112,3 +115,31 @@ def test_run_validation_plugin_does_not_require_catalog_path(tmp_path: Path):
     results = run_validation(_make_plugin(tmp_path), checks="schema", content_type=CONTENT_TYPE_PLUGIN)
     assert results
     assert all(r.passed for r in results)
+
+
+def test_tier1_bundle_html_groups_bundle_and_member_checks_by_scope(tmp_path):
+    root = tmp_path / "checkout-name"
+    manifest = root / ".claude-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"name": "manifest-bundle"}', encoding="utf-8")
+    member = root / "skills" / "member" / "SKILL.md"
+    member.parent.mkdir(parents=True)
+    member.write_text(
+        "---\nname: member\ndescription: Use when checking a fixture.\n---\n"
+        "# Member\n\n## Instructions\n\nRead the project.\n",
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+
+    outcome = CliRunner().invoke(
+        cli, ["validate", str(manifest), "--tiers", "1", "--checks", "schema", "-r", "html", "-o", str(reports)]
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    [report] = reports.glob("*.html")
+    html = report.read_text(encoding="utf-8")
+    assert 'id="report-title">manifest-bundle</h1>' in html
+    assert "Plugins:" not in html.split('class="agent-hero"', 1)[1].split("</section>", 1)[0]
+    assert 'data-skill-name="Bundle checks"' in html
+    assert 'data-skill-name="skills/member"' in html
+    assert 'data-skill-name="plugin_schema"' not in html

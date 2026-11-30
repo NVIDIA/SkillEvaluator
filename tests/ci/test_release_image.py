@@ -161,3 +161,13 @@ def test_scanner_locks_cover_every_requirement_with_hashes():
     assert "python:3.12-slim-bookworm@sha256:" in dockerfile
     assert dockerfile.count("--require-hashes") == 4
     assert "--no-build-isolation" in dockerfile
+
+
+def test_tier3_wheel_build_uses_the_hash_locked_backend_offline():
+    dockerfile = (ROOT / "ci/Dockerfile.tier3").read_text().replace("\\\n", " ")
+    commands = [line.split() for line in dockerfile.splitlines() if line.startswith("RUN ")]
+    install = next(command for command in commands if "skillevaluator-build.txt" in command)
+    build = next(command for command in commands if "build" in command and "--wheel" in command)
+    assert {"--require-hashes", "--only-binary=:all:"} <= set(install)
+    assert {"--network=none", "--offline", "--no-build-isolation"} <= set(build)
+    assert install[install.index("--python") + 1] == build[build.index("--python") + 1]

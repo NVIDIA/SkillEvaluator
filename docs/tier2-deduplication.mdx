@@ -11,9 +11,9 @@ scope, run the check, and open the findings. No Docker or evaluation dataset nee
 
 ### Connect your provider
 
-[Install SkillEvaluator](/skills/skillevaluator/installation#all-tiers) with the
-**all-tier option**, then choose one provider below. Replace the example key
-and keep the exports in the terminal where you run the checks.
+[Install SkillEvaluator with the Tier 2 extra](/skills/skillevaluator/installation#add-tier-2-dependencies),
+then choose one provider below. Replace the example key and run the exports
+in the terminal where you run the checks.
 
 <Tabs>
   <Tab title="NVIDIA Build">
@@ -21,7 +21,9 @@ and keep the exports in the terminal where you run the checks.
 Get a key from [NVIDIA Build](https://build.nvidia.com/).
 
 ```bash
+unset SKILL_EVAL_LLM_MODEL
 export SKILL_EVAL_LLM_PROVIDER=nv_build
+export SKILL_EVAL_EMBEDDING_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
 export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 ```
@@ -35,9 +37,15 @@ for that release's NVIDIA Build embedding default has retired.
 Use an [OpenAI API key](https://platform.openai.com/api-keys).
 
 ```bash
+unset SKILL_EVAL_LLM_MODEL SKILL_EVAL_EMBEDDING_MODEL
+unset SKILL_EVAL_LLM_BASE_URL SKILL_EVAL_EMBEDDING_BASE_URL OPENAI_BASE_URL
 export SKILL_EVAL_LLM_PROVIDER=openai
+export SKILL_EVAL_EMBEDDING_PROVIDER=openai
 export OPENAI_API_KEY='sk-...'
 ```
+
+This clears inherited model and endpoint overrides so the key goes to OpenAI's
+public endpoint and embeddings use `text-embedding-3-small`.
 
   </Tab>
 </Tabs>
@@ -70,29 +78,35 @@ Open `reports/tier2-one/skillevaluator-tier2.html`.
   </Tab>
   <Tab title="Skill collection">
 
-**Find overlapping skills.** Point at a collection containing at least two
-skills, each with its own `SKILL.md`:
+**Find overlapping skills.** Pass a collection directory containing at least
+two skills, each with its own `SKILL.md`. Use `--type skill` to discover skills
+under a directory with any name.
 
 ```bash title="Compare skills in a collection"
-skillevaluator similarity-check ./skills \
+skillevaluator similarity-check ./skills --type skill \
   -r cli,json,html -o reports/tier2-collection
 ```
 
-This compares skill names and descriptions. The report lists matching pairs
-and their similarity scores; it does not inspect repeated sections inside each skill.
+The report lists pairs with similar names and descriptions and shows their
+similarity scores.
 Open `reports/tier2-collection/skillevaluator-similarity.html`.
 
   </Tab>
   <Tab title="Saved catalog">
 
-**Screen a candidate against an existing collection.** First save the collection:
+**Screen a candidate against an existing collection.** Start by saving a catalog.
 
 ```bash title="Build a reusable catalog"
-skillevaluator similarity-check ./skills --save-catalog ./skill-catalog.json \
+skillevaluator similarity-check ./skills --type skill --save-catalog ./skill-catalog.json \
   -r cli,json,html -o reports/tier2-catalog
 ```
 
-Once `skill-catalog.json` has been saved, compare a candidate against it:
+Check `reports/tier2-catalog/skillevaluator-similarity.json` for `catalog_saved`.
+HIGH or CRITICAL findings can make the build exit `1` after it saves the file.
+[How catalog builds handle findings and limits](/skills/skillevaluator/tier2-reference#use-a-local-catalog)
+
+Once the catalog is saved, pass the candidate skill's directory, which contains
+its root `SKILL.md`.
 
 ```bash title="Screen a candidate"
 skillevaluator similarity-check ./candidate-skill --catalog ./skill-catalog.json \
@@ -127,7 +141,7 @@ An early setup error can stop before a report is written; fix the terminal error
 
 ## Check plugin overlap
 
-Use the GitHub source option with [all-tier dependencies](/skills/skillevaluator/installation#all-tiers)
+Use the [GitHub source option for Tier 2](/skills/skillevaluator/installation#add-tier-2-dependencies)
 and the provider setup above. Start with the candidate from
 [Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle).
 Place the existing plugin bundles you want to compare in `./plugins`, each

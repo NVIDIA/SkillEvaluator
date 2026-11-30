@@ -86,6 +86,31 @@ def test_missing_tier3_dataset_retains_advisory_failure_without_paid_execution(c
     assert all(row["status"] == "incomplete" for row in tier["skills"])
 
 
+def test_tier3_doctor_and_evaluator_use_runner_relative_tls_from_candidate(consumer, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    commands = []
+
+    def check_tls(args, *, cwd, env, **_kwargs):
+        assert cwd == consumer
+        assert (cwd / env["DOCKER_CERT_PATH"]).samefile(certs)
+        commands.append("doctor" if "doctor" in args else "native-tier3")
+        return 0
+
+    monkeypatch.setattr(run_tiers, "dataset_preflight", lambda _skill: {})
+    monkeypatch.setattr(run_tiers, "run_command", check_tls)
+    env = env_for(
+        consumer,
+        DOCKER_HOST="tcp://engine.test:2376",
+        DOCKER_TLS_VERIFY="1",
+        DOCKER_CERT_PATH="certs",
+        NVIDIA_API_KEY="test-only",
+    )
+    run_tiers.evaluate(3, consumer, tmp_path / "reports", env)
+    assert commands == ["doctor", "native-tier3", "native-tier3"]
+
+
 @pytest.mark.parametrize("mode", ["gke", "cloud", "docker;echo secret"])
 def test_unsupported_environment_fails_before_execution(consumer, tmp_path, mode):
     with pytest.raises(run_tiers.ConfigurationError, match="docker or local"):

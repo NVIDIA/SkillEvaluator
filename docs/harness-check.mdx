@@ -75,7 +75,8 @@ Read it from the top:
   A harness with nothing to report gets no line.
 - **The bottom corner** is the tally, here 5 of 7 not loaded.
 - **The line under the panel** appears when the same problem also fails a Tier 1
-  schema check, and points you to `validate --tiers 1`.
+  schema check, and points you to `validate --tiers 1`. It is about a skill: on a
+  plugin folder you get it for the plugin's skills, not for the plugin panel.
 
 Each harness gets one of three verdicts:
 
@@ -200,8 +201,9 @@ These are the findings you are most likely to meet:
 <Tabs>
   <Tab title="On its own">
     Use `harness-check` with a skill folder, a folder of skills, or a
-    [supported plugin folder](#plugin-compatibility). A completed check exits
-    `0` regardless of findings.
+    [supported plugin folder](#plugin-compatibility). Use the plugin root with
+    SkillEvaluator 1.2.1 or earlier. A completed check exits `0` regardless of
+    findings.
 
     ```bash
     skillevaluator harness-check ./my-skill
@@ -309,6 +311,15 @@ bundle contains a file at any of these relative paths.
 - `plugin.json`
 - `plugin.yaml`
 
+With the current GitHub source, you can also pass a conventional manifest file
+or folder. Passing `.claude-plugin/plugin.json` checks the outer plugin even
+when `.claude-plugin/` contains its own manifest, such as `plugin.yaml`.
+Passing `.claude-plugin/` in that case checks the nested plugin. A folder
+without an independent manifest selects the outer plugin only when it contains
+the expected manifest file, such as `.claude-plugin/plugin.json`. A folder
+containing only `marketplace.json` remains the scan target, even if its parent
+has a Codex manifest.
+
 Bundles with only `agent_plugin.yaml`, `agent_plugin.yml`, or
 `openclaw.plugin.json` receive skill-level results for any discoverable skills.
 When the command finds neither a supported plugin manifest nor skills, it
@@ -383,8 +394,12 @@ model that opens the skill by itself, and an interactive session. See the
 
 ## JSON output
 
-`--json FILE` writes a `harness_compatibility` block with one entry per skill and harness.
-`validate` puts the same block in its JSON report.
+`--json FILE` writes a `harness_compatibility` block keyed by skill folder, with
+one row per harness. `validate` includes per-skill rows in its JSON report.
+When `harness-check` checks a plugin, the block also contains
+`<plugin folder> (plugin)` for the plugin panel. The key uses the resolved root
+of the plugin selected by the [target path](#plugin-compatibility). Any member
+skills have their own entries.
 
 ```json title="harness.json (one harness shown)"
 {

@@ -902,14 +902,19 @@ def test_gym_cli_probe_failure_contains_descendants(
         "time.sleep(30)\n"
     )
     gym = tmp_path / "gym"
+    # The interrupter uses the PID file's existence as its readiness signal.
     gym.write_text(
         f"#!{sys.executable}\nimport json, os, pathlib, subprocess, sys, time\n"
         f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}])\n"
         f"while not pathlib.Path({str(child_ready)!r}).exists(): time.sleep(0.005)\n"
-        f"pathlib.Path({str(pid_file)!r}).write_text(json.dumps([os.getpid(), child.pid]))\n"
+        f"pid_file = pathlib.Path({str(pid_file)!r})\n"
+        "pending = pid_file.with_suffix('.tmp')\n"
+        "pending.write_text(json.dumps([os.getpid(), child.pid]), encoding='utf-8')\n"
+        "pending.replace(pid_file)\n"
         "print('policy-secret', flush=True)\n"
         + ("os.write(1, b'a' * 3000); os.write(2, b'b' * 3000)\n" if failure_mode == "overflow" else "")
-        + "time.sleep(30)\n"
+        + "time.sleep(30)\n",
+        encoding="utf-8",
     )
     gym.chmod(0o755)
     monkeypatch.setattr(backend, "_GYM_HELP_TIMEOUT_S", 2.0)
@@ -938,7 +943,7 @@ def test_gym_cli_probe_failure_contains_descendants(
             assert error is not None and ("timed out" if failure_mode == "timeout" else "output limit") in error
             assert "policy-secret" not in error
         assert time.monotonic() - started < 4
-        pids = json.loads(pid_file.read_text())
+        pids = json.loads(pid_file.read_text(encoding="utf-8"))
         for pid in pids:
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
@@ -954,7 +959,7 @@ def test_gym_cli_probe_failure_contains_descendants(
         if interrupter is not None:
             interrupter.join(timeout=3)
         if pid_file.exists():
-            for pid in json.loads(pid_file.read_text()):
+            for pid in json.loads(pid_file.read_text(encoding="utf-8")):
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
 

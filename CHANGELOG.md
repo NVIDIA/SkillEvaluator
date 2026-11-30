@@ -104,6 +104,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Native bundle evaluation accepts packages containing only hooks, LSP servers,
+  or supported settings when a selected native adapter can stage them. Packages
+  with no components supported by the selected loading mode still stop before
+  any trial.
 - Tier 3 grading now credits successful Hermes skill reads and shell commands in
   trajectories from other runners. OpenCode file reads, writes, and edits keep
   their paths and replacement text in grading evidence. An unfinished Hermes

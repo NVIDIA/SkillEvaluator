@@ -429,15 +429,9 @@ def evaluate_prepared_plugin(
 
     from skillevaluator.tier3.commands import parse_agents
     from skillevaluator.tier3.plugin_evidence import EvidenceOptions, RuntimeEvidenceObserver
-    from skillevaluator.tier3.plugin_native import apply_native_refusals, resolve_plugin_load
+    from skillevaluator.tier3.plugin_native import apply_native_refusals, native_component_types, resolve_plugin_load
     from skillevaluator.tier3.plugin_prepare import bind_runtime_results, stage_wrapper_skill, wrapper_skill_name
 
-    if not package.runnable:
-        # Nothing was evaluated: INCOMPLETE with its recorded reasons, never a successful skip.
-        reasons = "; ".join(package.incomplete_reasons)
-        raise PluginLoadError(
-            "plugin has no runnable skill, rule, MCP server, or text component" + (f" ({reasons})" if reasons else "")
-        )
     agents = parse_agents(options.agents)
     if load != "wrapper" and not agents:
         raise PluginLoadError("native plugin loading needs explicit agents")
@@ -451,6 +445,19 @@ def evaluate_prepared_plugin(
     decisions = apply_native_refusals(
         load, resolve_plugin_load(load, agents, env_mode=options.env_mode), package.native_source
     )
+    native_runnable = any(
+        decision.native
+        and (adapter := HARNESS_ADAPTERS.get(agent)) is not None
+        and native_component_types(adapter, package.native_source)
+        for agent, decision in decisions.items()
+    )
+    if not package.runnable and not native_runnable:
+        # Nothing was evaluated: INCOMPLETE with its recorded reasons, never a successful skip.
+        reasons = "; ".join(package.incomplete_reasons)
+        raise PluginLoadError(
+            "plugin has no runnable component for the selected loading mode and agents"
+            + (f" ({reasons})" if reasons else "")
+        )
     results_dir = options.results_dir or package.native_source.plugin_root / "evals" / "results"
     package = bind_runtime_results(package, results_dir)
     temp = Path(tempfile.mkdtemp(prefix="skilleval-plugin-", dir=work_dir))

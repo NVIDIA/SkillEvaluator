@@ -116,7 +116,7 @@ def for_bundle_runs(render: Callable[..., Any]) -> Callable[..., Any]:
         if not bundle:
             try:
                 (root / RUNTIME_REPORT_FILENAME).lstat()
-                load_plugin_runtime_report(root)
+                load_plugin_runtime_report(root, expected_run_id=root.name)
             except (OSError, ValueError):
                 pass
             else:

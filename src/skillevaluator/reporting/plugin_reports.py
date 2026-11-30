@@ -58,9 +58,9 @@ def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine
         try:
             (run_dir / RUNTIME_REPORT_FILENAME).lstat()
         except FileNotFoundError:
-            report = runtime_report_from_payload(live) if live is not None else None
+            report = runtime_report_from_payload(live, expected_run_id=run_dir.name) if live is not None else None
         else:
-            report = load_plugin_runtime_report(run_dir)
+            report = load_plugin_runtime_report(run_dir, expected_run_id=run_dir.name)
         if report is not None:
             runtime = report.payload()
             result.metadata["plugin_runtime_report"] = runtime

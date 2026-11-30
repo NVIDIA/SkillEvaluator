@@ -50,7 +50,10 @@ def _completed_run(run_dir: Path, *, retained_evidence: bool) -> Path:
     (run_dir / "result.json").write_text(json.dumps({"run_id": run_dir.name, "agents": {}}), encoding="utf-8")
     if retained_evidence:
         save_plugin_runtime_report(
-            api().project_plugin_runtime(sample(), provenance={"plugin": "fixture", "complete": True}), run_dir
+            api().project_plugin_runtime(
+                {**sample(), "run_dir": str(run_dir)}, provenance={"plugin": "fixture", "complete": True}
+            ),
+            run_dir,
         )
     return run_dir
 
@@ -106,6 +109,23 @@ def test_unreadable_retained_evidence_falls_back_to_the_plain_documents(tmp_path
 
     assert "Component loading" not in (run_dir / "report.html").read_text(encoding="utf-8")
     assert "# Skill Benchmark: bundle" in (run_dir / "tier3-benchmark.md").read_text(encoding="utf-8")
+
+
+def test_runtime_snapshot_cannot_relabel_a_different_scored_run(tmp_path):
+    skill = _skill(tmp_path / "skill")
+    donor = _completed_run(tmp_path / "results" / "bundle" / "20261110_010001", retained_evidence=True)
+    recipient = _completed_run(tmp_path / "results" / "skill" / "20261110_010007", retained_evidence=False)
+    (recipient / RUNTIME_REPORT_FILENAME).write_bytes((donor / RUNTIME_REPORT_FILENAME).read_bytes())
+
+    report = render_agent_eval_html_report(skill, recipient, include_benchmark=True, use_llm_judge=False)
+
+    html = report.read_text(encoding="utf-8")
+    assert ">Skill evaluation<" in html
+    assert ">Skill Lift<" in html
+    assert "Component loading" not in html
+    assert "# Skill Benchmark: skill" in (recipient / "tier3-benchmark.md").read_text(encoding="utf-8")
+    # Standalone snapshot replay still accepts an explicitly selected, relocated artifact.
+    assert load_plugin_runtime_report(recipient).payload()["run_id"] == donor.name
 
 
 def test_a_rejected_card_destination_leaves_no_half_written_pair(tmp_path):

@@ -107,6 +107,25 @@ All notable changes to SkillEvaluator are documented in this file.
 - `validate`, `quality-check`, `rubric-eval` and the pre-commit hooks reject a
   `--min-score` outside 0 to 100 with a usage error (exit `2`), as `tier1` already
   did. A negative value previously turned the quality gate off and still passed.
+- `quality-check` recognizes English, Russian, and Chinese vocabulary for
+  triggers, instructions, examples, error handling, expected headings, and
+  documentation for scripts, APIs, and resources. The packaged `quality_config`
+  digest changes. The following rules now accept `--quality-config` overrides.
+  - `discoverability` has `trigger_words`, `vague_words`, `person_phrases`,
+    `broad_description`, and `purpose_heading`.
+  - `efficiency` has `action_verbs`, `buzzwords`, and `reference_names`.
+  - `correctness` has `resource_docs`, `lib_resource_docs`, `examples`,
+    `script_docs`, and `api_docs`.
+
+  Markdown section detection can change the `has_instructions` and
+  `has_examples` metrics and recognize example headings such as `##  Examples`
+  that previously lost points. Scoring for `## Instructions` and `## Usage`
+  uses literal heading lines when no other configured section applies.
+  Parsed instruction sections require Markdown list syntax for list-format
+  scoring. Scores can also change when
+  Unicode word boundaries alter keyword matches, such as `for` within `forêt`
+  or `error` alongside Chinese characters. Canonically equivalent Unicode
+  text matches in configured terms, headings, and reference filenames.
 - Tier 3 grading now credits successful Hermes skill reads and shell commands in
   trajectories from other runners. OpenCode file reads, writes, and edits keep
   their paths and replacement text in grading evidence. An unfinished Hermes

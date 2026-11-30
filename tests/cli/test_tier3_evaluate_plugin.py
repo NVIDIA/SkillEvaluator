@@ -242,7 +242,9 @@ def test_view_rebuilds_the_same_static_observations_without_the_bundle_source(tm
     assert {section["key"] for section in original["plugin_static"]["sections"]} >= {"manifests", "inventory"}
     retained = (run_dir / "plugin_static_report.json").read_bytes()
     assert len(retained) <= 256 * 1024
-    assert json.loads(retained) == original["plugin_static"]
+    record = json.loads(retained)
+    assert record["snapshot"] == original["plugin_static"]
+    assert record["binding"] == {"run_id": run_dir.name, "source": original["plugin_runtime"]["source"]}
     # Leave an empty folder for the CLI's target argument, with no manifest, members or dataset to read.
     bundle.rename(tmp_path / "archived-bundle")
     bundle.mkdir()
@@ -255,6 +257,67 @@ def test_view_rebuilds_the_same_static_observations_without_the_bundle_source(tm
     assert rebuilt["plugin_static"] == original["plugin_static"]
     assert rebuilt["plugin_runtime"] == original["plugin_runtime"]
     assert 'id="plugin-static-inventory"' in document
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_static_sidecar_cannot_change_a_saved_skill_into_a_bundle(tmp_path, monkeypatch, linked):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    bundle_run = results / bundle.name / "20261110_010001"
+    _fake_engine(monkeypatch, bundle_run)
+    monkeypatch.setattr("webbrowser.open", lambda _uri: None)
+    outcome = _invoke(str(bundle), "--results-dir", str(results))
+    assert outcome.exit_code == 0, outcome.output
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: skill\ndescription: Fixture.\n---\n# Skill\n")
+    skill_run = _scored_run(results / skill.name / bundle_run.name)
+    retained = bundle_run / "plugin_static_report.json"
+    copied = skill_run / retained.name
+    if linked:
+        try:
+            copied.symlink_to(retained)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable")
+    else:
+        copied.write_bytes(retained.read_bytes())
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(skill), "--results-dir", str(results)])
+    assert outcome.exit_code == 0, outcome.output
+    document = (skill_run / "report.html").read_text(encoding="utf-8")
+    assert ">Skill evaluation<" in document
+    assert ">Skill Lift<" in document
+    assert ">Lift over baseline<" not in document
+    assert "plugin_static" not in _report_snapshot(document)
+
+
+@pytest.mark.parametrize("other_identity", ["run", "source"])
+def test_view_ignores_a_static_snapshot_from_another_bundle_run(tmp_path, monkeypatch, other_identity):
+    left = _plugin(tmp_path / "left" / "bundle")
+    right = left if other_identity == "run" else _plugin(tmp_path / "right" / "bundle")
+    if other_identity == "source":
+        (right / "skills/a/SKILL.md").write_text("---\nname: a\ndescription: Right.\n---\nBody.\n")
+    results_a = tmp_path / "results-a"
+    results_b = tmp_path / "results-b"
+    run_a = results_a / left.name / "20261110_010001"
+    run_b = results_b / right.name / ("20261110_010002" if other_identity == "run" else run_a.name)
+    monkeypatch.setattr("webbrowser.open", lambda _uri: None)
+    for bundle, results, run in ((left, results_a, run_a), (right, results_b, run_b)):
+        _fake_engine(monkeypatch, run)
+        outcome = _invoke(str(bundle), "--results-dir", str(results))
+        assert outcome.exit_code == 0, outcome.output
+    retained = "plugin_static_report.json"
+    (run_b / retained).write_bytes((run_a / retained).read_bytes())
+    (run_b / "report.html").unlink()
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(right), "--results-dir", str(results_b)])
+    assert outcome.exit_code == 0, outcome.output
+    document = (run_b / "report.html").read_text(encoding="utf-8")
+    recorded = _report_snapshot(document)
+    assert "plugin_static" not in recorded
+    assert recorded["plugin_runtime"]["run_id"] == run_b.name
+    assert ">Plugin evaluation<" in document
+    assert ">Lift over baseline<" in document
 
 
 @pytest.mark.parametrize("artifact", ["malformed", "oversized", "symlink"])
@@ -272,7 +335,10 @@ def test_invalid_static_snapshot_keeps_runtime_evidence_on_replay(tmp_path, monk
     if artifact == "symlink":
         outside = tmp_path / retained.name
         retained.rename(outside)
-        retained.symlink_to(outside)
+        try:
+            retained.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable")
     else:
         retained.write_bytes(b'{"sections":null}' if artifact == "malformed" else b" " * (256 * 1024 + 1))
     report.unlink()
@@ -293,12 +359,12 @@ def test_replay_sanitizes_static_cells_before_export_and_html(tmp_path, monkeypa
     outcome = _invoke(str(bundle), "--results-dir", str(results))
     assert outcome.exit_code == 0, outcome.output
     retained = run_dir / "plugin_static_report.json"
-    static = json.loads(retained.read_bytes())
-    section = next(item for item in static["sections"] if item["key"] == "inventory")
+    record = json.loads(retained.read_bytes())
+    section = next(item for item in record["snapshot"]["sections"] if item["key"] == "inventory")
     credential = "private-test-secret"
     markup = "<img src=x onerror=alert(1)>"
     section["rows"][0][1] = f'{markup}\x1b[31m API_KEY="{credential}"'
-    retained.write_text(json.dumps(static), encoding="utf-8")
+    retained.write_text(json.dumps(record), encoding="utf-8")
     report = run_dir / "report.html"
     report.unlink()
 

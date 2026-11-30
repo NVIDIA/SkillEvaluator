@@ -50,7 +50,7 @@ _BUNDLE_PHRASES = {
     "skill score": "bundle score",
     "skill-assisted": "bundle-assisted",
 }
-_BUNDLE_RESULT_KEYS = ("plugin_provenance", "plugin_inventory", "plugin_runtime_report", "plugin_static_report")
+_BUNDLE_RESULT_KEYS = ("plugin_provenance", "plugin_inventory", "plugin_runtime_report")
 _PATTERN = re.compile(
     r"(?<![\w/-])(?:"
     + "|".join(re.escape(phrase) for phrase in sorted(_BUNDLE_PHRASES, key=len, reverse=True))
@@ -109,14 +109,19 @@ def for_bundle_runs(render: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(render)
     def scoped(skill_path: Path, run_dir: Path, **kwargs: Any) -> Any:
-        from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME
-        from skillevaluator.reporting.plugin_static_io import STATIC_REPORT_FILENAME
+        from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME, load_plugin_runtime_report
 
         root = Path(run_dir).expanduser()
-        with bundle_run_wording(
-            is_bundle_result(kwargs.get("engine_result"))
-            or any((root / name).is_file() for name in (RUNTIME_REPORT_FILENAME, STATIC_REPORT_FILENAME))
-        ):
+        bundle = is_bundle_result(kwargs.get("engine_result"))
+        if not bundle:
+            try:
+                (root / RUNTIME_REPORT_FILENAME).lstat()
+                load_plugin_runtime_report(root)
+            except (OSError, ValueError):
+                pass
+            else:
+                bundle = True
+        with bundle_run_wording(bundle):
             return render(skill_path, run_dir, **kwargs)
 
     return scoped

@@ -276,8 +276,8 @@ def evaluate_plugin(
         "load": load,
         "lift_mode": mode,
     }
-    if payload := outcome.provenance.get("runtime_report"):
-        result["plugin_runtime_report"] = payload
+    if runtime_payload := outcome.provenance.get("runtime_report"):
+        result["plugin_runtime_report"] = runtime_payload
     for key in ("publication_error", "cleanup_error"):
         if error := getattr(outcome, key):
             result["plugin_provenance"][key] = error
@@ -289,7 +289,8 @@ def evaluate_plugin(
         try:
             if static := project_plugin_static(apply_policy([validation], policy)):
                 result["plugin_static_report"] = static.payload()
-                save_plugin_static_report(static, Path(run_dir))
+                if runtime_payload:
+                    save_plugin_static_report(static, Path(run_dir), runtime_payload)
         except (OSError, ValueError) as exc:
             warning = redact_printable_text(
                 f"Plugin static evidence could not be retained: {type(exc).__name__}: {exc}", max_len=600

@@ -10,6 +10,7 @@ from skillevaluator.reporting.plugin_runtime_render import _augment as _augment_
 from skillevaluator.reporting.plugin_static import project_plugin_static
 from skillevaluator.reporting.plugin_static_io import load_plugin_static_report, static_report_from_payload
 from skillevaluator.reporting.plugin_static_render import _augment as _augment_static
+from skillevaluator.subject_wording import is_bundle_result
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,34 +52,37 @@ def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine
 
     mark_incomplete_plugin_package(result, engine_result)
     engine_result = engine_result if isinstance(engine_result, dict) else {}
+    live = engine_result.get("plugin_runtime_report")
+    runtime = None
+    try:
+        try:
+            (run_dir / RUNTIME_REPORT_FILENAME).lstat()
+        except FileNotFoundError:
+            report = runtime_report_from_payload(live) if live is not None else None
+        else:
+            report = load_plugin_runtime_report(run_dir)
+        if report is not None:
+            runtime = report.payload()
+            result.metadata["plugin_runtime_report"] = runtime
+            if _snapshot_records_incomplete_package(runtime):
+                result.mark_scan_incomplete("plugin-components")
+    except (OSError, ValueError):
+        result.metadata["plugin_runtime_report_error"] = "Saved plugin runtime evidence is unavailable"
+        result.add_warning("Saved plugin runtime evidence is unavailable")
+
     try:
         live_static = engine_result.get("plugin_static_report")
-        static = (
-            static_report_from_payload(live_static) if live_static is not None else load_plugin_static_report(run_dir)
-        )
+        static = None
+        if live_static is not None and is_bundle_result(engine_result):
+            static = static_report_from_payload(live_static)
+        elif runtime is not None:
+            static = load_plugin_static_report(run_dir, runtime)
         if static is not None:
             result.metadata["plugin_static_report"] = static.payload()
         elif isinstance(inventory := engine_result.get("plugin_inventory"), dict):
             result.metadata["plugin"] = inventory
     except (OSError, ValueError):
         result.add_warning("Saved plugin static evidence is unavailable")
-    live = engine_result.get("plugin_runtime_report")
-    try:
-        try:
-            (run_dir / RUNTIME_REPORT_FILENAME).lstat()
-        except FileNotFoundError:
-            if live is None:
-                return
-            report = runtime_report_from_payload(live)
-        else:
-            report = load_plugin_runtime_report(run_dir)
-        payload = report.payload()
-        result.metadata["plugin_runtime_report"] = payload
-        if _snapshot_records_incomplete_package(payload):
-            result.mark_scan_incomplete("plugin-components")
-    except (OSError, ValueError):
-        result.metadata["plugin_runtime_report_error"] = "Saved plugin runtime evidence is unavailable"
-        result.add_warning("Saved plugin runtime evidence is unavailable")
 
 
 def runtime_report_for_results(results: list[ValidationResult]) -> RuntimePluginReport | None:

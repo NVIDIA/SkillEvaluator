@@ -28,7 +28,7 @@ from skillevaluator.models.workflows import (
     WorkflowsManifest,
     WorkflowsStructure,
 )
-from skillevaluator.validators.base import ValidationResult, ValidatorBase
+from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import (
     parse_frontmatter,
     validate_pydantic_model,
@@ -233,12 +233,7 @@ class WorkflowsSchemaValidator(ValidatorBase):
         """Verify workflow is in valid folder hierarchy."""
         result = ValidationResult()
         parts = workflow_path.parts
-        # The nearest workflows/ or team-workflows/ folder above the workflow decides
-        # the layout. A team-workflows/ folder directly inside another one is a team
-        # named team-workflows.
-        idx = next((i for i in range(len(parts) - 2, -1, -1) if parts[i] in ("workflows", "team-workflows")), None)
-        if idx is not None and idx > 0 and parts[idx - 1] == parts[idx] == "team-workflows":
-            idx -= 1
+        idx = find_layout_folder(workflow_path, "workflows", "team-workflows")
 
         if idx is not None and parts[idx] == "workflows":
             # workflows/<workflow-name>/

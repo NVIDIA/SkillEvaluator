@@ -42,7 +42,7 @@ from skillevaluator.utils.structured_data import (
     StructuredDataSyntaxError,
     load_bounded_yaml,
 )
-from skillevaluator.validators.base import ValidationResult, ValidatorBase
+from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN, format_validation_location
 from skillevaluator.validators.policy import AUTHOR_SHAPE_PATTERN, ValidationPolicy, default_policy
 
@@ -567,12 +567,7 @@ class SchemaValidator(ValidatorBase):
         result = ValidationResult()
         parts = skill_path.parts
         file_path = str(skill_path)
-        # The nearest skills/ or team-skills/ folder above the skill decides the
-        # layout. A team-skills/ folder directly inside another one is a team named
-        # team-skills.
-        idx = next((i for i in range(len(parts) - 2, -1, -1) if parts[i] in ("skills", "team-skills")), None)
-        if idx is not None and idx > 0 and parts[idx - 1] == parts[idx] == "team-skills":
-            idx -= 1
+        idx = find_layout_folder(skill_path, "skills", "team-skills")
 
         if idx is not None and parts[idx] == "skills":
             if idx == len(parts) - 2:

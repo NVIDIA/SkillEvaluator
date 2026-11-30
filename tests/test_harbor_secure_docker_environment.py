@@ -26,6 +26,7 @@ from types import MethodType, SimpleNamespace
 import pytest
 from harbor.environments.base import MAIN_SERVICE_NAME, ExecResult, ServiceOperationsUnsupportedError
 from harbor.environments.docker.docker import DockerEnvironment
+from harbor.environments.factory import EnvironmentFactory
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 
@@ -38,6 +39,7 @@ from skillevaluator.tier3.harbor.secure_docker_environment import (
     _SENSITIVE_ENV_NAME_RE,
     NVIDIA_BUILD_STDIN_SENTINEL,
     SECURE_DOCKER_ENV_IMPORT_PATH,
+    SECURE_KATA_ENV_IMPORT_PATH,
     SkillEvaluatorDockerEnvironment,
     SkillEvaluatorSecureDockerEnvironment,
     SkillEvaluatorSecureKataEnvironment,
@@ -8718,11 +8720,18 @@ def test_secure_kata_preflight_consumes_the_handoff_before_kata_checks(monkeypat
         "skillevaluator.tier3.harbor.secure_docker_environment.read_nvidia_build_key_from_stdin",
         lambda: calls.append("handoff"),
     )
-    monkeypatch.setattr(DockerEnvironment, "preflight", classmethod(lambda _cls: calls.append("docker")))
+    options = {"kata_runtime": "kata-clh"}
+
+    def docker_preflight(cls: type[DockerEnvironment], kwargs: dict[str, str] | None = None) -> None:
+        assert kwargs == options
+        assert cls is SkillEvaluatorSecureKataEnvironment
+        calls.append("docker")
+
+    monkeypatch.setattr(DockerEnvironment, "preflight", classmethod(docker_preflight))
     monkeypatch.setattr(KataEnvironment, "_host_is_linux", staticmethod(lambda: False))
 
     with pytest.raises(SystemExit, match="Linux host with KVM"):
-        SkillEvaluatorSecureKataEnvironment.preflight()
+        EnvironmentFactory.run_preflight(type=None, import_path=SECURE_KATA_ENV_IMPORT_PATH, kwargs=options)
     assert calls == ["handoff", "docker"]
 
 

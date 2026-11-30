@@ -16,9 +16,11 @@ from ci import smoke_tier3_image as smoke
     [
         {"DOCKER_HOST": "unix:///run/user/1001/docker.sock"},
         {"DOCKER_HOST": "tcp://engine.test:2376", "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "/runner/tls"},
+        {"DOCKER_HOST": "tcp://engine.test:2376", "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "runner/tls"},
     ],
 )
 def test_smoke_selects_one_engine_for_docker_and_harbor(tmp_path, monkeypatch, connection):
+    monkeypatch.chdir(tmp_path)
     for key, value in connection.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("DOCKER_CONTEXT", "different-engine")
@@ -32,7 +34,11 @@ def test_smoke_selects_one_engine_for_docker_and_harbor(tmp_path, monkeypatch, c
 
     def run(argv, **kwargs):
         env = kwargs.get("env", {})
-        assert connection.items() <= env.items()
+        for key, value in connection.items():
+            if key == "DOCKER_CERT_PATH":
+                assert kwargs.get("cwd", Path.cwd()) / env[key] == tmp_path / value
+            else:
+                assert env[key] == value
         assert not env.keys() & {"DOCKER_CONTEXT", "GH_TOKEN", "DOCKER_AUTH_CONFIG"}
         assert json.loads((Path(env["DOCKER_CONFIG"]) / "config.json").read_text(encoding="utf-8")) == {
             "auths": {"ghcr.io": {}}

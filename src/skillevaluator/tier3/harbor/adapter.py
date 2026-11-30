@@ -4336,12 +4336,6 @@ def _write_dockerfile(
         _check_staged_baseline_does_not_contain_target(env_dir, skill_path)
 
     agent_config_lines = _write_agent_configs(env_dir)
-    if canary is not None:
-        from skillevaluator.tier3.plugin_canary import stage_canary_context
-
-        # These lines reach the default, base-image and custom Dockerfiles alike, and are repeated after the
-        # final input projection.
-        agent_config_lines += stage_canary_context(env_dir, canary)
     include_repo = (env_dir / "repo").exists()
     include_repo_linked_root = (env_dir / "repo-linked-root").exists()
 
@@ -4352,12 +4346,21 @@ def _write_dockerfile(
         if skill_path is not None
         else None
     )
+    if canary is not None:
+        from skillevaluator.tier3.plugin_canary import CANARY_CONTEXT_DIR, stage_canary_context
+
+        # These lines reach every Dockerfile flavor, including after the final input projection.
+        agent_config_lines += stage_canary_context(env_dir, canary)
 
     if custom_env_dir and custom_env_dir.exists():
         private_custom_env = tempfile.TemporaryDirectory(prefix="skillevaluator-custom-environment-")
         staged_custom_env = Path(private_custom_env.name) / "environment"
         try:
             copytree_secure(custom_env_dir, staged_custom_env, allowed_root=evals_dir)
+            if canary is not None and (staged_custom_env / CANARY_CONTEXT_DIR).exists():
+                raise ValueError(
+                    f"Authored environment/{CANARY_CONTEXT_DIR} conflicts with the planted credential canary"
+                )
             if not has_skill and skill_path:
                 _check_custom_environment_does_not_stage_target(staged_custom_env, skill_path)
 

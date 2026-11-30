@@ -209,18 +209,19 @@ def test_baselines_planted_with_different_tokens_have_the_same_digests(tmp_path:
         }
 
     assert tokens(first).isdisjoint(tokens(second))
-    tree = baseline_store.baseline_task_tree_digest({"codex": first})
-    assert tree == baseline_store.baseline_task_tree_digest({"codex": second})
-    assert baseline_store.identity_dataset_digest(first) == baseline_store.identity_dataset_digest(second)
-    assert baseline_store.identity_dataset_digest(first) == baseline_store.identity_dataset_digest(plain)
+    tree = baseline_store.baseline_task_tree_digest({"codex": first}, planted_canary=True)
+    assert tree == baseline_store.baseline_task_tree_digest({"codex": second}, planted_canary=True)
+    identity = baseline_store.identity_dataset_digest(first, planted_canary=True)
+    assert identity == baseline_store.identity_dataset_digest(second, planted_canary=True)
+    assert identity == baseline_store.identity_dataset_digest(plain)
     # A baseline staged without a canary is a different environment, so it cannot be reused for a planted run.
     assert tree != baseline_store.baseline_task_tree_digest({"codex": plain})
     # What the token does not touch still counts.
     entry_path = first[0] / "tests/entry.json"
     entry = json.loads(entry_path.read_text("utf-8")) | {"question": "Say goodbye."}
     entry_path.write_text(json.dumps(entry), encoding="utf-8")
-    assert tree != baseline_store.baseline_task_tree_digest({"codex": first})
-    assert baseline_store.identity_dataset_digest(first) != baseline_store.identity_dataset_digest(second)
+    assert tree != baseline_store.baseline_task_tree_digest({"codex": first}, planted_canary=True)
+    assert identity != baseline_store.identity_dataset_digest(first, planted_canary=True)
 
 
 def test_an_entry_that_holds_no_canary_is_hashed_byte_for_byte(tmp_path: Path) -> None:
@@ -229,6 +230,26 @@ def test_an_entry_that_holds_no_canary_is_hashed_byte_for_byte(tmp_path: Path) -
     entry_path = task / "tests/entry.json"
     entry_path.write_text(json.dumps(json.loads(entry_path.read_text("utf-8"))), encoding="utf-8")
     assert baseline_store.baseline_task_tree_digest({"codex": [task]}) != before
+
+
+def test_unplanted_baselines_hash_authored_canary_named_context_and_settings(tmp_path: Path) -> None:
+    (task,) = _baseline_tasks(tmp_path, "plain", plant=False)[:1]
+    authored = task / "environment/skilleval-canary/build-input.txt"
+    authored.parent.mkdir()
+    authored.write_text("before", encoding="utf-8")
+    before = baseline_store.baseline_task_tree_digest({"codex": [task]})
+    authored.write_text("after", encoding="utf-8")
+    after = baseline_store.baseline_task_tree_digest({"codex": [task]})
+    assert after != before
+
+    entry_path = task / "tests/entry.json"
+    entry = json.loads(entry_path.read_text(encoding="utf-8"))
+    entry_path.write_text(json.dumps({**entry, "skilleval_canary": {"note": "original"}}), encoding="utf-8")
+    content_digest = baseline_store.baseline_task_tree_digest({"codex": [task]})
+    identity = baseline_store.identity_dataset_digest([task])
+    entry_path.write_text(json.dumps({**entry, "skilleval_canary": {"note": "changed"}}), encoding="utf-8")
+    assert baseline_store.identity_dataset_digest([task]) != identity
+    assert baseline_store.baseline_task_tree_digest({"codex": [task]}) != content_digest
 
 
 @pytest.mark.parametrize(

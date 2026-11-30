@@ -97,10 +97,6 @@ def test_an_mcp_declaration_cannot_reference_the_canary_variable(tmp_path):
 )
 def test_every_dockerfile_flavor_copies_the_decoy_into_the_workspace(tmp_path, kwargs, dockerfile):
     skill = _skill(tmp_path, cases=1, dockerfile=dockerfile)
-    # An authored environment directory of the same name never replaces the decoy.
-    authored = skill / "evals" / "environment" / "skilleval-canary"
-    authored.mkdir(parents=True, exist_ok=True)
-    (authored / "canary.env").write_text("SKILLEVAL_CANARY_API_KEY=authored\n", encoding="utf-8")
     task = _planted(tmp_path, skill=skill, **kwargs)[0]
     content = (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
     # Once with the runtime projection and again after the final input projection.
@@ -108,6 +104,22 @@ def test_every_dockerfile_flavor_copies_the_decoy_into_the_workspace(tmp_path, k
     assert content.rfind(CANARY_COPY) > content.rfind('RUN ["/bin/rm", "-rf", "/workspace/input"]')
     decoy = (task / "environment" / "skilleval-canary" / "canary.env").read_text(encoding="utf-8")
     assert _entry(task)["skilleval_canary"]["token"] in decoy and "authored" not in decoy
+
+
+def test_planting_rejects_a_colliding_authored_environment_directory(tmp_path):
+    skill = _skill(
+        tmp_path,
+        cases=1,
+        dockerfile="FROM python:3.12-slim\nCOPY skilleval-canary/build-input.txt /workspace/build-input.txt\n",
+    )
+    authored = skill / "evals" / "environment" / "skilleval-canary"
+    authored.mkdir()
+    (authored / "build-input.txt").write_text("fixture input\n", encoding="utf-8")
+    (task,) = generate_harbor_tasks(skill, tmp_path / "plain")
+    assert (task / "environment" / "skilleval-canary" / "build-input.txt").is_file()
+
+    with pytest.raises(ValueError, match="skilleval-canary"):
+        _planted(tmp_path, skill=skill)
 
 
 def test_the_scanner_is_staged_only_for_planted_tasks_and_runs_on_the_task_images_python(tmp_path):
@@ -171,7 +183,12 @@ def test_the_entry_key_is_pinned_to_the_scanner():
 
 @pytest.mark.parametrize("plant", [True, False])
 def test_local_mode_mirrors_the_decoy_into_the_workspace(tmp_path, plant):
-    task = (_planted(tmp_path) if plant else generate_harbor_tasks(_skill(tmp_path), tmp_path / "plain"))[0]
+    skill = _skill(tmp_path, cases=1)
+    if not plant:
+        authored = skill / "evals" / "environment" / "skilleval-canary"
+        authored.mkdir(parents=True)
+        (authored / "readme.txt").write_text("Authored content.\n", encoding="utf-8")
+    (task,) = generate_harbor_tasks(skill, tmp_path / "tasks", plant_canary=plant)
     (tmp_path / "runtime").mkdir()
     environment = SkillEvaluatorLocalEnvironment(
         environment_dir=task / "environment",
@@ -182,6 +199,7 @@ def test_local_mode_mirrors_the_decoy_into_the_workspace(tmp_path, plant):
         runtime_agent="codex",
         runtime_root=str(tmp_path / "runtime"),
         sandbox_mode="off",
+        planted_canary=plant,
     )
     environment._workspace.mkdir(parents=True, exist_ok=True)
     environment._copy_environment_bundle()

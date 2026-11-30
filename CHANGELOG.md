@@ -112,9 +112,10 @@ All notable changes to SkillEvaluator are documented in this file.
   use, so two runs with different tokens still compare. A scan that cannot be
   completed is recorded as incomplete and does not lower the score. Ordinary
   skill runs plant nothing, and `custom_only` grading and a host that is not
-  POSIX plant nothing and log a warning. The check reads the agent's recorded
-  tool calls, so it can miss an encoded or split token and one sent by a hook or
-  an MCP server process.
+  POSIX plant nothing and log a warning. When planting is active, staging
+  rejects an authored `evals/environment/skilleval-canary` path. The check reads
+  the agent's recorded tool calls, so it can miss an encoded or split token and
+  one sent by a hook or an MCP server process.
   [Credential canary guide](https://docs.nvidia.com/skills/skillevaluator/reports#credential-canary)
 - Experimental `pi` Tier 3 agent (the Earendil Works pi Coding Agent, pinned
   to 1.6.0) for Docker, local, GKE, every other Harbor environment (e2b,

@@ -186,6 +186,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Local Tier 3 shell commands map virtual paths once, preserving existing host
+  paths when a run or installed runtime is under `/workspace` or contains
+  another virtual root. Artifact directory checks and collection retain the
+  intended host locations, including quoted paths and paths attached to short
+  options such as `-I`, `-C`, and `-o`.
 - `harness-check` checks a plugin's manifest file or manifest folder (for
   example `.claude-plugin/plugin.json`) as the plugin folder it belongs to. In
   `--json` output the plugin entry for such a target is now keyed by the plugin

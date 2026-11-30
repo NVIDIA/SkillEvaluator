@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from pathlib import Path
 
 PROVIDER_KEYS = {
     "openai": "OPENAI_API_KEY",
@@ -116,6 +117,9 @@ def model_environment(env: dict[str, str], tier: int) -> dict[str, str]:
 
     base_provider, provider, embedding = _providers(env, tier)
     child = {key: value for key, value in env.items() if key in SAFE_ENV}
+    if tier == 3 and env.get("SKILL_EVAL_ENV_MODE", "docker") == "docker" and child.get("DOCKER_CERT_PATH"):
+        # Preflight and evaluation run from the candidate checkout and Harbor's scratch directory.
+        child["DOCKER_CERT_PATH"] = str(Path(child["DOCKER_CERT_PATH"]).absolute())
     child.update(
         {
             "SKILL_EVAL_LLM_PROVIDER": provider,

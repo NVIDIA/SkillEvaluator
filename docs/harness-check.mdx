@@ -201,10 +201,9 @@ These are the findings you are most likely to meet:
 <Tabs>
   <Tab title="On its own">
     Use `harness-check` with a skill folder, a folder of skills, or a
-    [supported plugin folder](#plugin-compatibility). Passing a plugin's manifest
-    file or folder, such as `.claude-plugin/plugin.json` or `.claude-plugin/`,
-    checks the plugin folder. Use the plugin folder with SkillEvaluator 1.2.1 or
-    earlier. A completed check exits `0` regardless of findings.
+    [supported plugin folder](#plugin-compatibility). Use the plugin root with
+    SkillEvaluator 1.2.1 or earlier. A completed check exits `0` regardless of
+    findings.
 
     ```bash
     skillevaluator harness-check ./my-skill
@@ -312,6 +311,12 @@ bundle contains a file at any of these relative paths.
 - `plugin.json`
 - `plugin.yaml`
 
+With the current GitHub source, you can also pass a conventional manifest file
+or folder. Passing `.claude-plugin/plugin.json` checks the outer plugin even
+when `.claude-plugin/` contains its own manifest, such as `plugin.yaml`.
+Passing `.claude-plugin/` in that case checks the nested plugin. If the folder
+has no independent plugin manifest, passing it checks the outer plugin.
+
 Bundles with only `agent_plugin.yaml`, `agent_plugin.yml`, or
 `openclaw.plugin.json` receive skill-level results for any discoverable skills.
 When the command finds neither a supported plugin manifest nor skills, it
@@ -389,9 +394,9 @@ model that opens the skill by itself, and an interactive session. See the
 `--json FILE` writes a `harness_compatibility` block keyed by skill folder, with
 one row per harness. `validate` includes per-skill rows in its JSON report.
 When `harness-check` checks a plugin, the block also contains
-`<plugin folder> (plugin)` for the plugin panel. The key uses the resolved plugin
-folder whether you pass that folder, its manifest file, or its manifest folder.
-Any member skills have their own entries.
+`<plugin folder> (plugin)` for the plugin panel. The key uses the resolved root
+of the plugin selected by the [target path](#plugin-compatibility). Any member
+skills have their own entries.
 
 ```json title="harness.json (one harness shown)"
 {

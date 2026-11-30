@@ -247,6 +247,35 @@ def plugin_key(root: Path) -> str:
     return f"{root} (plugin)"
 
 
+def schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Iterable[str]:
+    """Report Tier 1 schema issues for the skills in a harness compatibility block."""
+    from skillevaluator.validators.schema import SchemaValidator
+
+    plugin_entry = plugin_key(target)
+    for skill in block:
+        if skill == plugin_entry:
+            continue
+        skill_path = Path(skill)
+        names = [p.name for p in skill_path.iterdir()] if skill_path.is_dir() else []
+        # The selected file keeps its identity when a differently cased sibling exists.
+        selected = skill_manifest if skill_path == target else None
+        if "SKILL.md" not in names and any(n.casefold() == "skill.md" for n in names):
+            yield (
+                f"Tier 1 schema also fails for {skill_path.name}: no canonical SKILL.md "
+                "(pi additionally loads Skill.md and skill.md at some depths). "
+                "Run `skillevaluator validate --tiers 1` for details."
+            )
+            if selected is None:
+                continue
+        schema = SchemaValidator().validate(skill_path, manifest=selected)
+        if not schema.passed and schema.errors:
+            name = selected.name if selected else skill_path.name
+            yield (
+                f"Tier 1 schema also fails for {name}: {schema.errors[0].split(' in /', 1)[0]}. "
+                "Run `skillevaluator validate --tiers 1` for details."
+            )
+
+
 def run_harness_check(
     target: Path,
     harness: str,

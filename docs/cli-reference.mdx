@@ -482,9 +482,11 @@ Show whether each agent harness loads, degrades or drops a skill. This runs the
 static, keyless Tier 1 `harness` check on its own. `TARGET_PATH` can be a skill
 folder, a folder of skills, or a plugin folder with a
 [supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
-A plugin gets its own compatibility panel. Passing its manifest file or folder
-(for example `.claude-plugin/plugin.json` or `.github/plugin/`) checks the plugin
-folder. Use the plugin folder with SkillEvaluator 1.2.1 or earlier.
+A plugin gets its own compatibility panel. Passing an explicit manifest file
+such as `.claude-plugin/plugin.json` checks the owning plugin even when the
+manifest folder is itself a plugin. Passing the manifest folder checks the
+nested plugin if the folder has an independent manifest, or the owning plugin
+otherwise. Use the plugin root with SkillEvaluator 1.2.1 or earlier.
 See [Harness Check](/skills/skillevaluator/harness-check) for example output and
 [Tier 1: Validation](/skills/skillevaluator/tier1-validation) for the rules.
 

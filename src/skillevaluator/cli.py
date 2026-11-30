@@ -3545,7 +3545,7 @@ def harness_check(
     """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
     from skillevaluator.harness.overlay import profile_names
     from skillevaluator.harness.plugin import ROOT_MANIFESTS, plugin_root_for
-    from skillevaluator.harness.report import plugin_key, run_harness_check
+    from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3585,34 +3585,8 @@ def harness_check(
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
         raise click.ClickException(f"No skills found in {target_path.resolve()}")
-    from skillevaluator.validators.schema import SchemaValidator
-
-    plugin_entry = plugin_key(target)
-    for skill in block:
-        if skill == plugin_entry:
-            continue
-        skill_path = Path(skill)
-        names = [p.name for p in skill_path.iterdir()] if skill_path.is_dir() else []
-        # Case-insensitive filesystems answer exists() for Skill.md too, so
-        # the check compares exact names. An explicit file argument keeps its
-        # identity: the tier 1 diagnostics follow the selected manifest, not
-        # the canonical sibling.
-        selected = skill_manifest if skill_path == target else None
-        if "SKILL.md" not in names and any(n.casefold() == "skill.md" for n in names):
-            click.echo(
-                f"Tier 1 schema also fails for {skill_path.name}: no canonical SKILL.md "
-                "(pi additionally loads Skill.md and skill.md at some depths). "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
-            if selected is None:
-                continue
-        schema = SchemaValidator().validate(selected.parent if selected else skill_path, manifest=selected)
-        if not schema.passed and schema.errors:
-            name = selected.name if selected else skill_path.name
-            click.echo(
-                f"Tier 1 schema also fails for {name}: {schema.errors[0].split(' in /', 1)[0]}. "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
+    for hint in schema_hints(block, target, skill_manifest):
+        click.echo(hint)
     if json_path is not None:
         json_path.write_text(json.dumps({"harness_compatibility": block}, indent=2), encoding="utf-8")
 

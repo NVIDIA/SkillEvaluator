@@ -8,6 +8,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Bundle runs name their arms and baseline lift after the bundle in the console,
+  HTML report and benchmark card; see [What the scores call the bundle](docs/bundle-evaluation.mdx#what-the-scores-call-the-bundle).
 - All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
   on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
   `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.

@@ -136,6 +136,12 @@ All notable changes to SkillEvaluator are documented in this file.
 - On Windows, a `Harbor process-tree cleanup could not be confirmed` error
   now reports `taskkill`'s exit code and bounded output, whether its deadline
   elapsed, or whether a second interrupt cancelled the wait.
+- Tier 3 CI runners can use a working-directory-relative `DOCKER_CERT_PATH`
+  for a TLS-protected Docker daemon. The image build also pins the tools that
+  produce the evaluator wheel. GitLab `ci status` recognizes the inherited
+  feedback guard on image jobs with custom runner settings and accounts for
+  rules from the downstream feedback configuration.
+
 - `quality-check` recognizes English, Russian, and Chinese vocabulary for
   triggers, instructions, examples, error handling, expected headings, and
   documentation for scripts, APIs, and resources. The packaged `quality_config`

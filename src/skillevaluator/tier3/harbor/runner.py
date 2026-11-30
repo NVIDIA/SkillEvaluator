@@ -133,6 +133,7 @@ from skillevaluator.tier3.harbor.gke_environment import (
     GKE_BOUND_SERVICE_ACCOUNT_ERROR_TEMPLATE,
     GKE_HOST_UNVERIFIED_VERTEX_AUTH_DETAIL,
     SECURE_GKE_ENV_IMPORT_PATH,
+    SkillEvaluatorGKEEnvironment,
     inspect_bound_gcp_service_account,
     is_gke_workload_identity_allowed,
 )
@@ -2748,6 +2749,13 @@ def _check_prerequisites(
 
     if env_mode == "gke":
         gke_errors = list(_environment_kwarg_prerequisite_errors(env_mode, environment_kwargs))
+        if not gke_errors:
+            try:
+                SkillEvaluatorGKEEnvironment.parse_options(
+                    _harbor_environment_options(env_mode, environment_kwargs or {})
+                )
+            except ValueError as exc:
+                gke_errors.append(redact_progress_detail(exc, secret_values=secret_values_from_environment(os.environ)))
         if not shutil.which("gcloud"):
             gke_errors.append(
                 "GKE requires the gcloud CLI to be installed. See https://cloud.google.com/sdk/docs/install"

@@ -53,21 +53,20 @@ _MODULES = {
     f"{_PACKAGE}/environment.py": textwrap.dedent(
         """
         from harbor.environments.base import BaseEnvironment
+        from harbor.environments.options import EnvironmentOptions
+
+
+        class DemoOptions(EnvironmentOptions):
+            endpoint: str
+            lease_seconds: int = 600
 
 
         class DemoEnvironment(BaseEnvironment):
-            def __init__(self, *args, endpoint, lease_seconds=600, **kwargs):
-                self.endpoint = endpoint
-                self.lease_seconds = lease_seconds
-                super().__init__(*args, **kwargs)
+            options_model = DemoOptions
 
             @staticmethod
             def type():
                 return "demo-backend"
-
-            @classmethod
-            def preflight(cls):
-                return None
 
             def _validate_definition(self):
                 return None
@@ -217,13 +216,16 @@ def test_harbor_dispatches_the_installed_environment_class(installed_backend: Pa
                 name, raw = command[index + 1].split("=", 1)
                 kwargs[name] = json.loads(raw)
         (root / "env").mkdir()
+        config = TrialEnvironmentConfig(import_path=import_path, kwargs=kwargs)
+        EnvironmentFactory.validate_options(config)
+        EnvironmentFactory.run_preflight(None, import_path=import_path, kwargs=kwargs)
         environment = EnvironmentFactory.create_environment_from_config(
-            TrialEnvironmentConfig(import_path=import_path, kwargs=kwargs),
+            config,
             environment_dir=root / "env", environment_name="demo", session_id="session",
             trial_paths=TrialPaths(trial_dir=root / "trial"), task_env_config=EnvironmentConfig(),
         )
         print(json.dumps([import_path, type(environment).__module__, environment.type(),
-                          environment.endpoint, environment.lease_seconds]))
+                          environment.options.endpoint, environment.options.lease_seconds]))
         """
     )
     result = _fresh_python(installed_backend, code, str(tmp_path))

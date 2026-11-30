@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
@@ -80,6 +80,19 @@ class EvidenceOptions:
             raise ValueError("private evidence policy exceeds its collection bound")
         for grant in self.env_grants:
             parse_env_grant(grant)
+
+
+def probe_targets(servers: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The URL MCP servers a host probe would contact, in the form the probe takes.
+
+    The run's observer and the command's pre-probe send plan both read this, so the plan names exactly the
+    servers the probe contacts.
+    """
+    return [
+        {**server, "transport": server.get("transport") or server.get("type") or "http"}
+        for server in servers
+        if server.get("url")
+    ]
 
 
 @dataclass(frozen=True)
@@ -278,11 +291,7 @@ class RuntimeEvidenceObserver:
                 server["name"] for server in package.mcp_servers if server["name"] not in portable
             ),
         )
-        targets = [
-            {**server, "transport": server.get("transport") or server.get("type") or "http"}
-            for server in package.mcp_servers
-            if server.get("url")
-        ]
+        targets = probe_targets(package.mcp_servers)
         self.proof = (
             probe_mcp_servers(
                 targets,

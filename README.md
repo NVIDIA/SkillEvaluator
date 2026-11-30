@@ -326,6 +326,15 @@ issue.
 See [CHANGELOG.md](CHANGELOG.md) and
 [GitHub Releases](https://github.com/NVIDIA/SkillEvaluator/releases).
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=nvidia%2Fskillevaluator&type=date&releases=&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme:dark)" srcset="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&theme=dark&legend=bottom-right"/>
+   <source media="(prefers-color-scheme:light)" srcset="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&legend=bottom-right"/>
+   <img alt="Stars" src="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&legend=bottom-right"/>
+ </picture></a>
+
 ## License
 
 Apache License 2.0: see [LICENSE](LICENSE), [NOTICE](NOTICE), and

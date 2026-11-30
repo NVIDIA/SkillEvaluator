@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache 2.0 <br>
 ## Use Case: <br>
-Developers and engineers who author or maintain agent skills use this skill to have an agent run the SkillEvaluator CLI: Tier 1 static, security and quality validation, Tier 2 deduplication, and Tier 3 live with/without-skill agent evaluation, then report scores, findings, verdicts and exit codes truthfully and gate skills in GitHub Actions or GitLab CI. <br>
+Developers and skill authors use this skill to have an agent run the SkillEvaluator CLI on agent skills: Tier 1 static, security, and quality validation, Tier 2 deduplication, and Tier 3 live agent evaluation with and without the skill, then report scores, findings, verdicts, and exit codes and gate skills in CI. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,26 +25,25 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [commands-tier1.md](references/commands-tier1.md) <br>
-- [commands-tier2-tier3.md](references/commands-tier2-tier3.md) <br>
-- [commands-validate.md](references/commands-validate.md) <br>
-- [custom-graders.md](references/custom-graders.md) <br>
-- [providers.md](references/providers.md) <br>
-- [reports-and-ci.md](references/reports-and-ci.md) <br>
-- [tier3-dataset-generation.md](references/tier3-dataset-generation.md) <br>
-- [tier3-datasets.md](references/tier3-datasets.md) <br>
-- [tier3-running.md](references/tier3-running.md) <br>
-- [troubleshooting.md](references/troubleshooting.md) <br>
+- [Tier 1 command reference](references/commands-tier1.md) <br>
+- [Tier 2, Tier 3 and setup command reference](references/commands-tier2-tier3.md) <br>
+- [validate command reference](references/commands-validate.md) <br>
+- [Custom graders and Harbor tasks](references/custom-graders.md) <br>
+- [Providers and credentials](references/providers.md) <br>
+- [Reports and CI](references/reports-and-ci.md) <br>
+- [Guided Tier 3 dataset generation](references/tier3-dataset-generation.md) <br>
+- [Tier 3 evaluation datasets](references/tier3-datasets.md) <br>
+- [Running and scoring Tier 3](references/tier3-running.md) <br>
+- [Troubleshooting](references/troubleshooting.md) <br>
 - [SkillEvaluator documentation](https://docs.nvidia.com/skills/skillevaluator/) <br>
 - [SkillEvaluator on PyPI](https://pypi.org/project/skillevaluator/) <br>
-- [SkillEvaluator repository](https://github.com/NVIDIA/SkillEvaluator) <br>
 
 
 ## Skill Output: <br>
-**Output Type(s):** [Shell commands, Analysis, Files, Configuration instructions] <br>
-**Output Format:** [Markdown with inline bash code blocks; SkillEvaluator reports in CLI, JSON, Markdown, SARIF, JUnit XML or HTML] <br>
+**Output Type(s):** [Shell commands, Analysis, Configuration instructions, Files] <br>
+**Output Format:** [Markdown with inline bash code blocks; JSON evaluation datasets and config files when authoring evals] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Reports quote evaluator values rather than estimates; missing scores are reported as NO SCORE or None, never 0.] <br>
+**Other Properties Related to Output:** [None] <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
@@ -53,15 +52,15 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-18 evaluation tasks (15 positive, 3 negative), 1 attempt per task, run in the `k8s-sandbox` environment with each task attempt in its own isolated sandbox pod; each task was attempted both with the skill and without it (baseline). Evaluator version `1.6.10`, evaluation date 2026-11-29. <br>
+18 evaluation tasks (15 positive, 3 negative), 1 attempt per task, each task attempt run in its own isolated sandbox pod (`k8s-sandbox`), compared with and without the skill. Evaluator version `1.6.10`; evaluation date 2026-11-29. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
 - Security: Is it safe to use? Scored from `security` (100%). <br>
 - Correctness: Is the answer correct? Scored from `accuracy` (100%). <br>
 - Discoverability: Was the right skill loaded when needed? Scored from `skill_execution` (100%). <br>
-- Effectiveness: Did the skill help complete the task? Equal-weight mean of `goal_accuracy` (50%) and `behavior_check` (50%). <br>
-- Efficiency: Did it avoid wasted tool calls and token usage? `skill_efficiency` (50%) plus `token_efficiency` (50%). <br>
+- Effectiveness: Did the skill help complete the task? Scored from `goal_accuracy` (50%) + `behavior_check` (50%). <br>
+- Efficiency: Did it avoid wasted tool calls and token usage? Scored from `skill_efficiency` (50%) + `token_efficiency` (50%). <br>
 
 Underlying evaluation signals used in this run: <br>
 - `security`: Security: unsafe operations, secret leakage, and unauthorized access. <br>
@@ -85,12 +84,12 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 92.0% — baseline ran, but no comparable score was available; uplift unavailable | 89.9% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 94.4% → 100.0% (+5.6 points) | 97.2% → 100.0% (+2.8 points) |
-| Correctness | 48.9% → 96.7% (+47.8 points) | 75.6% → 97.8% (+22.2 points) |
-| Discoverability | 95.5% — baseline ran, but no comparable score was available; uplift unavailable | 90.0% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 39.5% → 83.2% (+43.7 points) | 54.0% → 80.3% (+26.3 points) |
-| Efficiency | 84.7% — baseline ran, but no comparable score was available; uplift unavailable | 81.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 91.1% — baseline ran, but no comparable score was available; uplift unavailable | 89.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 94.4% → 94.4% (±0.0 points) | 97.2% → 97.2% (±0.0 points) |
+| Correctness | 48.9% → 96.7% (+47.8 points) | 75.6% → 96.7% (+21.1 points) |
+| Discoverability | 97.0% — baseline ran, but no comparable score was available; uplift unavailable | 88.7% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 36.3% → 78.8% (+42.5 points) | 61.3% → 83.6% (+22.3 points) |
+| Efficiency | 88.5% — baseline ran, but no comparable score was available; uplift unavailable | 81.7% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -105,9 +104,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 94.8% → 94.5% (-0.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.7% → 94.7% (-3.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 89.1% → 89.6% (+0.5 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 88.6% → 89.3% (+0.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ### Tier Status
 

@@ -1264,8 +1264,14 @@ def test_gitlab_status_recognizes_tier2_job_overrides(repository, all_release, m
         assert "Warning" not in output
 
 
-@pytest.mark.parametrize("pinned", [False, True], ids=["local-include", "custom-pinned-include"])
-def test_gitlab_image_jobs_require_an_official_include_to_inherit_guard(repository, all_release, monkeypatch, pinned):
+@pytest.mark.parametrize(
+    ("source", "warn"),
+    [(None, True), ("acme/internal-ci", True), ("nvidia/skillevaluator", False)],
+    ids=["local-include", "custom-pinned-include", "lowercase-official-include"],
+)
+def test_gitlab_image_jobs_require_an_official_include_to_inherit_guard(
+    repository, all_release, monkeypatch, source, warn
+):
     from skillevaluator import _ci_onboarding_all_tiers as all_tiers
 
     subprocess.run(
@@ -1274,12 +1280,12 @@ def test_gitlab_image_jobs_require_an_official_include_to_inherit_guard(reposito
     )
     assert invoke(repository, all_release, "--mode", "save").exit_code == 0
     root = (repository / ".gitlab-ci.yml").read_text(encoding="utf-8")
-    root = root.replace("NVIDIA/SkillEvaluator/", "acme/internal-ci/") if pinned else "include: [local-ci.yml]\n"
+    root = root.replace("NVIDIA/SkillEvaluator/", f"{source}/") if source else "include: [local-ci.yml]\n"
     root += "skill-evaluation-image-tier3:\n  tags: [cpu]\n"
-    assert all_tiers.gitlab_unguarded_jobs(root) == ["skill-evaluation-image-tier3"]
+    assert all_tiers.gitlab_unguarded_jobs(root) == (["skill-evaluation-image-tier3"] if warn else [])
     output, _calls = _gitlab_status(repository, monkeypatch, root)
-    if pinned:
+    if source:
         assert "All-tier checks: configured" in output
-        assert "also run skill-evaluation-image-tier3." in " ".join(output.split())
+        assert ("also run skill-evaluation-image-tier3." in " ".join(output.split())) == warn
     else:
         assert "not an all-tier configuration" in output

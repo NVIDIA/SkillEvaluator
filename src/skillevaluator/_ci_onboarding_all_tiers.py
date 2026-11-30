@@ -895,7 +895,8 @@ def _gitlab_include_problem(document, *, official: bool = False) -> str | None:
     expected_rule = (
         '$CI_PIPELINE_SOURCE == "pipeline" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $SKILL_EVAL_FEEDBACK == "true"'
     )
-    repository = "NVIDIA/SkillEvaluator" if official else r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+    # GitHub owner and repository names are ASCII case-insensitive. File paths are case-sensitive.
+    repository = r"(?ai:NVIDIA/SkillEvaluator)" if official else r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
     pinned = re.compile(rf"https://raw\.githubusercontent\.com/{repository}/[0-9a-f]{{40}}/ci/gitlab/all-tiers\.yml")
     remotes = [i for i in includes if isinstance(i, dict) and set(i) == {"remote"}]
     locals_ = [i for i in includes if i == {"local": GL_FEEDBACK, "rules": [{"if": expected_rule}]}]

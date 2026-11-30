@@ -33,8 +33,11 @@ skillevaluator tier3 evaluate-plugin --help
    `--plugin-load` can have an agent's own loader stage the bundle instead (see
    [How agents load the bundle](#how-agents-load-the-bundle)).
 3. Runs the existing Harbor engine on the wrapper with a with-bundle arm and a
-   baseline arm, and removes the wrapper afterwards. Your bundle is never
-   written, except the default `results/` folder.
+   baseline arm, and removes the wrapper afterwards. `--lift-mode` can add arms
+   that compare the bundle with its own skills and loose parts, and
+   `integration` replaces the baseline arm with the member-skills arm (see
+   [Measure what the bundle adds](#measure-what-the-bundle-adds)). Your bundle
+   is never written, except the default `results/` folder.
 4. Writes the run directory and prints where it is.
 
 Defaults: wrapper loading, effectiveness lift (the with-bundle arm against the
@@ -57,8 +60,9 @@ them, the ones it adds, and the ones it does not offer.
 <Note>
 An authored `evals/config.yml` at the bundle root can set the loading mode
 (`plugin.load`), the lift mode (`plugin.lift_mode`) and setup retries
-(`harbor.trial_retries`). The command has no flags for the last two;
-`--plugin-load` overrides the first. This page describes the defaults.
+(`harbor.trial_retries`). The command has no flag for setup retries;
+`--plugin-load` overrides the loading mode and `--lift-mode` overrides the lift
+mode. This page describes the defaults.
 </Note>
 
 ## Add a dataset
@@ -77,6 +81,10 @@ Put them in one of two places:
 The combined dataset can hold up to 1000 cases. A bundle with no cases stops
 before any trial and tells you where to add them; there is no automatic
 dataset creation for a bundle.
+
+To ask whether the bundle adds anything beyond its skills, the dataset also needs
+cross-component cases, and it can declare behavior-signal fields. Both are
+described in [Bundle cases](/skills/skillevaluator/eval-datasets#bundle-cases).
 
 ## Where results go
 
@@ -124,7 +132,8 @@ Bundle loading (requested: auto):
   hermes: wrapper (fell back): auto: hermes has no native plugin path yet (the hermes-home adapter stages the wrapper task and adds only the load census); using the generated wrapper
 ```
 
-The block prints after the results table and before the run directory paths.
+The block prints after the results table. The integration verdict lines of a
+lift run (see [The verdict](#the-verdict)) and the run directory paths follow it.
 
 ```bash title="Load the bundle with each agent's own loader"
 skillevaluator tier3 evaluate-plugin ./my-bundle \
@@ -199,11 +208,129 @@ example an MCP server that references a host environment variable the operator
 has not approved. That also stops the run before any trial, and `auto` does not
 fall back for it.
 
+## Measure what the bundle adds
+
+The default run answers one question: does the bundle help an agent compared with
+no bundle? The other `--lift-mode` values also ask whether the bundle adds
+anything beyond the skills it contains. Each mode runs the arms in the table, and
+every arm runs every case and attempt.
+
+| Mode | Question it answers | Arms per agent |
+| --- | --- | --- |
+| `effectiveness` | Does the full bundle beat a baseline with nothing installed? | Full bundle, baseline (2) |
+| `integration` | Does the full bundle beat its member skills on their own? | Full bundle, member skills (2). No baseline arm. |
+| `both` | Both questions. | Full bundle, baseline, member skills (3) |
+| `ladder` | Both questions, and whether the bundle's packaging adds anything beyond its loose parts. | Full bundle, baseline, member skills, loose parts (4) |
+
+The reports name the arms `with_skill` (the full bundle), `without_skill` (the
+baseline), `sum_of_parts` (the member skills) and `loose_parts`.
+
+The loose-parts arm puts the same skills, rules, MCP servers, subagents, commands
+and hooks where Claude Code loads them with no bundle around them. What cannot
+load without a bundle, such as output styles, LSP servers and the bundle's
+settings, is left out and listed as glue in `private_comparisons.json`. The arm
+is measured only for Claude Code with native loading: `--plugin-load native`, or
+`auto` where Claude Code loads natively. For any other agent, or with wrapper
+loading, a `ladder` run launches the other three arms, prints
+`loose parts not measured` with the reason before the run, and reports the
+control as not measured. `integration` and `both` work under the default wrapper
+loading.
+
+```bash title="Ask whether the bundle adds anything beyond its skills"
+skillevaluator tier3 evaluate-plugin ./my-bundle \
+  --agents claude-code \
+  --lift-mode both \
+  --results-dir ./bundle-results
+```
+
+```bash title="Add the loose-parts control (native Claude Code)"
+skillevaluator tier3 evaluate-plugin ./my-bundle \
+  --agents claude-code \
+  --plugin-load native \
+  --lift-mode ladder \
+  --results-dir ./bundle-results
+```
+
+### Cost
+
+Planned trials are cases x attempts x arms for each agent (the cases after
+`--max-cases` or `harbor.max_cases`, and fewer trials when `--stop-on-pass` ends a case early). `both`
+therefore runs about one and a half times the trials of an `effectiveness` run,
+and `ladder` about twice for an agent that runs the loose-parts arm and one and a
+half times for any other. Those two modes fall back to the two arms of
+`effectiveness` when the dataset has no cross-component case (see
+[Dataset readiness](#dataset-readiness)). `integration` has two arms, so it runs
+as many trials as `effectiveness`. Just before the first agent starts, the
+command prints the arms each agent will launch, their trial count when
+`--n-attempts` is given, and, for an agent that runs more than two arms, the
+multiple of an `effectiveness` run:
+
+```text
+Lift mode: both. Arms per agent (trials = 5 cases x 2 x arms):
+  claude-code: full bundle, baseline, member skills (3 arms, 30 trials, 1.5x an effectiveness run)
+Every arm runs every case and attempt, and --max-attempts-total counts all of them.
+```
+
+`--max-attempts-total` and the other budget limits count the trials of every arm
+together, and `--max-cases` gives every arm the same first cases. See
+[Cost limits](/skills/skillevaluator/tier3-run-reference#cost-limits).
+
+### Dataset readiness
+
+The run checks the cases it will run before any agent starts. They come from the
+dataset the wrapper will stage, which is the combined member datasets or the root
+`evals/` dataset that replaces them (see [Add a dataset](#add-a-dataset)), cut to the
+first `--max-cases` cases (else `harbor.max_cases`) when either is set, so a
+cross-component case after the cut does not count:
+
+- `integration` needs a [cross-component case](/skills/skillevaluator/eval-datasets#bundle-cases).
+  Without one, the run is refused and says why. `both` and `ladder` fall back to
+  `effectiveness`, print the reason and plan two arms. A bundle with fewer than
+  two member skills cannot have such a case. One case is enough to start the
+  run, not to reach a verdict: the integration verdict of a `ladder` run needs
+  at least five paired cross-component cases. With fewer, every arm still runs
+  and the console reports `inconclusive` (see [The verdict](#the-verdict)).
+- `--skip-baseline` cannot be combined with `both` or `ladder`, which compare with
+  a baseline, whether the mode comes from `--lift-mode` or from an authored
+  `plugin.lift_mode`. It is a usage error that stops before the bundle is prepared.
+  It stays valid with `effectiveness` and `integration`.
+- A case that declares a behavior-signal field the run cannot score stops the run
+  in any mode. The message lists the dataset file, the case and the problem for
+  the first five, and the total. The fields are listed in
+  [Behavior-signal fields](/skills/skillevaluator/eval-datasets#behavior-signal-fields).
+
+### The verdict
+
+After a run that kept a lift mode other than `effectiveness`, the console prints
+the integration verdict for each agent. A `both` or `ladder` run that fell back to
+`effectiveness` prints none.
+
+```text
+Integration verdict (claude-code): real_integration
+Integration verdict (claude-code): inconclusive; not eligible: Too few paired cross-component cases or unusable precision.
+```
+
+The verdict is `real_integration`, `cosmetic_bundling` or `negative_integration`
+when the comparison is eligible. Otherwise it is `inconclusive`, followed by
+`not eligible:` and the reason, for example
+`Expected cases or attempts are incomplete.` or
+`The paired interval crosses an integration band edge.` A run with no loose-parts
+arm makes no integration claim: the console says `not measured` and why, and a
+`ladder` run that did not measure the loose parts adds a line such as
+`Loose parts (claude-code): not measured: <reason>`. The report's Paired
+comparisons section still gives the lift of the full bundle over its member
+skills, and its Measurement eligibility section gives the full reasoning.
+
+The verdict is advisory. It is read from the retained comparison rows, does not
+change the run's quality verdict, and does not change the exit status.
+
 ## Read the evidence
 
 The run directory holds the usual Tier 3 files (`result.json`, `run_config.json`,
 `what_to_fix.json` and one folder per agent) and two bundle-specific records,
-`plugin_runtime_report.json` and `plugin_runtime_evidence.json`.
+`plugin_runtime_report.json` and `plugin_runtime_evidence.json`. A run that
+launched the member-skills or loose-parts arm also writes
+`private_comparisons.json`, the record of those comparisons.
 
 `report.html` and `tier3-benchmark.md` in the run directory include the runtime
 evidence next to the scores. Open the HTML report path printed for this run.
@@ -216,15 +343,15 @@ qualifies. The runtime sections cover:
 
 | Section | What it shows |
 | --- | --- |
-| Run and source | The run ID, its execution status and setup attempts, the manifest path and the manifest and source-tree SHA-256 hashes the run started from, and the loading mode chosen for each agent and why. |
+| Run and source | The run ID, its execution status and setup attempts, the manifest path and the manifest and source-tree SHA-256 hashes the run started from, and the loading mode chosen for each agent and why. A `ladder` run that measured the loose parts adds the comparison basis, its case counts and the bootstrap settings behind the paired comparisons. |
 | Evidence limitations | What the run could not establish, including why a package is incomplete. |
-| Arm execution coverage | Which arms ran (named `with_skill` and `without_skill`), and how many cases and attempts each expected and scored. |
-| Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. When there are rows, a note says that staged is not loaded and loaded is not behavior verified. |
+| Arm execution coverage | Which arms ran (`with_skill` and `without_skill`, plus `sum_of_parts` and `loose_parts` when a lift mode launched them), and how many cases and attempts each expected and scored. An arm the run skipped, such as the baseline under `integration`, shows `skipped`. |
+| Component loading | Per component: `loaded`, `listed`, `staged` or `not_loaded`, with the evidence, when the harness reports it. Wrapper loading reports no per-component rows. When there are rows, a note says that staged is not loaded and loaded is not behavior verified. A `ladder` run that measured the loose parts adds a `comparison piece` row for each compared piece, such as `skill:member` or `mcp:fixture`, in the `with_skill`, `sum_of_parts` and `loose_parts` arms (the arm is in the Mode column). The state is `not_loaded` if any trial did not load it, `unverified` if any could not be verified, `unknown` if none reported it and `loaded` otherwise; the evidence counts the trials. |
 | Hook census | Recorded invocations and exit-code counts for staged command hooks, with trial coverage. See [Hook census](#hook-census). |
-| Activation coverage | For each declared skill, MCP server, agent and command, whether the recorded trajectories show the agent exercised it (`exercised`) or not (`unverified`), and at what rate. |
-| Behavior signals | Trial counts, then routing, tool selection, arguments, order, handoff and conflict results from the recorded trajectories. The with-bundle arm is scored where the dataset declares an expectation and `not_applicable` otherwise; the baseline arm is not scored for them. |
+| Activation coverage | For each declared skill, MCP server, agent and command, whether the recorded trajectories show the agent exercised it (`exercised`) or not (`unverified`), and at what rate. A lift run lists each arm that stages the component. |
+| Behavior signals | Trial counts, then routing, tool selection, arguments, order, handoff and conflict results from the recorded trajectories. Tool selection also lists precision and recall (means over the scored trials) and the total of decoy calls, when it was scored, and arguments list up to five of the most frequent failures, one row each with the tool and argument, the rule that failed, its count and a detail. The with-bundle arm is scored where the dataset declares an expectation and `not_applicable` otherwise. A lift run also scores the member-skills arm, only for what it stages (its skills), and `ladder` scores the loose-parts arm the same way as the with-bundle arm; the baseline arm is not scored for them. |
 | MCP proof and agent-observed MCP calls | Per declared MCP server, a proof status (`used-successfully` when a call succeeded, `called-no-success` when calls were made but none succeeded, `declared` when none was seen) and the calls the agent made to it, by outcome. The command does not probe servers from the host. |
-| Recorded cost, measured context, paired comparisons, measurement eligibility, excluded cases | Filled only when the run measured more than the with-bundle and baseline arms, which the default run does not. Its token usage is in the report's own token usage section. |
+| Recorded cost, measured context, paired comparisons, measurement eligibility, excluded cases | Filled only when the run launched an arm beyond the with-bundle and baseline arms: the member-skills arm (`integration`, `both` or `ladder`) or the loose-parts arm (`ladder`). The default run, and a `both` or `ladder` run that fell back to `effectiveness`, launches neither, so these sections are empty. Its token usage is in the report's own token usage section. |
 
 A section with nothing recorded says `No retained observations for this section`.
 
@@ -318,11 +445,16 @@ The run stops, with a message that says why, when it finds any of these:
 - `--plugin-load native` for an agent or environment that cannot load natively
   (see [What stops native loading](#what-stops-native-loading); `auto` falls
   back to the wrapper instead);
-- `--max-cost-usd` without a price file, as for `tier3 evaluate`.
+- `--max-cost-usd` without a price file, as for `tier3 evaluate`;
+- `--skip-baseline` with lift mode `both` or `ladder`;
+- lift mode `integration` on a dataset with no cross-component case, or a
+  behavior-signal field that cannot be scored (see
+  [Dataset readiness](#dataset-readiness)).
 
 These stop the run with exit status 1, except that a linked or unparseable
-`evals/config.yml` and `--max-cost-usd` without a price file are reported as
-usage errors with exit status 2. A run that completes exits with status 0, even
+`evals/config.yml`, `--max-cost-usd` without a price file and `--skip-baseline`
+with lift mode `both` or `ladder` are reported as usage errors with exit
+status 2. A run that completes exits with status 0, even
 when its quality verdict is FAIL.
 
 ## Limits of the evidence
@@ -342,6 +474,9 @@ when its quality verdict is FAIL.
   an INCOMPLETE package and does not trigger `--block-on-incomplete`.
 - The Hook census counts recorded invocations and classifies them by exit code.
   Check trial evidence to see whether a hook had its intended effect.
+- Only native Claude Code measures the loose-parts arm, so only it can reach an
+  integration verdict. Under wrapper loading, `both` compares the full bundle with
+  its member skills and makes no integration claim.
 - Behavior signals need recorded trajectories. A trial without one is counted
   as missing, not as a pass or a failure.
 - A run that did not keep complete runtime evidence says so in the report.

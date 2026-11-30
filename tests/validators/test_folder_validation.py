@@ -588,6 +588,8 @@ Example.
                 "team-skills/team-skills/sample-skill",
                 "Valid team skill structure: team-skills/team-skills/.../sample-skill/",
             ),
+            # A checkout inside a team-skills/ folder keeps its nearer skills/ layout
+            ("team-skills/archive/checkout/skills/category/sample-skill", "Unexpected nesting depth for general skill"),
         ],
     )
     def test_folder_hierarchy_reads_the_layout_around_the_skill(self, sample_skill_dir, tmp_path, relative, expected):

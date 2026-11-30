@@ -567,16 +567,12 @@ class SchemaValidator(ValidatorBase):
         result = ValidationResult()
         parts = skill_path.parts
         file_path = str(skill_path)
-        # The skill's own folder never decides the layout. A skills/ parent makes a
-        # general skill; otherwise the nearest team-skills/ with a team folder below
-        # it decides, and then the nearest skills/ or team-skills/ folder.
-        idx: int | None
-        if parts[-2:-1] == ("skills",):
-            idx = len(parts) - 2
-        else:
-            idx = next((i for i in range(len(parts) - 3, -1, -1) if parts[i] == "team-skills"), None)
-            if idx is None:
-                idx = next((i for i in range(len(parts) - 2, -1, -1) if parts[i] in ("skills", "team-skills")), None)
+        # The nearest skills/ or team-skills/ folder above the skill decides the
+        # layout. A team-skills/ folder directly inside another one is a team named
+        # team-skills.
+        idx = next((i for i in range(len(parts) - 2, -1, -1) if parts[i] in ("skills", "team-skills")), None)
+        if idx is not None and idx > 0 and parts[idx - 1] == parts[idx] == "team-skills":
+            idx -= 1
 
         if idx is not None and parts[idx] == "skills":
             if idx == len(parts) - 2:

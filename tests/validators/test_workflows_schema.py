@@ -273,6 +273,11 @@ metadata:
                 "team-workflows/team-workflows/sample-workflow",
                 "Valid team workflow structure: team-workflows/team-workflows/.../sample-workflow/",
             ),
+            # A checkout inside a team-workflows/ folder keeps its nearer workflows/ layout
+            (
+                "team-workflows/archive/checkout/workflows/category/fastapi-setup",
+                "Unexpected nesting depth for general workflow",
+            ),
         ],
     )
     def test_folder_structure_reads_the_layout_around_the_workflow(
@@ -282,9 +287,9 @@ metadata:
 
         result = validator.validate(workflow_dir)
 
-        assert expected in result.messages
-        assert not any("nesting depth" in warning or "standard location" in warning for warning in result.warnings)
-        assert not any("team-workflows structure" in error for error in result.errors)
+        layout = ("workflow structure", "nesting depth", "standard location", "team-workflows structure")
+        lines = [line for line in result.messages + result.warnings + result.errors if any(k in line for k in layout)]
+        assert lines == [expected]
 
     def test_validate_naming_conventions(self, validator: WorkflowsSchemaValidator, tmp_path: Path):
         """Test naming convention validation for workflow directory."""

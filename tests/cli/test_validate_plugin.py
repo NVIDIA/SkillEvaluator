@@ -147,11 +147,29 @@ def test_validate_bundle_keeps_the_returned_run_and_combines_evidence(tmp_path, 
     manifest.write_text('{"name": "alternate"}', encoding="utf-8")
     target = manifest if selected_manifest else root
     output = tmp_path / "reports"
+    policy = tmp_path / "policy.yml"
+    policy.write_text("mcp:\n  allowed_private_hosts: [mcp.example.test]\n", encoding="utf-8")
+    evaluate_bundle = EvaluationService.evaluate_plugin
+
+    def check_bundle_options(self, options, *, plugin_options, progress_reporter=None):
+        assert options.skill_path == target
+        assert plugin_options.policy.mcp_allowed_private_hosts == ("mcp.example.test",)
+        assert plugin_options.allowed_private_hosts == ("mcp.example.test",)
+        assert plugin_options.repo_root == tmp_path
+        assert plugin_options.plugin_load == "wrapper"
+        assert plugin_options.lift_mode == "effectiveness"
+        assert plugin_options.probe_mcp is False
+        return evaluate_bundle(self, options, plugin_options=plugin_options, progress_reporter=progress_reporter)
 
     def evaluate(self, options, *, progress_reporter=None):
         if active_runtime() is None:
             return {"execution_status": "failed", "error": "Unprepared source"}
         assert (options.skill_path / "SKILL.md").is_file()
+        assert (options.skill_path / "evals/evals.json").is_file()
+        assert options.agents == "opencode"
+        assert options.model == "fixture-model"
+        assert options.agent_model == ("opencode=fixture-agent-model",)
+        assert options.n_attempts == options.max_cases == 1
         return {
             "execution_status": "succeeded",
             "run_id": actual.name,
@@ -160,6 +178,7 @@ def test_validate_bundle_keeps_the_returned_run_and_combines_evidence(tmp_path, 
         }
 
     monkeypatch.setattr(EvaluationService, "evaluate", evaluate)
+    monkeypatch.setattr(EvaluationService, "evaluate_plugin", check_bundle_options)
     outcome = CliRunner().invoke(
         cli,
         [
@@ -171,6 +190,23 @@ def test_validate_bundle_keeps_the_returned_run_and_combines_evidence(tmp_path, 
             "1,3",
             "--agents",
             "opencode",
+            "--model",
+            "fixture-model",
+            "--agent-model",
+            "opencode=fixture-agent-model",
+            "--n-attempts",
+            "1",
+            "--max-cases",
+            "1",
+            "--policy",
+            str(policy),
+            "--repo-root",
+            str(tmp_path),
+            "--plugin-load",
+            "wrapper",
+            "--lift-mode",
+            "effectiveness",
+            "--no-probe-mcp",
             "--results-dir",
             str(results_dir),
             "-r",
@@ -230,6 +266,8 @@ def test_validate_full_on_bundle_does_not_create_a_skill_dataset(tmp_path, monke
     assert outcome.exit_code == 0, outcome.output
     assert not calls
     assert not (root / "evals").exists()
+    assert "preparing bundle evaluation" in outcome.output
+    assert "with bundle skipped" in outcome.output
 
 
 @pytest.mark.parametrize(
@@ -239,6 +277,7 @@ def test_validate_full_on_bundle_does_not_create_a_skill_dataset(tmp_path, monke
         (("--tiers", "1,3", "--probe-mcp-env", "BUNDLE_TEST_TOKEN"), "requires --probe-mcp"),
         (("--tiers", "1,3", "--autopilot"), "add a bundle or member dataset"),
         (("--tiers", "1,3", "--copy-repo"), "Configure workspace settings in evals/config.yml"),
+        (("--tiers", "1,3", "--lift-mode", "both", "--skip-baseline"), "--skip-baseline"),
     ],
 )
 def test_validate_refuses_unusable_bundle_runtime_options(tmp_path, extra, expected):
@@ -255,8 +294,8 @@ def test_validate_refuses_unusable_bundle_runtime_options(tmp_path, extra, expec
     assert not output.exists()
 
 
-@pytest.mark.parametrize("block", [False, True])
-def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, monkeypatch, block):
+@pytest.mark.parametrize(("block", "has_run_dir"), [(False, True), (True, True), (False, False)])
+def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, monkeypatch, block, has_run_dir):
     from click.testing import CliRunner
 
     from skillevaluator.cli import cli
@@ -285,7 +324,12 @@ def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, 
     output = tmp_path / "reports"
 
     def evaluate(self, options, *, progress_reporter=None):
-        return {"execution_status": "failed", "error": "No scored trials.", "run_dir": str(actual)}
+        return {
+            "execution_status": "failed",
+            "error": "No scored trials.",
+            "run_id": actual.name,
+            **({"run_dir": str(actual)} if has_run_dir else {}),
+        }
 
     monkeypatch.setattr(EvaluationService, "evaluate", evaluate)
     outcome = CliRunner().invoke(
@@ -310,6 +354,8 @@ def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, 
     )
     assert outcome.exit_code == int(block), outcome.output
     report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
-    assert report["plugin_runtime"]["run_id"] == actual.name
+    assert report["plugin_runtime"]["run_id"] == (actual.name if has_run_dir else "unknown")
+    assert report["tier3"]["execution_status"] == "failed"
+    assert report["tier3"]["summary"]["execution_status"] == "failed"
     assert report["tier3"]["summary"]["overall_score"] is None
     assert "plugin-components" in report["incomplete_scans"]

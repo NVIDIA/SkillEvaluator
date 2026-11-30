@@ -1084,13 +1084,24 @@ def _bundle_eval_result(
             result.add_error(failure)
         return result
 
-    result = advisory_skip_result(
-        failure or "Tier 3 live evaluation produced no parseable results.", skill_name=skill_name
-    )
+    message = failure or "Tier 3 live evaluation produced no parseable results."
+    result = advisory_skip_result(message, skill_name=skill_name)
+    if engine_result.get("execution_status") == "failed":
+        payload = result.metadata["agent_eval"]
+        payload["execution_status"] = payload["summary"]["execution_status"] = "failed"
+        payload["provenance"] = {"source": "runtime", "reason": "execution_failed", "message": message}
+        result.add_error(message)
     if run_dir is not None:
         attach_saved_plugin_evidence(result, run_dir, engine_result)
     else:
+        from skillevaluator.reporting.plugin_runtime_io import runtime_report_from_payload
+
         mark_incomplete_plugin_package(result, engine_result)
+        if (snapshot := engine_result.get("plugin_runtime_report")) is not None:
+            try:
+                result.metadata["plugin_runtime_report"] = runtime_report_from_payload(snapshot).payload()
+            except ValueError:
+                result.add_warning("Bundle runtime evidence is unavailable.")
     return result
 
 
@@ -1211,6 +1222,11 @@ def _run_agent_eval_or_skip(
         else:
             engine_result = service.evaluate(options)
     except Exception as exc:
+        if bundle_options is not None:
+            from skillevaluator.tier3.plugin_preflight import LiftModeUsageError
+
+            if isinstance(exc, LiftModeUsageError):
+                raise click.UsageError(str(exc)) from exc
         # Preserve a reportable Tier 3 result rather than aborting after the
         # earlier tiers have already completed. The caller's gating metadata
         # decides whether this failure is advisory or blocking.
@@ -2295,6 +2311,7 @@ def _finish_pipeline_view(
     from skillevaluator.reporting.harbor_viewer import harbor_job_links
     from skillevaluator.reporting.presentation import build_final_render_context
     from skillevaluator.reporting.run_status import Status
+    from skillevaluator.subject_wording import reword
 
     context = presentation_context or build_final_render_context(
         [
@@ -2326,7 +2343,7 @@ def _finish_pipeline_view(
             details += ("advisory tier reported findings (see report)",)
         lift = summary.get("overall_lift")
         if agent_eval and isinstance(lift, int | float) and not isinstance(lift, bool) and math.isfinite(lift):
-            details += (f"skill lift {lift:+.2f}",)
+            details += (reword(f"skill lift {lift:+.2f}"),)
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
@@ -3122,7 +3139,13 @@ def validate(
     bundle_options = None
     if bundle_eval:
         from skillevaluator.evaluation.options import PluginOptions
+        from skillevaluator.tier3.plugin_preflight import LiftModeUsageError, require_baseline_for_lift
 
+        if lift_mode is not None:
+            try:
+                require_baseline_for_lift(lift_mode, skip_baseline)
+            except LiftModeUsageError as exc:
+                raise click.UsageError(str(exc)) from exc
         if explicit_autopilot:
             raise click.UsageError("--autopilot is for skills; add a bundle or member dataset.")
         if copy_repo or include_skills:
@@ -3342,6 +3365,10 @@ def validate(
     # runs regardless of Tier 1/Tier 2 outcome. It degrades to a non-blocking
     # advisory note when it cannot run.
     tier3_result: ValidationResult | None = None
+    if bundle_eval:
+        from skillevaluator.subject_wording import bundle_run_wording
+
+        click.get_current_context().with_resource(bundle_run_wording())
     if agent_eval:
         if not quiet:
             _print_tier_banner(_TIER_BANNERS["tier3"])
@@ -3361,7 +3388,7 @@ def validate(
         if autopilot_dataset_note:
             tier3_config_rows.append(detail_row("dataset", autopilot_dataset_note))
 
-        running = "running bundle trials…" if bundle_eval else "running with-skill and baseline trials…"
+        running = "preparing bundle evaluation…" if bundle_eval else "running with-skill and baseline trials…"
         view.tier_progress(tier3_index, [*tier3_config_rows, stage_hint_row("status", running)])
 
         from threading import Lock

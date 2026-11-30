@@ -1138,3 +1138,38 @@ def test_bundle_result_discovery_prefers_explicit_then_configured_then_current_a
     assert service.discover_latest_results(manifest, explicit) == configured_run
     explicit_run = _scored_run(explicit / "bundle/20261110_010001")
     assert service.discover_latest_results(manifest, explicit) == explicit_run
+
+
+@pytest.mark.parametrize("link_name", ["results", "bundle"])
+def test_bundle_result_discovery_refuses_implicit_linked_roots(tmp_path, monkeypatch, link_name):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3 import commands
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin, _scored_run
+
+    monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    root = tmp_path.resolve()
+    bundle = _plugin(root / "bundle")
+    external = root / "external"
+    run = _scored_run(external / "bundle/20261110_010001")
+    report = run / "report.html"
+    report.write_text("<html></html>", encoding="utf-8")
+    (run.parent / "latest").symlink_to(run.name)
+    results = bundle / "results"
+    if link_name == "results":
+        results.symlink_to(external, target_is_directory=True)
+    else:
+        results.mkdir()
+        (results / "bundle").symlink_to(external / "bundle", target_is_directory=True)
+    opened = []
+    monkeypatch.setattr(commands.webbrowser, "open", opened.append)
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(bundle)])
+
+    assert outcome.exit_code == 1
+    assert not opened
+    service = EvaluationService()
+    assert service.discover_latest_report(bundle) is None
+    assert service.discover_latest_report(bundle, external) == report

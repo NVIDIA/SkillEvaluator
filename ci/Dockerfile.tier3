@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+# Harbor's Docker controller uses the runner's configured engine and Compose.
+FROM docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 AS docker-cli
+FROM python:3.12-slim-bookworm@sha256:62ed8e07e544e8555c5d93748d5275015136b7f5c52b5e8679b4de339c3779d3 AS build
+
+ENV PIP_NO_INPUT=1 PIP_NO_CACHE_DIR=1 UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never
+WORKDIR /opt/skillevaluator
+COPY ci/requirements/uv.txt ./uv-requirements.txt
+RUN python -m pip install --require-hashes -r uv-requirements.txt
+COPY pyproject.toml uv.lock ./
+# GitHub installs these wheels on the runner. Target the RHEL 8 glibc floor
+# explicitly so pip cannot select a wheel that only works on newer builders.
+RUN uv export --locked --no-dev --extra tier3 --no-emit-project --format requirements-txt -o tier3-requirements.txt \
+    && python -m pip download --require-hashes --only-binary=:all: --no-deps \
+        --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 \
+        -r tier3-requirements.txt --dest wheelhouse
+COPY README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
+COPY src ./src
+RUN uv build --wheel --out-dir wheelhouse
+
+FROM python:3.12-slim-bookworm@sha256:62ed8e07e544e8555c5d93748d5275015136b7f5c52b5e8679b4de339c3779d3
+
+ENV PATH="/opt/skillevaluator/.venv/bin:${PATH}" PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 PYTHON_DOTENV_DISABLED=1 HOME=/tmp
+WORKDIR /opt/skillevaluator
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin evaluator \
+    && mkdir -p /workspace /reports && chown evaluator:evaluator /reports
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
+# GitHub runners extract these wheels to run Harbor against their native Docker engine.
+# GitLab Docker executor jobs can run the same locked distribution directly in this image.
+COPY --from=build /opt/skillevaluator/wheelhouse ./wheelhouse
+RUN --network=none /usr/local/bin/python -m venv .venv \
+    && .venv/bin/python -I -m pip --isolated install --no-cache-dir --no-index \
+        --only-binary=:all: --find-links=wheelhouse 'skillevaluator[tier3]' \
+    && .venv/bin/python -I -m pip check
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
+COPY ci/bootstrap_tiers.py ci/diagnostics.py ci/eligible_gitlab.py ci/github_api.py ci/model_config.py \
+    ci/native_reports.py ci/publish_reports.py ci/report_views.py ci/run_tier1.py ci/run_tiers.py \
+    ci/secret_redaction.py ci/security_baselines.py ci/select_changed_skills.py ci/tier_manifest.py ./ci/
+RUN docker compose version && docker buildx version \
+    && python -I ci/run_tiers.py evaluate --help >/dev/null \
+    && python -I -c 'from skillevaluator.tier3.harbor.secure_docker_environment import SkillEvaluatorSecureDockerEnvironment'
+
+ARG SOURCE_SHA
+RUN test "${#SOURCE_SHA}" -eq 40 \
+    && case "$SOURCE_SHA" in *[!0123456789abcdef]*) exit 1 ;; esac \
+    && printf '%s\n' "$SOURCE_SHA" > revision && chmod 0444 revision
+LABEL org.opencontainers.image.revision=$SOURCE_SHA
+USER evaluator
+WORKDIR /workspace
+ENTRYPOINT ["python", "-I", "/opt/skillevaluator/ci/run_tiers.py", "evaluate", "--tier", "3"]

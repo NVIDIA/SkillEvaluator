@@ -139,8 +139,12 @@ and needs that provider's key too. The shared `--model` configures chat/judging
 and the native agent provider default; agent-specific models in committed eval
 configuration keep their native override semantics. `--agents` overrides the
 native provider default: OpenAI uses Codex, Anthropic uses Claude Code, and
-NVIDIA Build uses OpenCode. CI installs Tier 2 or Tier 3 extras from the reviewed
-tools commit. Tier 3 checks the selected environment with `doctor`; local mode
+NVIDIA Build uses OpenCode. CI installs the selected tier's extras from the reviewed
+tools commit by default. Docker-mode callers can pin a prebuilt Tier 3 runtime
+once a supporting workflow and matching image have been released.
+[Prebuilt Tier 3 setup](../../../docs/advanced-ci.mdx#prebuilt-tier-3-image)
+
+Tier 3 checks the selected environment with `doctor`; local mode
 also installs pinned native CLIs into an isolated runtime directory.
 
 The bundled descriptor in 1.2.0 and later advertises `ci-model-routing-v1`.
@@ -281,7 +285,7 @@ alternate filename when the conventional feedback file already defines a
 reusable workflow, and `ci status --tiers 1,2,3` recognizes it.
 
 The repository callers pin reviewed evaluator workflows and tools, and the
-verified released Tier 1 image. They use Docker, one attempt and one concurrent
+verified Tier 1 and Tier 2 images. They use Docker, one attempt and one concurrent
 task, and the committed native datasets. Tier 1 enables `--llm` and SkillSpector
 with its own NVIDIA Build model. Tier 2 uses a separate NVIDIA Build chat model
 and embeddings. Tier 3 selects both Codex and Claude Code through a configured

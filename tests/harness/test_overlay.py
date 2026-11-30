@@ -767,15 +767,23 @@ def test_pi_trust_covers_a_manifest_directly_at_the_root(tmp_path: Path):
     assert "PI-ROOT" not in _ids(rows, "pi")
 
 
-def test_harness_check_accepts_the_documented_mixed_case_manifest(tmp_path: Path):
+@pytest.mark.parametrize("use_file_alias", [False, True], ids=["explicit-path", "symlink-alias"])
+def test_harness_check_accepts_the_documented_mixed_case_manifest(tmp_path: Path, use_file_alias: bool):
     """harness-check on an explicit Skill.md (pi loads it nested under .agents/skills)
     reports instead of exiting 1 with No skills found."""
     skill = tmp_path / "proj" / ".agents" / "skills" / "demo" / "Skill.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("---\nname: demo\ndescription: Use when testing casing.\n---\nBody\n", encoding="utf-8")
+    target = skill
+    if use_file_alias:
+        target = tmp_path / "selected-manifest"
+        try:
+            target.symlink_to(skill)
+        except OSError as exc:
+            pytest.skip(f"symlinks are unavailable: {exc}")
 
     result = CliRunner().invoke(
-        cli, ["harness-check", str(skill), "--harness", "pi", "--json", str(tmp_path / "h.json")]
+        cli, ["harness-check", str(target), "--harness", "pi", "--json", str(tmp_path / "h.json")]
     )
 
     assert result.exit_code == 0, result.output

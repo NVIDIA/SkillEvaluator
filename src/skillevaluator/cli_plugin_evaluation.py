@@ -69,18 +69,10 @@ def check_probe_mcp_env(ctx: click.Context, param: click.Parameter, values: tupl
                 f"each grant is at most {MAX_PROBE_MCP_ENV_GRANT_CHARS} characters; got one of {len(value)}."
             )
         try:
-            grant = parse_env_grant(value)
+            parse_env_grant(value)
         except ValueError as exc:
             # The message names the grant's variable and host, never a value: none is read here.
             raise click.BadParameter(str(exc)) from exc
-        # The run's own staging refuses these names in a server's headers; the probe must not send them either.
-        # Imported here, with a grant to check, because the runner is slow to import.
-        from skillevaluator.tier3.harbor.runner import is_operator_owned_or_provider_secret
-
-        if is_operator_owned_or_provider_secret(grant.name):
-            raise click.BadParameter(
-                f"{grant.name} names a model-provider, agent or cloud credential, which cannot be granted."
-            )
     return values
 
 
@@ -325,8 +317,8 @@ def build_evaluate_plugin_command(
         metavar="GRANT",
         help=(
             "Let the probe send a host environment variable in a header a URL server declares as ${NAME}. GRANT is "
-            "NAME@SERVER (only that server), NAME=HOST (only URL servers at HOST) or a bare NAME (every URL server "
-            "whose declared headers reference it, so prefer the other two). Repeatable, at most 64 grants of at most "
+            "NAME@SERVER (only that server), NAME=HOST (only URL servers at HOST) or a bare NAME (any URL server "
+            "with a fully granted header that references it). Repeatable, at most 64 grants of at most "
             "512 characters; requires --probe-mcp. The run prints which names would go to which host before any "
             "request, never the values."
         ),

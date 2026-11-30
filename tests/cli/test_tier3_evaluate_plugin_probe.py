@@ -33,6 +33,13 @@ INVALID = {
     "control-character": ("TOKEN@server\nname", "is not an environment variable name"),
     "oversized": ("A" * 513, "each grant is at most 512 characters; got one of 513"),
     "provider-credential": ("OPENAI_API_KEY", "names a model-provider, agent or cloud credential, which cannot be"),
+    "azure-openai-credential": ("AZURE_OPENAI_API_KEY", "names a model-provider, agent or cloud credential"),
+    "codex-credential": ("CODEX_API_KEY", "names a model-provider, agent or cloud credential"),
+    "gemini-credential": ("GEMINI_API_KEY@docs", "names a model-provider, agent or cloud credential"),
+    "openrouter-credential": (
+        "openrouter_api_key=docs.example.com",
+        "names a model-provider, agent or cloud credential",
+    ),
 }
 
 

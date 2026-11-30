@@ -46,6 +46,9 @@ from skillevaluator.tier3.case_ids import (
     validate_output_directory_path,
 )
 from skillevaluator.tier3.harbor import DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
+from skillevaluator.tier3.harbor.credential_policy import (
+    VERIFIER_JUDGE_MODEL_ENV_VARS as _VERIFIER_JUDGE_MODEL_ENV_VARS,
+)
 from skillevaluator.tier3.harbor.secure_copy import (
     copy_file_secure,
     copytree_secure,
@@ -248,7 +251,6 @@ _COMPOSE_ALLOWED_BUILD_KEYS = frozenset(
 )
 _COMPOSE_ALLOWED_NETWORK_KEYS = frozenset({"attachable", "enable_ipv4", "enable_ipv6", "internal", "labels"})
 _COMPOSE_ALLOWED_VOLUME_KEYS = frozenset({"labels"})
-_VERIFIER_JUDGE_MODEL_ENV_VARS = frozenset({"LLM_JUDGE_MODEL", "SKILL_EVAL_JUDGE_MODEL"})
 # Fallback models and the opt-in fallback and retry policies of the standard judges.
 _VERIFIER_JUDGE_FALLBACK_ENV_VARS = frozenset(
     {

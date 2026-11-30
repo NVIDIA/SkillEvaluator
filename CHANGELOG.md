@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
+  on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
+  `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
+
 - Add a Tier 2 registry overlap pilot that replays verified skill revisions
   into PostgreSQL with pgvector and returns bounded nearest-neighbor candidates
   with provenance. The pilot includes generation rebuild and activation
@@ -84,17 +88,16 @@ All notable changes to SkillEvaluator are documented in this file.
   characters) lets the probe send a host variable in a header a server declares
   as `${NAME}`; it is validated when the command line is parsed, refuses a
   model-provider, agent or cloud credential name as the run's own staging does,
-  and is a usage error without `--probe-mcp`. A grant reaches only a server
-  whose declared headers reference the variable, and a bare `NAME` reaches every
-  such server, so the run warns and the guide recommends `NAME=HOST` or
-  `NAME@SERVER`. Before any request the run prints which variable names would
-  be sent to which host (names only, never values; a server that echoes a value
-  back in an error message can still put it in the report). After the run it
-  prints one `MCP proof <server>: <status>` line per server. The MCP proof
-  section of the run report and of every `tier3 report-plugin` format puts a
-  headline such as `1 of 3 URL MCP servers proven reachable` above its rows. A
-  server that was not probed now says how to request a probe. The probe is
-  advisory and changes no score.
+  and is a usage error without `--probe-mcp`. A bare `NAME` can reach every
+  server with a fully granted header that references it, so the run warns and
+  the guide recommends `NAME=HOST` or `NAME@SERVER`. Before any request the run
+  prints which variable names would be sent to which host. Proof errors redact
+  reflected grant values, and the proof omits tool names or schemas containing
+  them. After the run it prints one `MCP proof <server>: <status>` line per
+  server. The MCP proof section of the run report and every `tier3 report-plugin`
+  format puts a headline such as `1 of 3 URL MCP servers proven reachable` above
+  its rows. A server that was not probed now says how to request a probe. The
+  probe is advisory and changes no score.
 - `tier3 evaluate-plugin` checks every run for credential exfiltration, with no
   option. Every generated task of every arm (the with-bundle, baseline,
   member-skills and loose-parts arms) gets a random decoy credential of its own:
@@ -176,6 +179,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `quality-check` recognizes English, Russian, and Chinese vocabulary for
+  triggers, instructions, examples, error handling, expected headings, and
+  documentation for scripts, APIs, and resources. The packaged `quality_config`
+  digest changes. The following rules now accept `--quality-config` overrides.
+  - `discoverability` has `trigger_words`, `vague_words`, `person_phrases`,
+    `broad_description`, and `purpose_heading`.
+  - `efficiency` has `action_verbs`, `buzzwords`, and `reference_names`.
+  - `correctness` has `resource_docs`, `lib_resource_docs`, `examples`,
+    `script_docs`, and `api_docs`.
+
+  Markdown section detection can change the `has_instructions` and
+  `has_examples` metrics and recognize example headings such as `##  Examples`
+  that previously lost points. Scoring for `## Instructions` and `## Usage`
+  uses literal heading lines when no other configured section applies.
+  Parsed instruction sections require Markdown list syntax for list-format
+  scoring. Scores can also change when
+  Unicode word boundaries alter keyword matches, such as `for` within `forêt`
+  or `error` alongside Chinese characters. Canonically equivalent Unicode
+  text matches in configured terms, headings, and reference filenames.
 - Tier 3 grading now credits successful Hermes skill reads and shell commands in
   trajectories from other runners. OpenCode file reads, writes, and edits keep
   their paths and replacement text in grading evidence. An unfinished Hermes

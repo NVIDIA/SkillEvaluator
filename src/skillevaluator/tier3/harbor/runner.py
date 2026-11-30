@@ -123,6 +123,10 @@ from skillevaluator.tier3.harbor.collector import (
     harbor_timeout_job_recovered,
     validate_harbor_job_result,
 )
+from skillevaluator.tier3.harbor.credential_policy import (
+    OPERATOR_OWNED_AGENT_ENV as _OPERATOR_OWNED_AGENT_ENV,
+)
+from skillevaluator.tier3.harbor.credential_policy import is_operator_owned_or_provider_secret
 from skillevaluator.tier3.harbor.endpoint_failure import (
     detect_model_endpoint_failure,
     endpoint_failure_warning,
@@ -1277,25 +1281,6 @@ _RUNTIME_ENV_HOST_CONTROL_NAMES = (
     | _VERIFIER_JUDGE_CONTROL_ENV_VARS
 )
 _RUNTIME_ENV_HOST_CONTROL_PREFIXES = _RUNTIME_PROCESS_CONTROL_ENV_PREFIXES
-_OPERATOR_OWNED_AGENT_ENV = frozenset(
-    {
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_VERTEX_PROJECT_ID",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLOUD_ML_REGION",
-        "GCP_PROJECT",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GOOGLE_CLOUD_PROJECT",
-        "NVIDIA_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        CREDENTIAL_EXPIRY_ENV,
-        CREDENTIAL_SOURCE_ENV,
-        GKE_ALLOW_WORKLOAD_IDENTITY_ENV,
-    }
-)
 _VERTEX_ADC_MAX_JOB_TIMEOUT_SEC = 3300.0
 VERTEX_ADC_JOB_TIMEOUT_ENV = "SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC"
 GKE_WORKLOAD_IDENTITY_ERROR_MESSAGE = (
@@ -1308,35 +1293,6 @@ GKE_WORKLOAD_IDENTITY_WARNING_MESSAGE = (
     "GKE Workload Identity mode shares pod-level GCP Service Account permissions with skill setup scripts "
     "and agent subprocesses via the Kubernetes metadata server; evaluate only trusted skills in this mode."
 )
-_OPERATOR_SECRET_PREFIXES = (
-    "ANTHROPIC_",
-    "AWS_",
-    "CLAUDE_CODE_",
-    "DAYTONA_",
-    "E2B_",
-    "GCLOUD_",
-    "GCP_",
-    "GOOGLE_",
-    "MODAL_",
-    "NVIDIA_",
-    "OPENAI_",
-    "RUNLOOP_",
-    "SKILL_EVAL_",
-    "SKILLEVALUATOR_",
-)
-
-
-def is_operator_owned_or_provider_secret(name: str) -> bool:
-    """Return True if an environment variable name belongs to operator, provider, or cloud credentials."""
-    cleaned = name.strip()
-    if not cleaned:
-        return False
-    upper = cleaned.upper()
-    if upper in _OPERATOR_OWNED_AGENT_ENV or upper in _VERIFIER_JUDGE_MODEL_ENV_VARS or upper == "KUBECONFIG":
-        return True
-    return upper.startswith(_OPERATOR_SECRET_PREFIXES)
-
-
 # Harbor's stock agents read these from the Harbor process and can copy them into
 # the trial sandbox, so a backend may never forward them.
 _BACKEND_REFUSED_HOST_ENV_PREFIXES = (

@@ -116,7 +116,8 @@ def test_regular_file_cannot_impersonate_a_symlinks_digest_payload(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
-def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path) -> None:
+@pytest.mark.parametrize("planted_canary", [False, True])
+def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path, planted_canary: bool) -> None:
     identities = []
     for mask in (0o022, 0o002, 0o077):
         task = tmp_path / str(mask) / "case-001"
@@ -124,18 +125,21 @@ def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path) -> None:
         try:
             (task / "empty").mkdir(parents=True)
             (task / "task.toml").write_text('[task]\nname = "case-001"\n', encoding="utf-8")
-            entry = task / "settings.json"
-            entry.write_text("{}", encoding="utf-8")
+            entry = task / "tests" / "entry.json"
+            entry.parent.mkdir()
+            entry.write_text(
+                f'{{"skilleval_canary":{{"token":"{mask}"}}}}' if planted_canary else "{}", encoding="utf-8"
+            )
             script = task / "check.sh"
             script.write_text("#!/bin/sh\nprintf ready", encoding="utf-8")
             script.chmod(script.stat().st_mode | stat.S_IXUSR)
-            (task / "link").symlink_to("settings.json")
+            (task / "link").symlink_to("tests/entry.json")
         finally:
             os.umask(old_mask)
-        original = baseline_task_tree_digest({"codex": [task]})
+        original = baseline_task_tree_digest({"codex": [task]}, planted_canary=planted_canary)
         identities.append(original)
         os.utime(entry, (1_000_000_000, 1_000_000_000))
-        assert baseline_task_tree_digest({"codex": [task]}) == original
+        assert baseline_task_tree_digest({"codex": [task]}, planted_canary=planted_canary) == original
         entry.chmod(entry.stat().st_mode & ~stat.S_IWUSR)
-        assert baseline_task_tree_digest({"codex": [task]}) != original
+        assert baseline_task_tree_digest({"codex": [task]}, planted_canary=planted_canary) != original
     assert len(set(identities)) == 1, "group/other permissions from the umask must not change baseline identity"

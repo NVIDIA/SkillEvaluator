@@ -68,6 +68,7 @@ from skillevaluator.reporting.terminal_styles import (
     lift_style,
 )
 from skillevaluator.skillspector_references import reference_summary_message
+from skillevaluator.subject_wording import bundle_run_wording, reword, subject_word
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 
 if TYPE_CHECKING:
@@ -141,6 +142,7 @@ class ViewProgressReporter:
         pass_threshold: float | None = None,
         poll_seconds: float = 2.0,
         progress_reporter=None,
+        bundle: bool = False,
     ):
         self._on_tail = on_tail
         self._max_lines = max_lines
@@ -151,6 +153,7 @@ class ViewProgressReporter:
         self._poll_seconds = poll_seconds
         self._plan = None
         self._progress_reporter = progress_reporter
+        self._bundle = bundle
         self._last_case_rows = None
         self._last_event = None
         self._stop = threading.Event()
@@ -187,15 +190,17 @@ class ViewProgressReporter:
             return
         done = sum(len(m) for conditions in marks.values() for cases in conditions.values() for m in cases.values())
         conditions = ("with_skill",) if plan.baseline is False else ("with_skill", "without_skill")
-        rows = tier3_case_rows(
-            marks,
-            agents=list(plan.agents),
-            conditions=conditions,
-            k=plan.attempts,
-            running=running,
-            progress=(done, plan.matrix_trials) if plan.matrix_trials else None,
-            show_agent=False,
-        )
+        # The poller is a thread of its own, which does not inherit the bundle wording of the command.
+        with bundle_run_wording(self._bundle):
+            rows = tier3_case_rows(
+                marks,
+                agents=list(plan.agents),
+                conditions=conditions,
+                k=plan.attempts,
+                running=running,
+                progress=(done, plan.matrix_trials) if plan.matrix_trials else None,
+                show_agent=False,
+            )
         if rows and rows != self._last_case_rows:
             self._last_case_rows = rows
             self._on_cases(rows)
@@ -268,12 +273,12 @@ class TierRow:
     atomic_groups: list[list[tuple[str, str]]] | None = None
 
 
-def detail_row(label: str, value: str, note: str = "") -> TierRow:
-    """A plain label/value row, with an optional muted note."""
+def detail_row(label: str, value: str, note: str = "", *, fit: str = "") -> TierRow:
+    """A plain label/value row, with an optional muted note. ``fit="wrap"`` word-wraps a long value."""
     segments: list[tuple[str, str]] = [(value, TEXT)]
     if note:
         segments.append((f"  {note}", MUTED))
-    return TierRow(label, segments)
+    return TierRow(label, segments, fit=fit)
 
 
 def lift_row(lift: float, with_score: float, baseline: float) -> TierRow:
@@ -286,7 +291,7 @@ def lift_row(lift: float, with_score: float, baseline: float) -> TierRow:
     delta_style = f"bold {lift_style(lift)}"
     segments: list[tuple[str, str]] = [
         (f"{lift:+.2f}", delta_style),
-        ("   with-skill ", MUTED),
+        (reword("   with-skill "), MUTED),
         (f"{with_score:.2f} ", f"bold {TEXT}"),
         *bar(with_score, GREEN),
         ("   baseline ", MUTED),
@@ -395,7 +400,7 @@ def tier3_case_rows(
         for key in conditions:
             cases = marks[agent].get(key, {})
             states = {c: _case_state(cases.get(c, []), k, running=(agent, key, c) in running) for c in case_ids}
-            rows += _case_line_rows(indent + _CONDITION_LABELS[key], states, case_ids, prefix)
+            rows += _case_line_rows(indent + reword(_CONDITION_LABELS[key]), states, case_ids, prefix)
     return rows
 
 
@@ -1746,7 +1751,7 @@ def summarize_tier3(
             agent_segments.append((f"  eval cases {len(case_list)}", MUTED))
         rows = [TierRow("agent", agent_segments)]
     if payload.get("verdict") == "inconclusive" or summary.get("verdict") == "inconclusive":
-        rows.append(TierRow("verdict", [("INCONCLUSIVE: skill never activated", TEXT)]))
+        rows.append(TierRow("verdict", [(f"INCONCLUSIVE: {subject_word()} never activated", TEXT)]))
     budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line

@@ -39,11 +39,12 @@ def _snapshot_records_incomplete_package(payload: dict) -> bool:
     )
 
 
-def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine_result: dict | None) -> None:
+def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path | None, engine_result: dict | None) -> None:
     """Attach passive evidence without changing the canonical score payload.
 
     The result is also marked incomplete when the prepared plugin package was
-    incomplete, as recorded by the live run or by its saved snapshot.
+    incomplete, as recorded by the live run or by its saved snapshot. Without a
+    run directory the live run's own snapshot is the only evidence.
     """
     from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME, load_plugin_runtime_report
 
@@ -56,6 +57,8 @@ def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine
         live = engine_result.get("plugin_runtime_report")
     try:
         try:
+            if run_dir is None:
+                raise FileNotFoundError
             (run_dir / RUNTIME_REPORT_FILENAME).lstat()
         except FileNotFoundError:
             if live is None:

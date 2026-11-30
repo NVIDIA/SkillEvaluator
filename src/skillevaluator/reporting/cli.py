@@ -58,6 +58,7 @@ from skillevaluator.reporting.presentation import FinalRenderContext, build_fina
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, grade_style, lift_style
+from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
@@ -178,10 +179,18 @@ class CLIReporter(ReporterBase):
         """Print single result directly to console."""
         self.render_result(result, self.console)
 
-    def print_all(self, results: list[ValidationResult], *, plugin_static: bool = False) -> None:
+    def print_all(
+        self, results: list[ValidationResult], *, plugin_static: bool = False, plugin_runtime: bool = False
+    ) -> None:
         """Print all results directly to console."""
         self._render_all_results(results, self.console)
-        if plugin_static:
+        if plugin_runtime:
+            from skillevaluator.reporting.plugin_reports import augment_plugin_report
+
+            # The same fragment ``tier3 report-plugin`` prints: it holds the static evidence too, when present.
+            fragment = augment_plugin_report(self, "", results)
+            self.console.print(fragment, markup=False, highlight=False, soft_wrap=True, end="")
+        elif plugin_static:
             from skillevaluator.reporting.plugin_static import project_plugin_static
             from skillevaluator.reporting.plugin_static_render import _cli
 
@@ -485,7 +494,7 @@ class CLIReporter(ReporterBase):
             from skillevaluator.tier3.harbor.run_budget import budget_line
 
             console.print(escape_markup(budget_line(budget)))
-        lift_label = (
+        lift_label = reword(
             "Skill Lift (for reference)" if verdict == "fail" and scored_lift and composite > 0 else "Skill Lift"
         )
         console.print(
@@ -493,7 +502,7 @@ class CLIReporter(ReporterBase):
             f"({lift_label} = [{composite_style}]{composite_text}[/{composite_style}])"
         )
         if scored_lift:
-            console.print(Text(SKILL_LIFT_DEFINITION, style="dim"), soft_wrap=True)
+            console.print(Text(reword(SKILL_LIFT_DEFINITION), style="dim"), soft_wrap=True)
         if pass_summary := pass_at_k_summary(agent_eval.get("pass_at_k"), agent_eval.get("attempt_policy")):
             console.print(f"  [dim]{pass_summary}[/dim]")
         for label, count_data, numerator in (
@@ -566,7 +575,7 @@ class CLIReporter(ReporterBase):
             case_summaries = without_skill_pass.get("cases") if isinstance(without_skill_pass, dict) else None
             case_arm_label = "without skill"
         if isinstance(case_summaries, dict) and case_summaries:
-            title = "Tier 3 Cases" if case_arm_label == "with skill" else "Tier 3 Cases (without skill)"
+            title = reword("Tier 3 Cases" if case_arm_label == "with skill" else "Tier 3 Cases (without skill)")
             table = Table(title=title, border_style=FAINT, show_header=True)
             table.add_column("Case", style="bold")
             table.add_column("Score", justify="right")
@@ -611,12 +620,12 @@ class CLIReporter(ReporterBase):
         evaluators = agent_eval.get("evaluators", {})
         if evaluators:
             table = Table(
-                title="Evaluator Scores (Skill Lift)",
+                title=reword("Evaluator Scores (Skill Lift)"),
                 border_style=FAINT,
                 show_header=True,
             )
             table.add_column("Evaluator", style="bold")
-            table.add_column("With Skill", justify="right")
+            table.add_column(reword("With Skill"), justify="right")
             table.add_column("Baseline", justify="right")
             table.add_column("Lift", justify="right")
 

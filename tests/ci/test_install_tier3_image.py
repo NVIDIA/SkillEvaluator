@@ -78,16 +78,22 @@ def test_installs_offline_from_verified_image_without_mounts_or_credentials(inst
     [
         {"DOCKER_HOST": "unix:///run/user/1001/docker.sock"},
         {"DOCKER_HOST": "tcp://engine.test:2376", "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "/runner/tls"},
+        {"DOCKER_HOST": "tcp://engine.test:2376", "DOCKER_TLS_VERIFY": "1", "DOCKER_CERT_PATH": "runner/tls"},
     ],
 )
-def test_explicit_daemon_settings_reach_docker_only(install, monkeypatch, connection):
+def test_explicit_daemon_settings_reach_docker_only(install, tmp_path, monkeypatch, connection):
     args, calls, *_ = install
+    monkeypatch.chdir(tmp_path)
     for key, value in connection.items():
         monkeypatch.setenv(key, value)
     assert installer.main(args) == 0
     for argv, kwargs in calls:
         if argv[0] == "docker":
-            assert connection.items() <= kwargs["env"].items()
+            for key, value in connection.items():
+                if key == "DOCKER_CERT_PATH":
+                    assert kwargs["cwd"] / kwargs["env"][key] == tmp_path / value
+                else:
+                    assert kwargs["env"][key] == value
             assert not kwargs["env"]["DOCKER_CONFIG"].endswith("private-registry")
         else:
             assert not kwargs["env"].keys() & connection.keys()

@@ -494,10 +494,12 @@ not embed source timestamps. Installed sources never change inside the image,
 so Python does not re-check them on import. Do not bind-mount replacement
 Python files over single installed modules; rebuild the image instead.
 
-## Updating scanner locks
+## Updating image dependency locks
 
-`ci/requirements/*.in` records direct scanner inputs; the corresponding `.txt`
-files pin every resolved package and its hashes for Linux amd64/Python 3.12.
+`ci/requirements/*.in` records the direct dependencies for scanners and image
+build tools. The corresponding `.txt` files pin each resolved package and its
+hashes for Linux amd64 and Python 3.12. The Tier 3 image uses
+`skillevaluator-build.txt` to build the evaluator wheel offline.
 SkillSpector uses an immutable source archive with a content hash and a separate
 locked build environment. Regenerate locks deliberately, review the diff, then
 build and run the real image verification:

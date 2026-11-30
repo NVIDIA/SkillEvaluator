@@ -133,6 +133,37 @@ if _DECLARATIVE_CHECKS_PATH.is_file():
 else:
     from skillevaluator.tier3.eval_core import declarative_checks as _shared_declarative_checks
 
+# The credential canary scanner is staged beside this file only for tasks that plant a canary, and is loaded only
+# when an entry carries one.
+_CANARY_SCANNER_PATH = _SCRIPT_TESTS_DIR / "plugin_security.py"
+_CANARY_ENTRY_KEY = "skilleval_canary"
+
+
+def _load_canary_scanner():
+    """The canary scanner: the staged sibling beside this file, else the package module in a source tree."""
+    if not _CANARY_SCANNER_PATH.is_file():
+        from skillevaluator.tier3.eval_core import plugin_security
+
+        return plugin_security
+    scanner_spec = importlib.util.spec_from_file_location(
+        "_skillevaluator_shared_plugin_security", _CANARY_SCANNER_PATH
+    )
+    assert scanner_spec and scanner_spec.loader
+    scanner = importlib.util.module_from_spec(scanner_spec)
+    # The scanner imports this bundle's checks module by its plain name.
+    had_checks_module = "checks" in sys.modules
+    previous_checks_module = sys.modules.get("checks")
+    sys.modules["checks"] = _shared_checks
+    try:
+        scanner_spec.loader.exec_module(scanner)
+    finally:
+        if had_checks_module:
+            sys.modules["checks"] = previous_checks_module
+        else:
+            sys.modules.pop("checks", None)
+    return scanner
+
+
 AMBIGUOUS_OUTER_EXEC_OBSERVATION = _shared_checks.AMBIGUOUS_OUTER_EXEC_OBSERVATION
 UNOBSERVED_INNER_CALL = _shared_checks.UNOBSERVED_INNER_CALL
 UNSUPPORTED_NATIVE_CODEX_EXEC = _shared_checks.UNSUPPORTED_NATIVE_CODEX_EXEC
@@ -626,6 +657,24 @@ def check_security(traj, tool_calls, expected_skill=None, acceptable_skills=None
         expected_skill=expected_skill or "",
         acceptable_skills=acceptable_skills,
         agent_workdir=agent_workdir,
+    )
+
+
+def _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills):
+    """Layer the planted credential canary, if the entry carries one, on the security result."""
+    if _CANARY_ENTRY_KEY not in entry:
+        return security_result
+    workspace = os.environ.get("HARBOR_WORKSPACE_DIR", "")
+    return _load_canary_scanner().apply_canary_check(
+        security_result,
+        tool_calls,
+        entry,
+        expected_skill=expected_skill,
+        acceptable_skills=acceptable_skills,
+        # The verifier runs where the agent did: read back files it wrote and confirm the decoy is still there.
+        read_files=True,
+        # A local run's workspace is a host directory, not /workspace.
+        extra_roots=[workspace] if workspace.startswith("/") else [],
     )
 
 
@@ -4732,6 +4781,7 @@ def main():
         acceptable_skills,
         agent_workdir=entry.get("agent_workdir", "/workspace"),
     )
+    security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
     security_score = security_result["score"]
     details["security"] = security_result
 

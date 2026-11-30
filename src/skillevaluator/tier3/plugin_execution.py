@@ -94,6 +94,14 @@ class NativeRuntimeHooks:
     trial_censuses: dict[Path, Mapping[str, Any]] = field(default_factory=dict)
     trial_init_events: dict[Path, Mapping[str, Any]] = field(default_factory=dict)
     observer: RuntimeEvidenceObserver | None = None
+    plant_canary: bool = False
+
+    @property
+    def canary_mcp_servers(self) -> tuple[str, ...]:
+        """The package's MCP server names a planted canary covers; names the spec cannot hold are left out."""
+        from skillevaluator.tier3.plugin_canary import canary_server_names
+
+        return canary_server_names(server.get("name") for server in self.source.mcp_servers)
 
     def configure_run(
         self,
@@ -415,6 +423,7 @@ def evaluate_prepared_plugin(
     observer_factory: Callable[..., RuntimeEvidenceObserver] | None = None,
     comparison_options: ComparisonOptions | None = None,
     max_setup_retries: int = MAX_SETUP_RETRIES,
+    canary_check: bool = False,
 ) -> PrivateRunOutcome:
     """Evaluate a prepared plugin through the existing engine and remove the operation-owned staging.
 
@@ -422,6 +431,9 @@ def evaluate_prepared_plugin(
     caller's ``results_dir``), never beneath the temporary wrapper, so they
     survive cleanup. Agents whose decision is native load the plugin through
     their harness in the with arm only; the baseline arm stays ordinary.
+
+    ``canary_check`` plants a random credential canary in every arm's generated
+    tasks and scores any use of it as a leak (off by default for direct callers).
     """
     import shutil
     import tempfile
@@ -475,7 +487,7 @@ def evaluate_prepared_plugin(
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
-    hooks = NativeRuntimeHooks(package.native_source, decisions, package=package)
+    hooks = NativeRuntimeHooks(package.native_source, decisions, package=package, plant_canary=canary_check)
     comparison_runtime = None
     try:
         hooks.observer = (observer_factory or RuntimeEvidenceObserver)(

@@ -281,9 +281,8 @@ jobs:
           wheel="$(find "$PWD/dist" -maxdepth 1 -type f -name 'skillevaluator-*.whl' -print -quit)"
           test -n "$wheel"
           uv venv --python 3.12 "$RUNNER_TEMP/mcp-probe-compat"
-          # Keep the public tier3 extra's supported SDK range unchanged. The
-          # base wheel lets this forward-compatibility contract exercise SDK 2.
-          # The direct legacy-client tests also need the original HTTP stack.
+          # Use the base wheel to test both legacy MCP 1 and the MCP 2 SDK
+          # required by Harbor. The legacy-client tests need the original HTTP stack.
           uv pip install --python "$RUNNER_TEMP/mcp-probe-compat/bin/python" \
             "$wheel" "mcp==$MCP_SDK_VERSION" "pytest>=8.4.0" "httpx>=0.27"
       - name: Verify the installed probe with the selected SDK

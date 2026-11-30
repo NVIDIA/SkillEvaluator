@@ -515,6 +515,8 @@ def test_registered_native_env_modes_are_supported_subset_of_pinned_harbor_relea
     assert HARBOR_NATIVE_ENV_MODES - harbor_modes == {"wandb"}
     # Harbor backends SkillEvaluator does not expose until it can project task bundles safely.
     assert harbor_modes - harbor_types == {
+        "aca-sandbox",
+        "boxd",
         "cua-cloud",
         "opensandbox",
         "hf-sandbox",
@@ -524,6 +526,8 @@ def test_registered_native_env_modes_are_supported_subset_of_pinned_harbor_relea
         "sail",
         "sbx",
         "smol",
+        "snowflake",
+        "superserve",
     }
 
 

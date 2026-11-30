@@ -59,6 +59,10 @@ STAGED_NOTE = (
     "Staged is not loaded, and loaded is not behavior verified. Staged means the files were placed in the task; "
     "loaded means the harness reported the component; only the behavior signals show what the agent used."
 )
+# Proof statuses that show a URL MCP server answers: a successful host initialize, or a successful agent call. Kept
+# in step with ``skillevaluator.tier3.mcp_proof.PROVEN_STATUSES`` by a test, so replaying a saved run needs neither
+# that module nor the optional MCP client.
+PROVEN_MCP_STATUSES = frozenset({"reachable-host", "used-successfully"})
 HOOK_CENSUS_NOTE = (
     "Best effort, not tamper-proof: runs come from the census wrapper placed around each staged hook command. "
     "0 runs means no record was found in inspected trials. Failures are non-zero exits other than 2; "
@@ -171,6 +175,10 @@ class _RuntimeProjection:
             return [STAGED_NOTE]
         if key == "hook_census":
             return [*self.hook_notes[:6], HOOK_CENSUS_NOTE]
+        if key == "mcp" and self.totals[key]:
+            # How many declared URL servers were shown to answer, out of every one the proof lists.
+            proven = sum(isinstance(row[1], str) and row[1] in PROVEN_MCP_STATUSES for row in self.rows[key])
+            return [f"{proven} of {_plural(self.totals[key], 'URL MCP server')} proven reachable"]
         return [] if self.totals[key] else ["No retained observations for this section."]
 
 

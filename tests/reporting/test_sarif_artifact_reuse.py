@@ -70,9 +70,7 @@ def test_reused_reporter_resolves_changed_scan_root(tmp_path: Path) -> None:
     for directory in ("first", "second"):
         (tmp_path / directory).mkdir()
         (tmp_path / directory / "SKILL.md").write_text("example\n", encoding="utf-8")
-    reporter = SARIFReporter(
-        include_timestamp=False, workspace_root=tmp_path, scan_root=tmp_path / "first"
-    )
+    reporter = SARIFReporter(include_timestamp=False, workspace_root=tmp_path, scan_root=tmp_path / "first")
     results = [ValidationResult(validator_name="TEST", findings=[_finding("SKILL.md", 1)])]
     assert _locations(reporter, results)[0]["artifactLocation"]["uri"] == "first/SKILL.md"
     reporter.scan_root = tmp_path / "second"

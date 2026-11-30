@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Measure SARIF rendering for repeated paths; run from an editable install."""
+"""Manually measure repeated-path SARIF rendering from an editable install.
+
+This is an opt-in diagnostic, not a CI test or a timing acceptance gate.
+"""
 
 import hashlib
 import json

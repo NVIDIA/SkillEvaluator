@@ -5,7 +5,7 @@ license: Apache-2.0
 compatibility: Requires Python 3.12-3.14 and the skillevaluator CLI; live evaluation also needs Docker (or another backend) and an LLM provider key.
 metadata:
   author: Christopher Kevin <christopherk@nvidia.com>
-  version: "1.0.0"
+  version: "1.0.1"
   domain: [evaluation, ai-ml]
   tags: [skills, evaluation, benchmarking, ci, security]
 ---
@@ -136,16 +136,16 @@ do. Report no score, lift or verdict for that tier.
    - `pipx install --python python3.13 "skillevaluator[all]"`
    - `python3 -m pip install --upgrade "skillevaluator[all]"` inside an active
      virtual environment whose Python is 3.12-3.14 (on an older Python, pip
-     installs an empty `0.0.0a0` placeholder with no `skillevaluator` command)
+     installs the empty placeholder release 0.0.0a0 without a `skillevaluator` command)
    - with no install, prefix each command with `uvx --python 3.13 --from "skillevaluator[all]"`
 
    The same permission rule covers isolated installs, `uvx` provisioning,
    upgrades and `uv tool update-shell` (it edits shell startup files), as well
-   as system or shared Python. Never use `sudo pip`. If the binary is installed
-   but not on `PATH`, add `~/.local/bin` to `PATH` for this session, or ask
-   before running `uv tool update-shell`. If a documented command or flag is
-   unknown, upgrade with the installer that was used (`uv tool upgrade
-   skillevaluator`, `pipx upgrade skillevaluator`, or pip `--upgrade`). If
+   as system or shared Python. Install packages without elevated privileges. If
+   the binary is installed but not on `PATH`, add `~/.local/bin` to `PATH` for
+   this session, or ask before running `uv tool update-shell`. If a documented
+   command or flag is unknown, upgrade with the installer that was used
+   (`uv tool upgrade skillevaluator`, `pipx upgrade skillevaluator`, or pip `--upgrade`). If
    installation fails (no network, no Python 3.12+), stop and report the
    exact error and the install command instead of guessing results.
 2. **Locate the target.** Confirm the path has `SKILL.md` and that its
@@ -175,10 +175,10 @@ do. Report no score, lift or verdict for that tier.
    review it. `tier3 <skill-dir>` and `validate <skill-dir>` generate one
    starter case when none exists, so run them only after the user's cases are
    in place. If the user has not agreed to adding `evals/` to the skill (for
-   example one installed by `npx skills add` or a plugin), copy the whole
-   directory to `<scratch>/skills/<name>/`, keeping the directory name equal to
-   the frontmatter `name`, and evaluate the copy. For skills that act on real
-   systems, keep cases runnable with fixtures or sidecars (`evals/files/`,
+   example, a skill installed from a registry or bundled with a plugin), copy
+   the whole directory to `<scratch>/skills/<name>/`, keeping its directory name
+   equal to the frontmatter `name`, and evaluate the copy. For skills that act on
+   real systems, keep cases runnable with fixtures or sidecars (`evals/files/`,
    `evals/environment/`); only when that is impossible, and with the user's
    agreement, phrase a prompt as "give the commands, do not run them", knowing
    that Tier 3 then scores the advice, not the execution. Generate with
@@ -191,8 +191,9 @@ do. Report no score, lift or verdict for that tier.
    and an `evals` array; each case has `id`, `prompt`, `expected_output`, and
    `expected_skill` (optional `assertions`, `files`). Validate with
    `skillevaluator tier3 validate <skill-dir> --strict`. Format:
-   [references/tier3-datasets.md](references/tier3-datasets.md); run policy and
-   scoring: [references/tier3-running.md](references/tier3-running.md).
+   [references/tier3-datasets.md](references/tier3-datasets.md); generation and
+   refinement: [references/tier3-dataset-generation.md](references/tier3-dataset-generation.md);
+   run policy and scoring: [references/tier3-running.md](references/tier3-running.md).
 7. **Run live evaluation.** `skillevaluator tier3 <skill-dir>` (or
    `skillevaluator tier3 evaluate <skill-dir> -a opencode --env-mode docker --n-attempts 3`).
    Use `--max-cases 1` for a cheap smoke run first; such runs are never

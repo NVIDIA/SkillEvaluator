@@ -1239,6 +1239,14 @@ def test_pi_drops_skills_without_frontmatter_or_description(tmp_path: Path):
     assert "PI-DESC-MISSING" in _ids(_rows(blank), "pi")
 
 
+@pytest.mark.parametrize("description", [r'"\U00110000"', r'"\UFFFFFFFF"'])
+def test_pi_reports_invalid_description_for_out_of_range_yaml_escape(tmp_path: Path, description: str):
+    rows = _rows(_skill(tmp_path, desc=description))
+
+    assert rows["pi"]["status"] == "not_loaded"
+    assert "PI-DESC-MISSING" in _ids(rows, "pi")
+
+
 @pytest.mark.parametrize("target, flagged", [(1024, False), (1025, True)])
 def test_pi_description_length_boundary(tmp_path: Path, target: int, flagged: bool):
     rows = _rows(_skill(tmp_path / str(target), desc="a" * target))

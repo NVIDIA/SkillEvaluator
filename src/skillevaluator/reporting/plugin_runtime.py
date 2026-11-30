@@ -254,6 +254,7 @@ def _signal_views(projection: _RuntimeProjection, agents: object) -> None:
                     _count(value.get("skipped")),
                     value.get(metric),
                 )
+            _selection_and_argument_views(projection, agent, arm, summary)
             coverage = _mapping(summary.get("activation_coverage"))
             declared = coverage.get("declared")
             if isinstance(declared, list):
@@ -288,6 +289,43 @@ def _signal_views(projection: _RuntimeProjection, agents: object) -> None:
                     *(_count(counts.get(field)) for field in ("total", "succeeded", "failed", "unknown")),
                 )
             _hook_census_view(projection, agent, arm, summary)
+
+
+# How many of an arm's most frequent argument failures the view lists (the summary keeps exact counts).
+MAX_ARGUMENT_FAILURE_ROWS = 5
+
+
+def _selection_and_argument_views(projection: _RuntimeProjection, agent: str, arm: str, summary: dict) -> None:
+    """What the F1 row hides: tool-selection precision, recall and decoy calls, and the arguments that failed most."""
+    selection = _mapping(summary.get("tool_selection"))
+    if selection.get("status") == "scored":
+        for label, key in (
+            ("tool_selection precision", "precision"),
+            ("tool_selection recall", "recall"),
+            ("tool_selection decoy calls", "decoy_calls"),
+        ):
+            projection.add(
+                "signals",
+                agent,
+                arm,
+                label,
+                selection["status"],
+                _count(selection.get("n_scored")),
+                None,
+                selection.get(key),
+            )
+    failures = projection.records("signals", _mapping(summary.get("arguments")).get("top_failures"))
+    for failure in failures[:MAX_ARGUMENT_FAILURE_ROWS]:
+        projection.add(
+            "signals",
+            agent,
+            arm,
+            f"argument failure: {failure.get('tool')} {failure.get('arg')}",
+            failure.get("rule"),
+            _count(failure.get("count")),
+            None,
+            failure.get("detail"),
+        )
 
 
 def _hook_census_view(projection: _RuntimeProjection, agent: str, arm: str, summary: dict) -> None:

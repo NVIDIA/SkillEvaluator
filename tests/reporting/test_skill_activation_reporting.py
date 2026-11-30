@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 
 import pytest
 from rich.console import Console
@@ -21,6 +22,7 @@ from skillevaluator.reporting import HTMLReporter, MarkdownReporter
 from skillevaluator.reporting.base import assess_tier3_evidence
 from skillevaluator.reporting.cli import CLIReporter
 from skillevaluator.reporting.console_ui import summarize_tier3
+from skillevaluator.subject_wording import bundle_run_wording
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
 from skillevaluator.tier3.harbor.report_data import load_agent_data
 from skillevaluator.tier3.result_display import render_result
@@ -86,6 +88,28 @@ def test_inconclusive_renders_consistently_in_html_markdown_cli_and_evidence_ass
     output = io.StringIO()
     CLIReporter._print_agent_eval_tables(payload, Console(file=output, width=140, color_system=None))
     assert "Verdict: INCONCLUSIVE" in output.getvalue()
+
+
+def test_completed_inconclusive_bundle_reports_unverified_activation_instead_of_an_incomplete_scan() -> None:
+    payload = build_agent_eval_payload("demo", {"opencode": _agent()}, use_llm_judge=False)
+    result = _validation_result_from_payload(payload)
+    assert result is not None and payload["execution_status"] == "succeeded"
+    assert payload["verdict"] == "inconclusive" and not result.incomplete_scans
+
+    with bundle_run_wording():
+        shown = io.StringIO()
+        CLIReporter(console=Console(file=shown, width=150, color_system=None)).print_all([result])
+        table = shown.getvalue()
+        rows = summarize_tier3(result)[2]
+        html = HTMLReporter(content_label="Plugin", include_timestamp=False).render_all([result])
+
+    assert "Evaluation completed. Bundle activation unverified" in table
+    assert "did not complete" not in table
+    assert any("Bundle activation unverified" in text for row in rows for text, _ in row.segments)
+    assert "<strong>Bundle activation unverified.</strong>" in html
+    markup = re.sub(r"<script\b[^>]*>.*?</script>", "", html, flags=re.DOTALL)
+    assert "skill never activated" not in markup.casefold()
+    assert payload["verdict"] == "inconclusive"
 
 
 def test_mixed_agents_select_activated_evidence_even_when_unactivated_score_is_higher() -> None:
@@ -342,15 +366,19 @@ def test_historical_saved_trials_rebuild_activation_census_for_all_report_consum
     assert agents["opencode"]["skill_activation"]["status"] == "never_activated"
 
 
-def test_terminal_does_not_restore_dimension_lift_from_raw_scores() -> None:
+@pytest.mark.parametrize("bundle", [False, True])
+def test_terminal_does_not_restore_dimension_lift_from_raw_scores(bundle) -> None:
     agent = _agent()
     agent.update(
         skill_activation={"status": "never_activated"},
         dimensions_with_skill={"effectiveness": {"score": 0.4}},
         dimensions_without_skill={"effectiveness": {"score": 0.8}},
     )
-    output = render_result({"execution_status": "succeeded", "agents": {"opencode": agent}})
-    assert "INCONCLUSIVE: skill never activated" in output
+    result = {"execution_status": "succeeded", "agents": {"opencode": agent}}
+    if bundle:
+        result["plugin_provenance"] = {}
+    output = render_result(result)
+    assert ("Bundle activation unverified" if bundle else "INCONCLUSIVE: skill never activated") in output
     assert "OVERALL SKILL LIFT" not in output
     assert "-0.40" not in output
 

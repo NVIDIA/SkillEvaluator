@@ -28,7 +28,7 @@ from jinja2 import pass_context
 
 _BUNDLE_RUN: ContextVar[bool] = ContextVar("bundle_run_wording", default=False)
 
-# Names of the arms and of the lift measure, and nothing else.
+# Evaluator-written arm, lift, and activation wording.
 _BUNDLE_PHRASES = {
     "Skill Uplift": "Bundle Uplift",
     "SKILL LIFT": "LIFT OVER BASELINE",
@@ -49,6 +49,12 @@ _BUNDLE_PHRASES = {
     "with-skill": "with-bundle",
     "skill score": "bundle score",
     "skill-assisted": "bundle-assisted",
+    "INCONCLUSIVE: skill never activated": "Bundle activation unverified",
+    "Inconclusive: skill never activated": "Bundle activation unverified",
+    "inconclusive: skill never activated": "Bundle activation unverified",
+    "Skill never activated": "Bundle activation unverified",
+    "skill never activated": "Bundle activation unverified",
+    "The skill was never activated": "Activation of the bundle could not be verified",
 }
 _BUNDLE_RESULT_KEYS = ("plugin_provenance", "plugin_inventory", "plugin_runtime_report")
 _PATTERN = re.compile(

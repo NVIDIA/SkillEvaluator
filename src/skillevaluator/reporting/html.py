@@ -120,7 +120,7 @@ from skillevaluator.reporting.tier3_token_usage import token_usage_table
 from skillevaluator.reporting.trial_charts import steps_by_case_chart
 from skillevaluator.skillspector_provenance import skillspector_provenance_records
 from skillevaluator.source_identity import recorded_evaluated_source
-from skillevaluator.subject_wording import reword_filter, subject_word
+from skillevaluator.subject_wording import reword, reword_filter, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
@@ -621,7 +621,9 @@ def _sanitize_tier3_dimension_comparison(
         explanations = {
             "baseline_only": "Baseline-only run; the with-skill arm was not run, so no skill comparison is available.",
             "with_skill_skipped": "The with-skill arm was explicitly skipped; no skill comparison is available.",
-            "never_activated": "Skill never activated; scores are diagnostic only and no skill comparison is available.",
+            "never_activated": reword(
+                "Skill never activated; scores are diagnostic only and no skill comparison is available."
+            ),
         }
         comparison.update(
             status="inconclusive" if reason_code == "never_activated" else "unavailable",
@@ -1184,7 +1186,7 @@ def _tier3_metric_comparison_view(payload: object) -> dict[str, Any]:
             reason = "The with-skill arm was explicitly skipped; no skill comparison is available."
         elif comparison_block_reason == "never_activated":
             lift = None
-            reason = "Skill never activated; scores are diagnostic only."
+            reason = reword("Skill never activated; scores are diagnostic only.")
         elif score is None:
             lift = None
             reason = "No with-skill measurement was recorded."
@@ -3929,6 +3931,9 @@ class HTMLReporter(ReporterBase):
         active_tabs.sort(key=lambda tab: tab["id"])
         template = self._env.get_template("report.html.j2")
         cl = self.content_label
+        tier3_status_reason = publication.tier3.reason
+        if publication.tier3.status == "inconclusive" and tier3_status_reason:
+            tier3_status_reason = reword(tier3_status_reason)
         return template.render(
             report_scope=self.report_scope,
             presentation=context,
@@ -3951,7 +3956,9 @@ class HTMLReporter(ReporterBase):
             has_incomplete=has_incomplete,
             overall_status=overall_status,
             publication_status=publication.status,
-            publication_reasons=publication.reasons,
+            publication_reasons=tuple(
+                tier3_status_reason if reason == publication.tier3.reason else reason for reason in publication.reasons
+            ),
             tier3_effective_status=(
                 tier3_data.get("verdict")
                 if self.report_scope == "tier3" and isinstance(tier3_data, dict) and tier3_data.get("verdict")
@@ -4056,7 +4063,7 @@ class HTMLReporter(ReporterBase):
             advisory_fail_word=ADVISORY_FAIL_WORD,
             nonblocking_tiers=nonblocking_tiers,
             publication_words=PUBLICATION_WORDS,
-            tier3_status_reason=publication.tier3.reason,
+            tier3_status_reason=tier3_status_reason,
             tier1_failed_checks=tier1_failed_checks,
             tier1_incomplete_scans=list(dict.fromkeys(tool for r in tier1_results for tool in r.incomplete_scans)),
             tier1_scanners_missing=tier1_scanners_missing,

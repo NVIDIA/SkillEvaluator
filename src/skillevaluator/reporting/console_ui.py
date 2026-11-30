@@ -68,6 +68,7 @@ from skillevaluator.reporting.terminal_styles import (
     lift_style,
 )
 from skillevaluator.skillspector_references import reference_summary_message
+from skillevaluator.subject_wording import reword
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 
 if TYPE_CHECKING:
@@ -1746,7 +1747,7 @@ def summarize_tier3(
             agent_segments.append((f"  eval cases {len(case_list)}", MUTED))
         rows = [TierRow("agent", agent_segments)]
     if payload.get("verdict") == "inconclusive" or summary.get("verdict") == "inconclusive":
-        rows.append(TierRow("verdict", [("INCONCLUSIVE: skill never activated", TEXT)]))
+        rows.append(TierRow("verdict", [(reword("INCONCLUSIVE: skill never activated"), TEXT)]))
     budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line

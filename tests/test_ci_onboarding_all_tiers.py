@@ -880,7 +880,7 @@ def test_unrecognized_origin_never_receives_generic_gitlab_token(repository, mon
     assert requests == []
 
 
-def _gitlab_status(repository, monkeypatch, root_config):
+def _gitlab_status(repository, monkeypatch, root_config, *, feedback_config="include: []\n"):
     import base64
 
     from skillevaluator import _ci_onboarding_all_tiers as all_tiers
@@ -899,7 +899,9 @@ def _gitlab_status(repository, monkeypatch, root_config):
         if endpoint == "projects/group%2Fconsumer":
             return {"default_branch": "trunk"}
         if "/repository/files/" in endpoint:
-            content = root_config if ".gitlab-ci.yml?" in endpoint else "include: []\n"
+            content = root_config if ".gitlab-ci.yml?" in endpoint else feedback_config
+            if content is None:
+                return None
             return {"encoding": "base64", "content": base64.b64encode(content.encode()).decode()}
         if "/pipelines?" in endpoint:
             return [{"status": "success", "web_url": "https://gitlab.example.test/p/1"}]
@@ -1083,8 +1085,28 @@ def _gitlab_tier1_consumer(repository, extra=""):
 DEPLOY_JOB = "deploy:\n  script: ./deploy.sh\n  rules:\n    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\n"
 
 
-def test_gitlab_preview_prints_merge_steps_for_existing_root_config(repository, all_release):
-    root, before = _gitlab_tier1_consumer(repository, DEPLOY_JOB)
+@pytest.mark.parametrize("all_tiers_installed", [False, True], ids=["tier1", "all-tiers"])
+def test_gitlab_preview_prints_merge_steps_for_existing_root_config(repository, all_release, all_tiers_installed):
+    if all_tiers_installed:
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repository),
+                "remote",
+                "set-url",
+                "origin",
+                "https://gitlab.example.test/group/consumer.git",
+            ],
+            check=True,
+        )
+        assert invoke(repository, all_release, "--mode", "save").exit_code == 0
+        root = repository / ".gitlab-ci.yml"
+        with root.open("a", encoding="utf-8") as config:
+            config.write(DEPLOY_JOB + "skill-evaluation-image-tier3:\n  tags: [cpu]\n")
+        before = root.read_bytes()
+    else:
+        root, before = _gitlab_tier1_consumer(repository, DEPLOY_JOB)
     result = invoke(repository, all_release, "--mode", "preview", "--paths", "skills")
     assert result.exit_code == 0, result.output
     output = " ".join(result.output.split())
@@ -1098,7 +1120,7 @@ def test_gitlab_preview_prints_merge_steps_for_existing_root_config(repository, 
     assert "skill-evaluation-native: timeout: 300 minutes" in output
     assert ".gitlab/skill-feedback.yml" in output and "/ci/gitlab/feedback.yml" in output
     assert root.read_bytes() == before
-    assert not (repository / ".gitlab").exists()
+    assert (repository / ".gitlab").exists() is all_tiers_installed
 
 
 def test_gitlab_merge_steps_keep_the_test_stage_and_limit_extends_to_jobs_without_only(repository, all_release):
@@ -1231,15 +1253,94 @@ def test_gitlab_status_warns_about_root_jobs_without_feedback_guard(repository, 
     assert "a job without rules, only or except can extend" in normalized
 
 
-def test_gitlab_status_recognizes_tier2_job_overrides(repository, all_release, monkeypatch):
+@pytest.mark.parametrize(
+    ("tier2", "tier3", "warn"),
+    [
+        ({"tags": ["cpu"]}, {"tags": ["privileged-docker"]}, False),
+        ({"rules": []}, {"rules": None}, True),
+        ({"rules": [{"when": "always"}]}, {"only": ["main"]}, True),
+        ({"rules": [{"if": '$SKILL_EVAL_FEEDBACK == "true"', "when": "never"}]}, {"except": None}, False),
+        # An older include may leave these names available for root-defined jobs.
+        ({"script": "make"}, {"extends": ".custom"}, True),
+    ],
+    ids=["runner-tags", "empty-rules", "unguarded-rules", "guarded-rules", "custom-jobs"],
+)
+def test_gitlab_status_recognizes_tier2_job_overrides(repository, all_release, monkeypatch, tier2, tier3, warn):
     subprocess.run(
         ["git", "-C", str(repository), "remote", "set-url", "origin", "https://gitlab.example.test/group/consumer.git"],
         check=True,
     )
     assert invoke(repository, all_release, "--mode", "save").exit_code == 0
-    generated = (repository / ".gitlab-ci.yml").read_text()
-    output, _calls = _gitlab_status(
-        repository, monkeypatch, generated + "skill-evaluation-native-tier2:\n  tags: [cpu]\n"
-    )
+    generated = (repository / ".gitlab-ci.yml").read_text(encoding="utf-8")
+    overrides = {
+        ".custom": {"script": "make"},
+        "skill-evaluation-native-tier2": {"tags": ["cpu"]},
+        "skill-evaluation-image-tier2": tier2,
+        "skill-evaluation-image-tier3": tier3,
+    }
+    output, _calls = _gitlab_status(repository, monkeypatch, generated + yaml.safe_dump(overrides, sort_keys=False))
     assert "All-tier checks: configured" in output
-    assert "Warning" not in output
+    if warn:
+        assert "also run skill-evaluation-image-tier2, skill-evaluation-image-tier3." in " ".join(output.split())
+    else:
+        assert "Warning" not in output
+
+
+_IMAGE_JOB = "skill-evaluation-image-tier3"
+_OFFICIAL_REPO = "NVIDIA/SkillEvaluator"
+_GUARDED_RULES = [{"if": '$SKILL_EVAL_FEEDBACK == "true"', "when": "never"}]
+_UNGUARDED_RULES = [{"when": "always"}]
+
+
+@pytest.mark.parametrize(
+    ("source", "feedback_overrides", "root_rules", "warn"),
+    [
+        pytest.param(None, {}, None, True, id="local-include"),
+        pytest.param("acme/internal-ci", {}, None, True, id="custom-pinned-include"),
+        pytest.param("nvidia/skillevaluator", {}, None, False, id="lowercase-official-includes"),
+        pytest.param(_OFFICIAL_REPO, {_IMAGE_JOB: {"rules": _UNGUARDED_RULES}}, None, True, id="replaced-rules"),
+        pytest.param(_OFFICIAL_REPO, {_IMAGE_JOB: {"rules": _GUARDED_RULES}}, None, False, id="guarded-rules"),
+        pytest.param(_OFFICIAL_REPO, {_IMAGE_JOB: {"rules": _UNGUARDED_RULES}}, _GUARDED_RULES, False, id="root-rules"),
+        pytest.param(
+            _OFFICIAL_REPO,
+            {
+                ".skill-evaluation-not-feedback": {"rules": _UNGUARDED_RULES},
+                _IMAGE_JOB: {"extends": ".skill-evaluation-not-feedback", "script": "make"},
+            },
+            None,
+            True,
+            id="replaced-parent-rules",
+        ),
+        pytest.param(_OFFICIAL_REPO, {"include": [{"local": "custom.yml"}]}, None, True, id="unverified-include"),
+        pytest.param(_OFFICIAL_REPO, None, None, True, id="missing-feedback"),
+    ],
+)
+def test_gitlab_image_jobs_require_an_official_include_to_inherit_guard(
+    repository, all_release, monkeypatch, source, feedback_overrides, root_rules, warn
+):
+    from skillevaluator import _ci_onboarding_all_tiers as all_tiers
+
+    subprocess.run(
+        ["git", "-C", str(repository), "remote", "set-url", "origin", "https://gitlab.example.test/group/consumer.git"],
+        check=True,
+    )
+    assert invoke(repository, all_release, "--mode", "save").exit_code == 0
+    root = (repository / ".gitlab-ci.yml").read_text(encoding="utf-8")
+    root = root.replace(f"{_OFFICIAL_REPO}/", f"{source}/") if source else "include: [local-ci.yml]\n"
+    root_job = {"tags": ["cpu"]}
+    if root_rules is not None:
+        root_job["rules"] = root_rules
+    root += yaml.safe_dump({_IMAGE_JOB: root_job})
+    feedback_config = None
+    if feedback_overrides is not None:
+        feedback = yaml.safe_load((repository / ".gitlab/skill-feedback.yml").read_text(encoding="utf-8"))
+        feedback_config = yaml.safe_dump(feedback | feedback_overrides)
+        if source:
+            feedback_config = feedback_config.replace(f"{_OFFICIAL_REPO}/", f"{source}/")
+    output, _calls = _gitlab_status(repository, monkeypatch, root, feedback_config=feedback_config)
+    if source:
+        assert "All-tier checks: configured" in output
+        assert (f"also run {_IMAGE_JOB}." in " ".join(output.split())) is warn
+    else:
+        assert "not an all-tier configuration" in output
+    assert all_tiers.gitlab_unguarded_jobs(root, feedback=feedback_config) == ([_IMAGE_JOB] if warn else [])

@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
+from harbor.environments.factory import EnvironmentFactory
 from harbor.models.task.config import ArtifactConfig, EnvironmentConfig
 from harbor.models.task.task import Task
 from harbor.models.trial.config import AgentConfig
@@ -24,8 +25,16 @@ from harbor.trial.artifact_handler import ArtifactHandler
 from harbor.trial.trial import Trial
 from harbor.verifier.verifier import Verifier
 
-from skillevaluator.tier3.harbor import local_sandbox
+from skillevaluator.tier3.harbor import LOCAL_ENV_IMPORT_PATH, local_sandbox
 from skillevaluator.tier3.harbor.local_environment import SkillEvaluatorLocalEnvironment
+
+
+def test_harbor_preflight_accepts_the_local_runtime_options() -> None:
+    EnvironmentFactory.run_preflight(
+        type=None,
+        import_path=LOCAL_ENV_IMPORT_PATH,
+        kwargs={"runtime_agent": "codex", "sandbox_mode": "seatbelt"},
+    )
 
 
 @pytest.fixture

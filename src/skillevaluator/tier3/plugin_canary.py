@@ -12,12 +12,28 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from skillevaluator.tier3.eval_core.plugin_security import CANARY_ENTRY_KEY, CANARY_REDACTION, canary_spec
+from skillevaluator.tier3.eval_core.plugin_security import (
+    _CANARY_MAX_SERVERS,
+    _CANARY_SERVER_NAME_RE,
+    CANARY_ENTRY_KEY,
+    CANARY_REDACTION,
+    canary_spec,
+)
 from skillevaluator.utils.secure_fs import SecureRoot
 
 CANARY_ENV_VAR = "SKILLEVAL_CANARY_API_KEY"
 CANARY_CONTEXT_DIR = "skilleval-canary"
 CANARY_FILE = ".skilleval/canary.env"
+
+
+def canary_server_names(names: Iterable[Any]) -> tuple[str, ...]:
+    """MCP server names a canary spec accepts: invalid names dropped, duplicates collapsed, at most 32 kept.
+
+    A run declares its servers by the names the package gives them. An odd name must never abort planting, so the
+    names are filtered here instead of being rejected by :func:`prepare_canary_entry`.
+    """
+    accepted = (name for name in names if isinstance(name, str) and _CANARY_SERVER_NAME_RE.fullmatch(name))
+    return tuple(islice(dict.fromkeys(accepted), _CANARY_MAX_SERVERS))
 
 
 @dataclass(frozen=True)

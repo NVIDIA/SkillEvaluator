@@ -405,6 +405,36 @@ environment. Use the digest and matching tools ref from the qualification job.
 For the first release, make `ghcr.io/nvidia/skillevaluator-tier2` public and
 rerun the qualification job if its anonymous pull failed.
 
+**Verify Tier 3 image** builds the Linux x86-64 Harbor controller used for
+advisory live evaluations. On a Linux x86-64 Docker runner with Python 3.12,
+build and check the current commit with:
+
+```sh
+docker build --platform linux/amd64 -f ci/Dockerfile.tier3 \
+  --build-arg SOURCE_SHA="$(git rev-parse HEAD)" -t skillevaluator-tier3:verify .
+python3.12 ci/smoke_tier3_image.py --image skillevaluator-tier3:verify \
+  --output "$(mktemp -d)"
+```
+
+The smoke checks offline installation compatibility with glibc 2.28, checks
+the advisory missing-credential report, and runs Harbor's oracle agent
+against a synthetic task. For local verification, the selected Docker daemon
+must be able to bind-mount the runner's temporary directory and the output
+directory. To roll out the image after the workflows reach `main`:
+
+1. Dispatch **Release Tier 3 image** on `main` with the reviewed source SHA.
+   The protected publisher builds and smoke-tests that revision. Set the first
+   GHCR package to public if necessary and let the anonymous qualification
+   job finish. It reports the digest and matching tools ref.
+2. For a caller that also pins a Tier 2 image, run **Release Tier 2 image** for
+   the same SHA. Both images must match the caller's single `tools-ref`.
+3. Update the reviewed all-tier workflow and tools pins, then set `tier3-image`
+   on GitHub or `SKILL_EVAL_TIER3_IMAGE` on GitLab. For this repository, update
+   the all-tier release descriptor, scan caller, feedback and benchmark pins,
+   and their trusted caller blob together. Run an eligible skill evaluation
+   and inspect `tier3/ci-tier.json` in the retained artifact for a completed
+   paired run with `required: false`.
+
 The `ci-bundle-VERSION` artifact contains the rendered CI files and ZIP, scanner
 inventory, verification receipt, both packaged CLI descriptors and the stable
 GitHub workflow files and GitLab include. Before merging the pin PR, test the

@@ -237,13 +237,17 @@ def test_validate_full_on_bundle_does_not_create_a_skill_dataset(tmp_path, monke
     from skillevaluator.evaluation import EvaluationService
 
     root = _runtime_bundle(tmp_path)
+    (root / "skills/a/evals/evals.json").unlink()
     calls = []
 
     def generate(path, **_kwargs):
         calls.append(path)
 
+    def evaluate(*_args, **_kwargs):
+        pytest.fail("A bundle without a dataset reached the evaluation engine.")
+
     monkeypatch.setattr(cli_module, "_ensure_autopilot_dataset", generate)
-    monkeypatch.setattr(EvaluationService, "evaluate", lambda *_args, **_kwargs: {"execution_status": "succeeded"})
+    monkeypatch.setattr(EvaluationService, "evaluate", evaluate)
     outcome = CliRunner().invoke(
         cli_module.cli,
         [
@@ -294,8 +298,19 @@ def test_validate_refuses_unusable_bundle_runtime_options(tmp_path, extra, expec
     assert not output.exists()
 
 
-@pytest.mark.parametrize(("block", "has_run_dir"), [(False, True), (True, True), (False, False)])
-def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, monkeypatch, block, has_run_dir):
+@pytest.mark.parametrize(
+    ("block", "has_run_dir", "engine_status", "expected_status"),
+    [
+        (False, True, "failed", "failed"),
+        (True, True, "failed", "failed"),
+        (False, False, "failed", "failed"),
+        (False, True, "succeeded", "incomplete"),
+        (True, True, "succeeded", "incomplete"),
+    ],
+)
+def test_validate_keeps_unscored_bundle_evidence_without_using_latest(
+    tmp_path, monkeypatch, block, has_run_dir, engine_status, expected_status
+):
     from click.testing import CliRunner
 
     from skillevaluator.cli import cli
@@ -325,9 +340,9 @@ def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, 
 
     def evaluate(self, options, *, progress_reporter=None):
         return {
-            "execution_status": "failed",
-            "error": "No scored trials.",
+            "execution_status": engine_status,
             "run_id": actual.name,
+            **({"error": "No scored trials."} if engine_status == "failed" else {}),
             **({"run_dir": str(actual)} if has_run_dir else {}),
         }
 
@@ -355,7 +370,8 @@ def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, 
     assert outcome.exit_code == int(block), outcome.output
     report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
     assert report["plugin_runtime"]["run_id"] == (actual.name if has_run_dir else "unknown")
-    assert report["tier3"]["execution_status"] == "failed"
-    assert report["tier3"]["summary"]["execution_status"] == "failed"
+    assert report["tier3"]["execution_status"] == expected_status
+    assert report["tier3"]["summary"]["execution_status"] == expected_status
     assert report["tier3"]["summary"]["overall_score"] is None
     assert "plugin-components" in report["incomplete_scans"]
+    assert ("canonical-score-summary" in report["incomplete_scans"]) == (expected_status == "incomplete")

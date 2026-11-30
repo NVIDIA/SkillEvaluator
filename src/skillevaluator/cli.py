@@ -1086,11 +1086,17 @@ def _bundle_eval_result(
 
     message = failure or "Tier 3 live evaluation produced no parseable results."
     result = advisory_skip_result(message, skill_name=skill_name)
-    if engine_result.get("execution_status") == "failed":
+    engine_status = engine_result.get("execution_status")
+    if engine_status in ("failed", "succeeded"):
+        status = "failed" if engine_status == "failed" else "incomplete"
+        reason = "execution_failed" if status == "failed" else "canonical-score-summary"
         payload = result.metadata["agent_eval"]
-        payload["execution_status"] = payload["summary"]["execution_status"] = "failed"
-        payload["provenance"] = {"source": "runtime", "reason": "execution_failed", "message": message}
-        result.add_error(message)
+        payload["execution_status"] = payload["summary"]["execution_status"] = status
+        payload["provenance"] = {"source": "runtime", "reason": reason, "message": message}
+        if status == "failed":
+            result.add_error(message)
+        else:
+            result.mark_scan_incomplete(reason)
     if run_dir is not None:
         attach_saved_plugin_evidence(result, run_dir, engine_result)
     else:

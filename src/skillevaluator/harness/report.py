@@ -159,6 +159,7 @@ _LISTING = {
     "cut": "cut to {limit} chars",
     "name_only": "name only",
     "dropped": "not listed",
+    "hidden": "hidden (not in the model list)",
     "shortened": "shortened (over list budget)",
 }
 
@@ -254,11 +255,20 @@ def run_harness_check(
     console: Console,
     verbose: bool = False,
     config: dict[str, Any] | None = None,
+    skill_manifest: Path | None = None,
 ) -> Block:
-    """Evaluate the plugin and skills in an already normalized target directory."""
+    """Evaluate a normalized target directory and any explicitly selected skill manifest."""
     profiles = load_profiles(harness, profiles_dir)
     finder = HarnessValidator()
-    skills = [target] if finder._is_skill_directory(target) else finder._find_all_skills(target)
+    # pi 1.6.0 also loads a mixed-case Skill.md; an explicit manifest argument
+    # whose name casefolds to skill.md stands for its folder even though the
+    # canonical variants are absent.
+    skills = (
+        [target]
+        if skill_manifest is not None or finder._is_skill_directory(target)
+        else finder._find_all_skills(target)
+    )
+    manifests = {target: skill_manifest} if skill_manifest is not None else None
     width = max(60, min(WIDTH, console.width))
     block: Block = {}
     if is_plugin_root(target):
@@ -274,7 +284,7 @@ def run_harness_check(
         )
         console.print()
         block[plugin_key(target)] = rows
-    all_facts = facts_for(skills, profiles)
+    all_facts = facts_for(skills, profiles, manifests)
     for skill in skills:
         rows: list[dict[str, Any]] = [{"harness": p["harness"], "status": "pending"} for p in profiles]
 

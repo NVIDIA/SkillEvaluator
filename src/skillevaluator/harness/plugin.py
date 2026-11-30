@@ -103,6 +103,18 @@ def _json_keys(path: Path, key: str | None = None) -> int:
     return len(section) if isinstance(section, (dict, list)) else 1
 
 
+def _matches_manifest_path(path: Path, expected: Path) -> bool:
+    """Match the spelling or a case alias that names the same filesystem entry."""
+    if path.parts == expected.parts:
+        return True
+    if str(path).casefold() != str(expected).casefold():
+        return False
+    try:
+        return path.samefile(expected)
+    except OSError:
+        return False
+
+
 def _manifest_folder_location(folder: Path) -> tuple[Path, str] | None:
     """The expected plugin root and manifest path for a conventional manifest folder.
 
@@ -110,9 +122,12 @@ def _manifest_folder_location(folder: Path) -> tuple[Path, str] | None:
     and two levels up from ``.github/plugin/``. Any other folder gives ``None``.
     """
     for rel in MANIFESTS.values():
-        parts = Path(rel).parent.parts
-        if parts and folder.parts[-len(parts) :] == parts:
-            return folder.parents[len(parts) - 1], rel
+        relative_folder = Path(rel).parent
+        depth = len(relative_folder.parts)
+        if 0 < depth <= len(folder.parents):
+            owner = folder.parents[depth - 1]
+            if _matches_manifest_path(folder, owner / relative_folder):
+                return owner, rel
     return None
 
 
@@ -141,14 +156,18 @@ def plugin_root_for(target: Path, *, resolve_path: bool = False) -> Path:
     location = _manifest_folder_location(folder)
     if location is not None:
         owner, manifest = location
-        if _is_file(owner / manifest) and not is_plugin_root(folder):
-            if not resolve_path:
-                return owner
-            if not is_file or target == owner / manifest:
-                return plugin_root_for(owner.resolve())
+        expected = owner / manifest
+        if _is_file(expected):
+            explicit_manifest = is_file and _matches_manifest_path(target, expected)
+            if explicit_manifest or (not is_plugin_root(folder) and (not resolve_path or not is_file)):
+                return plugin_root_for(owner.resolve()) if resolve_path else owner
     if not resolve_path:
         return folder
-    if is_file and target.name in ROOT_MANIFESTS and is_plugin_root(folder):
+    if (
+        is_file
+        and any(_matches_manifest_path(target, folder / name) for name in ROOT_MANIFESTS)
+        and is_plugin_root(folder)
+    ):
         # Follow directory aliases while keeping a linked root manifest with its plugin.
         target = folder
     return plugin_root_for(target.resolve())

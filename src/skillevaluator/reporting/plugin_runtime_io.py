@@ -6,8 +6,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from skillevaluator.reporting.plugin_runtime import SCHEMA_VERSION, SECTIONS, RuntimePluginReport
-from skillevaluator.reporting.plugin_static import MAX_OUTPUT_BYTES, _clean_text, _number
+from skillevaluator.reporting.plugin_runtime import OPTIONAL_SECTIONS, SCHEMA_VERSION, SECTIONS, RuntimePluginReport
+from skillevaluator.reporting.plugin_static import MAX_OUTPUT_BYTES, _clean_text, _count, _number
 from skillevaluator.utils.secure_fs import SecureRoot
 from skillevaluator.utils.structured_data import load_bounded_json
 
@@ -64,7 +64,8 @@ def _validate(payload: object) -> RuntimePluginReport:
         raise ValueError("Invalid runtime report source")
     payload["source"] = {key: settle(value) for key, value in source.items()}
     sections = payload.get("sections")
-    if not isinstance(sections, list) or len(sections) != len(SECTIONS):
+    required = SECTIONS.keys() - OPTIONAL_SECTIONS
+    if not isinstance(sections, list) or not len(required) <= len(sections) <= len(SECTIONS):
         raise ValueError("Invalid runtime report sections")
     seen, row_count = set(), 0
     for section in sections:
@@ -99,14 +100,11 @@ def _validate(payload: object) -> RuntimePluginReport:
             raise ValueError("Invalid runtime report notes")
         section["notes"] = [settle(note) for note in notes]
         total, omitted = section.get("total"), section.get("omitted")
-        if (
-            type(total) is not int
-            or type(omitted) is not int
-            or not 0 <= omitted <= total
-            or total != len(rows) + omitted
-        ):
+        if _count(total) is None or _count(omitted) is None or total != len(rows) + omitted:
             raise ValueError("Invalid runtime report omission counts")
         row_count += len(rows)
+    if not required <= seen:
+        raise ValueError("Invalid runtime report sections")
     if row_count > 256:
         raise ValueError("Runtime report row bound exceeded")
     allowed = {

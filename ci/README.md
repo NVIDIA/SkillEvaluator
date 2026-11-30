@@ -159,29 +159,29 @@ hosted publisher. The comment shows counts, status, quality score and grade, and
 the first action for each affected skill. The workflow run links to downloadable
 reports. No Pages settings, site history branch or report URL are needed.
 
-The [1.2.1 bundle](bundles/1.2.1/README.md) includes the comments-only workflow;
-the archived 0.9.0 bundle does not. Default `skillevaluator ci init` feedback
-still configures hosted publication. Use the versioned comments-only file;
-do not add its filename to an older release pin.
-
 1. Keep `.github/workflows/skill-checks.yml` named **Skill checks**, with one
    reusable scan job and the default **skill-evaluator-tier1** artifact name.
    Enable `id-token: write` alongside `contents: read` for signed execution
-   receipts. Keep the reviewed evaluator workflow and image pins.
-2. Copy [`comment-skill-checks.yml`](bundles/1.2.1/comment-skill-checks.yml) into
-   `.github/workflows/`. Pin its `uses:` and `tools-ref` to the reviewed comment
-   workflow revision. Set `trusted-evaluator-shas` to the approved scanner
-   revision; this may differ from the comment tools revision.
+   receipts. If switching from hosted reports, remove the scan job's
+   `report-base-url` input and retire `.github/workflows/publish-skill-reports.yml`
+   in the same setup PR to clear the old Pages link from the scan summary.
+2. Add a comment template as `.github/workflows/comment-skill-checks.yml`.
+   - For `skill-checks-stable.yml@stable`, use the
+     [stable comment template](templates/manual/comment-skill-checks-stable.yml) once
+     the channel includes `comment-skill-checks-stable.yml`.
+   - For a versioned scan, use the
+     [1.2.1 comment template](bundles/1.2.1/comment-skill-checks.yml).
+     Set its `uses:` and `tools-ref` to the reviewed comment revision and
+     `trusted-evaluator-shas` to the approved scanner revision.
 3. After all scan-file edits, run
    `git hash-object .github/workflows/skill-checks.yml` and set
    `trusted-caller-blobs` to that exact value. Review and refresh the blob after
-   every later scan-file edit. For shared wrappers, keep the
-   [same wrapper approvals and delegation](#calling-through-a-shared-workflow).
+   every later scan-file edit. For versioned scans through a shared wrapper,
+   keep the [same wrapper approvals and delegation](#calling-through-a-shared-workflow).
 4. Merge both files into the default branch and open a PR changing a skill.
    The comment workflow grants only `contents: read`, `actions: read` and
    `pull-requests: write`. Organization policy must allow these permissions and
-   the referenced actions. Choose this workflow or the hosted publisher for PR
-   feedback; both update the same bot comment.
+   the referenced actions. Use one workflow for PR feedback.
 
 The second workflow runs after **Skill checks** completes, including failed
 scans. Its manual trigger requires the completed `run-id` and `run-attempt`.
@@ -405,6 +405,36 @@ environment. Use the digest and matching tools ref from the qualification job.
 For the first release, make `ghcr.io/nvidia/skillevaluator-tier2` public and
 rerun the qualification job if its anonymous pull failed.
 
+**Verify Tier 3 image** builds the Linux x86-64 Harbor controller used for
+advisory live evaluations. On a Linux x86-64 Docker runner with Python 3.12,
+build and check the current commit with:
+
+```sh
+docker build --platform linux/amd64 -f ci/Dockerfile.tier3 \
+  --build-arg SOURCE_SHA="$(git rev-parse HEAD)" -t skillevaluator-tier3:verify .
+python3.12 ci/smoke_tier3_image.py --image skillevaluator-tier3:verify \
+  --output "$(mktemp -d)"
+```
+
+The smoke checks offline installation compatibility with glibc 2.28, checks
+the advisory missing-credential report, and runs Harbor's oracle agent
+against a synthetic task. For local verification, the selected Docker daemon
+must be able to bind-mount the runner's temporary directory and the output
+directory. To roll out the image after the workflows reach `main`:
+
+1. Dispatch **Release Tier 3 image** on `main` with the reviewed source SHA.
+   The protected publisher builds and smoke-tests that revision. Set the first
+   GHCR package to public if necessary and let the anonymous qualification
+   job finish. It reports the digest and matching tools ref.
+2. For a caller that also pins a Tier 2 image, run **Release Tier 2 image** for
+   the same SHA. Both images must match the caller's single `tools-ref`.
+3. Update the reviewed all-tier workflow and tools pins, then set `tier3-image`
+   on GitHub or `SKILL_EVAL_TIER3_IMAGE` on GitLab. For this repository, update
+   the all-tier release descriptor, scan caller, feedback and benchmark pins,
+   and their trusted caller blob together. Run an eligible skill evaluation
+   and inspect `tier3/ci-tier.json` in the retained artifact for a completed
+   paired run with `required: false`.
+
 The `ci-bundle-VERSION` artifact contains the rendered CI files and ZIP, scanner
 inventory, verification receipt, both packaged CLI descriptors and the stable
 GitHub workflow files and GitLab include. Before merging the pin PR, test the
@@ -464,10 +494,12 @@ not embed source timestamps. Installed sources never change inside the image,
 so Python does not re-check them on import. Do not bind-mount replacement
 Python files over single installed modules; rebuild the image instead.
 
-## Updating scanner locks
+## Updating image dependency locks
 
-`ci/requirements/*.in` records direct scanner inputs; the corresponding `.txt`
-files pin every resolved package and its hashes for Linux amd64/Python 3.12.
+`ci/requirements/*.in` records the direct dependencies for scanners and image
+build tools. The corresponding `.txt` files pin each resolved package and its
+hashes for Linux amd64 and Python 3.12. The Tier 3 image uses
+`skillevaluator-build.txt` to build the evaluator wheel offline.
 SkillSpector uses an immutable source archive with a content hash and a separate
 locked build environment. Regenerate locks deliberately, review the diff, then
 build and run the real image verification:

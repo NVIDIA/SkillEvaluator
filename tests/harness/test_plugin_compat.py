@@ -71,6 +71,7 @@ def test_claude_format_acceptance_matrix(tmp_path: Path):
         "hermes": "not_loaded",
         "openclaw": "loads",
         "opencode": "not_loaded",
+        "pi": "not_loaded",
     }
     assert "CX-PLUGIN-NAMESPACE" in s["codex"][1]
 
@@ -292,6 +293,44 @@ def test_manifest_path_reports_the_same_as_the_plugin_folder(tmp_path: Path, man
     assert list(block) == [f"{root} (plugin)", str(root / "skills" / "demo")]
     assert _report(root / manifest, tmp_path / "out.json") == (panel, block)
     assert _report((root / manifest).parent, tmp_path / "out.json") == (panel, block)
+
+
+@pytest.mark.parametrize("manifest", [".claude-plugin/plugin.json", ".github/plugin/plugin.json"])
+def test_case_aliases_of_manifest_paths_use_the_same_plugin_report(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "demo-plugin", manifest).resolve()
+    alias = root / manifest.upper()
+    if not alias.exists():
+        pytest.skip("requires a case-insensitive filesystem")
+
+    out = tmp_path / "out.json"
+    expected = _report(root, out)
+    assert _report(alias.parent, out) == expected
+    assert _report(alias, out) == expected
+
+
+def test_distinct_case_variant_folder_does_not_promote_its_parent(tmp_path: Path):
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json").resolve()
+    other = root / ".CLAUDE-PLUGIN"
+    if other.exists():
+        pytest.skip("requires a case-sensitive filesystem")
+    other.mkdir()
+    marketplace = other / "marketplace.json"
+    marketplace.write_text('{"name": "separate", "plugins": []}', encoding="utf-8")
+
+    for target in (other, marketplace):
+        result = CliRunner().invoke(cli, ["harness-check", str(target)])
+        assert result.exit_code != 0 and "No skills found" in result.output
+
+
+def test_explicit_manifest_uses_its_owner_even_when_its_folder_is_a_plugin(tmp_path: Path):
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json").resolve()
+    nested = root / ".claude-plugin"
+    (nested / "plugin.yaml").write_text("name: nested\n", encoding="utf-8")
+
+    out = tmp_path / "out.json"
+    owner_report = _report(root, out)
+    assert list(_report(nested, out)[1]) == [f"{nested} (plugin)"]
+    assert _report(nested / "plugin.json", out) == owner_report
 
 
 @pytest.mark.parametrize("manifest", [rel for rel in MANIFEST_LOCATIONS if "/" in rel])

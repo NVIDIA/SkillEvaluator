@@ -59,6 +59,10 @@ STAGED_NOTE = (
     "Staged is not loaded, and loaded is not behavior verified. Staged means the files were placed in the task; "
     "loaded means the harness reported the component; only the behavior signals show what the agent used."
 )
+# Proof statuses that show a URL MCP server answers: a successful host initialize, or a successful agent call. Kept
+# in step with ``skillevaluator.tier3.mcp_proof.PROVEN_STATUSES`` by a test, so replaying a saved run needs neither
+# that module nor the optional MCP client.
+PROVEN_MCP_STATUSES = frozenset({"reachable-host", "used-successfully"})
 HOOK_CENSUS_NOTE = (
     "Best effort, not tamper-proof: runs come from the census wrapper placed around each staged hook command. "
     "0 runs means no record was found in inspected trials. Failures are non-zero exits other than 2; "
@@ -171,6 +175,10 @@ class _RuntimeProjection:
             return [STAGED_NOTE]
         if key == "hook_census":
             return [*self.hook_notes[:6], HOOK_CENSUS_NOTE]
+        if key == "mcp" and self.totals[key]:
+            # How many declared URL servers were shown to answer, out of every one the proof lists.
+            proven = sum(isinstance(row[1], str) and row[1] in PROVEN_MCP_STATUSES for row in self.rows[key])
+            return [f"{proven} of {_plural(self.totals[key], 'URL MCP server')} proven reachable"]
         return [] if self.totals[key] else ["No retained observations for this section."]
 
 
@@ -254,6 +262,7 @@ def _signal_views(projection: _RuntimeProjection, agents: object) -> None:
                     _count(value.get("skipped")),
                     value.get(metric),
                 )
+            _selection_and_argument_views(projection, agent, arm, summary)
             coverage = _mapping(summary.get("activation_coverage"))
             declared = coverage.get("declared")
             if isinstance(declared, list):
@@ -288,6 +297,43 @@ def _signal_views(projection: _RuntimeProjection, agents: object) -> None:
                     *(_count(counts.get(field)) for field in ("total", "succeeded", "failed", "unknown")),
                 )
             _hook_census_view(projection, agent, arm, summary)
+
+
+# How many of an arm's most frequent argument failures the view lists (the summary keeps exact counts).
+MAX_ARGUMENT_FAILURE_ROWS = 5
+
+
+def _selection_and_argument_views(projection: _RuntimeProjection, agent: str, arm: str, summary: dict) -> None:
+    """What the F1 row hides: tool-selection precision, recall and decoy calls, and the arguments that failed most."""
+    selection = _mapping(summary.get("tool_selection"))
+    if selection.get("status") == "scored":
+        for label, key in (
+            ("tool_selection precision", "precision"),
+            ("tool_selection recall", "recall"),
+            ("tool_selection decoy calls", "decoy_calls"),
+        ):
+            projection.add(
+                "signals",
+                agent,
+                arm,
+                label,
+                selection["status"],
+                _count(selection.get("n_scored")),
+                None,
+                selection.get(key),
+            )
+    failures = projection.records("signals", _mapping(summary.get("arguments")).get("top_failures"))
+    for failure in failures[:MAX_ARGUMENT_FAILURE_ROWS]:
+        projection.add(
+            "signals",
+            agent,
+            arm,
+            f"argument failure: {failure.get('tool')} {failure.get('arg')}",
+            failure.get("rule"),
+            _count(failure.get("count")),
+            None,
+            failure.get("detail"),
+        )
 
 
 def _hook_census_view(projection: _RuntimeProjection, agent: str, arm: str, summary: dict) -> None:

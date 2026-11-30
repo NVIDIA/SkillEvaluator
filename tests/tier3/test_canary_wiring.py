@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import logging
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from harbor.cli.utils import parse_kwargs
 
 from skillevaluator.evaluation.options import EvaluationOptions
 from skillevaluator.tier3 import plugin_execution as execution
@@ -87,6 +89,17 @@ def test_generated_tasks_of_a_requesting_run_are_planted(grading_mode):
     hooks = _hooks(plant_canary=True, canary_mcp_servers=("zeta", "alpha"))
     inputs = runner._canary_task_inputs(hooks, task_source="evals_json", grading_mode=grading_mode)
     assert inputs == {"plant_canary": True, "canary_mcp_servers": ("zeta", "alpha")}
+
+
+@pytest.mark.parametrize(
+    ("mode", "plant", "expected"), [("local", True, True), ("local", False, None), ("docker", True, None)]
+)
+def test_harbor_passes_planting_provenance_only_to_the_local_environment(tmp_path, mode, plant, expected):
+    command = runner.build_harbor_run_command(
+        dataset_path=tmp_path, agent="codex", job_name="canary", env_mode=mode, planted_canary=plant
+    )
+    kwargs = parse_kwargs([value for flag, value in pairwise(command) if flag == "--ek"])
+    assert kwargs.get("planted_canary") is expected
 
 
 @pytest.mark.parametrize(

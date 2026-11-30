@@ -155,7 +155,7 @@ def test_the_probe_run_says_what_it_would_send_before_it_probes_and_prints_one_p
         "  fixture -> fixture.example.invalid: FIXTURE_TOKEN",
         "  down -> down.example.invalid: DOWN_TOKEN",
         "  private -> private.example.invalid: SHARED_TOKEN",
-        "Warning: a bare grant (SHARED_TOKEN) goes to every URL MCP server whose declared headers reference it.",
+        "Warning: a bare grant (SHARED_TOKEN) can go to every URL MCP server with a fully granted header",
     ]
     for line in plan:
         assert line in output, line

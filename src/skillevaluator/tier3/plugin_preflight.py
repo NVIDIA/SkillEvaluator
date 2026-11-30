@@ -214,13 +214,13 @@ def probe_plan_lines(targets: Sequence[Mapping[str, Any]], grants: Sequence[str]
             for server, host, names in plan
         )
     elif grants:
-        lines.append("No granted variable is referenced by a server's declared headers, so no header variable is sent.")
+        lines.append("No server header has a complete set of grants, so no header variable is sent.")
     else:
         lines.append("No variable is granted (--probe-mcp-env), so no header variable is sent.")
     bare = [grant.name for grant in map(parse_env_grant, grants) if not grant.host and not grant.server]
     if bare:
         lines.append(
-            f"Warning: a bare grant ({', '.join(dict.fromkeys(bare))}) goes to every URL MCP server whose declared "
-            "headers reference it. Prefer NAME=HOST or NAME@SERVER."
+            f"Warning: a bare grant ({', '.join(dict.fromkeys(bare))}) can go to every URL MCP server with a "
+            "fully granted header that references it. Prefer NAME=HOST or NAME@SERVER."
         )
     return lines

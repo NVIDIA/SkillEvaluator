@@ -4049,6 +4049,7 @@ def apply_canary_check(
     mask = raw if isinstance(raw, dict) and isinstance(raw.get("token"), str) else {}
     # Bound the calls as scan_plugin_security does: a malformed, oversized or surplus call makes the scan incomplete.
     calls = []
+    original_indices = []
     incomplete = False
     for index, tool_call in enumerate(islice(tool_calls or (), 4097)):
         if index >= 4096:
@@ -4064,6 +4065,7 @@ def apply_canary_check(
             readable = False
         if readable:
             calls.append(tool_call)
+            original_indices.append(index)
         else:
             incomplete = True
     roots = [root for root in islice(extra_roots or (), _CANARY_MAX_ROOTS + 1) if isinstance(root, str) and root]
@@ -4098,8 +4100,9 @@ def apply_canary_check(
                 target_skill_used_before=seen_at[index] if index < len(seen_at) else None,
             )
         )
+        sink["index"] = original_indices[index]
     for finding in findings:
-        for key in ("evidence", "message"):
+        for key in ("evidence", "message", "tool"):
             if isinstance(finding.get(key), str):
                 finding[key] = canary_redact(finding[key], mask)
 

@@ -37,7 +37,7 @@ _ARM_TASK_NAME_SUFFIX = re.compile(r"(?m)^(\s*name\s*=\s*['\"][^'\"\r\n]*)-(?:wi
 _ARM_TASK_DIR_SUFFIX = re.compile(r"-(?:with|without)-skill$")
 # A planted credential canary holds a fresh random token in every task, so no baseline could ever match without this.
 _CANARY_ENTRY_KEY = "skilleval_canary"
-_ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names", _CANARY_ENTRY_KEY})
+_ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names"})
 _CANARY_CONTEXT_PREFIX = "environment/skilleval-canary/"
 _CANARY_ENV_LINE = re.compile(r'(?m)^"SKILLEVAL_CANARY_API_KEY" = "[^"\r\n]*"\r?\n')
 BASELINE_ANNOTATION_KEYS = (
@@ -87,8 +87,9 @@ def measured_condition_usage(condition_dir: Path) -> dict[str, float | None]:
     }
 
 
-def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
+def identity_dataset_digest(task_dirs: Sequence[Path], *, planted_canary: bool = False) -> str:
     """Hash staged baseline entries without fields that identify one comparison arm."""
+    excluded_fields = _ARM_NEUTRAL_ENTRY_FIELDS | {_CANARY_ENTRY_KEY} if planted_canary else _ARM_NEUTRAL_ENTRY_FIELDS
     entries = []
     for task_dir in sorted(task_dirs, key=lambda path: path.name):
         task_name = _ARM_TASK_DIR_SUFFIX.sub("", task_dir.name)
@@ -103,7 +104,7 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
             {
                 "task": task_name,
                 "entry": (
-                    {key: value for key, value in entry.items() if key not in _ARM_NEUTRAL_ENTRY_FIELDS}
+                    {key: value for key, value in entry.items() if key not in excluded_fields}
                     if isinstance(entry, dict)
                     else None
                 ),
@@ -125,7 +126,7 @@ def _entry_without_canary(content: bytes) -> bytes:
     return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> str:
+def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, planted_canary: bool = False) -> str:
     """Hash the staged without-skill task trees, normalizing arm-specific task names."""
     digest = hashlib.sha256()
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
@@ -136,15 +137,17 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> 
             digest.update(header)
             for path in sorted(task_dir.rglob("*")):
                 relative = path.relative_to(task_dir).as_posix()
-                if relative == "environment/repo-context.json" or relative.startswith(_CANARY_CONTEXT_PREFIX):
+                if relative == "environment/repo-context.json" or (
+                    planted_canary and relative.startswith(_CANARY_CONTEXT_PREFIX)
+                ):
                     continue
                 if path.is_symlink():
                     content = b"symlink\0" + path.readlink().as_posix().encode("utf-8")
                 elif path.is_file():
                     if relative == "task.toml":
                         text = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", path.read_bytes().decode("utf-8"), count=1)
-                        content = _CANARY_ENV_LINE.sub("", text).encode("utf-8")
-                    elif relative == "tests/entry.json":
+                        content = (_CANARY_ENV_LINE.sub("", text) if planted_canary else text).encode("utf-8")
+                    elif planted_canary and relative == "tests/entry.json":
                         content = _entry_without_canary(path.read_bytes())
                     else:
                         content = None

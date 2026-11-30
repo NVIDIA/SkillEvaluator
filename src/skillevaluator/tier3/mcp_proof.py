@@ -26,6 +26,8 @@ sent them; a DNS failure or a server that is not probed names none, as nothing
 was sent. The whole probe, DNS lookup included, runs under one deadline, and a
 transport error that the ``mcp`` client only logs (an oversized body, an
 off-origin SSE endpoint) ends the probe at once.
+The proof redacts granted values echoed in errors and omits tool names and
+schemas that contain them.
 
 After the run, :func:`apply_in_agent_mcp_proof` updates each server from the
 with-plugin arm's ``plugin_signals_summary.mcp_calls.by_server`` and each
@@ -62,7 +64,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from skillevaluator.tier3.eval_core.plugin_signals import declared_mcp_server_matcher, sanitize_input_schema
+from skillevaluator.tier3.harbor.credential_policy import is_operator_owned_or_provider_secret
 from skillevaluator.utils.redaction import redact_printable_text
+from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.validators.mcp_static import HostAllowlist, classify_endpoint_host, host_name_is_allowlisted
 
 STATUS_DECLARED = "declared"
@@ -139,6 +143,10 @@ class EnvGrant:
     host: str = ""
     server: str = ""
 
+    def __post_init__(self) -> None:
+        if is_operator_owned_or_provider_secret(self.name):
+            raise ValueError(f"{self.name} names a model-provider, agent or cloud credential, which cannot be granted.")
+
     def applies_to(self, server: str, host: str) -> bool:
         if self.host:
             return self.host == host
@@ -148,7 +156,7 @@ class EnvGrant:
 
 
 def parse_env_grant(value: str | EnvGrant) -> EnvGrant:
-    """Parse ``NAME``, ``NAME=HOST`` or ``NAME@SERVER``; raise ``ValueError`` when malformed."""
+    """Parse ``NAME``, ``NAME=HOST`` or ``NAME@SERVER`` and validate the grant."""
     if isinstance(value, EnvGrant):
         return value
     match = _ENV_GRANT_RE.fullmatch(str(value))
@@ -223,21 +231,25 @@ def _entry(status: str, detail: str, tools: Iterable[str] = ()) -> dict[str, Any
     return {"status": status, "tools": list(islice(tools, MAX_PROBE_TOOLS)), "detail": _detail(detail)}
 
 
-def _input_schema(raw: Any) -> dict[str, Any] | None:
+def _input_schema(raw: Any, secret_values: frozenset[str] = frozenset()) -> dict[str, Any] | None:
     """A tool's ``inputSchema`` cut to the subset argument checks run, or ``None`` when nothing is left to check.
 
     A schema that only says the arguments are an object checks nothing and is
-    dropped, and so is one whose kept part serializes to more than
-    ``MAX_INPUT_SCHEMA_CHARS``.
+    dropped, as is a schema whose kept part contains a granted value or
+    serializes to more than ``MAX_INPUT_SCHEMA_CHARS``.
     """
     schema = sanitize_input_schema(raw)
     if not schema or set(schema) == {"type"}:
         return None
     try:
-        size = len(json.dumps(schema, sort_keys=True, allow_nan=False))
+        serialized = json.dumps(schema, sort_keys=True, allow_nan=False)
     except (TypeError, ValueError, RecursionError):
         return None
-    return schema if size <= MAX_INPUT_SCHEMA_CHARS else None
+    if len(serialized) > MAX_INPUT_SCHEMA_CHARS or any(
+        json.dumps(value)[1:-1] in serialized for value in secret_values
+    ):
+        return None
+    return schema
 
 
 def declared_mcp_proof(targets: Iterable[Mapping[str, Any]], detail: str = NOT_REQUESTED_DETAIL) -> dict[str, Any]:
@@ -252,8 +264,8 @@ def declared_mcp_proof(targets: Iterable[Mapping[str, Any]], detail: str = NOT_R
 
 def _resolve_headers(
     headers: Mapping[str, Any], environ: Mapping[str, str], expand_env: Iterable[str] = ()
-) -> tuple[dict[str, str], list[str], list[str], list[str]]:
-    """Return ``(headers to send, unset variables, withheld variables, variables placed in headers)``.
+) -> tuple[dict[str, str], list[str], list[str], list[str], frozenset[str]]:
+    """Return headers, unset or withheld names, and the names and values in the headers to send.
 
     A header whose ``${VAR}``/``$VAR`` references all name variables in
     ``expand_env`` (the names opted in for this server) is sent with them
@@ -267,6 +279,7 @@ def _resolve_headers(
     missing: list[str] = []
     withheld: list[str] = []
     placed: list[str] = []
+    placed_values: set[str] = set()
     for key, value in headers.items():
         if not isinstance(key, str) or not isinstance(value, str):
             continue
@@ -275,13 +288,17 @@ def _resolve_headers(
         if blocked:
             withheld.extend(blocked)
             continue
-        unset = [name for name in names if not environ.get(name)]
+        values = {name: environ.get(name) or "" for name in names}
+        unset = [name for name, resolved_value in values.items() if not resolved_value]
         if unset:
             missing.extend(unset)
             continue
-        resolved[key] = _HEADER_REF_RE.sub(lambda match: environ[match.group(1) or match.group(2)], value)
+        resolved[key] = _HEADER_REF_RE.sub(
+            lambda match, replacements=values: replacements[match.group(1) or match.group(2)], value
+        )
         placed.extend(names)
-    return resolved, sorted(set(missing)), sorted(set(withheld)), sorted(set(placed))
+        placed_values.update(values.values())
+    return resolved, sorted(set(missing)), sorted(set(withheld)), sorted(set(placed)), frozenset(placed_values)
 
 
 def _header_note(missing: list[str], withheld: list[str], granted: list[str] | None = None, host: str = "") -> str:
@@ -302,6 +319,19 @@ def _header_note(missing: list[str], withheld: list[str], granted: list[str] | N
 def _failure_detail(kind: str, error: str, note: str) -> str:
     """Detail of a failed probe: the header note comes first, so the length cap cuts the error, not the note."""
     return f"{kind} probe failed{note}; error: {error}" if note else f"{kind} probe failed: {error}"
+
+
+def _redact_probe_error(message: str, secret_values: frozenset[str]) -> str:
+    from skillevaluator.tier3.harbor.stream_redaction import StreamingSecretRedactor
+
+    # Invalid headers can appear as escaped Python literals in transport errors.
+    values = secret_values | {repr(value)[1:-1] for value in secret_values}
+    message = StreamingSecretRedactor(values).feed(message, final=True)
+    printable = " ".join(strip_terminal_controls(message).split())
+    # Console normalization can reconstruct a reflected value split by controls.
+    if printable != message:
+        printable = StreamingSecretRedactor(values).feed(printable, final=True)
+    return printable
 
 
 def _address_policy(address: str, allowlist: HostAllowlist, *, name_allowed: bool, label: str) -> bool:
@@ -632,7 +662,13 @@ def _quiet_mcp_logs(abort: _ProbeAbort) -> Iterator[None]:
 
 
 async def _probe_session(
-    url: str, kind: str, headers: dict[str, str], *, addresses: tuple[str, ...], total_timeout: float
+    url: str,
+    kind: str,
+    headers: dict[str, str],
+    *,
+    addresses: tuple[str, ...],
+    total_timeout: float,
+    secret_values: frozenset[str] = frozenset(),
 ) -> tuple[list[str], dict[str, dict[str, Any]]]:
     import anyio
     from mcp import ClientSession
@@ -697,11 +733,13 @@ async def _probe_session(
         name = getattr(tool, "name", None)
         if isinstance(name, str) and name and len(names) < MAX_PROBE_TOOLS:
             safe = _detail(name)[:MAX_TOOL_NAME_CHARS]
+            if any(value in name or value in safe for value in secret_values):
+                continue
             names.append(safe)
             raw_schema = getattr(tool, "inputSchema", None)
             if raw_schema is None:  # SDK2 uses native snake-case model attributes.
                 raw_schema = getattr(tool, "input_schema", None)
-            schema = _input_schema(raw_schema)
+            schema = _input_schema(raw_schema, secret_values)
             if schema is not None and safe == name:
                 schemas[name] = schema
     return names, schemas
@@ -729,6 +767,7 @@ def probe_mcp_server(
     them. A DNS failure or a refused endpoint names none, as nothing was sent.
     ``total_timeout`` bounds the whole probe, DNS lookup included.
     """
+    grants = tuple(map(parse_env_grant, expand_env))
     url = str(target.get("url") or "")
     started = time.monotonic()
     try:
@@ -742,10 +781,10 @@ def probe_mcp_server(
     except _ProbeRefused as refused:
         return _entry(refused.status, refused.detail)
     raw_headers = target.get("headers")
-    headers, missing, withheld, granted = _resolve_headers(
+    headers, missing, withheld, granted, secret_values = _resolve_headers(
         raw_headers if isinstance(raw_headers, Mapping) else {},
         os.environ if environ is None else environ,
-        _allowed_env(target, [parse_env_grant(value) for value in expand_env]),
+        _allowed_env(target, grants),
     )
     note = _header_note(missing, withheld, granted, _target_host(url))
     try:
@@ -760,13 +799,17 @@ def probe_mcp_server(
         return _entry(STATUS_UNREACHABLE, _failure_detail(kind, f"timed out after {total_timeout:g}s", note))
     try:
         tools, schemas = anyio.run(
-            lambda: _probe_session(url, kind, headers, addresses=addresses, total_timeout=remaining)
+            lambda: _probe_session(
+                url, kind, headers, addresses=addresses, total_timeout=remaining, secret_values=secret_values
+            )
         )
     except BaseException as exc:
         if isinstance(exc, KeyboardInterrupt | SystemExit):
             raise
         cause = _root_cause(exc)
         message = str(cause) or type(cause).__name__
+        if secret_values:
+            message = _redact_probe_error(message, secret_values)
         if isinstance(cause, _ProbeFailed):
             return _entry(STATUS_UNREACHABLE, _failure_detail(kind, message, note))
         if isinstance(cause, TimeoutError):

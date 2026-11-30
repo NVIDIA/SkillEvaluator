@@ -484,6 +484,7 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         allow_net: str | bool | None = None,
         inherit_agent_keys: str | bool | None = None,
         strict_reads: str | bool | None = None,
+        planted_canary: bool = False,
         **kwargs,
     ):
         if runtime_agent not in LOCAL_RUNTIME_AGENTS:
@@ -503,6 +504,7 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
             inherit_agent_keys, env_var=local_sandbox.INHERIT_AGENT_KEYS_ENV
         )
         self._strict_reads = local_sandbox.coerce_flag(strict_reads, env_var=local_sandbox.STRICT_READS_ENV)
+        self._planted_canary = planted_canary is True
         self._sandbox: local_sandbox.Sandbox | None = None
         self._active_processes: dict[
             asyncio.subprocess.Process,
@@ -1537,10 +1539,9 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         if linked_root_src.is_dir():
             self._copy_dir_contents(linked_root_src, self._workspace)
 
-        # A planted credential canary: Docker tasks copy this directory in their Dockerfile.
-        canary_src = self.environment_dir / "skilleval-canary"
-        if canary_src.is_dir():
-            self._copy_dir_contents(canary_src, self._workspace / ".skilleval")
+        if self._planted_canary:
+            # Only the evaluator's launch can opt into the decoy projection.
+            self._copy_dir_contents(self.environment_dir / "skilleval-canary", self._workspace / ".skilleval")
 
         codex_config = self.environment_dir / "codex-config" / "config.toml"
         if codex_config.is_file():

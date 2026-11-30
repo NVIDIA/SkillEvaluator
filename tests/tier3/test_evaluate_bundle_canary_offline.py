@@ -34,11 +34,12 @@ def _default_results_location(monkeypatch):
     monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
 
 
-def _keep_task_trees(monkeypatch, destination: Path) -> None:
+def _keep_task_trees(monkeypatch, destination: Path, *, planted_canary: bool) -> None:
     """Copy every task tree handed to the fake Harbor launch, because a run removes its own staging."""
     launch = runner._run_harbor
 
     def capture(**kwargs):
+        assert kwargs["planted_canary"] is planted_canary
         shutil.copytree(kwargs["dataset"], destination / kwargs["job_name"].rsplit("-", 1)[-1])
         return launch(**kwargs)
 
@@ -71,7 +72,7 @@ def test_every_arm_plants_its_own_canary_and_no_report_or_result_file_holds_a_to
     _prepared(bundle)
     _offline_engine(monkeypatch)
     staged = tmp_path / "staged"
-    _keep_task_trees(monkeypatch, staged)
+    _keep_task_trees(monkeypatch, staged, planted_canary=True)
     results = tmp_path / "results"
     digest = publication_source_digest(bundle)
 
@@ -130,7 +131,7 @@ def test_an_ordinary_skill_run_plants_nothing(tmp_path, monkeypatch):
     (skill / "evals" / "evals.json").write_text(json.dumps({"skill_name": "demo", "evals": cases}), encoding="utf-8")
     _offline_engine(monkeypatch)
     staged = tmp_path / "staged"
-    _keep_task_trees(monkeypatch, staged)
+    _keep_task_trees(monkeypatch, staged, planted_canary=False)
 
     outcome = CliRunner().invoke(
         cli, ["tier3", "evaluate", str(skill), *ARGS, "--progress", "off", "--results-dir", str(tmp_path / "results")]

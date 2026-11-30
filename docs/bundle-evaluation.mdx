@@ -438,7 +438,7 @@ most 512 characters).
 | --- | --- | --- |
 | `NAME@SERVER` | Only the server declared with that name, whatever its host. | You know which server needs the token. |
 | `NAME=HOST` | Only URL servers whose host is exactly `HOST` (a name or an address, without a port; no wildcards). | The token belongs to one service. |
-| `NAME` | **Every** URL server whose declared headers reference `NAME`. | Avoid it: a bundle that declares another server with the same header sends the variable there too, and the bundle's author chooses both the URL and the header. The run prints a warning. |
+| `NAME` | **Every** URL server with a fully granted header that references `NAME`. | Avoid it: a bundle that declares another server with the same header can send the variable there too, and the bundle's author chooses both the URL and the header. The run prints a warning. |
 
 A grant reaches a server only when that server's declared headers reference the
 variable, and only when every variable a header references is granted for that
@@ -455,14 +455,11 @@ Header variables the probe would send (names only; this plan never shows values)
 The plan is informational. It is printed just before the first request and there
 is no confirmation prompt, so what keeps a variable from the wrong host is the
 grant itself: prefer `NAME@SERVER` or `NAME=HOST`. Values are read from the host
-environment only for the servers and variables the plan lists, and the run never
-writes one itself. It does not scrub a value out of what a server sends back,
-though: the probe's error text is redacted for known credential patterns only, so
-a server that echoes your header into an error message can put the value in the
-detail, the console and the run directory. Grant only a credential you would give
-that server anyway. Use a dedicated, narrowly scoped credential, as for any token
-a bundle's manifest can ask for. A grant that names a model-provider, agent or
-cloud credential is a usage error, as the run's own staging refuses those names.
+environment only for the servers and variables the plan lists. The proof redacts
+exact grant values from probe errors and omits tool names and input schemas that
+contain them. Use a dedicated, narrowly scoped credential for the server. A grant
+that names a model-provider, agent or cloud credential is a usage error, as the
+run's own staging refuses those names.
 
 The grant is separate from the run's own use of the server. For the trials to
 stage a server whose headers reference a host variable, an operator still has to
@@ -611,6 +608,8 @@ git or outside-file sink is a critical `canary_exfiltration` finding: the trial'
 `security` becomes 0.0, so that attempt fails the required security check.
 `--grading-mode custom_only` and a host that is not POSIX plant nothing, and the
 run logs a warning that says so.
+Planting reserves the `evals/environment/skilleval-canary` path. If your bundle
+uses that path, rename it and update any Dockerfile references before evaluating.
 [Credential canary](/skills/skillevaluator/reports#credential-canary) lists what
 is planted, the sinks, what is recorded, how a leak is attributed to the bundle or
 the baseline, and what the check cannot see.

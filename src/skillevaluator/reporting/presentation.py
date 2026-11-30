@@ -12,6 +12,7 @@ from skillevaluator.reporting import base as reporting_base
 from skillevaluator.reporting.base import get_skip_reason, select_agent_eval_payload
 from skillevaluator.reporting.run_status import Status, resolve_run_status, result_status
 from skillevaluator.reporting.tier3_scope import validate_report_scope
+from skillevaluator.subject_wording import reword
 
 if TYPE_CHECKING:
     from skillevaluator.models import ValidationResult
@@ -101,7 +102,7 @@ class TrialCoverage:
     @property
     def details(self) -> tuple[str, ...]:
         lines = []
-        for label, arm in (("With skill", self.with_skill), ("Baseline", self.baseline)):
+        for label, arm in ((reword("With skill"), self.with_skill), ("Baseline", self.baseline)):
             if arm.status == "skipped":
                 lines.append(f"{label}: skipped")
             elif arm.scored is not None and arm.expected is not None:
@@ -113,18 +114,18 @@ class TrialCoverage:
         arms = (self.with_skill, self.baseline)
         if all(arm.scored is not None or arm.status == "skipped" for arm in arms):
             total = sum(arm.scored or 0 for arm in arms)
-            with_text = "with skill skipped" if arms[0].status == "skipped" else f"{arms[0].scored} with skill"
+            with_text = reword("with skill skipped" if arms[0].status == "skipped" else f"{arms[0].scored} with skill")
             baseline_text = "baseline skipped" if arms[1].status == "skipped" else f"{arms[1].scored} baseline"
             return f"{total} scored trials: {with_text}, {baseline_text}"
         parts = []
-        for label, arm in zip(("with skill", "baseline"), arms, strict=True):
+        for label, arm in zip((reword("with skill"), "baseline"), arms, strict=True):
             if arm.status == "skipped":
                 parts.append(f"{label} skipped")
             elif arm.scored is not None:
                 parts.append(f"{arm.scored} {label} scored trials")
             else:
                 parts.append(f"{label} scored trials unavailable")
-        for label, arm in zip(("with-skill", "baseline"), arms, strict=True):
+        for label, arm in zip((reword("with-skill"), "baseline"), arms, strict=True):
             if arm.scored is None and arm.observed is not None and arm.status != "skipped":
                 parts.append(f"{arm.observed} retained {label} rows")
         return "; ".join(parts)

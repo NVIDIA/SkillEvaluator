@@ -21,6 +21,7 @@ from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
 from skillevaluator.tier3.harbor import baseline_timeouts, stats
@@ -957,7 +958,7 @@ def load_agent_data(
                         status = "unknown"
                     errors = data.get("execution_errors")
                     condition_errors = [str(error) for error in errors] if isinstance(errors, list) else []
-                    label = "With skill" if variant == "with-skill" else "Without skill"
+                    label = reword("With skill" if variant == "with-skill" else "Without skill")
                     job_failure = data.get("job_failure")
                     if job_failure:
                         condition_errors.append(f"{label} aggregate job: {job_failure}")

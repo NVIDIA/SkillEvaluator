@@ -120,6 +120,7 @@ from skillevaluator.reporting.tier3_token_usage import token_usage_table
 from skillevaluator.reporting.trial_charts import steps_by_case_chart
 from skillevaluator.skillspector_provenance import skillspector_provenance_records
 from skillevaluator.source_identity import recorded_evaluated_source
+from skillevaluator.subject_wording import reword_filter, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
@@ -2275,6 +2276,8 @@ class HTMLReporter(ReporterBase):
         environment.filters["skip_reason"] = get_skip_reason
         environment.filters["not_applicable_reason"] = _tier3_not_applicable_reason
         environment.filters["tier3_backend_label"] = _tier3_backend_label
+        environment.filters["reword"] = reword_filter
+        environment.globals["subject_word"] = subject_word
         return environment
 
     @staticmethod

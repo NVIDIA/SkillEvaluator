@@ -230,8 +230,11 @@ every arm runs every case and attempt.
 | `both` | Both questions. | Full bundle, baseline, member skills (3) |
 | `ladder` | Both questions, and whether the bundle's packaging adds anything beyond its loose parts. | Full bundle, baseline, member skills, loose parts (4) |
 
-The reports name the arms `with_skill` (the full bundle), `without_skill` (the
-baseline), `sum_of_parts` (the member skills) and `loose_parts`.
+The saved JSON and the runtime sections of the reports name the arms `with_skill`
+(the full bundle), `without_skill` (the baseline), `sum_of_parts` (the member
+skills) and `loose_parts`. The console and the rest of the reports call the first
+two `with bundle` and `without bundle` (see
+[What the scores call the bundle](#what-the-scores-call-the-bundle)).
 
 The loose-parts arm puts the same skills, rules, MCP servers, subagents, commands
 and hooks where Claude Code loads them with no bundle around them. What cannot
@@ -557,6 +560,48 @@ stages no census wrapper, and a census file in any other arm is ignored. The
 census never changes a score, and a run that staged no hook has no Hook census
 section.
 
+### What the scores call the bundle
+
+A run measures the whole bundle against a baseline that has none of it, so the
+console summary, the run directory's `report.html` and `tier3-benchmark.md` name
+the arms after the bundle and the headline measure after what it compares. When
+`tier3 view` rebuilds a missing `report.html` from a saved run, it does the same;
+it opens an existing report as it was saved.
+
+| A skill run says | A bundle run says |
+| --- | --- |
+| `OVERALL SKILL LIFT`, `Skill Lift`, `Skill Uplift` | `OVERALL LIFT OVER BASELINE`, `Lift over baseline`, `Bundle Uplift` |
+| `with skill`, `without skill`, `No skill` (also capitalized, or hyphenated as `with-skill` and `no-skill`) as arm labels, in the case table, the pass-rate, evidence-volume and token tables, and the per-trial rows; the count `skill 10/10` in the token tables | `with bundle`, `without bundle`, `No bundle` (the same variants), and `bundle 10/10` |
+| `skill helps` and `skill hurts` in the console's verdict line, and the same words in its `mixed:` verdicts | `bundle helps` and `bundle hurts`, and the same words in its `mixed:` verdicts |
+| `Skill:` in the card's metadata, `whether the skill:` in its purpose and the other card sentences that name the thing measured, such as the Freshness line; the sentences of `report.html` that define the arms and the lift; the run-level next steps that name the skill | The same lines naming the bundle |
+
+`Lift over baseline` is the with-bundle arm against the baseline. An
+`integration` run has no baseline arm, so it prints no such figure and the console
+says `lift not measured`.
+
+This is display text only. Field names, file names and saved JSON keep their
+names (`with_skill`, `without_skill` and `lift` in `result.json`, the arm names in
+the runtime sections, run folders such as `claude-code/with-skill/`), and so do
+names about a skill the bundle carries, such as the `Skill Execution` signal and
+`expected_skill`. The headings of the page and the card keep the wording they have
+for a bundle, such as `Plugin evaluation` in `report.html` and
+`Plugin Benchmark: NAME` in the card (see [Read the evidence](#read-the-evidence)).
+Other wording keeps `skill` too: the dimension questions in the card's Scoring
+Methodology section, the `Skill effect` conclusion in the console feedback and the
+report's Insights, the fix advice under `How to improve` with its `[skill]` tags
+(written once with the run and saved in `what_to_fix.json`), the messages about an
+arm that failed or did not complete, such as `with-skill run incomplete`, the live
+progress lines (the run plan's `Skill-lift evaluation` and `With skill` fields
+among them) and `--help` text, `tier3 compare`, and the files
+`tier3 report-plugin` exports. A bundle's member skills are skills. The output of
+a skill run is unchanged.
+
+The pages that explain scoring,
+[Tier 3 results](/skills/skillevaluator/tier3-results) and
+[Reports](/skills/skillevaluator/reports#skill-lift), were written for skills; for
+a bundle run, read `Skill Lift` there as `Lift over baseline` and `with skill` as
+`with bundle`.
+
 ## Credential canary
 
 A run plants a random decoy credential in the generated tasks of every arm, the
@@ -663,4 +708,6 @@ when its quality verdict is FAIL.
   container image or a provider, so check the first result you get from a real
   agent before relying on a clean one.
 - A run that skips cases with `--max-cases` is not publication evidence.
-- Console and report wording that says `skill` still says it for a bundle run.
+- A bundle run's console and reports say `bundle` only where
+  [What the scores call the bundle](#what-the-scores-call-the-bundle) lists it.
+  Other wording still says `skill`.

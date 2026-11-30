@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The wording a bundle run uses for its arms and lift, and the scope that turns it on."""
+
+from __future__ import annotations
+
+import pytest
+from jinja2 import Environment
+
+from skillevaluator.subject_wording import (
+    bundle_run_wording,
+    for_bundle_runs,
+    reword,
+    reword_filter,
+    subject_word,
+)
+
+
+def test_text_is_unchanged_outside_a_bundle_run():
+    assert subject_word() == "skill"
+    for text in ("OVERALL SKILL LIFT", "Skill Lift", "with skill 0.0%, without skill 0.0%", "No Skill", "with-skill"):
+        assert reword(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("OVERALL SKILL LIFT (for reference)", "OVERALL LIFT OVER BASELINE (for reference)"),
+        ("Skill Lift: +0.6", "Lift over baseline: +0.6"),
+        (
+            "the paired-case lift estimate can differ from the scored Skill Lift when",
+            "the paired-case lift estimate can differ from the scored Lift over baseline when",
+        ),
+        ("skill lift was not measured", "lift over baseline was not measured"),
+        ("Baseline → Skill Uplift", "Baseline → Bundle Uplift"),
+        ("with skill 0.0%, without skill 0.0%", "with bundle 0.0%, without bundle 0.0%"),
+        ("With skill | No skill | Without skill", "With bundle | No bundle | Without bundle"),
+        ("With Skill  No Skill  With-Skill Token Usage", "With Bundle  No Bundle  With-Bundle Token Usage"),
+        (
+            "with-skill quality, no-skill baseline, skill score, skill-assisted run",
+            "with-bundle quality, no-bundle baseline, bundle score, bundle-assisted run",
+        ),
+        ("without the target skill; without the skill", "without the target bundle; without the bundle"),
+    ],
+)
+def test_arm_and_lift_names_follow_the_bundle_inside_a_bundle_run(text, expected):
+    with bundle_run_wording():
+        assert subject_word() == "bundle"
+        assert reword(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Skill Execution",  # a dimension about the member skills the bundle carries
+        "skill_execution with_skill without_skill overall_with_skill",  # identifiers, never display wording
+        "claude-code/with-skill/trials/case-1__attempt-1/trajectory.json",  # a run directory path
+        "with skills 3, the skill under test, Skill: member",  # other uses of the word keep it
+        "member-skill-lift and with skillful hands",  # a longer word is not an arm name
+    ],
+)
+def test_only_the_names_of_the_arms_and_the_lift_change(text):
+    with bundle_run_wording():
+        assert reword(text) == text
+
+
+def test_the_scope_is_restored_after_the_render_even_when_it_fails():
+    with pytest.raises(RuntimeError), bundle_run_wording():
+        raise RuntimeError("render failed")
+    assert subject_word() == "skill"
+    with bundle_run_wording(True), bundle_run_wording(False):
+        assert reword("Skill Lift") == "Skill Lift"
+    assert reword("Skill Lift") == "Skill Lift"
+
+
+def test_the_template_filter_follows_each_render_and_is_never_folded_into_the_compiled_template():
+    environment = Environment()
+    environment.filters["reword"] = reword_filter
+    template = environment.from_string("{{ 'Skill Lift' | reword }}")
+
+    with bundle_run_wording():
+        assert template.render() == "Lift over baseline"
+    assert template.render() == "Skill Lift"
+    with bundle_run_wording():
+        assert template.render() == "Lift over baseline"
+
+
+@pytest.mark.parametrize(
+    ("engine_result", "snapshot", "expected"),
+    [
+        ({"plugin_provenance": {"complete": True}}, False, True),
+        ({"plugin_inventory": {}}, False, True),
+        ({"plugin_runtime_report": {}}, False, True),
+        (None, True, True),
+        ({"agents": {}}, False, False),
+        ({"plugin_provenance": "not a mapping"}, False, False),
+        (None, False, False),
+    ],
+)
+def test_a_render_of_a_bundle_run_is_scoped_by_the_live_result_or_the_saved_snapshot(
+    tmp_path, engine_result, snapshot, expected
+):
+    @for_bundle_runs
+    def render(skill_path, run_dir, *, engine_result=None, other=None):
+        return subject_word() == "bundle"
+
+    if snapshot:
+        (tmp_path / "plugin_runtime_report.json").write_text("{}", encoding="utf-8")
+
+    assert render("skill", tmp_path, engine_result=engine_result) is expected
+    assert render("skill", run_dir=tmp_path, other=1, engine_result=engine_result) is expected
+    assert subject_word() == "skill"

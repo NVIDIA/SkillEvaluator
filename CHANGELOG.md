@@ -172,6 +172,20 @@ All notable changes to SkillEvaluator are documented in this file.
 - Local OpenCode trials carry on after a denied permission request instead of
   ending the agent's turn: local mode runs OpenCode without
   `--dangerously-skip-permissions`, so such requests are always rejected.
+- The console summary, `report.html` and `tier3-benchmark.md` of a run started by
+  `tier3 evaluate-plugin` name the arms after the bundle and the headline measure
+  after what it compares: `with bundle`, `without bundle`, `No bundle` and
+  `Lift over baseline` (`OVERALL LIFT OVER BASELINE` in the console) where a skill
+  run says `with skill`, `without skill`, `No skill` and `Skill Lift`. The
+  console's effect verdict reads `bundle helps` or `bundle hurts`, and the card's
+  metadata line and purpose text, the sentences of `report.html` that define the
+  arms and the lift, and the run-level next steps name the bundle as well.
+  `tier3 view` gives a rebuilt report the same wording. This is display text:
+  JSON field names, file names, arm identifiers such as `with_skill` and the saved
+  results are unchanged, and so are the console, report and card of a skill run.
+  Names about a skill the bundle carries, such as the Skill Execution signal, other
+  explanatory wording, the live progress lines, `tier3 compare` and the files
+  `tier3 report-plugin` exports keep `skill`.
 
 ### Fixed
 

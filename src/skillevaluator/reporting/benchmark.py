@@ -71,6 +71,7 @@ from skillevaluator.reporting.tier3_scope import (
 )
 from skillevaluator.reporting.tier3_token_usage import token_usage_markdown_lines
 from skillevaluator.source_identity import evaluated_source_revision, recorded_evaluated_source
+from skillevaluator.subject_wording import reword, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
@@ -242,7 +243,7 @@ class BenchmarkReporter(ReporterBase):
             lines.extend(
                 [
                     "Publication: **NOT ASSESSED**. This report covers Tier 3 only; Tiers 1 and 2 are not covered by this report.",
-                    "The verdict describes with-skill quality; lift is a separate baseline comparison.",
+                    reword("The verdict describes with-skill quality; lift is a separate baseline comparison."),
                     "",
                 ]
             )
@@ -300,10 +301,10 @@ class BenchmarkReporter(ReporterBase):
             )
             if completed["lift"] is not None:
                 lines.append(
-                    f"Skill Lift{' (admitted attempts only)' if budget_reason else ''}: "
-                    f"**{completed['lift']:+.4f}** ({completed['lift'] * 100:+.2f} percentage points)."
+                    reword(f"Skill Lift{' (admitted attempts only)' if budget_reason else ''}: ")
+                    + f"**{completed['lift']:+.4f}** ({completed['lift'] * 100:+.2f} percentage points)."
                 )
-                lines.append(SKILL_LIFT_DEFINITION)
+                lines.append(reword(SKILL_LIFT_DEFINITION))
             if pass_summary := pass_at_k_summary((ae or {}).get("pass_at_k"), (ae or {}).get("attempt_policy")):
                 lines.extend([pass_summary, ""])
             if completed["needs_attention"]:
@@ -402,7 +403,7 @@ class BenchmarkReporter(ReporterBase):
         private_labels: tuple[str, ...],
         expected_skill_name: str | None,
     ) -> None:
-        lines.extend(["## Evaluation Metadata", "", f"- Skill: `{skill_name}`"])
+        lines.extend(["## Evaluation Metadata", "", f"- {subject_word().capitalize()}: `{skill_name}`"])
 
         publication_target = publication_target_for_results(
             results,
@@ -559,7 +560,7 @@ class BenchmarkReporter(ReporterBase):
             [
                 "## What This Report Answers",
                 "",
-                "The three-tier evaluation checks whether the skill:",
+                f"The three-tier evaluation checks whether the {subject_word()}:",
                 "",
                 "- is safe to use;",
                 "- produces correct answers;",
@@ -759,14 +760,14 @@ class BenchmarkReporter(ReporterBase):
         lines.extend(
             [
                 "",
-                (
+                reword(
                     "**How to read this table:** baseline is the same task attempted without the target skill. "
                     "Scores are rounded to one decimal; threshold-adjacent values use additional precision so "
                     "their displayed band matches the verdict. Uplift is `skill score - baseline score`, "
                     "computed from those displayed scores and shown in percentage points."
                 ),
                 "",
-                (
+                reword(
                     "Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, "
                     "45.0 percentage points above its 47.0% no-skill baseline."
                 ),
@@ -804,7 +805,7 @@ class BenchmarkReporter(ReporterBase):
                     )
                 lines.extend(
                     [
-                        _md_cell("Overall for " + ", ".join(names) + " " + explanation + ".", private_labels),
+                        _md_cell("Overall for " + ", ".join(names) + " " + reword(explanation) + ".", private_labels),
                         "",
                     ]
                 )
@@ -1021,7 +1022,7 @@ class BenchmarkReporter(ReporterBase):
                     f"- Overall Tier 3 lift: PASS at +{lift_pass * 100:.0f} points or more; "
                     f"FAIL at {lift_fail * 100:.0f} points or less; values between those bands are NEUTRAL."
                 ),
-                (
+                reword(
                     "- Overall verdict: PASS only when every configured dimension passes for at least one "
                     "supported agent, with no with-skill case failing a required goal-accuracy or security check. "
                     "A scored unmet goal or security issue in any attempt fails its case and that agent's quality "
@@ -1047,7 +1048,7 @@ class BenchmarkReporter(ReporterBase):
                     "- Token efficiency is a separate report-only signal. It does not change a dimension "
                     "score or the overall verdict."
                 ),
-                (
+                reword(
                     "- The baseline is the same eval cases run by the same agent without the skill. Every "
                     "dimension is compared with it when the baseline arm ran and scored that dimension."
                 ),
@@ -1055,19 +1056,19 @@ class BenchmarkReporter(ReporterBase):
                 "Which number answers which question:",
                 "",
                 (
-                    "- **Overall verdict** (top of this card): whether the evidence supports publishing the skill. "
-                    "It needs every required tier, not only Tier 3 scores."
+                    "- **Overall verdict** (top of this card): whether the evidence supports publishing the "
+                    f"{subject_word()}. It needs every required tier, not only Tier 3 scores."
                 ),
                 (
-                    "- **Dimension score**: how well the agent did on one question above when it had the skill, "
-                    "from 0% to 100%."
+                    "- **Dimension score**: how well the agent did on one question above when it had the "
+                    f"{subject_word()}, from 0% to 100%."
                 ),
-                (
+                reword(
                     "- **Overall** row: when comparable baseline scores are available, the two scores used for "
                     "published Skill Lift, on the metrics and cases both arms scored comparably. Otherwise, "
                     "the available arm Overall score(s). These can differ from the headline with-skill score."
                 ),
-                (
+                reword(
                     "- **Uplift**: the displayed skill score minus the displayed no-skill baseline score. "
                     "Published Skill Lift compares Overall only on the metrics and cases both arms scored, "
                     "so it can differ. Uplift does not set the verdict."
@@ -1109,7 +1110,7 @@ class BenchmarkReporter(ReporterBase):
                 "## Freshness",
                 "",
                 (
-                    "Regenerate this benchmark when the skill, evaluation dataset, target agent/model, "
+                    f"Regenerate this benchmark when the {subject_word()}, evaluation dataset, target agent/model, "
                     "evaluator version, environment, or scoring policy changes."
                 ),
                 "",
@@ -1462,7 +1463,7 @@ def _agent_table_label(
     private_labels: tuple[str, ...] = (),
 ) -> str:
     display = _agent_display_label(name, agent, private_labels)
-    return f"{display} (Baseline → Skill Uplift)"
+    return reword(f"{display} (Baseline → Skill Uplift)")
 
 
 def _agent_display_label(
@@ -1827,7 +1828,7 @@ def _baseline_coverage(agents: dict[str, dict[str, Any]], dim_id: str, *, baseli
     if not eligible:
         return "Not available"
     if with_baseline == eligible:
-        return "Yes, a no-skill baseline was scored"
+        return reword("Yes, a no-skill baseline was scored")
     if with_baseline == 0:
         return "No baseline score; uplift unavailable"
     return f"Baseline for {with_baseline} of {eligible} agents"

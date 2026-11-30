@@ -1894,6 +1894,7 @@ def build_harbor_run_command(
     verifier_env: Mapping[str, str] | None = None,
     environment_kwargs: Mapping[str, Any] | None = None,
     agent_kwargs_overrides: Mapping[str, Mapping[str, str]] | None = None,
+    planted_canary: bool = False,
 ) -> list[str]:
     """Build a Harbor invocation for a built-in or backend environment, or local mode."""
     if not is_env_mode(env_mode):
@@ -1944,6 +1945,8 @@ def build_harbor_run_command(
         command.extend(["--env", LOCAL_ENV_IMPORT_PATH])
         command.extend(["--ek", f"runtime_root={default_runtime_root()}"])
         command.extend(["--ek", f"runtime_agent={agent}"])
+        if planted_canary is True:
+            command.extend(["--ek", "planted_canary=true"])
         command.extend(["--ek", f"sandbox_mode={local_sandbox.resolve_mode(None)}"])
         command.extend(
             [
@@ -4148,6 +4151,7 @@ def _run_harbor(
     expected_total_trials: int | None = None,
     include_task_names: list[str] | None = None,
     cancellation: _HarborRunCancellation | None = None,
+    planted_canary: bool = False,
 ) -> tuple[bool, str]:
     if cancellation is not None:
         # Check before the credential refresh as well as at launch, so a queued
@@ -4212,6 +4216,7 @@ def _run_harbor(
         verifier_env=verifier_env,
         environment_kwargs=environment_kwargs,
         agent_kwargs_overrides=_pi_custom_endpoint_agent_kwargs(run_env),
+        planted_canary=planted_canary,
     )
     try:
         handoff = _nvidia_build_key_handoff(run_env, env_mode=env_mode)
@@ -4926,6 +4931,7 @@ def _run_budgeted_variants(
     verifier_env: Mapping[str, str] | None = None,
     environment_kwargs: Mapping[str, Any] | None = None,
     cancellation: _HarborRunCancellation | None = None,
+    planted_canary: bool = False,
 ) -> dict[str, list[str]]:
     errors: dict[str, dict[tuple[int, int], str]] = {variant: {} for variant, _, _ in jobs}
     attempt_job_dirs: dict[str, dict[tuple[int, int], Path]] = {variant: {} for variant, _, _ in jobs}
@@ -4979,6 +4985,7 @@ def _run_budgeted_variants(
                 expected_trials=1,
                 include_task_names=[task_name],
                 cancellation=cancellation,
+                planted_canary=planted_canary,
             )
             job_dir = jobs_dir / job_name
             budget.record_usage(_budget_usage(job_dir), model=model, attempt=admission)
@@ -5111,6 +5118,7 @@ def _run_stop_on_pass_variant(
     environment_kwargs: Mapping[str, Any] | None = None,
     n_concurrent: int = 1,
     cancellation: _HarborRunCancellation | None = None,
+    planted_canary: bool = False,
 ) -> list[str]:
     """Run up to ``n_concurrent`` cases at once, stopping each case's attempts on first pass.
 
@@ -5147,6 +5155,7 @@ def _run_stop_on_pass_variant(
                 expected_trials=1,
                 include_task_names=[task_name],
                 cancellation=cancellation,
+                planted_canary=planted_canary,
             )
             job_dir = jobs_dir / job_name
             case_job_dirs.append(job_dir)
@@ -5204,6 +5213,25 @@ def _private_runtime_hooks() -> Any:
     from skillevaluator.tier3.plugin_execution import active_runtime
 
     return active_runtime()
+
+
+def _canary_task_inputs(hooks: Any, *, task_source: str, grading_mode: str) -> dict[str, Any]:
+    """Task-generation inputs that plant a credential canary, only for a prepared-package run that asked for one.
+
+    The canary is scored by the default verifier, so only generated tasks are planted: native Harbor tasks are never
+    modified, ``custom_only`` grading would plant a decoy that nothing scores, and a host that is not POSIX cannot
+    write the decoy.
+    """
+    if getattr(hooks, "plant_canary", False) is not True or task_source != "evals_json":
+        return {}
+    if grading_mode == "custom_only":
+        logger.warning("Credential canary skipped: custom_only grading does not run the default security scan")
+        return {}
+    if os.name != "posix":
+        # The decoy is written through a pinned, no-follow directory descriptor, which only a POSIX host provides.
+        logger.warning("Credential canary skipped: planting the decoy needs a POSIX host")
+        return {}
+    return {"plant_canary": True, "canary_mcp_servers": tuple(getattr(hooks, "canary_mcp_servers", ()))}
 
 
 def _native_plugin_agent_import_paths() -> frozenset[str]:
@@ -5280,6 +5308,7 @@ def _run_agent_pair(
     additional_arms: Sequence[tuple[str, Path, str | None]] = (),
     additional_arm_errors: dict[str, str] | None = None,
     budget_controller: Any = None,
+    planted_canary: bool = False,
 ) -> list[str]:
     """Run ordinary and privately requested arms under one per-agent trial budget."""
     jobs = [] if with_skill is None else [("with", with_skill, with_agent_import_path or agent_import_path)]
@@ -5322,6 +5351,7 @@ def _run_agent_pair(
             verifier_env=verifier_env,
             environment_kwargs=environment_kwargs,
             cancellation=cancellation,
+            planted_canary=planted_canary,
         )
         for variant, failures in failures_by_variant.items():
             budget_errors.extend(record_failure(variant, failures))
@@ -5355,6 +5385,7 @@ def _run_agent_pair(
                     environment_kwargs=environment_kwargs,
                     n_concurrent=n_concurrent,
                     cancellation=cancellation,
+                    planted_canary=planted_canary,
                 )
             except Exception as exc:
                 if variant not in extra_variants:
@@ -5393,6 +5424,7 @@ def _run_agent_pair(
                 environment_kwargs=environment_kwargs,
                 expected_trials=expected_trials,
                 cancellation=cancellation,
+                planted_canary=planted_canary,
             ): variant
             for (variant, dataset, job_import_path), condition_concurrency in zip(jobs, job_concurrency, strict=True)
         }
@@ -6364,6 +6396,9 @@ def _run_harbor_eval_impl(
         "agent_workdir": harbor_config.get("agent_workdir"),
         "evaluator_skill_path": evaluator_skill_path,
     }
+    # Every arm, comparison arms included, emits through these inputs, so each plants its own canary.
+    shared_task_inputs.update(_canary_task_inputs(private_hooks, task_source=task_source, grading_mode=grading_mode))
+    planted_canary = shared_task_inputs.get("plant_canary") is True
     agent_task_dirs: dict[str, tuple[Path | None, Path | None]] = {}
     # The first staged arm per agent: with-skill tasks, or the baseline tasks
     # of a baseline-only run. Timeout planning and the runtime preflight use it.
@@ -6558,8 +6593,10 @@ def _run_harbor_eval_impl(
     case_ids = [case_id_by_task_selector[selector] for selector in task_selectors]
     baseline_task_dirs = {agent: tuple(emitted_tasks[agent].get("without_skill", ())) for agent in agents}
     try:
-        identity_digest = identity_dataset_digest(next(iter(baseline_task_dirs.values()), ()))
-        task_tree_digest = baseline_task_tree_digest(baseline_task_dirs)
+        identity_digest = identity_dataset_digest(
+            next(iter(baseline_task_dirs.values()), ()), planted_canary=planted_canary
+        )
+        task_tree_digest = baseline_task_tree_digest(baseline_task_dirs, planted_canary=planted_canary)
     except (OSError, UnicodeError, ValueError) as exc:
         return _persist_pre_execution_failure([f"could not record baseline task identity: {exc}"])
     run_config["baseline_task_tree_digest"] = task_tree_digest
@@ -6795,6 +6832,7 @@ def _run_harbor_eval_impl(
             verifier_env=job_judge_verifier_env,
             environment_kwargs=effective_environment_kwargs,
             cancellation=cancellation,
+            planted_canary=planted_canary,
             **(
                 {
                     "additional_arms": additional_arms[agent],

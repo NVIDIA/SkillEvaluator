@@ -169,8 +169,9 @@ reports. No Pages settings, site history branch or report URL are needed.
    - For `skill-checks-stable.yml@stable`, use the
      [stable comment template](templates/manual/comment-skill-checks-stable.yml) once
      the channel includes `comment-skill-checks-stable.yml`.
-   - For a versioned scan, use the
-     [1.2.1 comment template](bundles/1.2.1/comment-skill-checks.yml).
+   - For a versioned scan, copy the comment template from the same bundle as
+     your scan workflow. For new setups, use the
+     [1.3.0 comment template](bundles/1.3.0/comment-skill-checks.yml).
      Set its `uses:` and `tools-ref` to the reviewed comment revision and
      `trusted-evaluator-shas` to the approved scanner revision.
 3. After all scan-file edits, run

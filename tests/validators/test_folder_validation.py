@@ -588,6 +588,8 @@ Example.
                 "team-skills/team-skills/sample-skill",
                 "Valid team skill structure: team-skills/team-skills/.../sample-skill/",
             ),
+            # A team-skills/ folder inside skills/ is the nearest marker
+            ("skills/team-skills/sample-skill", "Invalid team-skills structure"),
             # A checkout inside a team-skills/ folder keeps its nearer skills/ layout
             ("team-skills/archive/checkout/skills/category/sample-skill", "Unexpected nesting depth for general skill"),
         ],

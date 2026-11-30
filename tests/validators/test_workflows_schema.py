@@ -273,6 +273,11 @@ metadata:
                 "team-workflows/team-workflows/sample-workflow",
                 "Valid team workflow structure: team-workflows/team-workflows/.../sample-workflow/",
             ),
+            # A team-workflows/ folder inside workflows/ is the nearest marker
+            (
+                "workflows/team-workflows/fastapi-setup",
+                "Invalid team-workflows structure. Expected: team-workflows/<team>/<workflow-name>/",
+            ),
             # A checkout inside a team-workflows/ folder keeps its nearer workflows/ layout
             (
                 "team-workflows/archive/checkout/workflows/category/fastapi-setup",

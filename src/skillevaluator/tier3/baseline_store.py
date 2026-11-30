@@ -111,7 +111,7 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
 
 
 def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> str:
-    """Hash staged entry kinds, permissions and contents, normalizing arm-specific task names."""
+    """Hash staged entry kinds, owner permissions and contents, normalizing arm-specific task names."""
     digest = hashlib.sha256(b"skillevaluator-baseline-task-tree-v2\0")
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
         for task_dir in sorted(task_dirs, key=lambda path: path.name):
@@ -140,7 +140,7 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> 
                 digest.update(len(file_header).to_bytes(8, "big"))
                 digest.update(file_header)
                 digest.update(stat.S_IFMT(metadata.st_mode).to_bytes(4, "big"))
-                digest.update(stat.S_IMODE(metadata.st_mode).to_bytes(2, "big"))
+                digest.update((stat.S_IMODE(metadata.st_mode) & 0o700).to_bytes(2, "big"))
                 if content is not None:
                     digest.update(len(content).to_bytes(8, "big"))
                     digest.update(content)
@@ -156,7 +156,7 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> 
                         remaining -= len(chunk)
                     if source.read(1):
                         raise ValueError(f"Staged baseline file changed while hashing: {path}")
-    return "sha256:" + digest.hexdigest()
+    return "sha256-v2:" + digest.hexdigest()
 
 
 def comparison_identity(run_config: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
@@ -204,8 +204,21 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
     source_dataset = source.get("identity_dataset_digest", source.get("dataset_digest"))
     if current_dataset != source_dataset or added or removed:
         reasons.append(f"dataset changed (cases added: {added[:16]}; removed: {removed[:16]})")
-    if current.get("baseline_task_tree_digest") != source.get("baseline_task_tree_digest"):
-        reasons.append("staged baseline task tree changed")
+    current_tree = current.get("baseline_task_tree_digest")
+    source_tree = source.get("baseline_task_tree_digest")
+    if current_tree != source_tree:
+        if (
+            isinstance(current_tree, str)
+            and isinstance(source_tree, str)
+            and current_tree.partition(":")[0] != source_tree.partition(":")[0]
+        ):
+            reasons.append(
+                "source run predates the current task-tree identity format"
+                if source_tree.startswith("sha256:")
+                else "source run uses a different task-tree identity format"
+            )
+        else:
+            reasons.append("staged baseline task tree changed")
     for field in ("attempt_policy", "score_policy", "evaluator_version"):
         if field == "score_policy" and current.get(field) is None:
             continue

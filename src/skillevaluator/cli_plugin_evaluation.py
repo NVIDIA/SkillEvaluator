@@ -33,15 +33,27 @@ _NOT_OFFERED = frozenset(
     }
 )
 
-# Same values and order as ``skillevaluator.tier3.plugin_native.PLUGIN_LOAD_CHOICES``, which this module does not
-# import so the command stays cheap to load; a test keeps the two in step.
+# Same values and order as ``skillevaluator.tier3.plugin_native.PLUGIN_LOAD_CHOICES`` and the lift modes
+# ``PluginOptions`` accepts, which this module does not import so the command stays cheap to load; a test keeps
+# them in step.
 PLUGIN_LOAD_CHOICES = ("wrapper", "native", "auto")
+LIFT_MODE_CHOICES = ("effectiveness", "integration", "both", "ladder")
 
 NO_DATASET_GUIDANCE = (
     "No evaluation cases were found for this bundle. Add evals/evals.json at the bundle root "
     "(it replaces the member skills' datasets), or add an evals/evals.json to one or more member "
     "skills (their datasets are combined)."
 )
+
+
+# Why no verdict was measured, for a run that did not ask for the ladder and one that did.
+_NO_VERDICT = {
+    False: (
+        "a verdict needs --lift-mode ladder with native Claude Code loading. The report's Paired comparisons "
+        "section has the lift of the bundle over its member skills."
+    ),
+    True: "the loose-parts arm did not run, so integration could not be separated from the parts.",
+}
 
 
 def quote_argument(value: object) -> str:
@@ -52,6 +64,16 @@ def quote_argument(value: object) -> str:
     # PowerShell also treats typographic single quotes as string delimiters.
     escaped = text.translate(str.maketrans({mark: mark * 2 for mark in "'\u2018\u2019\u201a\u201b"}))
     return f"'{escaped}'"
+
+
+def console_printer(console: Console) -> Callable[[str], None]:
+    """A line printer for text that comes from the bundle or the run: terminal controls are stripped."""
+    from skillevaluator.utils.rich_markup import strip_terminal_controls
+
+    def say(text: str) -> None:
+        console.print(strip_terminal_controls(text), markup=False, highlight=False, soft_wrap=True)
+
+    return say
 
 
 def print_load_decisions(say: Callable[[str], None], provenance: dict[str, Any]) -> None:
@@ -84,6 +106,40 @@ def print_load_decisions(say: Callable[[str], None], provenance: dict[str, Any])
             say(f"  {agent}: wrapper")
 
 
+def print_lift_results(say: Callable[[str], None], engine_result: dict[str, Any]) -> None:
+    """Say what the run found about integration, read from the retained eligibility rows.
+
+    Only a run that asked for more than effectiveness has anything to say. The retained rows hold ``yes``, ``no``
+    or nothing for a flag. A verdict exists only when the loose-parts arm ran (native Claude Code), so any other
+    run says that none was measured and why.
+    """
+    from skillevaluator.utils.redaction import redact_printable_text
+
+    provenance = engine_result.get("plugin_provenance")
+    report = engine_result.get("plugin_runtime_report")
+    mode = provenance.get("lift_mode") if isinstance(provenance, dict) else None
+    if mode in (None, "effectiveness"):
+        return
+    sections = report.get("sections") if isinstance(report, dict) else None
+    for section in sections if isinstance(sections, list) else ():
+        if not isinstance(section, dict) or section.get("key") != "eligibility":
+            continue
+        for row in section.get("rows") or ():
+            if not isinstance(row, list) or len(row) < 5 or not isinstance(row[1], str):
+                continue
+            agent, measure, eligible, verdict, reason = row[:5]
+            detail = redact_printable_text(str(reason), max_len=400) if reason else ""
+            if measure.startswith(("Integration lift", "Wrapper effect")):
+                if eligible is None and verdict is None:
+                    say(f"Integration verdict ({agent}): not measured; " + _NO_VERDICT[mode == "ladder"])
+                elif eligible == "yes":
+                    say(f"Integration verdict ({agent}): {verdict}")
+                else:
+                    say(f"Integration verdict ({agent}): {verdict or 'not measured'}; not eligible: {detail}")
+            elif measure == "Loose-parts control" and mode == "ladder":
+                say(f"Loose parts ({agent}): {verdict}: {detail}")
+
+
 def print_run_summary(
     console: Console,
     engine_result: dict[str, Any],
@@ -93,15 +149,13 @@ def print_run_summary(
 ) -> None:
     """Say where the run was kept, why an incomplete package is incomplete, and how to read it again."""
     from skillevaluator.utils.redaction import redact_printable_text
-    from skillevaluator.utils.rich_markup import strip_terminal_controls
 
-    def say(text: str) -> None:
-        # Paths and reasons come from the bundle's own names and manifest: never print terminal controls.
-        console.print(strip_terminal_controls(text), markup=False, highlight=False, soft_wrap=True)
-
+    # Paths and reasons come from the bundle's own names and manifest: never print terminal controls.
+    say = console_printer(console)
     provenance = engine_result.get("plugin_provenance")
     if isinstance(provenance, dict):
         print_load_decisions(say, provenance)
+    print_lift_results(say, engine_result)
     # A run that failed before it wrote a run directory has nothing to read later.
     if run_dir_value := engine_result.get("run_dir"):
         run_dir = Path(str(run_dir_value))
@@ -178,6 +232,19 @@ def build_evaluate_plugin_command(
             "evals/config.yml. Default: that setting, else wrapper."
         ),
     )
+    @click.option(
+        "--lift-mode",
+        "lift_mode",
+        type=click.Choice(LIFT_MODE_CHOICES),
+        default=None,
+        help=(
+            "What to measure: effectiveness (the full bundle against a baseline), integration (the full bundle "
+            "against its member skills), both, or ladder (both plus the bundle's loose parts, measured only for "
+            "native Claude Code). Every extra arm repeats every case and attempt. Integration needs cross-component "
+            "cases: without one it is refused, and both and ladder fall back to effectiveness. Overrides "
+            "plugin.lift_mode in evals/config.yml. Default: that setting, else effectiveness."
+        ),
+    )
     @click.pass_context
     def evaluate_plugin(
         ctx: click.Context,
@@ -186,6 +253,7 @@ def build_evaluate_plugin_command(
         repo_root: Path | None,
         block_on_incomplete: bool,
         plugin_load: str | None,
+        lift_mode: str | None,
         **run_options: Any,
     ) -> None:
         """Run Tier 3 live agent evaluation on a prepared runtime package.
@@ -193,11 +261,13 @@ def build_evaluate_plugin_command(
         PATH is the bundle root, any supported manifest file, or '.'. The command prepares a
         private wrapper from the unchanged authored tree and compares the with-bundle arm
         against a baseline arm; --plugin-load has each agent's own loader stage the bundle
-        instead. Results go to the results/ folder of the bundle root unless --results-dir (or
+        instead, and --lift-mode adds arms that compare the bundle with its member skills.
+        Results go to the results/ folder of the bundle root unless --results-dir (or
         SKILLEVALUATOR_RESULTS_DIR) names another folder; use one outside the bundle in CI.
         """
         from skillevaluator.cli_core import resolve_plugin_path
         from skillevaluator.evaluation.options import PluginOptions
+        from skillevaluator.tier3.plugin_preflight import LiftModeUsageError, announcer
         from skillevaluator.tier3.plugin_prepare import MissingDatasetError
         from skillevaluator.validators.policy import resolve_policy
 
@@ -205,6 +275,7 @@ def build_evaluate_plugin_command(
             policy = resolve_policy(profile=profile, policy_path=policy_path)
             plugin_options = PluginOptions(
                 plugin_load=plugin_load,
+                lift_mode=lift_mode,
                 repo_root=repo_root,
                 allowed_private_hosts=policy.mcp_allowed_private_hosts,
                 hook_allowed_urls=policy.hook_allowed_urls,
@@ -225,13 +296,18 @@ def build_evaluate_plugin_command(
                 block_on_incomplete=block_on_incomplete,
             )
 
+        announcing = announcer.set(console_printer(console))
         try:
             # Options this command does not offer take the defaults ``tier3 evaluate`` gives them.
             ctx.invoke(evaluate, **run_options, plugin_options=plugin_options, on_result=report_run)
         except click.ClickException as exc:
             if isinstance(exc.__cause__, MissingDatasetError):
                 raise click.ClickException(NO_DATASET_GUIDANCE) from exc.__cause__
+            if isinstance(exc.__cause__, LiftModeUsageError):
+                raise click.UsageError(str(exc.__cause__), ctx=ctx) from exc.__cause__
             raise
+        finally:
+            announcer.reset(announcing)
 
     shared = [copy.copy(param) for param in evaluate.params if param.name not in _NOT_OFFERED]
     for param in shared:

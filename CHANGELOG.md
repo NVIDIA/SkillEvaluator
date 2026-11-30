@@ -4,6 +4,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+## 1.3.0 - 2026-11-29
+
 ### Added
 
 - Bundle runs name their arms and baseline lift after the bundle in the console,

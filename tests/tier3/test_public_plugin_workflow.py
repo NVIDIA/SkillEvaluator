@@ -246,6 +246,13 @@ def test_authored_settings_apply_when_run_options_are_unset(tmp_path, monkeypatc
     from skillevaluator.validators import private_plugin_schema
 
     root = _plugin(tmp_path / "plugin")
+    # Integration needs a case that names two member skills, or the run is refused before any trial.
+    (root / "skills/b").mkdir()
+    (root / "skills/b/SKILL.md").write_text("---\nname: b\ndescription: Second member.\n---\nBody.\n", encoding="utf-8")
+    (root / "skills/a/evals/evals.json").write_text(
+        json.dumps([{"id": "one", "prompt": "Use a and b.", "cross_component": True, "expected_skills": ["a", "b"]}]),
+        encoding="utf-8",
+    )
     (root / "evals").mkdir()
     (root / "evals/config.yml").write_text(
         "schema_version: 1\nharbor:\n  trial_retries: 2\nplugin:\n  load: auto\n  lift_mode: integration\n",

@@ -82,3 +82,31 @@ to install from the locked tools revision during the job.
 
 The GitHub image uses its bundled system CA store and the runner's HTTP proxy
 settings. Use the native runtime if your provider needs a custom host CA bundle.
+
+## Prebuilt Tier 3 image
+
+Tier 3 already runs as an advisory check when selected in all-tier CI. On a
+Linux x86-64 Docker runner, a supporting workflow can install its Harbor
+runtime from a prebuilt image. The workflow pins bundled with 1.2.1 install
+Tier 3 from source.
+
+- On GitHub, set `tier3-image` under `jobs.skills.with`. The installer checks
+  the image revision, then installs its wheels offline into a Python 3.12
+  environment on the runner. Use a runner with glibc 2.28 or newer, such as
+  RHEL 8 or Ubuntu 24.04.
+  Harbor uses its Docker engine for the paired agent trials. On a self-hosted
+  runner that normally selects a named Docker context, set `DOCKER_HOST` to
+  the daemon endpoint. For a TCP endpoint also set `DOCKER_TLS_VERIFY=1`
+  and `DOCKER_CERT_PATH`.
+- On GitLab, set `SKILL_EVAL_TIER3_IMAGE` in the root CI variables. The
+  Docker executor runs the controller in the image and uses the pipeline's
+  existing TLS-protected Docker-in-Docker service for trials.
+
+Use the public `ghcr.io/nvidia/skillevaluator-tier3@sha256:<digest>` and
+matching tools commit from the **Release Tier 3 image** qualification job.
+If you also pin the Tier 2 image, both images must come from that tools
+commit. Keep the producer and feedback workflow pins and approved caller blob
+in sync. An empty Tier 3 image setting or native local mode selects the
+source installation. The image supplies the evaluator and its dependencies.
+Live trials still require committed cases, working agent and judge credentials,
+and network access for agent setup and inference. [Image release instructions](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/README.md)

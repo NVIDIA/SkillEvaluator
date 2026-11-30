@@ -3481,7 +3481,7 @@ validate.help_group_descriptions = {
 
 
 @cli.command("harness-check")
-@_target_argument
+@click.argument("target_path", type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--harness",
     default="all",
@@ -3544,7 +3544,8 @@ def harness_check(
 ) -> None:
     """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
     from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.report import run_harness_check
+    from skillevaluator.harness.plugin import ROOT_MANIFESTS, plugin_root_for
+    from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3562,45 +3563,30 @@ def harness_check(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",
                 param_hint="--harness-version",
             )
+        skill_manifest = None
+        # Resolve skill-file aliases without losing the lexical owner of a linked plugin manifest.
+        if target_path.name.casefold() not in ROOT_MANIFESTS and target_path.is_file():
+            resolved = target_path.resolve()
+            if resolved.name.casefold() == "skill.md":
+                skill_manifest = resolved
+        target = (
+            skill_manifest.parent if skill_manifest is not None else plugin_root_for(target_path, resolve_path=True)
+        )
         block = run_harness_check(
-            target_path, harness, harness_profiles, console=make_view_console(), verbose=verbose, config=config
+            target,
+            harness,
+            harness_profiles,
+            console=make_view_console(),
+            verbose=verbose,
+            config=config,
+            skill_manifest=skill_manifest,
         )
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
-        raise click.ClickException(f"No skills found in {target_path}")
-    from skillevaluator.validators.schema import SchemaValidator
-
-    requested_file = target_path if target_path.is_file() else None
-    for skill in block:
-        skill_path = Path(skill)
-        names = [p.name for p in skill_path.iterdir()] if skill_path.is_dir() else []
-        # Case-insensitive filesystems answer exists() for Skill.md too, so
-        # the check compares exact names. An explicit file argument keeps its
-        # identity: the tier 1 diagnostics follow the selected manifest, not
-        # the canonical sibling.
-        selected = (
-            requested_file
-            if requested_file is not None
-            and requested_file.name.casefold() == "skill.md"
-            and requested_file.parent.resolve() == skill_path.resolve()
-            else None
-        )
-        if "SKILL.md" not in names and any(n.casefold() == "skill.md" for n in names):
-            click.echo(
-                f"Tier 1 schema also fails for {skill_path.name}: no canonical SKILL.md "
-                "(pi additionally loads Skill.md and skill.md at some depths). "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
-            if selected is None:
-                continue
-        schema = SchemaValidator().validate(selected.parent if selected else skill_path, manifest=selected)
-        if not schema.passed and schema.errors:
-            name = selected.name if selected else Path(skill).name
-            click.echo(
-                f"Tier 1 schema also fails for {name}: {schema.errors[0].split(' in /', 1)[0]}. "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
+        raise click.ClickException(f"No skills found in {target_path.resolve()}")
+    for hint in schema_hints(block, target, skill_manifest):
+        click.echo(hint)
     if json_path is not None:
         json_path.write_text(json.dumps({"harness_compatibility": block}, indent=2), encoding="utf-8")
 

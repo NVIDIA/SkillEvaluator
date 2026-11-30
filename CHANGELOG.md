@@ -134,9 +134,14 @@ All notable changes to SkillEvaluator are documented in this file.
 ### Fixed
 
 - Native bundle evaluation accepts packages containing only hooks, LSP servers,
-  or supported settings when a selected native adapter can stage them. Packages
-  with no components supported by the selected loading mode still stop before
-  any trial.
+  or supported settings when a selected native adapter can stage them. Each
+  agent's native plan must support a present component; unsupported plans are
+  refused in native mode or fall back in auto mode with the reason recorded.
+  Packages with no runnable plan stop before any trial, naming their components
+  and the selected agents' loading modes.
+- On Windows, a `Harbor process-tree cleanup could not be confirmed` error
+  now reports `taskkill`'s exit code and bounded output, whether its deadline
+  elapsed, or whether a second interrupt cancelled the wait.
 - `quality-check` recognizes English, Russian, and Chinese vocabulary for
   triggers, instructions, examples, error handling, expected headings, and
   documentation for scripts, APIs, and resources. The packaged `quality_config`

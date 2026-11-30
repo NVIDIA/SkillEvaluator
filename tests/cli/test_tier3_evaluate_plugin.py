@@ -490,6 +490,8 @@ def test_a_package_with_nothing_to_run_is_refused_with_its_reasons(tmp_path, mon
 
     assert outcome.exit_code == 1
     assert "no runnable component for the selected loading mode and agents" in outcome.output
+    assert "present: none" in outcome.output and "load: wrapper" in outcome.output
+    assert "opencode=wrapper" in outcome.output
 
 
 def _incomplete_bundle(root: Path) -> Path:

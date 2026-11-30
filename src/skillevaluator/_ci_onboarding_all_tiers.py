@@ -63,6 +63,7 @@ _GL_EVALUATOR_JOBS = {
     "skill-evaluation-request-feedback",
     "skill-evaluation-feedback",
 }
+_GL_IMAGE_JOBS = {"skill-evaluation-image-tier2", "skill-evaluation-image-tier3"}
 
 
 def evaluator_timeout_seconds(minutes: int) -> int:
@@ -884,15 +885,18 @@ def gitlab_config_problem(text: str) -> str | None:
         document = yaml.safe_load(text)
     except yaml.YAMLError:
         return "invalid YAML"
+    return _gitlab_include_problem(document)
+
+
+def _gitlab_include_problem(document, *, official: bool = False) -> str | None:
     includes = document.get("include") if isinstance(document, dict) else None
     if not isinstance(includes, list) or len(includes) != 2:
         return "missing the pinned evaluator and trusted feedback includes"
     expected_rule = (
         '$CI_PIPELINE_SOURCE == "pipeline" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $SKILL_EVAL_FEEDBACK == "true"'
     )
-    pinned = re.compile(
-        r"https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/ci/gitlab/all-tiers\.yml"
-    )
+    repository = "NVIDIA/SkillEvaluator" if official else r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+    pinned = re.compile(rf"https://raw\.githubusercontent\.com/{repository}/[0-9a-f]{{40}}/ci/gitlab/all-tiers\.yml")
     remotes = [i for i in includes if isinstance(i, dict) and set(i) == {"remote"}]
     locals_ = [i for i in includes if i == {"local": GL_FEEDBACK, "rules": [{"if": expected_rule}]}]
     if len(remotes) != 1 or not isinstance(remotes[0]["remote"], str) or not pinned.fullmatch(remotes[0]["remote"]):
@@ -949,6 +953,7 @@ def gitlab_unguarded_jobs(text: str) -> list[str]:
         return []
     if not isinstance(document, dict):
         return []
+    official_include = _gitlab_include_problem(document, official=True) is None
     unguarded = []
     for name, job in document.items():
         if (
@@ -959,7 +964,16 @@ def gitlab_unguarded_jobs(text: str) -> list[str]:
             or name in _GL_EVALUATOR_JOBS
         ):
             continue
-        rules = _gitlab_rules(document, job)
+        # A tags/timeout override keeps the image job's own rules from the include.
+        # An older pin may have a same-named job defined entirely by the consumer.
+        if (
+            official_include
+            and name in _GL_IMAGE_JOBS
+            and job.keys().isdisjoint({"rules", "extends", "script", "run", "trigger"})
+        ):
+            rules = [GL_FEEDBACK_GUARD]
+        else:
+            rules = _gitlab_rules(document, job)
         first = rules[0] if isinstance(rules, list) and rules else None
         # A job keeping only/except cannot also carry the guard rules.
         if _gitlab_only_except(document, job) or not (

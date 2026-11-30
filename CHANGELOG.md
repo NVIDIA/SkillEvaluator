@@ -133,6 +133,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 CI runners can use a working-directory-relative `DOCKER_CERT_PATH`
+  for a TLS-protected Docker daemon. The image build also pins the tools that
+  produce the evaluator wheel. GitLab `ci status` recognizes the inherited
+  feedback guard when a consumer overrides an image job's runner tags.
+
 - `quality-check` recognizes English, Russian, and Chinese vocabulary for
   triggers, instructions, examples, error handling, expected headings, and
   documentation for scripts, APIs, and resources. The packaged `quality_config`

@@ -1231,15 +1231,55 @@ def test_gitlab_status_warns_about_root_jobs_without_feedback_guard(repository, 
     assert "a job without rules, only or except can extend" in normalized
 
 
-def test_gitlab_status_recognizes_tier2_job_overrides(repository, all_release, monkeypatch):
+@pytest.mark.parametrize(
+    ("tier2", "tier3", "warn"),
+    [
+        ({"tags": ["cpu"]}, {"tags": ["privileged-docker"]}, False),
+        ({"rules": []}, {"rules": None}, True),
+        ({"rules": [{"when": "always"}]}, {"only": ["main"]}, True),
+        ({"rules": [{"if": '$SKILL_EVAL_FEEDBACK == "true"', "when": "never"}]}, {"except": None}, False),
+        # An older include may leave these names available for root-defined jobs.
+        ({"script": "make"}, {"extends": ".custom"}, True),
+    ],
+    ids=["runner-tags", "empty-rules", "unguarded-rules", "guarded-rules", "custom-jobs"],
+)
+def test_gitlab_status_recognizes_tier2_job_overrides(repository, all_release, monkeypatch, tier2, tier3, warn):
     subprocess.run(
         ["git", "-C", str(repository), "remote", "set-url", "origin", "https://gitlab.example.test/group/consumer.git"],
         check=True,
     )
     assert invoke(repository, all_release, "--mode", "save").exit_code == 0
-    generated = (repository / ".gitlab-ci.yml").read_text()
-    output, _calls = _gitlab_status(
-        repository, monkeypatch, generated + "skill-evaluation-native-tier2:\n  tags: [cpu]\n"
-    )
+    generated = (repository / ".gitlab-ci.yml").read_text(encoding="utf-8")
+    overrides = {
+        ".custom": {"script": "make"},
+        "skill-evaluation-native-tier2": {"tags": ["cpu"]},
+        "skill-evaluation-image-tier2": tier2,
+        "skill-evaluation-image-tier3": tier3,
+    }
+    output, _calls = _gitlab_status(repository, monkeypatch, generated + yaml.safe_dump(overrides, sort_keys=False))
     assert "All-tier checks: configured" in output
-    assert "Warning" not in output
+    if warn:
+        assert "also run skill-evaluation-image-tier2, skill-evaluation-image-tier3." in " ".join(output.split())
+    else:
+        assert "Warning" not in output
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["local-include", "custom-pinned-include"])
+def test_gitlab_image_jobs_require_an_official_include_to_inherit_guard(repository, all_release, monkeypatch, pinned):
+    from skillevaluator import _ci_onboarding_all_tiers as all_tiers
+
+    subprocess.run(
+        ["git", "-C", str(repository), "remote", "set-url", "origin", "https://gitlab.example.test/group/consumer.git"],
+        check=True,
+    )
+    assert invoke(repository, all_release, "--mode", "save").exit_code == 0
+    root = (repository / ".gitlab-ci.yml").read_text(encoding="utf-8")
+    root = root.replace("NVIDIA/SkillEvaluator/", "acme/internal-ci/") if pinned else "include: [local-ci.yml]\n"
+    root += "skill-evaluation-image-tier3:\n  tags: [cpu]\n"
+    assert all_tiers.gitlab_unguarded_jobs(root) == ["skill-evaluation-image-tier3"]
+    output, _calls = _gitlab_status(repository, monkeypatch, root)
+    if pinned:
+        assert "All-tier checks: configured" in output
+        assert "also run skill-evaluation-image-tier3." in " ".join(output.split())
+    else:
+        assert "not an all-tier configuration" in output

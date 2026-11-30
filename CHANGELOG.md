@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
+  on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
+  `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
+
 - Add a Tier 2 registry overlap pilot that replays verified skill revisions
   into PostgreSQL with pgvector and returns bounded nearest-neighbor candidates
   with provenance. The pilot includes generation rebuild and activation

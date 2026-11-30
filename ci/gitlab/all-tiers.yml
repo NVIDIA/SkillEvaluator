@@ -16,6 +16,7 @@ variables:
   SKILL_EVAL_TIER1_PROVIDER: ''
   SKILL_EVAL_TIER1_MODEL: ''
   SKILL_EVAL_TIER2_IMAGE: ''
+  SKILL_EVAL_TIER3_IMAGE: ''
   SKILL_EVAL_TIER3_PROVIDER: ''
   SKILL_EVAL_TIER3_MODEL: ''
   SKILL_EVAL_TIER3_BASE_URL: ''
@@ -204,13 +205,15 @@ skill-evaluation-native:
         *",$SKILL_EVAL_TIER,"*) ;;
         *) echo "Tier $SKILL_EVAL_TIER is not selected"; exit 0 ;;
       esac
-      image_runtime=false
-      if [ "$SKILL_EVAL_TIER" = 2 ] && [ -n "${SKILL_EVAL_TIER2_IMAGE:-}" ]; then
-        if [ "$SKILL_EVAL_TOOLS_DIR" != /opt/skillevaluator ]; then
-          echo 'SKILL_EVAL_TIER2_IMAGE requires an immutable Tier 2 GHCR digest.' >&2
-          exit 1
-        fi
-        image_runtime=true
+      image_runtime=''
+      if [ "$SKILL_EVAL_TIER" = 2 ]; then
+        image_runtime="${SKILL_EVAL_TIER2_IMAGE:-}"
+      elif [ "${SKILL_EVAL_ENV_MODE:-docker}" = docker ]; then
+        image_runtime="${SKILL_EVAL_TIER3_IMAGE:-}"
+      fi
+      if [ -n "$image_runtime" ] && [ "$SKILL_EVAL_TOOLS_DIR" != /opt/skillevaluator ]; then
+        echo "SKILL_EVAL_TIER${SKILL_EVAL_TIER}_IMAGE requires an immutable Tier $SKILL_EVAL_TIER GHCR digest." >&2
+        exit 1
       fi
       # A merge request that changes no skill skips this paid tier; the
       # aggregate recomputes the same decision and records it as skipped.
@@ -220,7 +223,7 @@ skill-evaluation-native:
       fi
       python -I "$SKILL_EVAL_TOOLS_DIR/ci/eligible_gitlab.py"
       unset SKILLEVALUATOR_GITLAB_READ_TOKEN
-      if [ "$SKILL_EVAL_TIER" = 3 ]; then
+      if [ -z "$image_runtime" ] && [ "$SKILL_EVAL_TIER" = 3 ]; then
         if [ "$SKILL_EVAL_ENV_MODE" = docker ] && { ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1; }; then
           if [ "$(id -u)" != 0 ] || ! command -v apt-get >/dev/null 2>&1; then
             echo 'Install the Docker CLI, Compose v2 and Buildx on this runner before retrying.' >&2; exit 1
@@ -233,7 +236,7 @@ skill-evaluation-native:
           apt-get update -qq && apt-get install -y --no-install-recommends nodejs npm
         fi
       fi
-      if [ "$image_runtime" = false ]; then
+      if [ -z "$image_runtime" ]; then
         python -I -m pip --isolated install --index-url https://pypi.org/simple uv==0.13.8
         env -i PATH="$PATH" python -I -m uv --no-config --cache-dir "$SKILL_EVAL_TOOLS_DIR/.uv-cache" sync --locked --no-dev --extra "tier$SKILL_EVAL_TIER" --project "$SKILL_EVAL_TOOLS_DIR" --python 3.12 --default-index https://pypi.org/simple
         export PATH="$SKILL_EVAL_TOOLS_DIR/.venv/bin:$PATH"
@@ -267,7 +270,10 @@ skill-evaluation-native:
       if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID != $CI_PROJECT_ID'
       when: never
     # Rules omit the job so GitLab does not start its Docker service for tiers 1,2.
-    - if: '$SKILL_EVAL_TIERS !~ /(^|,)3(,|$)/'
+    - &skip_unselected_tier3
+      if: '$SKILL_EVAL_TIERS !~ /(^|,)3(,|$)/'
+      when: never
+    - if: '$SKILL_EVAL_ENV_MODE == "docker" && $SKILL_EVAL_TIER3_IMAGE =~ /^ghcr\.io\/nvidia\/skillevaluator-tier3@sha256:[a-f0-9]{64}$/'
       when: never
     - &native_merge_request {if: '$CI_PIPELINE_SOURCE == "merge_request_event"'}
     - &native_default_branch {if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'}
@@ -303,17 +309,22 @@ skill-evaluation-image-tier2:
   image:
     name: "$SKILL_EVAL_TIER2_IMAGE"
     entrypoint: [""]
-  before_script:
+  before_script: &verify_paid_image
     - |
       set -eu
-      if [ "${CI_JOB_IMAGE:-}" != "$SKILL_EVAL_TIER2_IMAGE" ]; then
-        echo 'The GitLab job image does not match the configured Tier 2 image.' >&2
+      case "$SKILL_EVAL_TIER" in
+        2) expected_image="$SKILL_EVAL_TIER2_IMAGE" ;;
+        3) expected_image="$SKILL_EVAL_TIER3_IMAGE" ;;
+        *) exit 1 ;;
+      esac
+      if [ "${CI_JOB_IMAGE:-}" != "$expected_image" ]; then
+        echo "The GitLab job image does not match the configured Tier $SKILL_EVAL_TIER image." >&2
         exit 1
       fi
       if [ "$SKILL_EVAL_TOOLS_REPOSITORY" != NVIDIA/SkillEvaluator ] ||
          [ -z "${SKILL_EVAL_TOOLS_REF:-}" ] ||
          [ "$(cat /opt/skillevaluator/revision 2>/dev/null)" != "$SKILL_EVAL_TOOLS_REF" ]; then
-        echo 'The Tier 2 image revision must match the official SKILL_EVAL_TOOLS_REF.' >&2
+        echo "The Tier $SKILL_EVAL_TIER image revision must match the official SKILL_EVAL_TOOLS_REF." >&2
         exit 1
       fi
       export SKILL_EVAL_TOOLS_DIR=/opt/skillevaluator
@@ -324,6 +335,25 @@ skill-evaluation-image-tier2:
     - *skip_unselected_tier2
     # GitLab pulls the job image before scripts run. Reject other names here.
     - if: '$SKILL_EVAL_TIER2_IMAGE !~ /^ghcr\.io\/nvidia\/skillevaluator-tier2@sha256:[a-f0-9]{64}$/'
+      when: never
+    - *native_merge_request
+    - *native_default_branch
+    - *native_web_default_branch
+
+skill-evaluation-image-tier3:
+  # Keep the protected Docker-in-Docker service used by the source-built controller.
+  extends: skill-evaluation-native
+  image:
+    name: "$SKILL_EVAL_TIER3_IMAGE"
+    entrypoint: [""]
+  before_script: *verify_paid_image
+  rules:
+    - *native_skip_feedback
+    - *native_skip_fork
+    - *skip_unselected_tier3
+    - if: '$SKILL_EVAL_ENV_MODE != "docker"'
+      when: never
+    - if: '$SKILL_EVAL_TIER3_IMAGE !~ /^ghcr\.io\/nvidia\/skillevaluator-tier3@sha256:[a-f0-9]{64}$/'
       when: never
     - *native_merge_request
     - *native_default_branch
@@ -407,6 +437,9 @@ skill-evaluation-aggregate:
       artifacts: true
       optional: true
     - job: skill-evaluation-image-tier2
+      artifacts: true
+      optional: true
+    - job: skill-evaluation-image-tier3
       artifacts: true
       optional: true
     - job: skill-evaluation-tier1-llm

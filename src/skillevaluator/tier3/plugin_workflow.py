@@ -98,7 +98,15 @@ def evaluate_plugin(
     from skillevaluator.tier3.plugin_comparisons import ComparisonOptions
     from skillevaluator.tier3.plugin_evidence import EvidenceOptions
     from skillevaluator.tier3.plugin_execution import evaluate_prepared_plugin
-    from skillevaluator.tier3.plugin_prepare import SourceIdentity, prepare_runtime_package
+    from skillevaluator.tier3.plugin_native import apply_native_refusals, resolve_plugin_load
+    from skillevaluator.tier3.plugin_preflight import (
+        announcer,
+        check_dataset,
+        choose_lift_mode,
+        plan_arms,
+        require_baseline_for_lift,
+    )
+    from skillevaluator.tier3.plugin_prepare import SourceIdentity, prepare_runtime_package, read_dataset_entries
     from skillevaluator.tier3.results_location import plugin_results_directory
     from skillevaluator.validators.private_plugin_schema import validate_inventory_schema
 
@@ -117,7 +125,8 @@ def evaluate_plugin(
     config, controls = _load_config(inventory.root)
     authored = config.get("plugin", {})
     load = plugin_options.plugin_load or authored.get("load", "wrapper")
-    mode = plugin_options.lift_mode or authored.get("lift_mode", "effectiveness")
+    requested_mode = plugin_options.lift_mode or authored.get("lift_mode", "effectiveness")
+    require_baseline_for_lift(requested_mode, options.skip_baseline)
     retries = plugin_options.trial_retries
     if retries is None:
         retries = config.get("harbor", {}).get("trial_retries", 0)
@@ -151,11 +160,41 @@ def evaluate_plugin(
         ),
         None,
     )
+    # Check the cases the run will use before any arm is planned, so a run that cannot show what was asked
+    # for, or whose signal fields cannot be scored, stops here instead of after the agents have run. The
+    # runner keeps the first N staged cases, N being --max-cases, else harbor.max_cases.
+    member_names = [Path(str(member.path)).name for member in package.skills]
+    case_limit = options.max_cases if options.max_cases is not None else config.get("harbor", {}).get("max_cases")
+    readiness = check_dataset(read_dataset_entries(package, dataset)[:case_limit], member_names)
+    readiness.require_valid_fields()
+    mode, lift_note = choose_lift_mode(requested_mode, readiness)
     comparison = (
         None if mode == "effectiveness" else ComparisonOptions(member_skills=True, loose_parts=mode == "ladder")
     )
     if mode == "integration":
         options = replace(options, skip_baseline=True)
+    announce = announcer.get()
+    plan_lines: list[str] = []
+    if announce is not None and readiness.n_cases:
+        decisions = (
+            apply_native_refusals(
+                load, resolve_plugin_load(load, agents, env_mode=options.env_mode), package.native_source
+            )
+            if mode == "ladder"
+            else None
+        )
+        arm_plan = plan_arms(
+            mode,
+            agents,
+            baseline=not options.skip_baseline,
+            has_member_skills=bool(package.native_source.member_skills),
+            decisions=decisions,
+            source=package.native_source,
+        )
+        plan_lines = [
+            *([lift_note] if lift_note else []),
+            *arm_plan.lines(n_cases=readiness.n_cases, n_attempts=options.n_attempts),
+        ]
     evidence = EvidenceOptions(
         probe_mcp=bool(plugin_options.probe_mcp),
         env_grants=plugin_options.probe_mcp_env,
@@ -177,6 +216,9 @@ def evaluate_plugin(
     staged_config = yaml.safe_dump(config).encode("utf-8") if config else None
 
     def run_prepared(prepared: EvaluationOptions) -> dict[str, Any]:
+        # Said once, just before the first agent starts: a setup-only retry calls this again.
+        while plan_lines:
+            announce(plan_lines.pop(0))
         if staged_config is not None:
             (prepared.skill_path / "evals" / "config.yml").write_bytes(staged_config)
         for name, raw in controls.items():

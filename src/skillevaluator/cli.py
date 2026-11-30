@@ -21,6 +21,7 @@ import click
 
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
+from skillevaluator.cli_plugin_evaluation import build_evaluate_plugin_command
 from skillevaluator.cli_plugin_reporting import build_report_plugin_command
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
@@ -102,6 +103,7 @@ from skillevaluator.validators.pii_waivers import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from skillevaluator.evaluation.options import PluginOptions
     from skillevaluator.reporting.presentation import FinalRenderContext
     from skillevaluator.validators.policy import ValidationPolicy
 
@@ -3479,7 +3481,7 @@ validate.help_group_descriptions = {
 
 
 @cli.command("harness-check")
-@_target_argument
+@click.argument("target_path", type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--harness",
     default="all",
@@ -3542,7 +3544,8 @@ def harness_check(
 ) -> None:
     """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
     from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.report import run_harness_check
+    from skillevaluator.harness.plugin import ROOT_MANIFESTS, plugin_root_for
+    from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3560,45 +3563,30 @@ def harness_check(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",
                 param_hint="--harness-version",
             )
+        skill_manifest = None
+        # Resolve skill-file aliases without losing the lexical owner of a linked plugin manifest.
+        if target_path.name.casefold() not in ROOT_MANIFESTS and target_path.is_file():
+            resolved = target_path.resolve()
+            if resolved.name.casefold() == "skill.md":
+                skill_manifest = resolved
+        target = (
+            skill_manifest.parent if skill_manifest is not None else plugin_root_for(target_path, resolve_path=True)
+        )
         block = run_harness_check(
-            target_path, harness, harness_profiles, console=make_view_console(), verbose=verbose, config=config
+            target,
+            harness,
+            harness_profiles,
+            console=make_view_console(),
+            verbose=verbose,
+            config=config,
+            skill_manifest=skill_manifest,
         )
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
-        raise click.ClickException(f"No skills found in {target_path}")
-    from skillevaluator.validators.schema import SchemaValidator
-
-    requested_file = target_path if target_path.is_file() else None
-    for skill in block:
-        skill_path = Path(skill)
-        names = [p.name for p in skill_path.iterdir()] if skill_path.is_dir() else []
-        # Case-insensitive filesystems answer exists() for Skill.md too, so
-        # the check compares exact names. An explicit file argument keeps its
-        # identity: the tier 1 diagnostics follow the selected manifest, not
-        # the canonical sibling.
-        selected = (
-            requested_file
-            if requested_file is not None
-            and requested_file.name.casefold() == "skill.md"
-            and requested_file.parent.resolve() == skill_path.resolve()
-            else None
-        )
-        if "SKILL.md" not in names and any(n.casefold() == "skill.md" for n in names):
-            click.echo(
-                f"Tier 1 schema also fails for {skill_path.name}: no canonical SKILL.md "
-                "(pi additionally loads Skill.md and skill.md at some depths). "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
-            if selected is None:
-                continue
-        schema = SchemaValidator().validate(selected.parent if selected else skill_path, manifest=selected)
-        if not schema.passed and schema.errors:
-            name = selected.name if selected else Path(skill).name
-            click.echo(
-                f"Tier 1 schema also fails for {name}: {schema.errors[0].split(' in /', 1)[0]}. "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
+        raise click.ClickException(f"No skills found in {target_path.resolve()}")
+    for hint in schema_hints(block, target, skill_manifest):
+        click.echo(hint)
     if json_path is not None:
         json_path.write_text(json.dumps({"harness_compatibility": block}, indent=2), encoding="utf-8")
 
@@ -4382,8 +4370,13 @@ def evaluate(
     progress: str,
     progress_interval: float | None,
     verbose: bool,
+    *,
+    plugin_options: PluginOptions | None = None,
+    on_result: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Run Tier 3 live agent evaluation."""
+    # ``plugin_options`` and ``on_result`` are not command-line options: only the Tier 3 command for a
+    # prepared runtime package passes them, and both default to off, which leaves this command unchanged.
     from skillevaluator.evaluation import EvaluationOptions, EvaluationService
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
 
@@ -4396,8 +4389,13 @@ def evaluate(
         raise click.UsageError("--compare-to is mutually exclusive with --skip-with-skill")
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 
+    evaluation_root = skill_path
+    if plugin_options is not None:
+        from skillevaluator.cli_core import resolve_plugin_path
+
+        evaluation_root = resolve_plugin_path(skill_path)
     try:
-        merged_config, _ = load_evals_config(skill_path)
+        merged_config, _ = load_evals_config(evaluation_root)
     except EvalsConfigError as exc:
         raise click.UsageError(str(exc)) from exc
     harbor_config = merged_config.get("harbor", {})
@@ -4504,7 +4502,7 @@ def evaluate(
                 console.print(
                     Panel(
                         Text(
-                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.25.0 single-pod "
+                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.27.0 single-pod "
                             "GKE execution shares the pod service account and metadata server with evaluated skill commands.",
                             style="yellow",
                         ),
@@ -4518,7 +4516,11 @@ def evaluate(
             stream=click.get_text_stream("stderr"),
             refresh_interval=progress_interval,
         )
-        engine_result = service.evaluate(options, progress_reporter=progress_reporter)
+        engine_result = (
+            service.evaluate_plugin(options, plugin_options=plugin_options, progress_reporter=progress_reporter)
+            if plugin_options is not None
+            else service.evaluate(options, progress_reporter=progress_reporter)
+        )
         failure = service.failure_reason(engine_result)
         display_result = engine_result
         if failure and (
@@ -4533,7 +4535,9 @@ def evaluate(
         if isinstance(display_result, dict):
             from skillevaluator.tier3.result_display import render_evaluation_result
 
-            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=skill_path)
+            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=evaluation_root)
+        if on_result is not None and isinstance(engine_result, dict):
+            on_result(engine_result)
         if failure:
             raise click.exceptions.Exit(1)
     except (click.ClickException, click.exceptions.Exit):
@@ -5153,6 +5157,14 @@ tier3.add_command(init_harbor_task, "init-harbor-task")
 tier3.add_command(compare, "compare")
 tier3.add_command(view, "view")
 tier3.add_command(tier3_doctor_command, "doctor")
+tier3.add_command(
+    build_evaluate_plugin_command(
+        evaluate,
+        console=console,
+        command_class=tier3.command_class,
+        context_settings=CONTEXT_SETTINGS,
+    )
+)
 tier3.add_command(
     build_report_plugin_command(
         report_options=_report_options,

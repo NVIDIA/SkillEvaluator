@@ -87,7 +87,7 @@ GATEWAY_AGENT_DEFAULT_MODELS = {
 # OpenCode drives OpenAI through a Chat Completions tool loop, and GPT-6.1 Sol
 # supports tool calls only on the Responses API.
 OPENCODE_OPENAI_DEFAULT_MODEL = "gpt-5.6-sol"
-EMBEDDING_DEFAULT_NVIDIA = "nvidia/nemotron-3-embed-1b"
+EMBEDDING_DEFAULT_NVIDIA = "nvidia/nemotron-3.5-embed-1b"
 EMBEDDING_DEFAULT_GATEWAY = "nvidia/nvidia/nemotron-3-embed-1b"
 _EMBEDDING_DEFAULT_MODELS = {
     "openai": "text-embedding-3-small",

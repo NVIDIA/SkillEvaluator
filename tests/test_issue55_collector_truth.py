@@ -993,7 +993,7 @@ def test_authoritative_default_aggregate_rejects_real_harbor_step_exception_with
 
     assert result["execution_status"] == "failed"
     assert result["agents"]["opencode"]["conditions"]["with_skill"]["scored_attempts"] == 0
-    assert "constituent" in " ".join(result["execution_errors"]).casefold()
+    assert "Constituent step judge-crashed: RuntimeError: judge unavailable" in " ".join(result["execution_errors"])
 
 
 def test_authoritative_default_aggregate_rejects_present_empty_step_exception(tmp_path: Path) -> None:

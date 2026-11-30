@@ -282,6 +282,74 @@ including sample sizes and the lack of independent human labels.
   </Accordion>
 </AccordionGroup>
 
+### Bundle cases
+
+A bundle run (`tier3 evaluate-plugin`, see
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation)) reads the same
+case format, plus two optional kinds of field that tell the run what the bundle's
+parts should do together.
+
+A **cross-component case** shows the parts of a bundle working together. It sets
+`cross_component` to `true` and lists two or more of the bundle's member skills,
+by folder name, in `expected_skills`. Names are compared without case or
+surrounding spaces.
+
+```json title="skills/review/evals/evals.json"
+{
+  "skill_name": "review",
+  "evals": [
+    {
+      "id": "review-and-fix",
+      "prompt": "Review the failing change, then fix what the review finds.",
+      "expected_output": "A review of the change and a fix for each finding",
+      "cross_component": true,
+      "expected_skills": ["review", "fix"]
+    }
+  ]
+}
+```
+
+Without at least one such case among the cases the run will use (the first `--max-cases` or
+`harbor.max_cases` cases, when either is set), `--lift-mode integration` is refused and `both`
+and `ladder` fall back to effectiveness (see
+[Dataset readiness](/skills/skillevaluator/bundle-evaluation#dataset-readiness)).
+One case is enough to start the run, but the integration verdict of a `ladder` run
+needs at least five paired cross-component cases.
+A root `evals/` dataset replaces the member skills' datasets, so a
+cross-component case in a member skill is not counted once a root dataset exists.
+
+#### Behavior-signal fields
+
+These fields are advisory. They feed the **Behavior signals** section of the
+bundle report, which scores the with-bundle arm where a case declares an
+expectation. A `--lift-mode` run also scores the member-skills arm for the skills
+it stages and, for `ladder`, the loose-parts arm. The fields never change a
+trial's score or its pass or fail result. A field that is absent or `null` is not
+scored. The one exception to "where a case declares an expectation" is the
+arguments check of a run with `--probe-mcp`: it also scores a call to an MCP tool
+whose input schema the probe read, with no dataset rule (see
+[Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers)).
+
+| Field | Format | What it checks |
+| --- | --- | --- |
+| `expected_tools` | List of refs, at most 64 | What the agent should call. Recall is the share of these it called, and precision is the share of the distinct tools it called that were expected or acceptable (a plain tool that no ref names, such as `Read`, is not counted). Refs to skills, subagents and commands are scored as routing, and the rest (MCP servers, LSP servers and plain tools) as tool selection. |
+| `acceptable_tools` | List of refs, at most 64 | Calls that are fine but not required: they count as correct for precision and are not needed for recall. |
+| `decoy_tools` | List of refs, at most 64 | Calls the agent should not make. Each call to one is a decoy call and never counts as correct. A ref that also matches `expected_tools` or `acceptable_tools` is an error. |
+| `tool_arguments` | List of rules, at most 32 | Rules for the arguments of a tool: each names a `tool` and at least one of `required`, `schema`, `equals`, `contains` or `pattern`. |
+| `expected_order` | List of `[before, after]` edges, at most 64 | Calls that must happen in that order. Each side is a ref or a list of up to 16 alternative refs. |
+| `handoffs` | List of objects, at most 32 | A value or a file a `producer` component passes to a `consumer` component: `producer`, `consumer`, and a `value` or an `artifact` path. |
+| `conflict_probes` | List of objects, at most 32 | A choice between overlapping parts: `id`, `must_use` and `must_not_use`. |
+
+A ref is a string such as `Skill:review`, `Agent:planner`, `Command:ship`,
+`MCP:docs` or `MCP:docs/search`, `LSP:python`, or a tool name such as `Bash`. It
+matches without regard to case and accepts `fnmatch` globs. Each ref is at most
+256 characters.
+
+The run checks these fields before any agent starts and stops when one cannot be
+scored: a wrong type, a size over its bound, an empty ref, a decoy that is also
+expected, or an order edge that can never pass. `tier3 validate` does not check
+them.
+
 ## Migrate a legacy dataset
 
 Preview a conversion without writing files:

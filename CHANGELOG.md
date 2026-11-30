@@ -6,8 +6,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.
   Tier 2 reports identify catalog targets and distinguish completed context
-  checks from unavailable, skipped, and incomplete comparisons. A requested
-  plugin catalog that cannot be used now makes `dedup-scan` exit 1.
+  checks from unavailable, skipped, and incomplete comparisons. A missing,
+  malformed, or incompatible requested plugin catalog now makes `dedup-scan` exit 1.
 
 ## 1.3.0 - 2026-11-29
 

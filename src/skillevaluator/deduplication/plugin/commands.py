@@ -299,13 +299,15 @@ def run_plugin_dedup_scan(
     except SecurePathError as exc:
         results.append(_security_result(exc, stage="catalog"))
         results.extend(_catalog_skips("Unsafe bundle source; catalog comparisons did not run"))
-    except (ValueError, SimilarityConfigError) as exc:
-        reason = llm_failure_diagnostic(exc) if isinstance(exc, SimilarityConfigError) else str(exc)
+    except SimilarityConfigError as exc:
+        reason = f"Local catalog comparison unavailable: {llm_failure_diagnostic(exc)}"
+        results.extend(_catalog_skips(reason)[len(results) - catalog_start :])
+    except ValueError as exc:
         missing_checks = (
             (INTER_SKILL_NAME, INTER_SKILL_DESCRIPTION, INTER_SKILL_KEY),
             (INTER_PLUGIN_NAME, INTER_PLUGIN_DESCRIPTION, INTER_PLUGIN_KEY),
         )[len(results) - catalog_start :]
-        message = f"Local catalog comparison unavailable: {reason}"
+        message = f"Local catalog comparison unavailable: {exc}"
         for name, description, key in missing_checks:
             result = ValidationResult(validator_name=name, validator_description=description)
             record_similarity(result, key, status="incomplete", catalog_entries=None, matches=[], reason=message)

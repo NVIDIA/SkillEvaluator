@@ -36,6 +36,7 @@ _BUNDLE_PHRASES = {
     "skill lift": "lift over baseline",
     "without the target skill": "without the target bundle",
     "without the skill": "without the bundle",
+    "not scored with the skill": "not scored with the bundle",
     "Without skill": "Without bundle",
     "without skill": "without bundle",
     "With-Skill": "With-Bundle",
@@ -49,7 +50,7 @@ _BUNDLE_PHRASES = {
     "skill score": "bundle score",
     "skill-assisted": "bundle-assisted",
 }
-_BUNDLE_RESULT_KEYS = ("plugin_provenance", "plugin_inventory", "plugin_runtime_report")
+_BUNDLE_RESULT_KEYS = ("plugin_provenance", "plugin_inventory", "plugin_runtime_report", "plugin_static_report")
 _PATTERN = re.compile(
     r"(?<![\w/-])(?:"
     + "|".join(re.escape(phrase) for phrase in sorted(_BUNDLE_PHRASES, key=len, reverse=True))
@@ -109,9 +110,13 @@ def for_bundle_runs(render: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(render)
     def scoped(skill_path: Path, run_dir: Path, **kwargs: Any) -> Any:
         from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME
+        from skillevaluator.reporting.plugin_static_io import STATIC_REPORT_FILENAME
 
-        snapshot = Path(run_dir).expanduser() / RUNTIME_REPORT_FILENAME
-        with bundle_run_wording(is_bundle_result(kwargs.get("engine_result")) or snapshot.is_file()):
+        root = Path(run_dir).expanduser()
+        with bundle_run_wording(
+            is_bundle_result(kwargs.get("engine_result"))
+            or any((root / name).is_file() for name in (RUNTIME_REPORT_FILENAME, STATIC_REPORT_FILENAME))
+        ):
             return render(skill_path, run_dir, **kwargs)
 
     return scoped

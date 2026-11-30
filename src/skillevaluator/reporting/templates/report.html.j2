@@ -88,7 +88,7 @@
 {%- endmacro %}
 {% macro unavailable_lift(score, baseline, activation) -%}
 {%- if activation.get('status') == 'never_activated' -%}inconclusive: skill never activated
-{%- elif score is none and baseline is not none -%}with-skill unavailable
+{%- elif score is none and baseline is not none -%}{{ 'with-skill unavailable' | reword }}
 {%- elif score is none -%}N/A lift
 {%- elif baseline is not none -%}comparison unavailable
 {%- else -%}no baseline lift{%- endif -%}
@@ -1769,7 +1769,8 @@
                 </div>
             </div>
             {# Tiles retain populated tier summaries; presentation scope also exposes absent tiers truthfully. #}
-            {% set initial_tab = tabs[0].id if tabs else 'tier1' %}
+            {% set initial_tab = 'tier3' if report_scope == 'tier3' and has_tier3 else (tabs[0].id if tabs else 'tier1') %}
+            {% set passive_preflight = report_scope == 'tier3' and (tabs | selectattr('id', 'equalto', 'tier1') | selectattr('empty') | list) %}
             {#- With one tier, the executive summary below carries the numbers. -#}
             {% set single_tier = tabs | length < 2 and presentation.tiers.values() | selectattr('displayed') | list | length < 2 %}
 {% macro absent_tier_tile(number, tier) %}
@@ -1790,15 +1791,16 @@
                      aria-pressed="{{ 'true' if initial_tab == 'tier1' else 'false' }}"
                      onclick="showTab('tier1')"
                      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();showTab('tier1');}"
-                     aria-label="Open Tier 1: Security and Static Validation"
-                     title="Open Tier 1: Security and Static Validation">
+                     aria-label="{{ 'Open static preflight evidence' if passive_preflight else 'Open Tier 1: Security and Static Validation' }}"
+                     title="{{ 'Open static preflight evidence' if passive_preflight else 'Open Tier 1: Security and Static Validation' }}">
                     <div class="tier-card-head">
                         <span class="tier-card-label">Tier 1</span>
-                        {% if not single_tier %}<span class="tier-card-verdict">{{ 'N/A' if presentation.tiers[1].display_status == 'not_applicable' else verdict_words[{'pass': 'pass', 'fail': 'fail', 'warn': 'incomplete'}.get(t1_class, 'skipped')] }}</span>{% endif %}
+                        {% if passive_preflight %}<span class="tier-card-verdict">Snapshot</span>
+                        {% elif not single_tier %}<span class="tier-card-verdict">{{ 'N/A' if presentation.tiers[1].display_status == 'not_applicable' else verdict_words[{'pass': 'pass', 'fail': 'fail', 'warn': 'incomplete'}.get(t1_class, 'skipped')] }}</span>{% endif %}
                     </div>
-                    <p class="tier-card-title">Security &amp; Static Validation</p>
+                    <p class="tier-card-title">{{ 'Static preflight' if passive_preflight else 'Security & Static Validation' }}</p>
                     <div class="tier-card-stats">
-                        {% if not single_tier %}
+                        {% if not single_tier and not passive_preflight %}
                         {% if tier1_summary.issue_count %}<span><strong>{{ tier1_summary.issue_count }}</strong> finding{{ 's' if tier1_summary.issue_count != 1 else '' }}</span>
                         {% elif ui_t1_executed %}<span><strong>{{ ui_t1_pass }}</strong> of {{ ui_t1_executed }} checks passed</span>
                         {% elif ui_t1_na %}<span><strong>{{ ui_t1_na }}</strong> not applicable</span>
@@ -1878,8 +1880,9 @@
         {% for tab in workspace_tabs %}
         <div id="tab-{{ tab.id }}" class="tab-content {{ 'active' if tab.id == initial_tab else '' }}" tabindex="-1" aria-label="{{ tab.label }}">
         {% if tab.empty | default(false) %}
+            {% if passive_preflight and tab.id == 'tier1' %}<h2>Static preflight evidence</h2>{% endif %}
             {{ render_plugin_evidence(plugin_evidence, tab.id) }}
-            <section class="tier-empty"><h2>{{ tab.label }} · {{ presentation.tiers[tab.number].summary }}</h2><p>No check evidence was recorded for this tier.</p></section>
+            {% if not (passive_preflight and tab.id == 'tier1') %}<section class="tier-empty"><h2>{{ tab.label }} · {{ presentation.tiers[tab.number].summary }}</h2><p>No check evidence was recorded for this tier.</p></section>{% endif %}
         {% elif tab.id == 'tier1' %}
         {% set results = tier1_display_results %}
         {% set skills = tier1_skills %}
@@ -2812,14 +2815,14 @@
                                 <div class="mini-bar"><span style="width:{{ (dim_score * 100) | round(0) }}%; background:{{ dim_color }};"></span></div>
                             </div>
                             {% else %}
-                            <span class="metric-value" style="color:{{ dim_color }}" title="{{ 'with-skill arm not run' if t3_baseline_only else 'not scored with the skill' }}">N/A</span>
+                            <span class="metric-value" style="color:{{ dim_color }}" title="{{ ('with-skill arm not run' if t3_baseline_only else 'not scored with the skill') | reword }}">N/A</span>
                             {% endif %}
                         </td>
                         <td{% if dim.id == 'discoverability' and 'skill_execution' in baseline_na_metrics %} title="No-skill baseline: {{ 'skill_execution' | not_applicable_reason }}"{% elif dim.id == 'efficiency' and 'skill_efficiency' in baseline_na_metrics %} title="No-skill baseline: {{ 'skill_efficiency' | not_applicable_reason }}"{% endif %}>
                             {% if dim.baseline is not none %}{{ "%.2f" | format(dim.baseline) }}{% else %}<span title="{{ 'baseline not run' if t3_baseline_coverage and t3_baseline_coverage.status == 'skipped' and t3_recorded_baseline is mapping and t3_recorded_baseline.get('execution_status') == 'skipped' else 'baseline quality unavailable' }}">N/A</span>{% endif %}
                         </td>
                         <td style="color:{{ 'var(--success-color)' if dim.lift is not none and dim.lift >= tier3_lift_pass_threshold else ('var(--danger-color)' if dim.lift is not none and dim.lift <= tier3_lift_fail_threshold else 'var(--text-secondary)') }};font-weight:600;">
-                            {% if dim.lift is not none %}{{ "%+.2f" | format(dim.lift) }}{% else %}<span title="{% if t3_best_agent.get('skill_activation', {}).get('status') == 'never_activated' %}inconclusive: skill never activated{% elif t3_baseline_only %}baseline-only run{% elif dim_score is none %}with-skill unavailable{% elif dim.baseline is not none %}comparison unavailable{% else %}no baseline score{% endif %}">N/A</span>{% endif %}
+                            {% if dim.lift is not none %}{{ "%+.2f" | format(dim.lift) }}{% else %}<span title="{% if t3_best_agent.get('skill_activation', {}).get('status') == 'never_activated' %}inconclusive: skill never activated{% elif t3_baseline_only %}baseline-only run{% elif dim_score is none %}{{ 'with-skill unavailable' | reword }}{% elif dim.baseline is not none %}comparison unavailable{% else %}no baseline score{% endif %}">N/A</span>{% endif %}
                         </td>
                         {% set dim_regressed = dim.verdict == 'PASS' and dim.lift is not none and dim.lift <= tier3_lift_fail_threshold %}
                         <td>{% if dim.verdict %}<span class="t3-pill {{ 'warning' if dim_regressed else ('ok' if dim.verdict == 'PASS' else ('critical' if dim.verdict == 'FAIL' else 'warning')) }}">{{ dim.verdict }}{{ ' · regressed' if dim_regressed else '' }}</span>{% else %}<span class="t3-pill warning">No verdict</span>{% endif %}</td>
@@ -2837,9 +2840,9 @@
                             {% if dim.comparison and dim.comparison.status != 'comparable' %}<p class="t3-dim-hint">{% if dim.comparison.label %}<strong>{{ dim.comparison.label }}</strong>{% endif %}{% if dim.comparison.with_skill is number and dim.comparison.baseline is number and dim.comparison.lift is number %}: {{ "%.2f" | format(dim.comparison.baseline) }} → {{ "%.2f" | format(dim.comparison.with_skill) }} ({{ "%+.2f" | format(dim.comparison.lift) }} lift).{% endif %}</p>{% endif %}
                             <details class="t3-table-detail"><summary>Details</summary>
                             {% if dim_evidence %}<p>Evidence: {{ dim_evidence | join('; ') }}.</p>{% endif %}
-                            {% if dim_score is none %}<p>{{ "with-skill arm not run" if t3_baseline_only else "not scored with the skill" }}</p>{% endif %}
+                            {% if dim_score is none %}<p>{{ ('with-skill arm not run' if t3_baseline_only else 'not scored with the skill') | reword }}</p>{% endif %}
                             {% if dim.baseline is none %}<p>{{ "baseline not run" if t3_baseline_coverage and t3_baseline_coverage.status == 'skipped' and t3_recorded_baseline is mapping and t3_recorded_baseline.get('execution_status') == 'skipped' else "baseline quality unavailable" }}</p>{% endif %}
-                            {% if dim.lift is none %}<p>{{ 'with-skill unavailable' if dim_score is none else 'comparison unavailable' }}</p>{% endif %}
+                            {% if dim.lift is none %}<p>{{ ('with-skill unavailable' if dim_score is none else 'comparison unavailable') | reword }}</p>{% endif %}
                             {% if dim.comparison and dim.comparison.status != 'comparable' and dim.comparison.reason %}<p>{{ dim.comparison.reason }}</p>{% endif %}
                             {% if dim.reasoning_bullets %}
                             <ul class="t3-reasoning-list">
@@ -3738,7 +3741,7 @@
                         <div class="t3-kpi-value" style="color:var(--text-secondary);">N/A</div>
                         {% set baseline_condition = agent.conditions.get('without_skill') if agent.conditions is mapping else none %}
                         {% set baseline_condition = baseline_condition if baseline_condition is mapping else {} %}
-                        <div class="t3-kpi-sub">{% if agent.get('skill_activation', {}).get('status') == 'never_activated' %}inconclusive: skill never activated{% elif agent.with_skill is none and agent.baseline is not none %}with-skill unavailable{% elif agent.with_skill is none %}N/A lift{% elif agent.baseline is not none %}comparison unavailable{% elif baseline_condition.get('execution_status') != 'skipped' and (agent.num_trials_baseline or baseline_condition.get('execution_status') in ['succeeded', 'failed', 'incomplete']) %}Overall baseline unavailable{% else %}no baseline{% endif %}</div>
+                        <div class="t3-kpi-sub">{% if agent.get('skill_activation', {}).get('status') == 'never_activated' %}inconclusive: skill never activated{% elif agent.with_skill is none and agent.baseline is not none %}{{ 'with-skill unavailable' | reword }}{% elif agent.with_skill is none %}N/A lift{% elif agent.baseline is not none %}comparison unavailable{% elif baseline_condition.get('execution_status') != 'skipped' and (agent.num_trials_baseline or baseline_condition.get('execution_status') in ['succeeded', 'failed', 'incomplete']) %}Overall baseline unavailable{% else %}no baseline{% endif %}</div>
                         {% endif %}
                         <div class="t3-kpi-sub"><a href="#tier3-number-key">How lift is measured</a></div>
                     </div>

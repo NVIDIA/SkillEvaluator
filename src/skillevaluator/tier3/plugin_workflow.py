@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from skillevaluator.utils.redaction import redact_printable_text
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 from skillevaluator.utils.structured_data import StructuredDataError
 
@@ -280,10 +281,23 @@ def evaluate_plugin(
     for key in ("publication_error", "cleanup_error"):
         if error := getattr(outcome, key):
             result["plugin_provenance"][key] = error
+    if run_dir := result.get("run_dir"):
+        from skillevaluator.reporting.plugin_static import project_plugin_static
+        from skillevaluator.reporting.plugin_static_io import save_plugin_static_report
+        from skillevaluator.validators.policy import apply_policy
+
+        try:
+            if static := project_plugin_static(apply_policy([validation], policy)):
+                result["plugin_static_report"] = static.payload()
+                save_plugin_static_report(static, Path(run_dir))
+        except (OSError, ValueError) as exc:
+            warning = redact_printable_text(
+                f"Plugin static evidence could not be retained: {type(exc).__name__}: {exc}", max_len=600
+            )
+            result.setdefault("warnings", []).append(warning)
     if result.get("run_dir") and isinstance(result.get("agents"), dict) and result["agents"]:
         from skillevaluator.evaluation.tier3_feedback_chat import saved_feedback_for_run
         from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
-        from skillevaluator.utils.redaction import redact_printable_text
 
         try:
             run_dir = Path(result["run_dir"])

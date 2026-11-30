@@ -4,6 +4,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+- Keep the bundle's static preflight evidence when `tier3 view` rebuilds a
+  missing HTML report. Open on the live evaluation, show static preflight
+  status separately, and label unavailable bundle-arm scores correctly.
+
 ## 1.3.0 - 2026-11-29
 
 - Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.

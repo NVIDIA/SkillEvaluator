@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from skillevaluator.reporting.plugin_runtime_io import runtime_report_from_payload
 from skillevaluator.reporting.plugin_runtime_render import _augment as _augment_runtime
 from skillevaluator.reporting.plugin_static import project_plugin_static
+from skillevaluator.reporting.plugin_static_io import load_plugin_static_report, static_report_from_payload
 from skillevaluator.reporting.plugin_static_render import _augment as _augment_static
 
 if TYPE_CHECKING:
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from skillevaluator.models.result import ValidationResult
     from skillevaluator.reporting.base import ReporterBase
     from skillevaluator.reporting.plugin_runtime import RuntimePluginReport
+    from skillevaluator.reporting.plugin_static import StaticPluginReport
 
 
 def mark_incomplete_plugin_package(result: ValidationResult, engine_result: object) -> None:
@@ -48,12 +50,19 @@ def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine
     from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME, load_plugin_runtime_report
 
     mark_incomplete_plugin_package(result, engine_result)
-    live = None
-    if isinstance(engine_result, dict):
-        inventory = engine_result.get("plugin_inventory")
-        if isinstance(inventory, dict):
+    engine_result = engine_result if isinstance(engine_result, dict) else {}
+    try:
+        live_static = engine_result.get("plugin_static_report")
+        static = (
+            static_report_from_payload(live_static) if live_static is not None else load_plugin_static_report(run_dir)
+        )
+        if static is not None:
+            result.metadata["plugin_static_report"] = static.payload()
+        elif isinstance(inventory := engine_result.get("plugin_inventory"), dict):
             result.metadata["plugin"] = inventory
-        live = engine_result.get("plugin_runtime_report")
+    except (OSError, ValueError):
+        result.add_warning("Saved plugin static evidence is unavailable")
+    live = engine_result.get("plugin_runtime_report")
     try:
         try:
             (run_dir / RUNTIME_REPORT_FILENAME).lstat()
@@ -87,6 +96,19 @@ def runtime_report_for_results(results: list[ValidationResult]) -> RuntimePlugin
     return report
 
 
+def _retained_static_report(results: list[ValidationResult]) -> StaticPluginReport | None:
+    snapshots = [
+        result.metadata["plugin_static_report"] for result in results if "plugin_static_report" in result.metadata
+    ]
+    if not snapshots:
+        return None
+    report = static_report_from_payload(snapshots[0])
+    for payload in snapshots[1:]:
+        if static_report_from_payload(payload) != report:
+            raise ValueError("Conflicting plugin static report snapshots")
+    return report
+
+
 def render_plugin_report(reporter: ReporterBase, results: list[ValidationResult]) -> str:
     """Compose the existing format with bounded static and retained runtime views."""
     return augment_plugin_report(reporter, None, results)
@@ -99,7 +121,7 @@ def augment_plugin_report(reporter: ReporterBase, document: str | None, results:
     formats retain their existing document augmentation; ``None`` asks this
     hook to render the base document after validating the retained snapshot.
     """
-    projection = project_plugin_static(results)
+    projection = project_plugin_static(results) or _retained_static_report(results)
     report = runtime_report_for_results(results)
     if reporter.name == "html" and (document is None or projection is not None or report is not None):
         return reporter.render_all(

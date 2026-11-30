@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -218,6 +219,113 @@ def test_a_run_prepares_a_private_wrapper_and_leaves_the_authored_tree_unchanged
         assert hint in outcome.output
     assert f"skillevaluator tier3 report-plugin {quote_argument(run_dir)} " in outcome.output
     assert f"HTML report: {run_dir / 'report.html'}" in outcome.output
+
+
+def _report_snapshot(html):
+    embedded = re.search(r'<script id="report-data" type="application/json">(.*?)</script>', html, re.DOTALL)
+    assert embedded is not None
+    return json.loads(embedded[1])
+
+
+def test_view_rebuilds_the_same_static_observations_without_the_bundle_source(tmp_path, monkeypatch):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    run_dir = results / bundle.name / "20261110_010001"
+    _fake_engine(monkeypatch, run_dir)
+    monkeypatch.setattr("webbrowser.open", lambda _uri: None)
+
+    outcome = _invoke(str(bundle), "--results-dir", str(results))
+    assert outcome.exit_code == 0, outcome.output
+    report = run_dir / "report.html"
+    original = _report_snapshot(report.read_text(encoding="utf-8"))
+    assert original["plugin_static"]["status"] == "passed"
+    assert {section["key"] for section in original["plugin_static"]["sections"]} >= {"manifests", "inventory"}
+    retained = (run_dir / "plugin_static_report.json").read_bytes()
+    assert len(retained) <= 256 * 1024
+    assert json.loads(retained) == original["plugin_static"]
+    # Leave an empty folder for the CLI's target argument, with no manifest, members or dataset to read.
+    bundle.rename(tmp_path / "archived-bundle")
+    bundle.mkdir()
+    report.unlink()
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(bundle), "--results-dir", str(results)])
+    assert outcome.exit_code == 0, outcome.output
+    document = report.read_text(encoding="utf-8")
+    rebuilt = _report_snapshot(document)
+    assert rebuilt["plugin_static"] == original["plugin_static"]
+    assert rebuilt["plugin_runtime"] == original["plugin_runtime"]
+    assert 'id="plugin-static-inventory"' in document
+
+
+@pytest.mark.parametrize("artifact", ["malformed", "oversized", "symlink"])
+def test_invalid_static_snapshot_keeps_runtime_evidence_on_replay(tmp_path, monkeypatch, artifact):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    run_dir = results / bundle.name / "20261110_010001"
+    _fake_engine(monkeypatch, run_dir)
+    monkeypatch.setattr("webbrowser.open", lambda _uri: None)
+    outcome = _invoke(str(bundle), "--results-dir", str(results))
+    assert outcome.exit_code == 0, outcome.output
+    report = run_dir / "report.html"
+    original = _report_snapshot(report.read_text(encoding="utf-8"))
+    retained = run_dir / "plugin_static_report.json"
+    if artifact == "symlink":
+        outside = tmp_path / retained.name
+        retained.rename(outside)
+        retained.symlink_to(outside)
+    else:
+        retained.write_bytes(b'{"sections":null}' if artifact == "malformed" else b" " * (256 * 1024 + 1))
+    report.unlink()
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(bundle), "--results-dir", str(results)])
+    assert outcome.exit_code == 0, outcome.output
+    rebuilt = _report_snapshot(report.read_text(encoding="utf-8"))
+    assert "plugin_static" not in rebuilt
+    assert rebuilt["plugin_runtime"] == original["plugin_runtime"]
+
+
+def test_replay_sanitizes_static_cells_before_export_and_html(tmp_path, monkeypatch):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    run_dir = results / bundle.name / "20261110_010001"
+    _fake_engine(monkeypatch, run_dir)
+    monkeypatch.setattr("webbrowser.open", lambda _uri: None)
+    outcome = _invoke(str(bundle), "--results-dir", str(results))
+    assert outcome.exit_code == 0, outcome.output
+    retained = run_dir / "plugin_static_report.json"
+    static = json.loads(retained.read_bytes())
+    section = next(item for item in static["sections"] if item["key"] == "inventory")
+    credential = "private-test-secret"
+    markup = "<img src=x onerror=alert(1)>"
+    section["rows"][0][1] = f'{markup}\x1b[31m API_KEY="{credential}"'
+    retained.write_text(json.dumps(static), encoding="utf-8")
+    report = run_dir / "report.html"
+    report.unlink()
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(bundle), "--results-dir", str(results)])
+    assert outcome.exit_code == 0, outcome.output
+    document = report.read_text(encoding="utf-8")
+    assert markup not in document
+    assert "&lt;img src=x onerror=alert(1)&gt;" in document
+    assert credential not in document
+    assert "\\u001b" not in json.dumps(_report_snapshot(document)["plugin_static"])
+
+
+def test_bundle_report_opens_on_the_live_result_and_labels_passive_preflight(tmp_path, monkeypatch):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    run_dir = results / bundle.name / "20261110_010001"
+    _fake_engine(monkeypatch, run_dir)
+
+    outcome = _invoke(str(bundle), "--results-dir", str(results))
+
+    assert outcome.exit_code == 0, outcome.output
+    document = (run_dir / "report.html").read_text(encoding="utf-8")
+    assert 'id="tab-tier3" class="tab-content active"' in document
+    static_panel = document.split('id="tab-tier1"', 1)[1].split('id="tab-tier3"', 1)[0]
+    assert 'id="plugin-static-inventory"' in static_panel
+    assert "No check evidence was recorded" not in static_panel
+    assert "No checks ran" not in document
 
 
 def test_the_default_results_folder_is_the_bundles_and_the_hint_says_so(tmp_path, monkeypatch):
@@ -454,6 +562,27 @@ def test_a_failed_engine_run_exits_1_and_still_says_where_it_was_kept(tmp_path, 
 
     assert outcome.exit_code == 1
     assert f"Run directory: {run_dir}" in outcome.output
+    snapshot = _report_snapshot((run_dir / "report.html").read_text(encoding="utf-8"))
+    assert snapshot["plugin_runtime"]["execution_status"] == "failed"
+    assert snapshot["plugin_static"]["status"] == "passed"
+
+
+def test_a_failed_bundle_arm_is_named_in_the_report(tmp_path, monkeypatch):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    run_dir = results / bundle.name / "20261110_010001"
+    _fake_engine(monkeypatch, run_dir, status="failed")
+    path = run_dir / "opencode" / "with-skill" / "summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    summary.update(execution_status="failed", execution_errors=["Agent timed out"], scored_attempts=0, scores={})
+    path.write_text(json.dumps(summary), encoding="utf-8")
+
+    outcome = _invoke(str(bundle), "--results-dir", str(results))
+
+    assert outcome.exit_code == 1, outcome.output
+    document = (run_dir / "report.html").read_text(encoding="utf-8")
+    assert "with-bundle unavailable" in document
+    assert "with-skill unavailable" not in document
 
 
 def test_a_run_that_failed_before_writing_a_run_directory_prints_no_read_later_hints(tmp_path, monkeypatch):

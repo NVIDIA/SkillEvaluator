@@ -14,6 +14,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
+from skillevaluator.reporting.base import is_tier3_result
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.utils.redaction import redact_sensitive_text
 from skillevaluator.utils.rich_markup import strip_terminal_controls
@@ -296,16 +297,19 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
         metadata = _mapping(result.metadata)
         block = _mapping(metadata.get("plugin"))
         severities: dict[str, Counter] = {}
-        incomplete |= result.is_incomplete or len(result.findings) > MAX_INPUT_ROWS
-        blocked |= result_status(result) is Status.FAILED and (
-            bool(result.gate_failures) or metadata.get("optional_skip") is not True
-        )
-        for finding in islice(result.findings, MAX_INPUT_ROWS):
-            severity = getattr(finding.severity, "value", finding.severity)
-            blocked |= severity in {"critical", "high"}
-            ecosystem = _mapping(finding.metadata).get("ecosystem")
-            if isinstance(ecosystem, str) and finding.check_name != "dependency-not-audited":
-                severities.setdefault(ecosystem, Counter())[severity] += 1
+        # Older bundle runs carried preflight inventory on AGENT_EVAL. Its
+        # findings and completeness describe execution, independent of that inventory.
+        if not is_tier3_result(result):
+            incomplete |= result.is_incomplete or len(result.findings) > MAX_INPUT_ROWS
+            blocked |= result_status(result) is Status.FAILED and (
+                bool(result.gate_failures) or metadata.get("optional_skip") is not True
+            )
+            for finding in islice(result.findings, MAX_INPUT_ROWS):
+                severity = getattr(finding.severity, "value", finding.severity)
+                blocked |= severity in {"critical", "high"}
+                ecosystem = _mapping(finding.metadata).get("ecosystem")
+                if isinstance(ecosystem, str) and finding.check_name != "dependency-not-audited":
+                    severities.setdefault(ecosystem, Counter())[severity] += 1
         sources.append((result, block, severities))
         for key in known_keys:
             if key not in block:

@@ -1921,7 +1921,7 @@ reviewed source revision.
     `\\\"password\\\": \\\"...\\\"`, which were saved in clear or with only
     their first word masked.
   - How: the text is also read with one, then two levels of string escapes
-    removed (`\`, `\"`, `\'`, `\/`, `\n`, `\r`, `\t`, `\uXXXX`, inside a quoted
+    removed (`\\`, `\"`, `\'`, `\/`, `\n`, `\r`, `\t`, `\uXXXX`, inside a quoted
     string or not). What the same patterns mask in a reading is masked in the
     saved text too, where the text kept around it places it for certain, so a
     value escaped again is masked as it is when escaped once, also where the
@@ -3011,7 +3011,7 @@ reviewed source revision.
 
 - Generated Tier 3 images now build when any staged skill declares packages
   in `apt-packages.txt`. The generated `apt-get install` line ended the base
-  package list with `\ `, so the shell passed apt-get a package named " "
+  package list with `\ \`, so the shell passed apt-get a package named " "
   and the build failed with `Unable to locate package`. This affected the
   shared eval base image, generated task Dockerfiles and the default
   Dockerfile for native Harbor tasks.
@@ -3307,7 +3307,7 @@ reviewed source revision.
   decoded, or through a shell glob, expansion or quotes, a zsh group, numeric
   range, globbing flag or `EXTENDED_GLOB` operator, a bash extended glob, a
   cmd.exe `^` escape, variable or batch parameter such as `%DIR%`, `!DIR!` or
-  `%~dp0`, a PowerShell backtick escape, a `` separator or a Windows 8.3
+  `%~dp0`, a PowerShell backtick escape, a `\` separator or a Windows 8.3
   short name such as `NODE_M~1`. Only that line is read, and a command in it
   is not run, so a name on another line or one that a command prints, such as
   the output of a span in backticks, is not detected: the check keeps an
@@ -3552,9 +3552,9 @@ reviewed source revision.
   path after it in minified JSON, on the next line of an escaped env dump, or in
   a `,`- or `;`-separated list is still masked, and so is a `file:` URL after
   it. A Windows path in a URL is kept, also with a folder whose name starts with
-  `n`, `r`, or `t`, such as `\runs` or `\t`, unless that name holds a
+  `n`, `r`, or `t`, such as `\runs\` or `\t\`, unless that name holds a
   character other than a letter, a digit, `_`, `.`, `~`, `$`, `%`, or `-`, such
-  as `\runs(old)`, or no backslash follows it, as in `\notes.txt`; the URL then
+  as `\runs(old)\`, or no backslash follows it, as in `\notes.txt`; the URL then
   ends there. A copied run's path right after a `\n`, `\r`, or `\t` escape or an
   ANSI code, such as a color or erase-line code, is now replaced with the run
   ID, and the escape or code is kept, also with no URL before it. 0.8.0 sent
@@ -4060,7 +4060,7 @@ reviewed source revision.
   only resembles a protected path. The `.aws/credentials` and `.config/gcloud`
   entries now match a patch target with a directory prefix only in a home
   directory (`~/`, `/root/`, `/home/<user>/`, `/Users/<user>/`,
-  `C:\Users\<user>`, `%USERPROFILE%`), after the existing workdir, `cd`, `~`
+  `C:\Users\<user>\`, `%USERPROFILE%`), after the existing workdir, `cd`, `~`
   and `$HOME` resolution. That resolution now reads a bare `cd` as the home
   directory, skips `cd`/`pushd` options, leaves the directory unchanged for
   `pushd -n`/`popd -n`, reads `/proc/self/root`, `/proc/<pid>/root` and similar

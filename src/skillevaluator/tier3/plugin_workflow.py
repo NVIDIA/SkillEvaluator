@@ -96,7 +96,7 @@ def evaluate_plugin(
     from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS
     from skillevaluator.tier3.nemo_gym.backend import HARBOR_BACKEND, normalize_backend
     from skillevaluator.tier3.plugin_comparisons import ComparisonOptions
-    from skillevaluator.tier3.plugin_evidence import EvidenceOptions
+    from skillevaluator.tier3.plugin_evidence import EvidenceOptions, RuntimeEvidenceObserver, probe_targets
     from skillevaluator.tier3.plugin_execution import evaluate_prepared_plugin
     from skillevaluator.tier3.plugin_native import apply_native_refusals, resolve_plugin_load
     from skillevaluator.tier3.plugin_preflight import (
@@ -104,6 +104,7 @@ def evaluate_plugin(
         check_dataset,
         choose_lift_mode,
         plan_arms,
+        probe_plan_lines,
         require_baseline_for_lift,
     )
     from skillevaluator.tier3.plugin_prepare import SourceIdentity, prepare_runtime_package, read_dataset_entries
@@ -200,6 +201,15 @@ def evaluate_plugin(
         env_grants=plugin_options.probe_mcp_env,
         allowed_private_hosts=plugin_options.allowed_private_hosts,
     )
+    observer_factory = None
+    if announce is not None and evidence.probe_mcp:
+
+        def observer_factory(prepared_package, wrapper, hooks, evidence_options):
+            # The observer's constructor runs the host probe: say what it will send before its first request.
+            for line in probe_plan_lines(probe_targets(prepared_package.mcp_servers), evidence_options.env_grants):
+                announce(line)
+            return RuntimeEvidenceObserver(prepared_package, wrapper, hooks, evidence_options)
+
     # The engine resolves relative paths against the skill it runs, which is the temporary wrapper.
     # Resolve them against the authored source first: ``include`` and ``decoy_manifest`` from the
     # source's real parent directory, ``price_file`` from the source directory, as the engine does
@@ -252,7 +262,9 @@ def evaluate_plugin(
             evaluate=run_prepared,
             comparison_options=comparison,
             evidence_options=evidence,
+            observer_factory=observer_factory,
             max_setup_retries=retries,
+            canary_check=True,
         )
     result = outcome.result
     result["plugin_inventory"] = validation.metadata.get("plugin", {})

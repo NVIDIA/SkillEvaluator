@@ -4,6 +4,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+## 1.3.0 - 2026-11-29
+
 ### Added
 
 - All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode

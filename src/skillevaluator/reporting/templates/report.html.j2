@@ -3745,7 +3745,7 @@
                     <div class="t3-kpi-card">
                         <div class="t3-kpi-label">Trials</div>
                         <div class="t3-kpi-value">{{ agent.num_trials or 0 }}</div>
-                        <div class="t3-kpi-sub">{% if agent.num_trials_baseline %}{{ agent.num_trials_baseline }} baseline{% else %}with-skill only{% endif %}</div>
+                        <div class="t3-kpi-sub">{% if agent.num_trials_baseline %}{{ agent.num_trials_baseline }} baseline{% else %}{{ 'with-skill only' | reword }}{% endif %}</div>
                     </div>
                     {% if best_dim %}
                     {% set best_score = best_dim.score if best_dim.score is not none else best_dim.with_skill %}

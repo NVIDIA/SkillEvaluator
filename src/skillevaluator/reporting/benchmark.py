@@ -1463,7 +1463,7 @@ def _agent_table_label(
     private_labels: tuple[str, ...] = (),
 ) -> str:
     display = _agent_display_label(name, agent, private_labels)
-    return reword(f"{display} (Baseline → Skill Uplift)")
+    return f"{display} ({reword('Baseline → Skill Uplift')})"
 
 
 def _agent_display_label(

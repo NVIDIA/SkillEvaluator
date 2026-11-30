@@ -572,9 +572,10 @@ it opens an existing report as it was saved.
 | `skill helps` and `skill hurts` in the console's verdict line, and the same words in its `mixed:` verdicts | `bundle helps` and `bundle hurts`, and the same words in its `mixed:` verdicts |
 | `Skill:` in the card's metadata, `whether the skill:` in its purpose and the other card sentences that name the thing measured, such as the Freshness line; the sentences of `report.html` that define the arms and the lift; the run-level next steps that name the skill | The same lines naming the bundle |
 
-`Lift over baseline` is the with-bundle arm against the baseline. An
-`integration` run has no baseline arm, so it prints no such figure and the console
-says `lift not measured`.
+`Lift over baseline` and the card's `Bundle Uplift` compare the with-bundle arm
+against the baseline. `Bundle lift` in Paired comparisons instead compares the
+full bundle against its member skills. An `integration` run has no baseline arm,
+so it prints no such figure and the console says `lift not measured`.
 
 This is display text only. Field names, file names and saved JSON keep their
 names (`with_skill`, `without_skill` and `lift` in `result.json`, the arm names in

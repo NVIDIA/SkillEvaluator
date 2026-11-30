@@ -55,7 +55,11 @@ def test_arm_and_lift_names_follow_the_bundle_inside_a_bundle_run(text, expected
         "skill_execution with_skill without_skill overall_with_skill",  # identifiers, never display wording
         "claude-code/with-skill/trials/case-1__attempt-1/trajectory.json",  # a run directory path
         "with skills 3, the skill under test, Skill: member",  # other uses of the word keep it
-        "member-skill-lift and with skillful hands",  # a longer word is not an arm name
+        "x-with-skill and with skillful hands",
+        "xwith-skill",
+        "a/with-skill",
+        "with-skill/trials/x",
+        "with skill-based",  # a longer word is not an arm name
     ],
 )
 def test_only_the_names_of_the_arms_and_the_lift_change(text):
@@ -101,11 +105,38 @@ def test_a_render_of_a_bundle_run_is_scoped_by_the_live_result_or_the_saved_snap
 ):
     @for_bundle_runs
     def render(skill_path, run_dir, *, engine_result=None, other=None):
-        return subject_word() == "bundle"
+        return subject_word(), other, engine_result
 
     if snapshot:
         (tmp_path / "plugin_runtime_report.json").write_text("{}", encoding="utf-8")
 
-    assert render("skill", tmp_path, engine_result=engine_result) is expected
-    assert render("skill", run_dir=tmp_path, other=1, engine_result=engine_result) is expected
+    assert render("skill", tmp_path, engine_result=engine_result) == (
+        "bundle" if expected else "skill",
+        None,
+        engine_result,
+    )
+    assert render("skill", run_dir=tmp_path, other=1, engine_result=engine_result) == (
+        "bundle" if expected else "skill",
+        1,
+        engine_result,
+    )
     assert subject_word() == "skill"
+
+
+@pytest.mark.parametrize("agent", [{}, {"display_name": "With Skill"}, {"label": "No Skill"}])
+def test_agent_table_labels_preserve_supplied_names(agent):
+    from skillevaluator.reporting.benchmark import _agent_table_label
+
+    display = agent.get("display_name", agent.get("label", "No Skill"))
+    with bundle_run_wording():
+        assert _agent_table_label("No Skill", agent) == f"{display} (Baseline → Bundle Uplift)"
+
+
+def test_budget_reason_uses_the_render_scope_without_changing_saved_run_wording():
+    from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason
+
+    budget = {"planned_attempts": 20, "not_run": [{}] * 8}
+    assert "Skill Lift cover only admitted attempts" in budget_incomplete_reason(budget)
+    with bundle_run_wording():
+        assert "Lift over baseline cover only admitted attempts" in budget_incomplete_reason(budget)
+    assert "Skill Lift cover only admitted attempts" in budget_incomplete_reason(budget)

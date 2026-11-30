@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING, Any
 from harbor.environments.gke import (
     GKEEnvironment,
     GKEExecStreamClosedError,
+    GKEOptions,
     GKEPodNotFoundError,
     _is_pod_not_found_error,
     stream,
 )
 from kubernetes import client as k8s_client
+from pydantic import field_validator
 
 from skillevaluator.provider_config import (
     CREDENTIAL_EXPIRY_ENV,
@@ -749,12 +751,31 @@ def _is_autopilot_node(node: Any) -> bool:
     return False
 
 
+class SkillEvaluatorGKEOptions(GKEOptions):
+    """Operator options for the SkillEvaluator GKE wrapper."""
+
+    allow_workload_identity: bool | None = None
+    autopilot: bool | None = None
+
+    @field_validator(
+        "allow_workload_identity", "autopilot", mode="before", json_schema_input_type=bool | str | int | None
+    )
+    @classmethod
+    def parse_gke_flag(cls, value: object) -> bool | None:
+        return parse_optional_bool_flag(value)
+
+
 class SkillEvaluatorGKEEnvironment(GKEEnvironment):
     """Enforce least-privilege pod identity, exec readiness, and ADC refresh for GKE evaluation pods."""
 
+    options_model = SkillEvaluatorGKEOptions
+    options: SkillEvaluatorGKEOptions
+
     @classmethod
-    def preflight(cls) -> None:
+    def preflight(cls, kwargs: dict[str, Any] | None = None) -> None:
         """Verify gcloud and Kubernetes credentials, supporting split KUBECONFIG paths."""
+        if kwargs is not None:
+            cls.parse_options(kwargs)
         if not shutil.which("gcloud"):
             raise SystemExit(
                 "GKE requires the gcloud CLI to be installed. See https://cloud.google.com/sdk/docs/install"
@@ -769,20 +790,12 @@ class SkillEvaluatorGKEEnvironment(GKEEnvironment):
                 "KUBECONFIG environment variable."
             )
 
-    def __init__(
-        self,
-        *args: Any,
-        allow_workload_identity: bool | str | None = None,
-        autopilot: bool | str | None = None,
-        **kwargs: Any,
-    ) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize the GKE environment while recording Workload Identity and Autopilot settings."""
-        self._allow_workload_identity = (
-            coerce_gke_opt_in_flag(allow_workload_identity) or is_gke_workload_identity_allowed()
-        )
-        self._autopilot = parse_optional_bool_flag(autopilot)
-        self._detected_autopilot: bool | None = None
         super().__init__(*args, **kwargs)
+        self._allow_workload_identity = self.options.allow_workload_identity or is_gke_workload_identity_allowed()
+        self._autopilot = self.options.autopilot
+        self._detected_autopilot: bool | None = None
 
     def _get_core_api(self) -> Any:
         """Return the initialized Kubernetes CoreV1Api client without raising on uninitialized property access."""
@@ -798,24 +811,15 @@ class SkillEvaluatorGKEEnvironment(GKEEnvironment):
 
     def _is_workload_identity_enabled(self) -> bool:
         """Return True when the operator explicitly opted into GKE Workload Identity."""
-        if getattr(self, "_allow_workload_identity", False):
-            return True
-        extra_kwargs = getattr(self, "_kwargs", None)
-        return is_gke_workload_identity_allowed(extra_kwargs if isinstance(extra_kwargs, Mapping) else None)
+        return self._allow_workload_identity or is_gke_workload_identity_allowed()
 
     def _is_autopilot_cluster(self, api: Any = None) -> bool:
         """Return True when targeting a GKE Autopilot cluster via explicit override, node inspection, or gcloud."""
-        explicit = parse_optional_bool_flag(getattr(self, "_autopilot", None))
-        if explicit is not None:
-            return explicit
+        if self._autopilot is not None:
+            return self._autopilot
         env_override = parse_optional_bool_flag(os.environ.get(GKE_AUTOPILOT_ENV))
         if env_override is not None:
             return env_override
-        extra_kwargs = getattr(self, "_kwargs", None)
-        if isinstance(extra_kwargs, Mapping):
-            kw_override = parse_optional_bool_flag(extra_kwargs.get("autopilot"))
-            if kw_override is not None:
-                return kw_override
         cached = getattr(self, "_detected_autopilot", None)
         if isinstance(cached, bool):
             return cached

@@ -155,6 +155,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
+  Keep the existing environment modes and agent pins. E2B keeps its
+  fixed sandbox lease and accepts both timeout option spellings. Incomplete
+  multi-step runs report the failed step and retain verified sibling scores.
+  GKE validates Harbor's typed options before probing the cluster.
 - Bump the bundled `skillevaluator` skill to 1.0.1 for NVSkills signing and
   move guided Tier 3 dataset generation into a directly linked reference.
   Retain the evaluated source digest and Tier 3 run identity in its benchmark,
@@ -181,6 +186,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `harness-check` checks a plugin's manifest file or manifest folder (for
+  example `.claude-plugin/plugin.json`) as the plugin folder it belongs to. In
+  `--json` output the plugin entry for such a target is now keyed by the plugin
+  folder. A plugin run no longer prints a false "Tier 1 schema also fails ...
+  No skills found" line for the plugin entry. Plugin detection continues if a
+  potential manifest cannot be inspected because its parent directory is inaccessible.
 - On Windows, a `Harbor process-tree cleanup could not be confirmed` error
   now reports `taskkill`'s exit code and bounded output, whether its deadline
   elapsed, or whether a second interrupt cancelled the wait.

@@ -2116,6 +2116,10 @@ def test_catalog_child_argv_forwards_every_validate_option() -> None:
         "claude_validate": "manifest parity checks apply to a bundle target",
         "max_chunks": "bundle context limits apply to a bundle target",
         "max_scalar_comparisons": "bundle context limits apply to a bundle target",
+        "plugin_load": "loading modes apply to bundle Tier 3",
+        "lift_mode": "additional comparison arms apply to bundle Tier 3",
+        "probe_mcp": "host probes apply to bundle Tier 3",
+        "probe_mcp_env": "scoped host probe grants apply to bundle Tier 3",
     }
     source = inspect.getsource(_catalog_child_argv_from_ctx)
 

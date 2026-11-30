@@ -4,6 +4,20 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- `validate` runs prepared bundle evaluation when Tier 3 is selected with a
+  bundle root or supported manifest. It keeps the returned run's evidence in
+  the combined reports and writes a bundle `BENCHMARK.md`. Tier 3 remains
+  advisory by default. Loading, lift, and host probes can be set from the
+  command line.
+
+### Fixed
+
+- Tier 3 view, compare, history, and Python report discovery find retained
+  bundle runs from a root or manifest input, including the default results
+  folder and the historical layout.
+
 ## 1.3.0 - 2026-11-29
 
 - Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.

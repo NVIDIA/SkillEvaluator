@@ -1361,9 +1361,11 @@ def _print_validate_results(skill_path: Path, results: list[Any]) -> None:
 
 def view_results(skill_path: Path, *, results_dir: Path | None = None) -> Path:
     """Open or generate the latest HTML report."""
-    latest = resolve_latest_results(skill_path, results_dir)
+    from skillevaluator.tier3.results_location import bundle_results_source
+
+    latest = resolve_latest_results(skill_path, results_dir, bundle_aware=True)
     if not latest.exists():
-        searched = ", ".join(str(p) for p in iter_candidate_results_roots(skill_path, results_dir))
+        searched = ", ".join(str(p) for p in iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True))
         raise FileNotFoundError(
             f"No results found. Searched: {searched}. Run: skillevaluator evaluate {skill_path} -a codex"
         )
@@ -1371,6 +1373,7 @@ def view_results(skill_path: Path, *, results_dir: Path | None = None) -> Path:
     target = latest.resolve() if latest.is_symlink() else latest
     report_path = target / "report.html"
     if not report_path.exists():
+        skill_path = bundle_results_source(skill_path) or skill_path
         from skillevaluator.evaluation.tier3_feedback_chat import _read_result_json, saved_feedback_for_run
         from skillevaluator.evaluation.tier3_report import _TIER3_FEEDBACK_FIELDS
 
@@ -1488,7 +1491,7 @@ def run_feedback_chat(run_dir: Path, *, skill_path: Path | None = None) -> int:
 
 def compare_results(skill_path: Path, *, results_dir: Path | None = None) -> int:
     """Compare latest Harbor result scores across agents."""
-    candidate_roots = iter_candidate_results_roots(skill_path, results_dir)
+    candidate_roots = iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
     if not any(root.exists() for root in candidate_roots):
         searched = ", ".join(str(p) for p in candidate_roots)
         console.print(f"[red]Error: No results found. Searched: {escape_markup(searched)}[/red]")

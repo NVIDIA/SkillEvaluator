@@ -104,30 +104,40 @@ def resolve_results_root(
     return legacy_results_root(skill_path)
 
 
+def bundle_results_source(path: Path) -> Path | None:
+    """Return the safely recognized bundle root for a directory or manifest input."""
+    from skillevaluator.plugin_manifest import PluginManifestPathError, locate_plugin_manifest
+
+    try:
+        located = locate_plugin_manifest(path, require_agent_plugins_opt_in=path.is_dir())
+    except PluginManifestPathError:
+        return None
+    return located.root if located is not None else None
+
+
 def iter_candidate_results_roots(
     skill_path: Path,
     cli_results_dir: str | Path | None = None,
     *,
     environ: dict[str, str] | None = None,
+    bundle_aware: bool = False,
 ) -> list[Path]:
-    """Return read candidates in precedence order, with legacy fallback.
+    """Return the explicit, configured, and default read roots in precedence order.
 
-    Read commands should honor the same primary resolution as write commands,
-    but falling back to the legacy location avoids hiding old runs when a user
-    has newly configured ``SKILLEVALUATOR_RESULTS_DIR``.
+    Bundle readers also recognize authored manifests and the bundle results
+    directory. The historical skill layout remains the last fallback.
     """
+    bundle = bundle_results_source(skill_path) if bundle_aware else None
+    source = bundle if bundle is not None else skill_path
     roots: list[Path] = []
     if cli_results_dir is not None:
-        roots.append(external_results_root(cli_results_dir, skill_path))
-        configured = env_results_root(skill_path, environ=environ)
-        if configured is not None and configured not in roots:
-            roots.append(configured)
-    else:
-        roots.append(resolve_results_root(skill_path, environ=environ))
-    legacy = legacy_results_root(skill_path)
-    if legacy not in roots:
-        roots.append(legacy)
-    return roots
+        roots.append(external_results_root(cli_results_dir, source))
+    if (configured := env_results_root(source, environ=environ)) is not None:
+        roots.append(configured)
+    if bundle is not None:
+        roots.append(external_results_root(bundle / "results", bundle))
+    roots.append(legacy_results_root(source))
+    return list(dict.fromkeys(roots))
 
 
 def _run_timestamp_parts(name: str) -> tuple[datetime, str] | None:
@@ -1079,6 +1089,7 @@ def resolve_latest_results(
     cli_results_dir: str | Path | None = None,
     *,
     environ: dict[str, str] | None = None,
+    bundle_aware: bool = False,
 ) -> Path:
     """Return the best available ``latest`` results path for read workflows.
 
@@ -1091,6 +1102,7 @@ def resolve_latest_results(
         skill_path,
         cli_results_dir,
         environ=environ,
+        bundle_aware=bundle_aware,
     )
     first_absent_latest: Path | None = None
     for root in roots:

@@ -178,10 +178,17 @@ class CLIReporter(ReporterBase):
         """Print single result directly to console."""
         self.render_result(result, self.console)
 
-    def print_all(self, results: list[ValidationResult], *, plugin_static: bool = False) -> None:
+    def print_all(
+        self, results: list[ValidationResult], *, plugin_static: bool = False, plugin_runtime: bool = False
+    ) -> None:
         """Print all results directly to console."""
         self._render_all_results(results, self.console)
-        if plugin_static:
+        if plugin_runtime:
+            from skillevaluator.reporting.plugin_reports import augment_plugin_report
+
+            fragment = augment_plugin_report(self, "", results)
+            self.console.print(fragment, markup=False, highlight=False, soft_wrap=True, end="")
+        elif plugin_static:
             from skillevaluator.reporting.plugin_static import project_plugin_static
             from skillevaluator.reporting.plugin_static_render import _cli
 

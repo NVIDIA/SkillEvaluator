@@ -3,7 +3,10 @@
 
 """Tier 1 dispatch tests for the plugin content type (run_validation)."""
 
+import json
 from pathlib import Path
+
+import pytest
 
 from skillevaluator.constants import CONTENT_TYPE_PLUGIN
 from skillevaluator.models.result import ValidationResult
@@ -112,3 +115,201 @@ def test_run_validation_plugin_does_not_require_catalog_path(tmp_path: Path):
     results = run_validation(_make_plugin(tmp_path), checks="schema", content_type=CONTENT_TYPE_PLUGIN)
     assert results
     assert all(r.passed for r in results)
+
+
+def _runtime_bundle(tmp_path):
+    from tier3.test_public_plugin_workflow import _plugin
+
+    root = _plugin(tmp_path / "bundle")
+    (root / "skills/a/SKILL.md").write_text(
+        "---\nname: a\ndescription: Use when testing.\n---\n# Test\n\n## Instructions\n\nUse the skill.\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+@pytest.mark.parametrize("selected_manifest", [False, True])
+def test_validate_bundle_keeps_the_returned_run_and_combines_evidence(tmp_path, monkeypatch, selected_manifest):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.evaluation import EvaluationService
+    from skillevaluator.tier3.plugin_execution import active_runtime
+    from tier3.test_public_plugin_workflow import _scored_run
+
+    root = _runtime_bundle(tmp_path)
+    results_dir = tmp_path / "runs"
+    actual = _scored_run(results_dir / "bundle" / "20261110_010001")
+    other = _scored_run(results_dir / "bundle" / "20261110_010002")
+    (actual.parent / "latest").symlink_to(other.name)
+    manifest = root / ".codex-plugin/plugin.json"
+    manifest.parent.mkdir()
+    manifest.write_text('{"name": "alternate"}', encoding="utf-8")
+    target = manifest if selected_manifest else root
+    output = tmp_path / "reports"
+
+    def evaluate(self, options, *, progress_reporter=None):
+        if active_runtime() is None:
+            return {"execution_status": "failed", "error": "Unprepared source"}
+        assert (options.skill_path / "SKILL.md").is_file()
+        return {
+            "execution_status": "succeeded",
+            "run_id": actual.name,
+            "run_dir": str(actual),
+            "agents": {"opencode": {"with_skill": {}}},
+        }
+
+    monkeypatch.setattr(EvaluationService, "evaluate", evaluate)
+    outcome = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(target),
+            "--checks",
+            "schema",
+            "--tiers",
+            "1,3",
+            "--agents",
+            "opencode",
+            "--results-dir",
+            str(results_dir),
+            "-r",
+            "cli,json,html",
+            "-o",
+            str(output),
+        ],
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
+    assert report["tier3"]["run_id"] == actual.name
+    assert report["plugin_static"]["name"] == ("alternate" if selected_manifest else "demo")
+    assert report["plugin_runtime"]["source"]["manifest"] == (
+        ".codex-plugin/plugin.json" if selected_manifest else ".claude-plugin/plugin.json"
+    )
+    assert "Plugin static evidence" in outcome.output
+    assert "Plugin runtime evidence" in outcome.output
+    html = next(output.glob("*.html")).read_text(encoding="utf-8")
+    assert "Plugin static evidence" in html and "Plugin runtime evidence" in html
+    assert "# Plugin Benchmark:" in (output / "BENCHMARK.md").read_text(encoding="utf-8")
+
+
+def test_validate_full_on_bundle_does_not_create_a_skill_dataset(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from skillevaluator import cli as cli_module
+    from skillevaluator.evaluation import EvaluationService
+
+    root = _runtime_bundle(tmp_path)
+    calls = []
+
+    def generate(path, **_kwargs):
+        calls.append(path)
+
+    monkeypatch.setattr(cli_module, "_ensure_autopilot_dataset", generate)
+    monkeypatch.setattr(EvaluationService, "evaluate", lambda *_args, **_kwargs: {"execution_status": "succeeded"})
+    outcome = CliRunner().invoke(
+        cli_module.cli,
+        [
+            "validate",
+            str(root),
+            "--checks",
+            "schema",
+            "--full",
+            "--tiers",
+            "1,3",
+            "--agents",
+            "opencode",
+            "-r",
+            "cli",
+            "-o",
+            str(tmp_path / "reports"),
+        ],
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    assert not calls
+    assert not (root / "evals").exists()
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        (("--tiers", "1", "--plugin-load", "auto"), "require a bundle target with Tier 3 enabled"),
+        (("--tiers", "1,3", "--probe-mcp-env", "BUNDLE_TEST_TOKEN"), "requires --probe-mcp"),
+        (("--tiers", "1,3", "--autopilot"), "add a bundle or member dataset"),
+        (("--tiers", "1,3", "--copy-repo"), "Configure workspace settings in evals/config.yml"),
+    ],
+)
+def test_validate_refuses_unusable_bundle_runtime_options(tmp_path, extra, expected):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+
+    root = _runtime_bundle(tmp_path)
+    output = tmp_path / "reports"
+    outcome = CliRunner().invoke(cli, ["validate", str(root), "-o", str(output), *extra])
+
+    assert outcome.exit_code == 2
+    assert expected in outcome.output.replace("\n", " ")
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_validate_keeps_unscored_bundle_evidence_without_using_latest(tmp_path, monkeypatch, block):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.evaluation import EvaluationService
+    from tier3.test_public_plugin_workflow import _scored_run
+
+    root = _runtime_bundle(tmp_path)
+    (root / ".claude-plugin/plugin.json").unlink()
+    (root / "agent_plugin.yaml").write_text(
+        json.dumps(
+            {
+                "name": "demo",
+                "description": "Fixture.",
+                "version": "1.0.0",
+                "author": {"email": "dev@example.com"},
+                "rules": {"refs": ["github::other/lib::rules::style.md"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    results_dir = tmp_path / "runs"
+    actual = results_dir / "bundle" / "20261110_010001"
+    actual.mkdir(parents=True)
+    other = _scored_run(actual.parent / "20261110_010002")
+    (actual.parent / "latest").symlink_to(other.name)
+    output = tmp_path / "reports"
+
+    def evaluate(self, options, *, progress_reporter=None):
+        return {"execution_status": "failed", "error": "No scored trials.", "run_dir": str(actual)}
+
+    monkeypatch.setattr(EvaluationService, "evaluate", evaluate)
+    outcome = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(root),
+            "--checks",
+            "schema",
+            "--tiers",
+            "1,3",
+            "--agents",
+            "opencode",
+            "--results-dir",
+            str(results_dir),
+            "-r",
+            "json",
+            "-o",
+            str(output),
+            *(("--block-on-agent-eval",) if block else ()),
+        ],
+    )
+    assert outcome.exit_code == int(block), outcome.output
+    report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
+    assert report["plugin_runtime"]["run_id"] == actual.name
+    assert report["tier3"]["summary"]["overall_score"] is None
+    assert "plugin-components" in report["incomplete_scans"]

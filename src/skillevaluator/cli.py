@@ -21,7 +21,12 @@ import click
 
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
-from skillevaluator.cli_plugin_evaluation import build_evaluate_plugin_command
+from skillevaluator.cli_plugin_evaluation import (
+    LIFT_MODE_CHOICES,
+    PLUGIN_LOAD_CHOICES,
+    build_evaluate_plugin_command,
+    check_probe_mcp_env,
+)
 from skillevaluator.cli_plugin_reporting import build_report_plugin_command
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
@@ -1057,6 +1062,38 @@ def _offer_scanner_install(checks: str | None = None, skip: str | None = None) -
             console.print(f"[dim]✓ {label} installed (checksum-verified)[/dim]", highlight=False)
 
 
+def _bundle_eval_result(
+    source: Path, engine_result: dict, *, env_mode: str, failure: str | None, skill_name: str
+) -> ValidationResult:
+    from skillevaluator.evaluation.tier3_report import advisory_skip_result, agent_eval_result_from_directory
+    from skillevaluator.reporting.plugin_reports import attach_saved_plugin_evidence, mark_incomplete_plugin_package
+
+    # The engine returns this execution's directory. Another run may already own latest.
+    run_dir_value = engine_result.get("run_dir")
+    run_dir = Path(run_dir_value) if isinstance(run_dir_value, (str, Path)) and run_dir_value else None
+    result = None
+    if run_dir is not None:
+        try:
+            result = agent_eval_result_from_directory(
+                source, run_dir, env_mode=env_mode, engine_result=engine_result, use_llm_judge=False
+            )
+        except Exception as exc:
+            failure = failure or f"Tier 3 result normalization failed: {exc}"
+    if result is not None:
+        if failure and result.passed:
+            result.add_error(failure)
+        return result
+
+    result = advisory_skip_result(
+        failure or "Tier 3 live evaluation produced no parseable results.", skill_name=skill_name
+    )
+    if run_dir is not None:
+        attach_saved_plugin_evidence(result, run_dir, engine_result)
+    else:
+        mark_incomplete_plugin_package(result, engine_result)
+    return result
+
+
 def _run_agent_eval_or_skip(
     target_path: Path,
     *,
@@ -1090,6 +1127,8 @@ def _run_agent_eval_or_skip(
     repo_context_exclude_paths: tuple[Path, ...] = (),
     evaluated_source: dict[str, str] | None = None,
     progress_reporter=None,
+    bundle_source: Path | None = None,
+    bundle_options: PluginOptions | None = None,
 ) -> ValidationResult:
     """Run Tier 3 live agent evaluation and fold the result into the combined report.
 
@@ -1125,7 +1164,7 @@ def _run_agent_eval_or_skip(
     )
 
     options = EvaluationOptions(
-        skill_path=target_path,
+        skill_path=bundle_source if bundle_source is not None else target_path,
         agents=agents,
         env_mode=env_mode,
         environment_kwarg=environment_kwarg,
@@ -1156,7 +1195,18 @@ def _run_agent_eval_or_skip(
     )
     try:
         service = EvaluationService()
-        if progress_reporter is not None:
+        if bundle_options is not None:
+            from skillevaluator.cli_plugin_evaluation import console_printer
+            from skillevaluator.tier3.plugin_preflight import announcer
+
+            announcement = announcer.set(console_printer(console))
+            try:
+                engine_result = service.evaluate_plugin(
+                    options, plugin_options=bundle_options, progress_reporter=progress_reporter
+                )
+            finally:
+                announcer.reset(announcement)
+        elif progress_reporter is not None:
             engine_result = service.evaluate(options, progress_reporter=progress_reporter)
         else:
             engine_result = service.evaluate(options)
@@ -1169,7 +1219,13 @@ def _run_agent_eval_or_skip(
             skill_name=skill_name,
         )
 
-    if failure := service.failure_reason(engine_result):
+    failure = service.failure_reason(engine_result)
+    if bundle_options is not None and isinstance(engine_result, dict):
+        return _bundle_eval_result(
+            target_path, engine_result, env_mode=env_mode, failure=failure, skill_name=skill_name
+        )
+
+    if failure:
         partial = _partial_agent_eval_result(
             target_path,
             engine_result=engine_result,
@@ -2803,6 +2859,36 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     help_group=_TIER1_GROUP,
     help="Also run the installed Claude Code manifest validator.",
 )
+@click.option(
+    "--plugin-load",
+    type=click.Choice(PLUGIN_LOAD_CHOICES),
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help="Load a bundle through the wrapper, the native agent loader, or automatically.",
+)
+@click.option(
+    "--lift-mode",
+    type=click.Choice(LIFT_MODE_CHOICES),
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help="Choose the comparison arms for a bundle.",
+)
+@click.option(
+    "--probe-mcp/--no-probe-mcp",
+    default=None,
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help="Opt in to host reachability checks for the bundle's URL MCP servers.",
+)
+@click.option(
+    "--probe-mcp-env",
+    multiple=True,
+    callback=check_probe_mcp_env,
+    metavar="GRANT",
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help="Grant a host variable to probe headers as NAME, NAME=HOST, or NAME@SERVER. Requires --probe-mcp.",
+)
 @_plugin_context_options(grouped=True)
 @_report_options
 def validate(
@@ -2870,6 +2956,10 @@ def validate(
     claude_validate: bool = False,
     max_chunks: int | None = None,
     max_scalar_comparisons: int | None = None,
+    plugin_load: str | None = None,
+    lift_mode: str | None = None,
+    probe_mcp: bool | None = None,
+    probe_mcp_env: tuple[str, ...] = (),
 ) -> None:
     """Validate a skill through all three tiers, with automatic dataset preparation.
 
@@ -2879,10 +2969,9 @@ def validate(
     Use --tiers 1,2 to omit live evaluation, or --block-on-agent-eval to make
     Tier 3 gate the exit code. Reports follow --report and --output-dir.
 
-    Rules, workflows, and plugins retain Tier 1/2 by default; their Tier 3
-    evaluation requires an explicit --tier3, --autopilot, or --full request.
-
-    Supported plugin manifests select component and bundled-skill checks.
+    Rules, workflows, and bundles retain Tier 1/2 by default. Select Tier 3
+    explicitly with --tier3, --tiers, or --full. Bundles use an authored
+    dataset at the bundle root or in its member skills.
     """
     _record_validate_json_report(None)
     requested_path = target_path
@@ -2971,8 +3060,8 @@ def validate(
         or max_scalar_comparisons is not None
     ):
         raise click.UsageError("Component and bundle context controls require a plugin target (--type plugin).")
-    # Only skills own an evals/ task source. Plugins, rules, and workflows can
-    # still run Tier 3, but must bypass the skill-directory source preflight.
+    # The bundle workflow checks its own datasets. Rules and workflows also
+    # bypass the skill-directory source preflight.
     preflight_tier3_source = resolved_type == CONTENT_TYPE_SKILL
     # A SKILL.md or workflow-rules.mdc argument stands for its folder, as a SKILL.md already
     # does for Tier 3, so every tier, the report names, and the default report location
@@ -3012,6 +3101,7 @@ def validate(
     # let callers narrow the work. Resolve per child for catalog validation.
     if agent_eval is None:
         agent_eval = preflight_tier3_source or full or autopilot is True
+    explicit_autopilot = autopilot is True
     if autopilot is None:
         autopilot = preflight_tier3_source or full
     if tiers:
@@ -3025,7 +3115,35 @@ def validate(
         # --tiers is authoritative in both directions: an explicit selection
         # turns Tier 3 off even when --full/--autopilot/--tier3 turned it on.
         agent_eval = "3" in selected
-    autopilot = autopilot and agent_eval
+    bundle_eval = plugin_scan and agent_eval
+    if not bundle_eval and (any(value is not None for value in (plugin_load, lift_mode, probe_mcp)) or probe_mcp_env):
+        raise click.UsageError("Bundle runtime options require a bundle target with Tier 3 enabled.")
+
+    bundle_options = None
+    if bundle_eval:
+        from skillevaluator.evaluation.options import PluginOptions
+
+        if explicit_autopilot:
+            raise click.UsageError("--autopilot is for skills; add a bundle or member dataset.")
+        if copy_repo or include_skills:
+            raise click.UsageError(
+                "Bundle evaluation owns workspace staging. Configure workspace settings in evals/config.yml "
+                "instead of using --copy-repo or --include-skills."
+            )
+        if probe_mcp_env and not probe_mcp:
+            raise click.UsageError("--probe-mcp-env requires --probe-mcp.")
+        bundle_options = PluginOptions(
+            plugin_load=plugin_load,
+            lift_mode=lift_mode,
+            probe_mcp=probe_mcp,
+            probe_mcp_env=probe_mcp_env,
+            repo_root=repo_root,
+            allowed_private_hosts=policy.mcp_allowed_private_hosts,
+            hook_allowed_urls=policy.hook_allowed_urls,
+            policy=policy,
+        )
+
+    autopilot = autopilot and agent_eval and not plugin_scan
     tier3_path = tier3_target.parent if preflight_tier3_source and tier3_target.is_file() else tier3_target
 
     from skillevaluator.constants import CONTENT_TYPE_UNKNOWN, SKILL_MANIFEST_VARIANTS
@@ -3043,13 +3161,14 @@ def validate(
         catalog_skill_dirs = find_skills_in_directory(target_path, problems=discovery_problems)
     is_catalog = bool(catalog_skill_dirs)
     # Quiet (default) swaps the implicit CLI reporter for HTML+JSON, while an
-    # explicit -r cli is a no-file contract. Skills and catalogs additionally
-    # require storage for their compulsory BENCHMARK.md output.
+    # explicit -r cli normally writes no report files. Skill, catalog, and
+    # three-tier bundle validation also write a publication card.
     quiet = not verbose and not logging.getLogger().isEnabledFor(logging.DEBUG)
     file_report_required = any(report_format in _FILE_REPORT_EXTENSIONS for report_format in report_formats) or (
         quiet and not _report_formats_explicit()
     )
-    report_output_required = resolved_type == CONTENT_TYPE_SKILL or is_catalog or file_report_required
+    write_card = resolved_type == CONTENT_TYPE_SKILL or bundle_eval
+    report_output_required = write_card or is_catalog or file_report_required
     if report_output_required:
         output_dir = _resolve_report_output_location(target_path, output_dir)
         _reject_copy_repo_root_output(
@@ -3242,10 +3361,8 @@ def validate(
         if autopilot_dataset_note:
             tier3_config_rows.append(detail_row("dataset", autopilot_dataset_note))
 
-        view.tier_progress(
-            tier3_index,
-            [*tier3_config_rows, stage_hint_row("status", "running with-skill and baseline trials…")],
-        )
+        running = "running bundle trials…" if bundle_eval else "running with-skill and baseline trials…"
+        view.tier_progress(tier3_index, [*tier3_config_rows, stage_hint_row("status", running)])
 
         from threading import Lock
 
@@ -3283,7 +3400,7 @@ def validate(
         ):
             repo_context_exclude_paths.append(catalog_report_root)
         tier3_result = _run_agent_eval_or_skip(
-            tier3_path,
+            target_path if bundle_eval else tier3_path,
             agents=agents,
             env_mode=env_mode,
             environment_kwarg=environment_kwarg,
@@ -3314,6 +3431,7 @@ def validate(
             evaluated_source=evaluated_source,
             progress_reporter=reporter,
             repo_context_exclude_paths=tuple(repo_context_exclude_paths),
+            **({"bundle_source": scan_source, "bundle_options": bundle_options} if bundle_eval else {}),
         )
         results.append(tier3_result)
         if autopilot_error:
@@ -3418,10 +3536,8 @@ def validate(
     if harness_rows and "json" in effective_formats:
         write_json_block(output_dir / f"{report_basename_value}.json", harness_rows)
 
-    # BENCHMARK.md is generated compulsorily for skills (matches SkillEvaluator), even on
-    # failure, so the publication card always reflects the latest evaluation --
-    # now including Tier 3 results when --agent-eval ran.
-    if resolved_type == CONTENT_TYPE_SKILL:
+    # Write the card even on failure so it reflects this invocation.
+    if write_card:
         from skillevaluator.reporting import BenchmarkReporter
         from skillevaluator.reporting.naming import BENCHMARK_FILENAME
         from skillevaluator.source_identity import EvaluatedSourceConflict
@@ -3433,7 +3549,7 @@ def validate(
         # carriers it is handed, and a producer can record one after the fact.
         try:
             BenchmarkReporter(skill_name=publication_name, evaluator_version=__version__).save(
-                results, output_dir / BENCHMARK_FILENAME
+                results, output_dir / BENCHMARK_FILENAME, **({"plugin_runtime": True} if bundle_eval else {})
             )
         except EvaluatedSourceConflict as exc:
             # Publication fails closed on a contradictory identity, so report which
@@ -5090,7 +5206,7 @@ def tier3_history(
                 raise click.UsageError("--output must end in .json, .csv or .md")
             if any(
                 output.resolve().is_relative_to(root.resolve())
-                for root in iter_candidate_results_roots(skill_path, results_dir)
+                for root in iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
             ):
                 raise click.UsageError("--output must be outside the results roots (history is read-only)")
         history = collect_history(skill_path, results_dir, agent)

@@ -73,6 +73,24 @@ mode. The config has no key for the host probe: only `--probe-mcp` turns it on
 defaults.
 </Note>
 
+## Combine static and live evaluation
+
+On GitHub main, use `validate` to run the three tiers and report their evidence
+together. The bundle root and a supported manifest file are both accepted.
+
+```bash title="Validate a bundle through all three tiers"
+skillevaluator validate ./my-bundle --tiers 1,2,3 --agents claude-code \
+  --results-dir ./bundle-results -r cli,json,html -o ./bundle-reports
+```
+
+Tier 3 is advisory unless you pass `--block-on-agent-eval`. Both static and
+runtime evidence appear in the combined reports when available. The command
+also writes `BENCHMARK.md` to the report directory. Use an authored bundle
+or member dataset. `--full` enables Tier 3 without creating a dataset.
+
+See [validate options](/skills/skillevaluator/cli-reference#tier-3--live-agent-evaluation)
+for loading, lift, and host probes.
+
 ## Add a dataset
 
 A bundle run needs eval cases in the format
@@ -109,14 +127,16 @@ The default folder still sits inside your authored tree, so Git reports it
 unless you ignore it: **in CI, pass `--results-dir` or set
 `SKILLEVALUATOR_RESULTS_DIR` to a folder outside the bundle.**
 
-The saved-run commands read the skill-style location by default, so give them
-the same results folder. The run prints these commands with your folder filled
-in, using PowerShell syntax on Windows:
+The saved-run commands accept the bundle root or a supported manifest file.
+They look first in `--results-dir`, then in `SKILLEVALUATOR_RESULTS_DIR`,
+then in the bundle's default results folder. Older runs under
+`<bundle>/evals/results` remain discoverable. Pass the same
+`--results-dir` if you used a custom folder.
 
 ```bash title="Read a saved bundle run"
-skillevaluator tier3 view ./my-bundle --results-dir ./bundle-results
+skillevaluator tier3 view ./my-bundle
 skillevaluator tier3 compare ./my-bundle --results-dir ./bundle-results
-skillevaluator tier3 history ./my-bundle --results-dir ./bundle-results
+skillevaluator tier3 history ./my-bundle
 ```
 
 ## How agents load the bundle

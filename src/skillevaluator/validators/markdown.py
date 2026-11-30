@@ -10,6 +10,7 @@ from html import escape
 from html.parser import HTMLParser
 from inspect import signature
 from pathlib import PureWindowsPath
+from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
@@ -223,6 +224,45 @@ def _walk_tokens(tokens: Iterable[Token]) -> Iterator[Token]:
         yield token
         if token.children and token.type != "image":
             yield from _walk_tokens(token.children)
+
+
+def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Return the parsed section bodies and the first body under each exact configured heading."""
+    frontmatter = FRONTMATTER_PATTERN.match(content)
+    if frontmatter:
+        content = frontmatter.group(2)
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    lines = content.split("\n")
+    tokens = _MARKDOWN_PARSER.parse(content)
+    starts = [
+        (token, tokens[index + 1].content)
+        for index, token in enumerate(tokens)
+        if token.type == "heading_open" and token.level == 0 and token.map is not None
+    ]
+    candidates: dict[str, list[str]] = {}
+    for heading in dict.fromkeys(headings):
+        candidates.setdefault(normalize("NFC", heading), []).append(heading)
+    sections: dict[str, list[str]] = {}
+    literal_sections: dict[str, str] = {}
+    for index, (token, label) in enumerate(starts):
+        name = normalize("NFC", f"{token.markup} {label}")
+        if name not in candidates:
+            continue
+        stop = next(
+            (starts[later][0].map[0] for later in range(index + 1, len(starts)) if starts[later][0].tag <= token.tag),
+            len(lines),
+        )
+        body = "\n".join(lines[token.map[1] : stop])
+        sections.setdefault(name, []).append(body)
+        source_heading = lines[token.map[0]]
+        if source_heading in candidates[name]:
+            literal_sections.setdefault(source_heading, body)
+    return {heading: bodies for name, bodies in sections.items() for heading in candidates[name]}, literal_sections
+
+
+def markdown_has_list(content: str) -> bool:
+    """Return whether Markdown contains an ordered or unordered list."""
+    return any(token.type in {"bullet_list_open", "ordered_list_open"} for token in _MARKDOWN_PARSER.parse(content))
 
 
 def markdown_link_targets(content: str, *, include_images: bool = False) -> list[str]:

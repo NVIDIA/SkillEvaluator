@@ -8,6 +8,29 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - The reusable Tier 1 workflow can opt in to uploading complete full-scan
   SARIF results to GitHub Code Scanning with a caller-selected category.
+
+### Fixed
+
+- SARIF rule descriptors no longer carry one finding's message as the rule
+  `fullDescription`. GitHub Code Scanning showed the last finding's text next
+  to every result for that rule, including results from other skills in a
+  merged upload. The reusable Tier 1 workflow also drops that field from
+  reports produced by earlier images before merging them.
+- SARIF results for findings about the skill as a whole, such as dependency
+  CVE findings without a file or findings that name the skill directory, are
+  reported at line 1 of the skill manifest with a note in the message. GitHub
+  Code Scanning does not display a result that has no location and annotates
+  or fingerprints one only at a file and line, so those findings were accepted
+  by the upload and then absent or untracked. The reusable Tier 1 workflow
+  applies the same anchor to reports from earlier images and rejects a
+  supplied location that names no file.
+
+## 1.3.0 - 2026-11-29
+
+### Added
+
+- Bundle runs name their arms and baseline lift after the bundle in the console,
+  HTML report and benchmark card; see [What the scores call the bundle](docs/bundle-evaluation.mdx#what-the-scores-call-the-bundle).
 - All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
   on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
   `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
@@ -155,6 +178,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
+  Keep the existing environment modes and agent pins. E2B keeps its
+  fixed sandbox lease and accepts both timeout option spellings. Incomplete
+  multi-step runs report the failed step and retain verified sibling scores.
+  GKE validates Harbor's typed options before probing the cluster.
 - Bump the bundled `skillevaluator` skill to 1.0.1 for NVSkills signing and
   move guided Tier 3 dataset generation into a directly linked reference.
   Retain the evaluated source digest and Tier 3 run identity in its benchmark,
@@ -181,19 +209,17 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- SARIF rule descriptors no longer carry one finding's message as the rule
-  `fullDescription`. GitHub Code Scanning showed the last finding's text next
-  to every result for that rule, including results from other skills in a
-  merged upload. The reusable Tier 1 workflow also drops that field from
-  reports produced by earlier images before merging them.
-- SARIF results for findings about the skill as a whole, such as dependency
-  CVE findings without a file or findings that name the skill directory, are
-  reported at line 1 of the skill manifest with a note in the message. GitHub
-  Code Scanning does not display a result that has no location and annotates
-  or fingerprints one only at a file and line, so those findings were accepted
-  by the upload and then absent or untracked. The reusable Tier 1 workflow
-  applies the same anchor to reports from earlier images and rejects a
-  supplied location that names no file.
+- Local Tier 3 shell commands map virtual paths once, preserving existing host
+  paths when a run or installed runtime is under `/workspace` or contains
+  another virtual root. Artifact directory checks and collection retain the
+  intended host locations, including quoted paths and paths attached to short
+  options such as `-I`, `-C`, and `-o`.
+- `harness-check` checks a plugin's manifest file or manifest folder (for
+  example `.claude-plugin/plugin.json`) as the plugin folder it belongs to. In
+  `--json` output the plugin entry for such a target is now keyed by the plugin
+  folder. A plugin run no longer prints a false "Tier 1 schema also fails ...
+  No skills found" line for the plugin entry. Plugin detection continues if a
+  potential manifest cannot be inspected because its parent directory is inaccessible.
 - On Windows, a `Harbor process-tree cleanup could not be confirmed` error
   now reports `taskkill`'s exit code and bounded output, whether its deadline
   elapsed, or whether a second interrupt cancelled the wait.

@@ -2007,9 +2007,10 @@
                                 <td>
                                     <div class="skills-pills">
                                         {% for skill in issue.skills_affected[:5] %}
+                                        {%- set scope_name = skills.get(skill, {}).get('display_name', skill) %}
                                         <span class="skill-pill-group">
-                                            <span class="skill-pill" data-skill-name="{{ skill }}" data-issue-key="{{ issue.issue_key }}" onclick="event.stopPropagation(); scrollToFinding(this.getAttribute('data-skill-name'), this.getAttribute('data-issue-key'))" title="Jump to this issue in {{ skill }}">{{ skill }}</span>
-                                            <span class="quality-pill" data-skill-name="{{ skill }}" onclick="event.stopPropagation(); scrollToQualityScore(this.getAttribute('data-skill-name'))" title="View quality score for {{ skill }}" aria-label="Quality score for {{ skill }}">Quality</span>
+                                            <span class="skill-pill" data-skill-name="{{ skill }}" data-issue-key="{{ issue.issue_key }}" onclick="event.stopPropagation(); scrollToFinding(this.getAttribute('data-skill-name'), this.getAttribute('data-issue-key'))" title="Jump to this issue in {{ scope_name }}">{{ scope_name }}</span>
+                                            <span class="quality-pill" data-skill-name="{{ skill }}" onclick="event.stopPropagation(); scrollToQualityScore(this.getAttribute('data-skill-name'))" title="View quality score for {{ scope_name }}" aria-label="Quality score for {{ scope_name }}">Quality</span>
                                         </span>
                                         {% endfor %}
                                         {% if issue.skills_affected | length > 5 %}
@@ -2114,15 +2115,12 @@
                     <button class="severity-filter-btn" id="sev-filter-low" onclick="filterSeverity('low')">Low+Info</button>
                 </div>
             </div>
-            {% if not bundle_report %}
-            <div class="skills-summary-bar"{% if total_skills < 2 %} hidden{% endif %}>
+            {% if not bundle_report %}<div class="skills-summary-bar"{% if total_skills < 2 %} hidden{% endif %}>
                 <div class="summary-item"><span>Total {{ content_label_plural }}:</span> <strong>{{ total_skills }}</strong></div>
                 <div class="summary-item pass"><span>Passed:</span> <strong>{{ passed_skills }}</strong></div>
                 <div class="summary-item fail"><span>Changes required:</span> <strong>{{ failed_skills }}</strong></div>
                 {% if incomplete_skills %}<div class="summary-item"><span>Incomplete:</span> <strong>{{ incomplete_skills }}</strong></div>{% endif %}
-            </div>
-
-            {% endif %}
+            </div>{% endif %}
 
             {# ==================== CONTRIBUTOR SUMMARY ==================== #}
             {% if contributors and not (contributors | length == 1 and (contributors[0].author | lower) == 'unknown') %}
@@ -2191,7 +2189,7 @@
                 <div class="skill-header" role="button" tabindex="0" aria-expanded="{{ 'false' if skill_data.passed else 'true' }}" onclick="toggleSkill(this)">
                     <div class="skill-name">
                         <span class="status-dot {{ 'pass' if skill_data.passed else 'fail' }}"></span>
-                        {{ skill_name }}
+                        {{ skill_data.display_name | default(skill_name) }}
                     </div>
                     <div class="skill-checks-summary">
                         {% if skill_data.quality is defined and skill_data.quality.grade is defined %}

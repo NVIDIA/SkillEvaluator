@@ -2,6 +2,7 @@
 """Public plugin dispatch preserves catalog compatibility and provider bounds."""
 
 import json
+import re
 import shutil
 from types import SimpleNamespace
 
@@ -375,10 +376,15 @@ def test_standalone_scan_preserves_the_selected_manifest_and_reports_on_the_bund
 
     assert invocation.exit_code == 0, invocation.output
     report_text = (output / f"{basename}.json").read_text(encoding="utf-8")
-    results = json.loads(report_text)["results"]
+    data = json.loads(report_text)
+    assert data["target_path"] is None
+    results = data["results"]
     assert {result["publication_target"]["skill_name"] for result in results} == {"bundle"}
     assert str(root) not in report_text
-    assert "Plugin evaluation" in (output / f"{basename}.html").read_text(encoding="utf-8")
+    html = (output / f"{basename}.html").read_text(encoding="utf-8")
+    assert "Plugin evaluation" in html
+    assert 'id="report-title">bundle</h1>' in html
+    assert str(root) not in html
     if command == "similarity-check":
         assert {result["plugin_catalog_target"]["name"] for result in results[1:]} == {"codex-demo"}
         assert embedding.requests == [["codex-member: Codex task", "codex-demo: Codex workflow"]]
@@ -445,6 +451,32 @@ def test_requested_unavailable_catalog_makes_dedup_incomplete(tmp_path, malforme
     assert all(row.get("optional_skip") is not True for row in data["results"][-2:])
 
 
+def test_dedup_preserves_completed_catalog_check_when_the_next_comparison_is_incomplete(
+    tmp_path, embedding, monkeypatch
+):
+    source = make_plugin(tmp_path / "source", "source")
+    target = make_plugin(tmp_path / "target", "target")
+    catalog = tmp_path / "catalog.json"
+    commands.run_similarity_check(source, save_catalog=catalog)
+    monkeypatch.setattr("skillevaluator.deduplication.plugin.commands.EmbeddingClient", lambda **_kwargs: embedding)
+
+    def unavailable(*_args, **_kwargs):
+        raise ValueError("Fixture comparison limit")
+
+    monkeypatch.setattr("skillevaluator.deduplication.plugin.commands.check_catalog_plugins", unavailable)
+    results = commands.run_dedup_scan(target, catalog=catalog)
+
+    comparisons = [result for result in results if result.validator_name.startswith("Inter-")]
+    assert [result.validator_name for result in comparisons] == [
+        "Inter-Skill Deduplication",
+        "Inter-Plugin Deduplication",
+    ]
+    completed, incomplete = comparisons
+    assert completed.passed and completed.metadata["advisory_tier2"] is True
+    assert incomplete.is_incomplete and "Fixture comparison limit" in incomplete.errors[0]
+    assert not incomplete.metadata.get("advisory_tier2")
+
+
 def test_combined_bundle_without_skills_does_not_report_clean_context(tmp_path, monkeypatch):
     root = make_plugin(tmp_path / "bundle")
     shutil.rmtree(root / "skills")
@@ -453,9 +485,11 @@ def test_combined_bundle_without_skills_does_not_report_clean_context(tmp_path, 
     outcome = CliRunner().invoke(cli, ["validate", str(root), "--tiers", "1,2", "--checks", "schema", "-r", "cli"])
 
     assert outcome.exit_code == 0, outcome.output
-    assert "no duplicate guidance" not in outcome.output
-    assert "Not applicable: no effective" in outcome.output
-    assert "No local catalog supplied" in outcome.output
+    compact = outcome.output.split("SkillEvaluator Validation Results", 1)[0]
+    assert "no duplicate guidance" not in compact
+    assert "Not applicable: no effective" in compact
+    assert "No local catalog supplied" in compact
+    assert re.search(r"references\s+checks completed", compact)
 
 
 def test_combined_bundle_reports_context_budget_exhaustion_as_incomplete(tmp_path, monkeypatch):
@@ -486,6 +520,8 @@ def test_combined_bundle_reports_context_budget_exhaustion_as_incomplete(tmp_pat
 
     assert outcome.exit_code == 0, outcome.output
     assert "Tier 2: incomplete" in outcome.output
+    assert "! incomplete" in outcome.output
+    assert re.search(r"scan\s+incomplete", outcome.output)
     assert "Aggregate bundle content limit exceeded" in outcome.output
     assert "1 incomplete" in outcome.output
 
@@ -504,14 +540,14 @@ def test_plugin_catalog_reports_identify_each_target_and_scope(tmp_path, embeddi
 
     assert outcome.exit_code == 0, outcome.output
     summary = outcome.output.split("Non-blocking Findings", 1)[0]
-    assert "one-bundle" in summary and "two-bundle" in summary
+    assert "one-bundle (one-dir)" in summary and "two-bundle (two-dir)" in summary
     html = (reports / "skillevaluator-similarity.html").read_text(encoding="utf-8")
     assert 'id="report-title">plugin-collection</h1>' in html
     assert "Plugins:" not in html.split('class="agent-hero"', 1)[1].split("</section>", 1)[0]
     assert ">Within bundled skills</h2>" in html
     assert ">Across bundles and catalog skills</h2>" in html
     section = html.split('id="tier2-across"', 1)[1].split("</section>", 1)[0]
-    assert "one-bundle" in section and "two-bundle" in section
+    assert "one-bundle (one-dir)" in section and "two-bundle (two-dir)" in section
 
 
 def test_dedup_budget_stop_is_incomplete_in_public_json(tmp_path):

@@ -3863,7 +3863,7 @@ def similarity_check(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=similarity_basename,
-        **({"content_label": "Plugin", "target_path": report_target.name} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("similarity check failed")
@@ -3910,7 +3910,7 @@ def context_optimization_check(
         output_dir=output_dir,
         basename=report_basename("context"),
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin", "target_path": report_target.name} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("context optimization check failed")
@@ -3981,7 +3981,7 @@ def dedup_scan(
         output_dir=output_dir,
         basename=dedup_basename,
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin", "target_path": report_target.name} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("dedup scan failed")

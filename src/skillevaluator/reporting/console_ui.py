@@ -1658,7 +1658,7 @@ def summarize_tier2(results: list[ValidationResult], *, bundle: bool = False) ->
             elif not within.skips and within.completed is None:
                 rows.append(detail_row("context", "comparison coverage unavailable"))
             if other and any(result.passed and not _is_skipped(result) for result in other[0].results):
-                rows.append(detail_row("dependencies", "checks completed"))
+                rows.append(detail_row("references", "checks completed"))
         for label, scope in (("context", within), ("catalog", across)):
             rows.extend(detail_row(label, skip.reason) for skip in scope.skips)
         rows.extend(

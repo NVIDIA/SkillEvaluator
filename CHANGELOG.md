@@ -4,6 +4,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+## 1.3.1 - 2026-11-30
+
 - Stable PR comments can verify scans routed through an approved shared component.
 
 ## 1.3.0 - 2026-11-29

@@ -9,6 +9,15 @@ All notable changes to SkillEvaluator are documented in this file.
   checks from unavailable, skipped, and incomplete comparisons. A missing,
   malformed, or incompatible requested plugin catalog now makes `dedup-scan` exit 1.
 
+- Keep the bundle's static preflight evidence when `tier3 view` rebuilds a
+  missing HTML report. Open on the live evaluation, show static preflight
+  status separately, and use bundle labels for unavailable arm scores.
+  Redact credential-bearing hook targets. Rebuilt scored reports reject
+  runtime evidence from another run and explain when saved evidence is
+  unavailable.
+- Explain unverified activation in completed Tier 3 reports. The CLI shows
+  that evaluation completed when it has an inconclusive activation result.
+
 ## 1.3.1 - 2026-11-30
 
 - Stable PR comments can verify scans routed through an approved shared component.

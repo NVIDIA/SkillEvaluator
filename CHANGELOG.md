@@ -54,8 +54,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - The `harness-check` plugin panel distinguishes broken Claude Code manifests
   from missing manifests, checks plugin names, and recognizes declared
-  components in manifests with a UTF-8 byte order mark. For OpenClaw, the
-  panel checks declared native package extensions before client bundles, checks
+  components in manifests with a UTF-8 byte order mark. If the panel cannot
+  safely read a Claude manifest, it reports compatibility as unchecked
+  (`CC-PLUGIN-MANIFEST-UNCHECKED`). For OpenClaw, the panel checks declared
+  native package extensions before client bundles, checks
   the first present Codex, Cursor, or Claude manifest as JSON5, and accounts
   for native root entrypoint fallback when that bundle fails, including
   symlinks to in-plugin regular files with a single hard link. The panel

@@ -9,6 +9,7 @@ import hashlib
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel
@@ -231,8 +232,9 @@ def _run_hygiene(validator, snapshot: Path, views: dict[str, Path], skills: list
     # Root traversal already covers ordinary skill directories. Only explicitly
     # loaded directories that it prunes need another link pass, still using the
     # complete snapshot so valid links between components remain valid.
+    check_links = partial(validator._check_dead_links, plugin_root=snapshot)
     for unit in _scan_units(skills, SCAN_EXCLUDED_DIRS):
-        links = _invoke_scan(validator._check_dead_links, snapshot / unit, "hygiene-links")
+        links = _invoke_scan(check_links, snapshot / unit, "hygiene-links")
         _rebase(links, snapshot, root)
         if not links.passed and not links.is_incomplete:
             result.metadata["confirmed_failure"] = True

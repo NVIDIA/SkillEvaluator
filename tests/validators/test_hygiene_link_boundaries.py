@@ -14,9 +14,10 @@ from skillevaluator.reporting import CLIReporter, MarkdownReporter
 from skillevaluator.reporting import cli as cli_reporting
 from skillevaluator.tier1.commands import run_validation
 from skillevaluator.validators import markdown as markdown_validator
-from skillevaluator.validators.base import ValidationResult
+from skillevaluator.validators.base import Severity, ValidationResult
 from skillevaluator.validators.hygiene import HygieneValidator, _link_display
 from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_path
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 
 def _validate_document(tmp_path: Path, content: str):
@@ -25,6 +26,66 @@ def _validate_document(tmp_path: Path, content: str):
     (tmp_path / "guide.md").write_text(content, encoding="utf-8")
     results = run_validation(tmp_path, checks="code-integrity", content_type="skill")
     return next(result for result in results if result.validator_name == HygieneValidator().name)
+
+
+def _validate_bundle_document(tmp_path: Path, content: str) -> ValidationResult:
+    bundle = tmp_path / "bundle"
+    skill = bundle / "skills" / "sample"
+    skill.mkdir(parents=True)
+    manifest = bundle / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir()
+    manifest.write_text('{"name":"sample","version":"1.0.0"}', encoding="utf-8")
+    (skill / "SKILL.md").write_text("---\nname: sample\ndescription: Example skill\n---\n", encoding="utf-8")
+    (skill / "guide.md").write_text(content, encoding="utf-8")
+    (skill / "escape.md").write_text("Unrelated local document", encoding="utf-8")
+    root_document = bundle / "docs with spaces" / "present.md"
+    root_document.parent.mkdir()
+    root_document.write_text("# Present", encoding="utf-8")
+    (tmp_path / "escape.md").write_text("Outside the bundle", encoding="utf-8")
+    results = run_validation(bundle, checks="code-integrity", skip="secrets", content_type="plugin")
+    return next(result for result in results if result.validator_name == HygieneValidator().name)
+
+
+def test_bundle_hygiene_resolves_plugin_root_links_in_member_markdown(tmp_path: Path) -> None:
+    result = _validate_bundle_document(
+        tmp_path,
+        "[root](${CLAUDE_PLUGIN_ROOT}/docs%20with%20spaces/present.md#present)\n"
+        '<a href="%24%7BCLAUDE_PLUGIN_ROOT%7D%2Fdocs%20with%20spaces/present.md?q=1">root</a>\n'
+        "[relative](escape.md)",
+    )
+    assert result.passed
+    assert not result.findings
+
+
+def test_bundle_hygiene_reports_missing_and_escaping_root_links(tmp_path: Path) -> None:
+    result = _validate_bundle_document(
+        tmp_path,
+        "[missing](${CLAUDE_PLUGIN_ROOT}/missing.md)\n"
+        "[escape](${CLAUDE_PLUGIN_ROOT}/../escape.md)\n"
+        "[absolute](${CLAUDE_PLUGIN_ROOT}/%2Foutside.md)\n"
+        "[drive](${CLAUDE_PLUGIN_ROOT}/docs%20with%20spaces/D%3Aoutside.md)\n"
+        "[stream](${CLAUDE_PLUGIN_ROOT}/docs%20with%20spaces/present.md%3Astream)\n"
+        "[literal](elsewhere/../${CLAUDE_PLUGIN_ROOT}/docs%20with%20spaces/present.md)",
+    )
+    assert not result.passed
+    assert [finding.check_name for finding in result.findings] == [
+        "dead_link",
+        "invalid_local_link",
+        "invalid_local_link",
+        "invalid_local_link",
+        "invalid_local_link",
+        "dead_link",
+    ]
+    assert {finding.file_path for finding in result.findings} == {"skills/sample/guide.md"}
+    assert all(finding.metadata["fail_on_medium"] for finding in result.findings)
+
+
+def test_bundle_dead_link_stays_blocking_under_severity_overrides(tmp_path: Path) -> None:
+    result = _validate_bundle_document(tmp_path, "[missing](missing.md)")
+    apply_policy([result], ValidationPolicy(severity_overrides={"HYGIENE.dead_link": Severity.LOW}))
+    assert not result.passed
+    assert len(result.errors) == 1
+    assert result.findings[0].severity == Severity.MEDIUM
 
 
 def test_encoded_colon_stays_a_local_destination(tmp_path: Path) -> None:

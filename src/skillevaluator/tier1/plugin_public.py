@@ -3,10 +3,16 @@
 
 from __future__ import annotations
 
+import tempfile
 import time
+from collections.abc import Mapping
+from contextlib import ExitStack
 from pathlib import Path
 
+import click
+
 from skillevaluator.models.result import ValidationResult
+from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 
 
 class _SourceWaivers:
@@ -43,6 +49,7 @@ def run_public_plugin_validation(
     continue_on_failure=False,
     on_check=None,
     skillspector_baseline=None,
+    skillspector_baselines: Mapping[str, Path] | None = None,
     hook_waivers=None,
     repo_root=None,
     resolve_endpoints=False,
@@ -62,6 +69,8 @@ def run_public_plugin_validation(
     An explicit *hook_waivers* file binds the entire packaged plugin to a
     single security scan of the reviewed snapshot. The other tree checks
     still operate on their usual scan units.
+
+    *skillspector_baselines* applies each baseline only to its named scan unit.
 
     *target_root* is the folder that the plugin belongs to when a caller
     validates that folder one skill at a time, as ``validate`` does for a
@@ -91,6 +100,14 @@ def run_public_plugin_validation(
         result.add_error("The schema check cannot be skipped: the manifest and component check always runs.")
         return [result]
     active = enabled - skipped
+    scoped_baselines = skillspector_baselines or {}
+    if scoped_baselines:
+        if "security" not in active:
+            raise click.UsageError("--skillspector-baseline-for requires the security check.")
+        if skillspector_baseline is not None or hook_waivers is not None:
+            raise click.UsageError(
+                "Scoped baselines cannot be combined with --skillspector-baseline or --hook-waivers."
+            )
     selected = active - {"dependency", "harness"}
     if "code-integrity" in active:
         selected |= {"hygiene", "secrets"} - skipped
@@ -100,8 +117,12 @@ def run_public_plugin_validation(
 
     def tree_factory(source_root, snapshot, views):
         nonlocal loaded_waivers
-        from skillevaluator.validators.security import _rewrite_path_prefix
+        from skillevaluator.validators.security import _SKILLSPECTOR_BASELINE_MAX_BYTES, _rewrite_path_prefix
 
+        if unknown_units := scoped_baselines.keys() - views.keys():
+            names = ", ".join(repr(unit) for unit in sorted(unknown_units))
+            raise click.UsageError(f"--skillspector-baseline-for names an unknown scan unit: {names}.")
+        units_by_view = {view: unit for unit, view in views.items()}
         snapshot_by_view = {view.resolve(): (snapshot / unit).resolve() for unit, view in views.items()}
         # The root scan unit holds every file that no nested skill owns.
         root_view = views["."].resolve() if "." in views else None
@@ -133,31 +154,72 @@ def run_public_plugin_validation(
                     *args, scanned_root=scanned_root, reference_root=reference_root, **kwargs
                 )
 
+        deepest_units = sorted(views, key=lambda unit: len(Path(unit).parts), reverse=True)
+
+        def staged_option(absolute: Path) -> tuple[Path, Path] | None:
+            for unit in deepest_units:
+                source = plugin_root / unit
+                if absolute.is_relative_to(source):
+                    candidate = views[unit] / absolute.relative_to(source)
+                    return (views[unit], candidate) if candidate.is_file() else None
+            return None
+
         def mapped_option(path):
-            # SkillSpector excludes only the exact --baseline file, so a
-            # baseline inside the target must point at the staged copy that
-            # is scanned. A baseline that was not staged keeps its own path.
+            # The single-baseline option uses the staged file that SkillSpector
+            # excludes by exact path. Keep the original path when it was not staged.
             if path is None:
                 return None
             absolute = Path(path).expanduser().resolve()
-            for unit in sorted(views, key=lambda item: len(Path(item).parts), reverse=True):
-                source = (Path(source_root) / unit).resolve()
-                if absolute.is_relative_to(source):
-                    candidate = views[unit] / absolute.relative_to(source)
-                    return candidate if candidate.is_file() else absolute
-            return absolute
+            selected_copy = staged_option(absolute)
+            return selected_copy[1] if selected_copy else absolute
+
+        policy_files_by_view: dict[Path, list[Path]] = {}
+        pinned_baselines: dict[str, Path] = {}
+        if scoped_baselines:
+            # This directory lives beside the snapshot inside the existing
+            # task-owned staging area. Neither scanner nor reports need the
+            # original path after the bounded reads finish.
+            policies = Path(tempfile.mkdtemp(prefix="approved-baselines-", dir=snapshot.parent))
+            copies: dict[Path, Path] = {}
+            for unit, path in scoped_baselines.items():
+                try:
+                    requested = path.expanduser()
+                    absolute = requested.parent.resolve(strict=True) / requested.name
+                    if absolute not in copies:
+                        source = absolute
+                        if placement := staged_option(absolute):
+                            view, candidate = placement
+                            policy_files_by_view.setdefault(view, []).append(candidate)
+                            source = snapshot / absolute.relative_to(plugin_root)
+                        with SecureRoot(source.parent) as reader:
+                            content, _ = reader.read_bytes(Path(source.name), _SKILLSPECTOR_BASELINE_MAX_BYTES)
+                        destination = policies / str(len(copies)) / absolute.name
+                        destination.parent.mkdir()
+                        destination.write_bytes(content)
+                        destination.chmod(0o400)
+                        copies[absolute] = destination
+                    pinned_baselines[unit] = copies[absolute]
+                except (OSError, RuntimeError, ValueError) as exc:
+                    detail = exc.code.replace("_", " ") if isinstance(exc, SecurePathError) else type(exc).__name__
+                    raise click.UsageError(
+                        f"Could not pin scoped SkillSpector baseline {path.name!r} for scan unit {unit!r} ({detail})."
+                    ) from exc
 
         reviewed = hook_waivers is not None
         security_validator = public.SecurityValidator if reviewed else SnapshotSecurityValidator
-        security = security_validator(
-            use_llm=use_llm,
-            verify_llm=llm_verify,
-            content_type="plugin",
-            skillspector_reference_root=plugin_root if reviewed else snapshot,
-            skillspector_baseline=skillspector_baseline if reviewed else mapped_option(skillspector_baseline),
-            hook_waivers=hook_waivers,
-            target_root=target_root,
-        )
+
+        def make_security(baseline):
+            return security_validator(
+                use_llm=use_llm,
+                verify_llm=llm_verify,
+                content_type="plugin",
+                skillspector_reference_root=plugin_root if reviewed else snapshot,
+                skillspector_baseline=baseline,
+                hook_waivers=hook_waivers,
+                target_root=target_root,
+            )
+
+        security = make_security(skillspector_baseline if reviewed else mapped_option(skillspector_baseline))
         pii = public.SecurityValidator(use_llm=False, verify_llm=llm_verify)
         if pii_waivers is not None and "pii" in selected:
             loaded_waivers = PIIWaiverSet.load(pii_waivers, configured_pii_categories(pii.pii_patterns))
@@ -181,7 +243,23 @@ def run_public_plugin_validation(
                 return security._run_skillspector(
                     root, verify_reviewed=lambda result, snapshot: verify(result, security, snapshot)
                 )
-            return verify(security._run_skillspector(view), security, view)
+            unit = units_by_view[view]
+            validator = security
+            if baseline := pinned_baselines.get(unit):
+                validator = make_security(baseline)
+            # Preserve selected baselines in other checks and read them as policy
+            # from their pinned copies. During this scan, the view must not
+            # expose policy files belonging to any unit as SkillSpector content.
+            with ExitStack() as restore:
+                if selected_files := policy_files_by_view.get(view):
+                    parked_dir = Path(restore.enter_context(tempfile.TemporaryDirectory(dir=view.parent)))
+                    for index, selected_file in enumerate(selected_files):
+                        parked = selected_file.rename(parked_dir / str(index))
+                        restore.callback(parked.rename, selected_file)
+                result = verify(validator._run_skillspector(view), validator, view)
+            if baseline is not None and "skillspector_baseline" in result.metadata:
+                result.metadata["skillspector_baseline"]["scan_unit"] = unit
+            return result
 
         def pii_scan(view):
             if loaded_waivers is not None:

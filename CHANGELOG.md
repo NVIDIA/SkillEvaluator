@@ -20,6 +20,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `validate --skillspector-baseline-for UNIT FILE` selects a reviewed
+  SkillSpector baseline for one bundle scan unit. Use `.` for the bundle root
+  or the exact bundle-relative skill directory for a member.
 - `validate` takes the bundle run options of `tier3 evaluate-plugin`:
   `--plugin-load`, `--lift-mode`, `--probe-mcp` (with `--no-probe-mcp`),
   `--probe-mcp-env` and `--trial-retries`. Both commands declare them once, and
@@ -34,6 +37,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Bundle Code Integrity & Hygiene resolves `${CLAUDE_PLUGIN_ROOT}` Markdown
+  links against the staged package and reports missing or unsafe local links
+  as blocking findings with package-relative paths.
+- The GitLab CI guide explains how to run Tier 1 on the packaged plugin from
+  a build job. The reusable skill job selects individual skills.
 - `validate` on a bundle now runs the live bundle workflow of
   `tier3 evaluate-plugin` when Tier 3 is requested (`--tiers 1,3`, `--tier3` or
   `--full`), in place of an advisory skip or a run shaped for a skill. This is a

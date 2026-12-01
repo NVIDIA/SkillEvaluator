@@ -135,26 +135,34 @@ def test_rejects_unverified_or_mutable_release(bundle, filename, key, value, mat
         render(bundle)
 
 
-def test_checked_in_workflows_match_the_named_release_bundle():
-    from ci.stable_channel import RELEASE_HEADER, render
+def test_checked_in_workflows_match_the_named_release_bundle(tmp_path):
+    from ci.stable_channel import COMMENTS_WORKFLOW, RELEASE_HEADER, render
 
     workflows = ROOT / ".github/workflows"
     version = (workflows / "skill-checks-stable.yml").read_text(encoding="utf-8").splitlines()[1]
     assert version.startswith(RELEASE_HEADER)
     bundle = ROOT / "ci/bundles" / version.removeprefix(RELEASE_HEADER).removeprefix("v")
-    rendered = render(bundle)
-    assert "stable-tier1.yml" in rendered
-    for name, expected in rendered.items():
-        directory = ROOT / "ci/gitlab" if name == "stable-tier1.yml" else workflows
-        checked_in = (directory / name).read_bytes()
-        if bundle.name == "1.3.0" and name == "comment-skill-checks-stable.yml":
-            # v1.3.0 predates the optional outer scan wrapper. Keep the released
-            # wrapper byte-for-byte until a newer verified bundle is generated.
-            assert hashlib.sha256(checked_in).hexdigest() == (
-                "b824b7a3e91c776f603dbd245658c54aa35991ab2e2c5e93d495ddfcd7e16c94"
-            )
-        else:
-            assert checked_in == expected.encode("utf-8")
+    command = [sys.executable, str(ROOT / "ci/stable_channel.py"), str(bundle), "--check"]
+    subprocess.run(command, cwd=ROOT, check=True)
+
+    output = tmp_path / "workflows"
+    shutil.copytree(workflows, output)
+    comment = output / COMMENTS_WORKFLOW
+    released = comment.read_bytes()
+    regenerated = render(bundle)[COMMENTS_WORKFLOW].encode("utf-8")
+    for candidate in (released + b"# Modified after release\n", regenerated):
+        if candidate == released:
+            continue
+        comment.write_bytes(candidate)
+        result = subprocess.run(
+            [*command, "--output", str(output), "--gitlab-output", str(ROOT / "ci/gitlab/stable-tier1.yml")],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert f"{COMMENTS_WORKFLOW} differs from the verified release bundle" in result.stderr
 
 
 def test_published_manifest_digest_is_verified_before_use(bundle, tmp_path):

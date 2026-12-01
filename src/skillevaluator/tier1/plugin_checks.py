@@ -9,6 +9,7 @@ import hashlib
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel
@@ -123,7 +124,7 @@ def _scan_sources(root: Path, skills: list[str]) -> list[SecureFile]:
     )
 
 
-def _snapshot(root: Path, destination: Path, skills: list[str]) -> tuple[PurePosixPath, ...]:
+def _snapshot(root: Path, destination: Path, skills: list[str]) -> tuple[SecureFile, ...]:
     """One bounded copy with inode-pinned, no-follow reads before scanners run.
 
     Scanners receive an immutable task-owned input view and cannot follow source
@@ -142,7 +143,7 @@ def _snapshot(root: Path, destination: Path, skills: list[str]) -> tuple[PurePos
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(raw)
             output.chmod(metadata.st_mode & 0o777)
-    return tuple(PurePosixPath(file.relative_path.as_posix()) for file in files)
+    return tuple(files)
 
 
 def _scan_units(skills: list[str], excluded: frozenset[str]) -> list[str]:
@@ -231,8 +232,9 @@ def _run_hygiene(validator, snapshot: Path, views: dict[str, Path], skills: list
     # Root traversal already covers ordinary skill directories. Only explicitly
     # loaded directories that it prunes need another link pass, still using the
     # complete snapshot so valid links between components remain valid.
+    check_links = partial(validator._check_dead_links, plugin_root=snapshot)
     for unit in _scan_units(skills, SCAN_EXCLUDED_DIRS):
-        links = _invoke_scan(validator._check_dead_links, snapshot / unit, "hygiene-links")
+        links = _invoke_scan(check_links, snapshot / unit, "hygiene-links")
         _rebase(links, snapshot, root)
         if not links.passed and not links.is_incomplete:
             result.metadata["confirmed_failure"] = True
@@ -338,12 +340,17 @@ def run_plugin_validation(
                 with tempfile.TemporaryDirectory(prefix="skillevaluator-private-tree-") as scratch:
                     view = Path(scratch) / root.name
                     view.mkdir()
-                    source_files = _snapshot(root, view, skills)
+                    staged_sources = _snapshot(root, view, skills)
+                    source_files = tuple(PurePosixPath(file.rel_path) for file in staged_sources)
                     copied_manifest = view / inventory.selected_manifest.manifest_filename
                     if hashlib.sha256(copied_manifest.read_bytes()).hexdigest() != inventory.manifest_sha256:
                         raise SecurePathError("source_changed", "Selected manifest changed during staging.")
                     views = _partition_views(view, Path(scratch) / "scanner-views", source_files, skills)
-                    tree_validators = tree_checks_factory(root, view, views) if tree_checks_factory else _tree_checks()
+                    tree_validators = (
+                        tree_checks_factory(root, view, views, staged_sources)
+                        if tree_checks_factory
+                        else _tree_checks()
+                    )
                     for key, (validator, runner) in tree_validators.items():
                         if key not in scan_checks:
                             continue

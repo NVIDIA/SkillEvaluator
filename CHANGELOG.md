@@ -4,6 +4,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+## 1.4.0 - 2026-12-02
+
 - Group Tier 1 bundle reports by bundle checks and effective member skills.
   Tier 2 reports identify catalog targets and distinguish completed context
   checks from unavailable, skipped, and incomplete comparisons. A missing,
@@ -20,6 +22,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Report an advisory paired case-bootstrap interval and contributing case counts
+  for Tier 3 skill interactions. Scores and verdicts retain their existing definitions.
 - The reusable Tier 1 workflow can opt in to uploading complete full-scan
   SARIF results to GitHub Code Scanning with a caller-selected category.
 - `validate` takes the bundle run options of `tier3 evaluate-plugin`:
@@ -36,6 +40,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
 - `validate` on a bundle now runs the live bundle workflow of
   `tier3 evaluate-plugin` when Tier 3 is requested (`--tiers 1,3`, `--tier3` or
   `--full`), in place of an advisory skip or a run shaped for a skill. This is a
@@ -242,9 +249,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
-- Retained-run history avoids quadratic directory membership scans when
-  combining completed runs and incomplete reservations. Existing chronological
-  ordering and directory eligibility checks are preserved.
 - Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
   Keep the existing environment modes and agent pins. E2B keeps its
   fixed sandbox lease and accepts both timeout option spellings. Incomplete
@@ -387,7 +391,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- Report an advisory paired case-bootstrap interval and contributing case counts for Tier 3 skill interactions, without changing their scores or verdicts.
 - Add a locked Tier 2 CI container with credential-free build verification and
   opt-in digest-pinned GitHub and GitLab jobs. Document how to run Tier 1 and
   Tier 2 together from the Repository Integration guide.

@@ -1712,6 +1712,10 @@ def test_claude_mcp_count_reports_inspection_limits(tmp_path: Path, limit: str):
         expected_count = PLUGIN_COMPONENT_MAX_ITEMS
     (root / ".mcp.json").write_text(default, encoding="utf-8")
 
+    result = CliRunner().invoke(cli, ["harness-check", str(root), "--harness", "claude-code"])
+    assert result.exit_code == 0, result.output
+    assert "loads" in result.output and "MCP discovery is incomplete" in result.output
+
     findings = {finding["id"]: finding for finding in _component_rows(root)["claude-code"]}
     assert findings["CC-PLUGIN-MCP-LIMITS"]["effect"] == "advisory"
     if expected_count:

@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from skillevaluator.utils.redaction import redact_printable_text
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 from skillevaluator.utils.structured_data import StructuredDataError
 
@@ -106,6 +107,7 @@ def evaluate_plugin(
         plan_arms,
         probe_plan_lines,
         require_baseline_for_lift,
+        setting_lines,
     )
     from skillevaluator.tier3.plugin_prepare import SourceIdentity, prepare_runtime_package, read_dataset_entries
     from skillevaluator.tier3.results_location import plugin_results_directory
@@ -195,6 +197,12 @@ def evaluate_plugin(
         plan_lines = [
             *([lift_note] if lift_note else []),
             *arm_plan.lines(n_cases=readiness.n_cases, n_attempts=options.n_attempts),
+            *setting_lines(
+                load=load,
+                load_given=bool(plugin_options.plugin_load),
+                retries=retries,
+                retries_given=plugin_options.trial_retries is not None,
+            ),
         ]
     evidence = EvidenceOptions(
         probe_mcp=bool(plugin_options.probe_mcp),
@@ -275,15 +283,29 @@ def evaluate_plugin(
         "load": load,
         "lift_mode": mode,
     }
-    if payload := outcome.provenance.get("runtime_report"):
-        result["plugin_runtime_report"] = payload
+    if runtime_payload := outcome.provenance.get("runtime_report"):
+        result["plugin_runtime_report"] = runtime_payload
     for key in ("publication_error", "cleanup_error"):
         if error := getattr(outcome, key):
             result["plugin_provenance"][key] = error
+    if run_dir := result.get("run_dir"):
+        from skillevaluator.reporting.plugin_static import project_plugin_static
+        from skillevaluator.reporting.plugin_static_io import save_plugin_static_report
+        from skillevaluator.validators.policy import apply_policy
+
+        try:
+            if static := project_plugin_static(apply_policy([validation], policy)):
+                result["plugin_static_report"] = static.payload()
+                if runtime_payload:
+                    save_plugin_static_report(static, Path(run_dir), runtime_payload)
+        except (OSError, ValueError) as exc:
+            warning = redact_printable_text(
+                f"Plugin static evidence could not be retained: {type(exc).__name__}: {exc}", max_len=600
+            )
+            result.setdefault("warnings", []).append(warning)
     if result.get("run_dir") and isinstance(result.get("agents"), dict) and result["agents"]:
         from skillevaluator.evaluation.tier3_feedback_chat import saved_feedback_for_run
         from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
-        from skillevaluator.utils.redaction import redact_printable_text
 
         try:
             run_dir = Path(result["run_dir"])

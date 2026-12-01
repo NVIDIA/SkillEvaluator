@@ -28,7 +28,7 @@ from jinja2 import pass_context
 
 _BUNDLE_RUN: ContextVar[bool] = ContextVar("bundle_run_wording", default=False)
 
-# Names of the arms and of the lift measure, and nothing else.
+# Evaluator-written arm, lift, and activation wording.
 _BUNDLE_PHRASES = {
     "Skill Uplift": "Bundle Uplift",
     "SKILL LIFT": "LIFT OVER BASELINE",
@@ -36,6 +36,7 @@ _BUNDLE_PHRASES = {
     "skill lift": "lift over baseline",
     "without the target skill": "without the target bundle",
     "without the skill": "without the bundle",
+    "not scored with the skill": "not scored with the bundle",
     "Without skill": "Without bundle",
     "without skill": "without bundle",
     "With-Skill": "With-Bundle",
@@ -48,6 +49,12 @@ _BUNDLE_PHRASES = {
     "with-skill": "with-bundle",
     "skill score": "bundle score",
     "skill-assisted": "bundle-assisted",
+    "INCONCLUSIVE: skill never activated": "Bundle activation unverified",
+    "Inconclusive: skill never activated": "Bundle activation unverified",
+    "inconclusive: skill never activated": "Bundle activation unverified",
+    "Skill never activated": "Bundle activation unverified",
+    "skill never activated": "Bundle activation unverified",
+    "The skill was never activated": "Activation of the bundle could not be verified",
 }
 _BUNDLE_RESULT_KEYS = ("plugin_provenance", "plugin_inventory", "plugin_runtime_report")
 _PATTERN = re.compile(
@@ -108,10 +115,19 @@ def for_bundle_runs(render: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(render)
     def scoped(skill_path: Path, run_dir: Path, **kwargs: Any) -> Any:
-        from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME
+        from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME, load_plugin_runtime_report
 
-        snapshot = Path(run_dir).expanduser() / RUNTIME_REPORT_FILENAME
-        with bundle_run_wording(is_bundle_result(kwargs.get("engine_result")) or snapshot.is_file()):
-            return render(skill_path, run_dir, **kwargs)
+        root = Path(run_dir).expanduser().resolve()
+        bundle = is_bundle_result(kwargs.get("engine_result"))
+        if not bundle:
+            try:
+                (root / RUNTIME_REPORT_FILENAME).lstat()
+                load_plugin_runtime_report(root, expected_run_id=root.name)
+            except (OSError, ValueError):
+                pass
+            else:
+                bundle = True
+        with bundle_run_wording(bundle):
+            return render(skill_path, root, **kwargs)
 
     return scoped

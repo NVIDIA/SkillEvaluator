@@ -4,10 +4,54 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+- Group Tier 1 bundle reports by bundle checks and effective member skills.
+  Tier 2 reports identify catalog targets and distinguish completed context
+  checks from unavailable, skipped, and incomplete comparisons. A missing,
+  malformed, or incompatible requested plugin catalog now makes `dedup-scan` exit 1.
+
+- Keep the bundle's static preflight evidence when `tier3 view` rebuilds a
+  missing HTML report. Open on the live evaluation, show static preflight
+  status separately, and use bundle labels for unavailable arm scores.
+  Redact credential-bearing hook targets. Rebuilt scored reports reject
+  runtime evidence from another run and explain when saved evidence is
+  unavailable.
+- Explain unverified activation in completed Tier 3 reports. The CLI shows
+  that evaluation completed when it has an inconclusive activation result.
+
 ### Added
 
 - The reusable Tier 1 workflow can opt in to uploading complete full-scan
   SARIF results to GitHub Code Scanning with a caller-selected category.
+- `validate` takes the bundle run options of `tier3 evaluate-plugin`:
+  `--plugin-load`, `--lift-mode`, `--probe-mcp` (with `--no-probe-mcp`),
+  `--probe-mcp-env` and `--trial-retries`. Both commands declare them once, and
+  `validate` forwards `--repo-root` to a bundle's Tier 3 run. A bundle that does
+  not run Tier 3 ignores them, and any other target refuses them with exit status
+  2. See [Use it in the combined gate](docs/bundle-evaluation.mdx#use-it-in-the-combined-gate).
+- `tier3 evaluate-plugin --trial-retries 0..5` runs the evaluation again, up to
+  that many times, when every trial of every arm failed only because an agent's
+  setup could not reach the network. Any other failure is never retried. The
+  option overrides `harbor.trial_retries` in `evals/config.yml`, which was the
+  only way to set it.
+
+### Changed
+
+- `validate` on a bundle now runs the live bundle workflow of
+  `tier3 evaluate-plugin` when Tier 3 is requested (`--tiers 1,3`, `--tier3` or
+  `--full`), in place of an advisory skip or a run shaped for a skill. This is a
+  paid run. Tier 3 stays advisory unless `--block-on-agent-eval` is set, and a
+  refused run or an incomplete package fails the gate only then. The combined
+  JSON, HTML, Markdown, SARIF and terminal reports label the run as a bundle's and
+  carry its retained runtime evidence. When Tier 3 runs, `validate` also writes a
+  `BENCHMARK.md` card for the bundle to the report directory, and the run
+  directory keeps `tier3-benchmark.md`. `--autopilot`,
+  `--include-skills` and `--copy-repo` are refused for a bundle when Tier 3 is
+  requested. A bundle's run, from `validate` or from `tier3 evaluate-plugin`, now
+  prints a loading mode other than `wrapper` and any setup retries with the arms,
+  just before the first agent starts, each with its source (the option or
+  `evals/config.yml`), so the settings a bundle's own config chooses show in a CI
+  log. Skills, runs of Tier 1 and Tier 2 only, and rules and workflows are
+  unchanged.
 
 ### Fixed
 
@@ -24,6 +68,20 @@ All notable changes to SkillEvaluator are documented in this file.
   by the upload and then absent or untracked. The reusable Tier 1 workflow
   applies the same anchor to reports from earlier images and rejects a
   supplied location that names no file.
+- The `harness-check` plugin panel distinguishes broken Claude Code manifests
+  from missing manifests, checks plugin names, and recognizes declared
+  components in manifests with a UTF-8 byte order mark. If the panel cannot
+  safely read a Claude manifest, it reports compatibility as unchecked
+  (`CC-PLUGIN-MANIFEST-UNCHECKED`). For OpenClaw, the panel checks declared
+  native package extensions before client bundles, checks
+  the first present Codex, Cursor, or Claude manifest as JSON5, and accounts
+  for native root entrypoint fallback when that bundle fails, including
+  symlinks to in-plugin regular files with a single hard link. The panel
+  recognizes the native OpenClaw manifest on its own and reports native
+  compatibility as unchecked. The panel requires a recognized plugin manifest.
+- Tier 3 view, compare, history, and Python report discovery find retained
+  bundle runs from a root or manifest input, including the default results
+  folder and the historical layout.
 
 ## 1.3.1 - 2026-11-30
 
@@ -184,6 +242,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
 - Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
   Keep the existing environment modes and agent pins. E2B keeps its
   fixed sandbox lease and accepts both timeout option spellings. Incomplete
@@ -234,6 +295,7 @@ All notable changes to SkillEvaluator are documented in this file.
   produce the evaluator wheel. GitLab `ci status` recognizes the inherited
   feedback guard on image jobs with custom runner settings and accounts for
   rules from the downstream feedback configuration.
+
 - `quality-check` recognizes English, Russian, and Chinese vocabulary for
   triggers, instructions, examples, error handling, expected headings, and
   documentation for scripts, APIs, and resources. The packaged `quality_config`
@@ -325,6 +387,7 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Report an advisory paired case-bootstrap interval and contributing case counts for Tier 3 skill interactions, without changing their scores or verdicts.
 - Add a locked Tier 2 CI container with credential-free build verification and
   opt-in digest-pinned GitHub and GitLab jobs. Document how to run Tier 1 and
   Tier 2 together from the Repository Integration guide.

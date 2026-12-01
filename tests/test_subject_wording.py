@@ -94,7 +94,7 @@ def test_the_template_filter_follows_each_render_and_is_never_folded_into_the_co
         ({"plugin_provenance": {"complete": True}}, False, True),
         ({"plugin_inventory": {}}, False, True),
         ({"plugin_runtime_report": {}}, False, True),
-        (None, True, True),
+        (None, True, False),
         ({"agents": {}}, False, False),
         ({"plugin_provenance": "not a mapping"}, False, False),
         (None, False, False),
@@ -120,6 +120,24 @@ def test_a_render_of_a_bundle_run_is_scoped_by_the_live_result_or_the_saved_snap
         1,
         engine_result,
     )
+    assert subject_word() == "skill"
+
+
+def test_a_valid_legacy_runtime_snapshot_still_selects_bundle_wording(tmp_path):
+    from skillevaluator.reporting.plugin_runtime import project_plugin_runtime
+    from skillevaluator.reporting.plugin_runtime_io import save_plugin_runtime_report
+
+    @for_bundle_runs
+    def render(skill_path, run_dir):
+        return subject_word()
+
+    runtime = project_plugin_runtime(
+        {"run_dir": str(tmp_path), "execution_status": "succeeded"},
+        provenance={"plugin": "bundle", "complete": True},
+    )
+    assert runtime is not None
+    save_plugin_runtime_report(runtime, tmp_path)
+    assert render("bundle", tmp_path) == "bundle"
     assert subject_word() == "skill"
 
 

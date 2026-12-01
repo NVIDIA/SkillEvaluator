@@ -690,6 +690,23 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The same character limits apply to Chinese and other languages, including the `broad_description.longer_than` threshold below. A concise Chinese description can fall below the packaged 20-character minimum even when it names a specific use. Adjust `description_too_short.min_chars` in your quality configuration for that corpus.
 
+    **Name length.** Discoverability deducts points when the skill's folder name is too short, set in the `discoverability` section under `name_too_short`. An omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding. This file lowers the minimum and changes nothing else:
+
+    ```yaml title="quality.yaml"
+    discoverability:
+      name_too_short:
+        min_chars: 3
+    ```
+
+    | `name_too_short` field | Packaged value | Meaning |
+    | --- | --- | --- |
+    | `min_chars` | `5` | A positive whole number. The rule deducts when the folder name has fewer characters than this; a name of exactly `min_chars` characters passes |
+    | `points` | `10` | Non-negative number deducted from Discoverability. `0` turns the rule off |
+    | `message` | `Skill name very short` | Start of the finding message |
+    | `suggestion` | `Use descriptive names like 'crypto-utils' not 'crypto'` | Fix suggestion attached to the finding |
+
+    The rule measures the skill's folder name, not the frontmatter `name`. The finding appends the folder name in single quotes to `message`, as in `Skill name very short: 'ab'`. The separate folder-name convention check is not configurable yet. It requires a lowercase first letter, then lowercase letters, digits, hyphens or underscores.
+
     **Word lists.** The remaining keyword rules read their lists from the same file. Each rule takes `points`, `message`, `suggestion` and the list fields below; an omitted key keeps its packaged value, `points: 0` turns the rule off, and a list you set replaces the packaged list. Terms match as whole words or phrases in any case, with the same rules as `error_handling.mentioned.terms`. Many phrases match across a line break. Person phrases and broad-description exclusions use literal internal spacing. Han ideographs and Japanese kana match inside running text. Those characters also delimit English or Russian terms in mixed-script text.
 
     ```yaml title="quality.yaml"

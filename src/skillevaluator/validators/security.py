@@ -4088,6 +4088,7 @@ class SecurityValidator(ValidatorBase):
         baseline_requested: bool = False,
         scanned_root: Path | None = None,
         reference_root: Path | None = None,
+        reconcile_references: Callable[[dict], list[str] | None] | None = None,
     ) -> bool:
         """Return whether JSON is a trustworthy SkillSpector findings report.
 
@@ -4668,6 +4669,8 @@ class SecurityValidator(ValidatorBase):
                             # SkillSpector reports any other gap as partial or failed.
                             result.add_error(_skillspector_reference_caveat_error(ledger_exceptions))
                             return False
+                        # A partitioned caller can prove the targets in another
+                        # scan unit after these source and analyzer checks pass.
                         caveat_notes = _skillspector_reference_caveat_notes(
                             ledger_exceptions,
                             analyzer_statuses,
@@ -4678,9 +4681,11 @@ class SecurityValidator(ValidatorBase):
                             scanned_root,
                             references=analysis_completeness.get("references"),
                             skillspector_version=skillspector_version,
-                            reference_root=reference_root,
+                            reference_root=scanned_root if reconcile_references is not None else reference_root,
                             analysis_completeness=analysis_completeness,
                         )
+                        if caveat_notes is not None and reconcile_references is not None:
+                            caveat_notes = reconcile_references(data)
                         if caveat_notes is None:
                             # As for a partial report's gaps, the findings are
                             # still checked and kept.

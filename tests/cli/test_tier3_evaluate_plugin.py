@@ -751,7 +751,11 @@ def test_a_package_with_nothing_to_run_is_refused_with_its_reasons(tmp_path, mon
     bundle = tmp_path / "bundle"
     if with_reference:
         bundle.mkdir()
-        manifest = {"name": "demo", "rules": {"refs": ["github::other/lib::rules::style.md"]}}
+        manifest = {
+            "name": "demo",
+            "author": {"email": "dev@example.com"},
+            "rules": {"refs": ["github::other/lib::rules::style.md"]},
+        }
         (bundle / "agent_plugin.yaml").write_text(json.dumps(manifest), encoding="utf-8")
     else:
         (bundle / ".claude-plugin").mkdir(parents=True)
@@ -793,7 +797,7 @@ def test_a_package_with_nothing_to_run_is_refused_with_its_reasons(tmp_path, mon
         assert "no runnable component for the selected loading mode and agents" in message
         assert f"load: {load}" in message and f"{agent}=wrapper" in message
     if with_reference:
-        assert "rule reference 'github::other/lib::rules::style.md' was not staged (unclassified)" in message
+        assert "rule reference 'github::other/lib::rules::style.md' was not staged (unresolved)" in message
 
 
 def _incomplete_bundle(root: Path) -> Path:

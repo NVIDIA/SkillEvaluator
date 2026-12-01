@@ -240,7 +240,7 @@ def _chat_completion_payload(
         api_key=None,
         base_url=resolved_request_url.rstrip("/").removesuffix("/chat/completions"),
         litellm_model=f"openai/{model}",
-        reasoning_model=reasoning_model_override() if resolved_provider == "openai-compatible" else None,
+        reasoning_model=reasoning_model_override(model) if resolved_provider == "openai-compatible" else None,
     )
     model_for_capability_checks = capability_model(config)
     payload: dict[str, Any] = {

@@ -636,6 +636,47 @@ def test_judge_model_config_records_the_judge_reasoning_effort(
     assert config["reasoning_effort"] == effort
 
 
+def test_judge_model_config_records_the_reasoning_effort_sent_for_a_declared_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An Azure deployment named "judge-prod" sends reasoning_effort=medium once
+    SKILL_EVAL_LLM_REASONING_MODEL names its real GPT-6 identity -- the recorded judge
+    configuration must classify that sent effort, not the deployment name itself."""
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-6.1-sol")
+    provider = ProviderConfig(
+        provider="openai-compatible",
+        model="judge-prod",
+        api_key="provider-key",
+        base_url="https://my-resource.openai.azure.com/openai/v1",
+        litellm_model="openai/judge-prod",
+        reasoning_model="gpt-6.1-sol",
+    )
+
+    config = runner._judge_model_config(provider, runner._provider_environment(provider), "default")
+
+    assert config["model"] == "judge-prod"
+    assert config["reasoning_effort"] == "medium"
+
+
+def test_judge_model_config_ignores_the_declared_deployment_for_an_independent_judge_model() -> None:
+    """LLM_JUDGE_MODEL names its own model, independently of the primary deployment's
+    SKILL_EVAL_LLM_REASONING_MODEL override, so it must not inherit that classification."""
+    provider = ProviderConfig(
+        provider="openai-compatible",
+        model="judge-prod",
+        api_key="provider-key",
+        base_url="https://my-resource.openai.azure.com/openai/v1",
+        litellm_model="openai/judge-prod",
+        reasoning_model="gpt-6.1-sol",
+    )
+
+    config = runner._judge_model_config(provider, {"LLM_JUDGE_MODEL": "gpt-4o"}, "default")
+
+    assert config["model"] == "gpt-4o"
+    assert config["reasoning_effort"] is None
+
+
 def test_mixed_agents_receive_disjoint_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         runner.os,

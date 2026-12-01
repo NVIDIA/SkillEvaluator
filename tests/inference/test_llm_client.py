@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from skillevaluator.constants import CONTENT_DEDUP_LLM_MAX_TOKENS, RUBRIC_CRITERIA
+from skillevaluator.constants import CONTENT_DEDUP_LLM_MAX_TOKENS, RUBRIC_CRITERIA, RUBRIC_REASONING_MAX_TOKENS
 from skillevaluator.inference import (
     EmptyLLMResponseError,
     FindingVerifier,
@@ -370,7 +370,7 @@ class TestNativeOpenAIEndpoint:
 
 class TestAzureOpenAIEndpoint:
     """Azure OpenAI deployments of GPT-5/6-class reasoning models reject ``max_tokens``
-    the same way native OpenAI does -- https://github.com/NVIDIA/SkillEvaluator/issues/NNNN."""
+    the same way native OpenAI does."""
 
     @pytest.mark.parametrize(
         "base_url",
@@ -469,6 +469,39 @@ class TestAzureOpenAIEndpoint:
         )
 
         assert _token_limit_kwargs(config, 512) == {"max_completion_tokens": REASONING_MAX_COMPLETION_TOKENS}
+
+
+class TestRequestMaxTokensCapability:
+    """``_request_max_tokens`` must key its reasoning-budget widening off the same
+    capability model as the request itself, not the raw deployment name."""
+
+    def test_declared_reasoning_model_widens_the_budget_for_an_arbitrary_deployment(self) -> None:
+        """An Azure deployment named "judge-prod" doesn't match RubricJudge's reasoning
+        markers by name, but a declared reasoning_model naming its real GPT-5 identity
+        still gets the larger reasoning budget a plainly named deployment would get."""
+        config = ProviderConfig(
+            provider="openai-compatible",
+            model="judge-prod",
+            api_key="test-key",
+            base_url="https://my-resource.openai.azure.com/openai/v1",
+            litellm_model="openai/judge-prod",
+            reasoning_model="gpt-5.4-mini",
+        )
+        judge = RubricJudge()
+
+        assert judge._request_max_tokens(config) == RUBRIC_REASONING_MAX_TOKENS
+
+    def test_arbitrary_deployment_without_a_declared_reasoning_model_keeps_the_default_budget(self) -> None:
+        config = ProviderConfig(
+            provider="openai-compatible",
+            model="judge-prod",
+            api_key="test-key",
+            base_url="https://my-resource.openai.azure.com/openai/v1",
+            litellm_model="openai/judge-prod",
+        )
+        judge = RubricJudge()
+
+        assert judge._request_max_tokens(config) == judge._max_tokens
 
 
 class TestCompletions:
@@ -591,6 +624,31 @@ class TestCompletions:
         assert call_kwargs["model"] == "judge-prod"
         assert call_kwargs["max_tokens"] == 512
         assert "max_completion_tokens" not in call_kwargs
+
+    def test_independent_judge_model_does_not_inherit_the_primary_deployments_override(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SKILL_EVAL_LLM_REASONING_MODEL describes the SKILL_EVAL_LLM_MODEL deployment
+        ("judge-prod"). An LLMClient constructed for a different, independently configured
+        model (e.g. an LLM_JUDGE_MODEL fallback judge) must not inherit that reasoning
+        shaping -- it has its own identity and should keep its own max_tokens/temperature."""
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+        monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://my-resource.openai.azure.com/openai/v1")
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+        monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-6.1-sol")
+        mock_openai = MagicMock()
+        mock_openai.chat.completions.create.return_value.choices = [MagicMock(message=MagicMock(content="Done"))]
+
+        with patch("openai.OpenAI", return_value=mock_openai):
+            LLMClient(model="gpt-4o", max_tokens=512, temperature=0.25).completions("system", "user")
+
+        call_kwargs = mock_openai.chat.completions.create.call_args.kwargs
+        assert call_kwargs["model"] == "gpt-4o"
+        assert call_kwargs["max_tokens"] == 512
+        assert "max_completion_tokens" not in call_kwargs
+        assert call_kwargs["temperature"] == 0.25
+        assert "reasoning_effort" not in call_kwargs
 
     def test_nvidia_build_uses_max_tokens(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")

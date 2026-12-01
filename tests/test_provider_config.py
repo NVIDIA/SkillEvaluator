@@ -454,15 +454,37 @@ def test_openai_compatible_provider_requires_explicit_endpoint() -> None:
 
 
 def test_reasoning_model_override_is_unset_by_default() -> None:
-    assert reasoning_model_override({}) is None
+    assert reasoning_model_override("judge-prod", {}) is None
 
 
 def test_reasoning_model_override_treats_blank_as_unset() -> None:
-    assert reasoning_model_override({"SKILL_EVAL_LLM_REASONING_MODEL": "   "}) is None
+    assert (
+        reasoning_model_override(
+            "judge-prod", {"SKILL_EVAL_LLM_MODEL": "judge-prod", "SKILL_EVAL_LLM_REASONING_MODEL": "   "}
+        )
+        is None
+    )
 
 
 def test_reasoning_model_override_strips_whitespace() -> None:
-    assert reasoning_model_override({"SKILL_EVAL_LLM_REASONING_MODEL": "  gpt-5-mini  "}) == "gpt-5-mini"
+    assert (
+        reasoning_model_override(
+            "judge-prod",
+            {"SKILL_EVAL_LLM_MODEL": "judge-prod", "SKILL_EVAL_LLM_REASONING_MODEL": "  gpt-5-mini  "},
+        )
+        == "gpt-5-mini"
+    )
+
+
+def test_reasoning_model_override_ignores_a_model_it_does_not_describe() -> None:
+    """The override is paired with SKILL_EVAL_LLM_MODEL's deployment. An independently
+    configured judge model (e.g. LLM_JUDGE_MODEL) or fallback model must not inherit it."""
+    env = {"SKILL_EVAL_LLM_MODEL": "judge-prod", "SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini"}
+    assert reasoning_model_override("gpt-4o", env) is None
+
+
+def test_reasoning_model_override_requires_a_configured_deployment() -> None:
+    assert reasoning_model_override("judge-prod", {"SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini"}) is None
 
 
 def test_capability_model_falls_back_to_deployment_name_by_default() -> None:

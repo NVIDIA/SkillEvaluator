@@ -1278,10 +1278,20 @@ def _is_openai_reasoning_model(model):
 
 
 def _capability_model(provider, model):
-    """Return the model name reasoning-capability checks should key off."""
+    """Return the model name reasoning-capability checks should key off.
+
+    SKILL_EVAL_LLM_REASONING_MODEL names the true model identity of the
+    SKILL_EVAL_LLM_MODEL deployment. An independently configured judge model,
+    a fallback model, or any other ``model`` keeps its own identity instead
+    of inheriting a deployment it was never paired with.
+    """
     if str(provider or "").strip().casefold() != "openai-compatible":
         return model
-    return os.environ.get("SKILL_EVAL_LLM_REASONING_MODEL", "").strip() or model
+    reasoning_model = os.environ.get("SKILL_EVAL_LLM_REASONING_MODEL", "").strip()
+    if not reasoning_model:
+        return model
+    configured_model = os.environ.get("SKILL_EVAL_LLM_MODEL", "").strip()
+    return reasoning_model if configured_model and model == configured_model else model
 
 
 def _is_claude_5_5_or_later(model):
@@ -2347,11 +2357,12 @@ def _record_judge_call(provenance, requested_model, sent_model):
     """Record the model that answered for the required judge in progress (see _call_required_judge)."""
     calls = _ACTIVE_JUDGE_CALLS.get()
     if calls is not None:
+        capability = _capability_model(provenance["provider"], sent_model)
         calls.append(
             {
                 "model": provenance["model"],
                 "reasoning_effort": _effective_reasoning_effort(
-                    provenance["provider"], sent_model, JUDGE_REASONING_EFFORT
+                    provenance["provider"], capability, JUDGE_REASONING_EFFORT
                 ),
                 "fallback_used": provenance["model"] != requested_model,
             }

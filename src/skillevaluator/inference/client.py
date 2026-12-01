@@ -758,7 +758,7 @@ class LLMClient:
                 base_url=base_url,
                 litellm_model=f"openai/{model}",
                 extra_headers=extra_headers,
-                reasoning_model=reasoning_model_override() if provider == "openai-compatible" else None,
+                reasoning_model=reasoning_model_override(model) if provider == "openai-compatible" else None,
             )
 
         try:
@@ -766,7 +766,15 @@ class LLMClient:
         except ProviderConfigurationError as exc:
             raise LLMClientError(str(exc)) from exc
         if self._model:
-            config = replace(config, model=self._model, litellm_model=_litellm_model(config.provider, self._model))
+            reasoning_model = (
+                reasoning_model_override(self._model) if config.provider == "openai-compatible" else None
+            )
+            config = replace(
+                config,
+                model=self._model,
+                litellm_model=_litellm_model(config.provider, self._model),
+                reasoning_model=reasoning_model,
+            )
         return config
 
     def _request_max_tokens(self, config: ProviderConfig) -> int | None:
@@ -774,13 +782,14 @@ class LLMClient:
 
         An explicit ``max_tokens`` skips this default adjustment. Provider and
         model limits still apply. Otherwise a subclass that sets
-        ``reasoning_max_tokens`` gets that budget when the resolved model
-        matches one of its ``reasoning_model_markers``, capped on the
-        Anthropic transport.
+        ``reasoning_max_tokens`` gets that budget when the resolved model --
+        or its declared ``reasoning_model``, for a deployment name that does
+        not itself match -- matches one of its ``reasoning_model_markers``,
+        capped on the Anthropic transport.
         """
         if self.reasoning_max_tokens is None or self._max_tokens_explicit:
             return self._max_tokens
-        model = config.model.lower()
+        model = capability_model(config).lower()
         if not any(marker in model for marker in self.reasoning_model_markers):
             return self._max_tokens
         budget = max(self._max_tokens or 0, self.reasoning_max_tokens)

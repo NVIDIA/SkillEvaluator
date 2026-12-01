@@ -175,10 +175,20 @@ def is_gpt6_model(model: str) -> bool:
     return _model_leaf(model).startswith("gpt-6")
 
 
-def reasoning_model_override(environ: Mapping[str, str] | None = None) -> str | None:
-    """Return ``SKILL_EVAL_LLM_REASONING_MODEL``, or ``None`` when unset or blank."""
-    value = (os.environ if environ is None else environ).get(REASONING_MODEL_ENV, "").strip()
-    return value or None
+def reasoning_model_override(model: str, environ: Mapping[str, str] | None = None) -> str | None:
+    """Return ``SKILL_EVAL_LLM_REASONING_MODEL`` when ``model`` is the ``SKILL_EVAL_LLM_MODEL``
+    deployment it describes, or ``None`` when unset, blank, or describing a different model.
+
+    The override names one deployment's true model identity. An independently configured
+    judge model, a fallback model, or any other ``model`` keeps its own reasoning capability
+    instead of inheriting a deployment it was never paired with.
+    """
+    env = os.environ if environ is None else environ
+    value = env.get(REASONING_MODEL_ENV, "").strip()
+    if not value:
+        return None
+    configured_model = env.get("SKILL_EVAL_LLM_MODEL", "").strip()
+    return value if configured_model and model == configured_model else None
 
 
 def capability_model(config: ProviderConfig) -> str:
@@ -628,7 +638,7 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
         )
 
     # Only openai-compatible can have model be an arbitrary deployment name, so only it reads the override.
-    reasoning_model = reasoning_model_override(env)
+    reasoning_model = reasoning_model_override(model, env)
     base_url = _required(env, "SKILL_EVAL_LLM_BASE_URL").rstrip("/")
     api_key = env.get("SKILL_EVAL_LLM_API_KEY")
     extra_headers = resolve_extra_headers(env)

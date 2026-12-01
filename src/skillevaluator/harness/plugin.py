@@ -4,8 +4,8 @@
 
 A profile's ``plugin`` section has ``rules`` (format acceptance, same expression
 language as skill rules) and ``components`` (what the pinned harness version did
-with each component kind in canary probes). Like the skill overlay, this is
-advisory and never changes Tier 1 results.
+with each component kind in canary probes, or that no valid probe covered it). Like
+the skill overlay, this is advisory and never changes Tier 1 results.
 """
 
 from __future__ import annotations
@@ -16,6 +16,15 @@ import stat
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from yaml.events import (
+    AliasEvent,
+    CollectionEndEvent,
+    CollectionStartEvent,
+    DocumentStartEvent,
+    MappingStartEvent,
+    ScalarEvent,
+)
+
 from skillevaluator.constants import PLUGIN_CONFIG_MAX_BYTES
 from skillevaluator.harness.overlay import _EFFECT_RANK, HarnessResult, _fill, _Rule, version_finding
 from skillevaluator.plugin_format_schema import _claude_name_refused_by_path
@@ -25,7 +34,9 @@ from skillevaluator.utils.structured_data import (
     StructuredDataLimitError,
     StructuredDataSyntaxError,
     _reject_json_constant,
+    iter_bounded_yaml_events,
     load_bounded_json,
+    load_bounded_yaml,
 )
 
 MANIFESTS = {
@@ -35,14 +46,17 @@ MANIFESTS = {
     "copilot": ".github/plugin/plugin.json",
     "copilot_alt": ".plugin/plugin.json",
     "root_json": "plugin.json",
-    "hermes_native": "plugin.yaml",
 }
 AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/"
+HERMES_NATIVE_MANIFESTS = ("plugin.yaml", "plugin.yml")
 # OpenClaw v2026.10.9 selects the first present client manifest before reading it.
 OPENCLAW_CLIENT_MANIFESTS = tuple(MANIFESTS[fmt] for fmt in ("codex", "cursor", "claude"))
 OPENCLAW_AGENT_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 OPENCLAW_NATIVE_MANIFEST = "openclaw.plugin.json"
-ROOT_MANIFESTS = frozenset(rel for rel in MANIFESTS.values() if "/" not in rel) | {OPENCLAW_NATIVE_MANIFEST}
+ROOT_MANIFESTS = frozenset(rel for rel in MANIFESTS.values() if "/" not in rel) | {
+    OPENCLAW_NATIVE_MANIFEST,
+    *HERMES_NATIVE_MANIFESTS,
+}
 OPENCLAW_PACKAGE_FILE = "package.json"
 OPENCLAW_PACKAGE_EXTENSIONS = f"{OPENCLAW_PACKAGE_FILE}#openclaw.extensions"
 OPENCLAW_NATIVE_ENTRIES = ("index.ts", "index.js", "index.mjs", "index.cjs")
@@ -69,21 +83,28 @@ DEFAULT_DIRS = ("skills", "commands", "agents", "hooks")
 DEFAULT_FILES = (".mcp.json", ".lsp.json")
 DECLARED_COMPONENT_KEYS = ("skills", "commands", "agents", "hooks", "mcpServers", "lspServers")
 # What a component outcome means for the plugin's status. Outcomes come from canary probes.
+# Only a negative result from a valid probe degrades the plugin; ``untested`` is a note for a kind no
+# valid probe covered on that harness. Where a result holds for one bundle format or one shape of
+# component only, a profile rule whose id ends in the kind (HM-PLUGIN-MCP) replaces the generic finding
+# and says what was tested.
 OUTCOME_EFFECT = {
     "delivered": None,
     "listed": None,
     "runs": None,
     "deferred": "advisory",
     "trust_gated": "advisory",
+    "untested": "advisory",
     "registered": "degraded",
     "not_observed": "degraded",
 }
 OUTCOME_TEXT = {
     "trust_gated": "{n} {kind}: run only after the user trusts the plugin's current content (or with a per-run trust bypass).",
     "deferred": "{n} {kind}: registered; tool schemas reach the model only when it searches for or asks to use them.",
+    "untested": "{n} {kind}: not tested on this harness.",
     "registered": "{n} {kind}: started or registered, but nothing reached the model when tested.",
-    "not_observed": "{n} {kind}: not registered or delivered when tested.",
+    "not_observed": "{n} {kind}: did not reach the model or run when tested.",
 }
+OUTCOME_FIX = {"untested": "Try them on this harness before you rely on them."}
 
 
 def _skill_sizes(root: Path) -> dict[Path, int]:
@@ -140,6 +161,101 @@ def _json_keys(path: Path, key: str | None = None) -> int:
     return len(section) if isinstance(section, (dict, list)) else 1
 
 
+def _select_hermes_manifest(root: Path) -> str:
+    """Use Hermes's native manifest order and advance only when a path is absent."""
+    for filename in HERMES_NATIVE_MANIFESTS:
+        try:
+            (root / filename).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            # Keep an inaccessible candidate selected so it can be reported as unchecked.
+            pass
+        return filename
+    return ""
+
+
+_HERMES_PLAIN_KEY = re.compile(r"[a-zA-Z_][a-zA-Z_0-9.-]*")
+_HERMES_TYPED_KEYS = frozenset(("y", "n", "yes", "no", "on", "off", "true", "false", "null"))
+_HERMES_DECIMAL_SCALAR = re.compile(r"[+-]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+
+
+def _hermes_yaml_is_unambiguous(source: str) -> bool:
+    """Check the complete YAML stream before deciding whether local construction is reliable."""
+    # Each mapping alternates key and value nodes. A sequence has no key positions.
+    key_positions: list[bool | None] = []
+    anchors: set[str] = set()
+    seen_document = False
+    unambiguous = True
+    for event in iter_bounded_yaml_events(source):
+        if isinstance(event, DocumentStartEvent):
+            if seen_document:
+                raise StructuredDataSyntaxError("A native Hermes manifest must contain one YAML document")
+            seen_document = True
+            if event.version or event.tags:
+                unambiguous = False
+            continue
+        if isinstance(event, CollectionEndEvent):
+            key_positions.pop()
+            continue
+        if not isinstance(event, (ScalarEvent, AliasEvent, CollectionStartEvent)):
+            continue
+        tagged_string = isinstance(event, ScalarEvent) and event.tag == "tag:yaml.org,2002:str"
+        if isinstance(event, AliasEvent):
+            if event.anchor not in anchors:
+                raise StructuredDataSyntaxError("A native Hermes manifest refers to an undefined YAML anchor")
+        else:
+            if event.tag is not None and not tagged_string:
+                unambiguous = False
+            if event.anchor is not None:
+                if event.anchor in anchors:
+                    unambiguous = False
+                anchors.add(event.anchor)
+        if not key_positions and isinstance(event, ScalarEvent) and event.style is None and not tagged_string:
+            scalar = event.value
+            if (
+                scalar not in ("", "~")
+                and not _HERMES_DECIMAL_SCALAR.fullmatch(scalar)
+                and (not _HERMES_PLAIN_KEY.fullmatch(scalar) or scalar.casefold() in ("y", "n"))
+            ):
+                unambiguous = False
+        if key_positions and (is_key := key_positions[-1]) is not None:
+            if is_key and (
+                not isinstance(event, ScalarEvent)
+                or (
+                    event.style is None
+                    and not tagged_string
+                    and (not _HERMES_PLAIN_KEY.fullmatch(event.value) or event.value.casefold() in _HERMES_TYPED_KEYS)
+                )
+            ):
+                unambiguous = False
+            key_positions[-1] = not is_key
+        if isinstance(event, CollectionStartEvent):
+            key_positions.append(True if isinstance(event, MappingStartEvent) else None)
+    return unambiguous
+
+
+def _hermes_manifest_status(root: Path, filename: str) -> Literal["valid", "invalid", "unchecked", "runtime_only"]:
+    """Inspect a selected native manifest without reading outside the plugin."""
+    try:
+        raw = _read_manifest_bytes(root, filename, max_bytes=PLUGIN_CONFIG_MAX_BYTES)
+    except (OSError, ValueError, RuntimeError):
+        return "unchecked"
+    try:
+        source = raw.decode("utf-8-sig")
+        if not _hermes_yaml_is_unambiguous(source):
+            return "unchecked"
+        data = load_bounded_yaml(source)
+    except (StructuredDataLimitError, RecursionError, OverflowError):
+        return "unchecked"
+    except (UnicodeDecodeError, StructuredDataSyntaxError):
+        return "invalid"
+    if data is None or isinstance(data, dict):
+        return "valid"
+    # Runtime discovery uses empty defaults for falsey values. The installer requires a mapping or null.
+    return "invalid" if data else "runtime_only"
+
+
 _UNPARSED = object()
 _UNCHECKED_MANIFEST = object()
 
@@ -159,14 +275,15 @@ def _claude_name_invalid(data: Any) -> bool:
     return not name or _claude_name_refused_by_path(name)
 
 
-def _read_manifest_bytes(root: Path, relative: str) -> bytes:
+def _read_manifest_bytes(root: Path, relative: str, *, max_bytes: int | None = None) -> bytes:
     """Read shared profile facts within the plugin, including through an in-root alias."""
     root = root.resolve(strict=True)
     target = (root / relative).resolve(strict=True)
     relative_target = target.relative_to(root)
     metadata = target.stat()
+    limit = metadata.st_size if max_bytes is None else max_bytes
     with SecureRoot(root) as secure_root:
-        raw, _ = secure_root.read_bytes(relative_target, metadata.st_size, expected=metadata)
+        raw, _ = secure_root.read_bytes(relative_target, limit, expected=metadata)
     return raw
 
 
@@ -294,8 +411,10 @@ def is_plugin_root(path: Path) -> bool:
     so it does not make the manifest folder a plugin.
     """
     in_manifest_folder = _manifest_folder_location(path) is not None
-    return _is_file(path / OPENCLAW_NATIVE_MANIFEST) or any(
-        _is_file(path / rel) for fmt, rel in MANIFESTS.items() if fmt != "root_json" or not in_manifest_folder
+    return (
+        _is_file(path / OPENCLAW_NATIVE_MANIFEST)
+        or any(_is_file(path / rel) for fmt, rel in MANIFESTS.items() if fmt != "root_json" or not in_manifest_folder)
+        or bool(_select_hermes_manifest(path))
     )
 
 
@@ -381,6 +500,10 @@ def plugin_facts(root: Path) -> dict[str, Any]:
             )
     facts["fmt_copilot"] = facts["fmt_copilot"] or facts.pop("fmt_copilot_alt")
     facts.setdefault("fmt_agent_v1", False)
+    hermes_manifest = _select_hermes_manifest(root)
+    facts["fmt_hermes_native"] = bool(hermes_manifest)
+    facts["hermes_native_manifest"] = hermes_manifest
+    facts["hermes_manifest_status"] = _hermes_manifest_status(root, hermes_manifest) if hermes_manifest else "absent"
     facts["any_manifest"] = any(v for k, v in facts.items() if k.startswith("fmt_"))
     facts["default_dirs"] = any(_is_dir(root / d) for d in DEFAULT_DIRS)
     facts["default_layout"] = facts["default_dirs"] or any(_is_file(root / f) for f in DEFAULT_FILES)
@@ -446,12 +569,32 @@ def plugin_facts(root: Path) -> dict[str, Any]:
 def evaluate_plugin(
     profile: dict[str, Any], facts: dict[str, Any], config: dict[str, Any] | None = None
 ) -> HarnessResult:
-    """Apply a profile's plugin rules; components the harness does not deliver become findings."""
+    """Apply a profile's plugin rules, then add a finding for each component kind the harness does not
+    deliver or was not tested with.
+
+    Raises ``ValueError`` for an unknown component outcome or a missing fact read during rule evaluation.
+    """
     section = profile.get("plugin") or {}
+    components = section.get("components")
+    if components is None:
+        components = {}
+    elif not isinstance(components, dict):
+        raise ValueError(f"{profile['harness']} profile: plugin components must be a mapping")
+    for outcome in components.values():
+        if not isinstance(outcome, str) or outcome not in OUTCOME_EFFECT:
+            raise ValueError(f"{profile['harness']} profile: unknown plugin component outcome {outcome!r}")
     findings: list[dict[str, str]] = []
     worst = -1
     for rule in section.get("rules", []):
-        if not _Rule.evaluate(str(rule["when"]), {**facts, "always": True}):
+        try:
+            fires = _Rule.evaluate(str(rule["when"]), {**facts, "always": True})
+        except KeyError as exc:
+            raise ValueError(
+                f"{profile['harness']} profile: rule {rule['id']} reads the fact {exc}, which this version does not provide"
+            ) from exc
+        except (AttributeError, TypeError) as exc:
+            raise ValueError(f"{profile['harness']} profile: cannot evaluate rule {rule['id']}: {exc}") from exc
+        if not fires:
             continue
         finding = {"id": rule["id"], "effect": rule["effect"], "message": _fill(rule["message"], facts)}
         for key in ("fix", "versions", "outcome", "confidence"):
@@ -464,28 +607,38 @@ def evaluate_plugin(
     )
     claude_bundle_unconfirmed = profile["harness"] == "claude-code" and facts.get("unchecked_claude")
     if worst < 2 and not (openclaw_bundle_unconfirmed or claude_bundle_unconfirmed):
-        for kind, outcome in (section.get("components") or {}).items():
+        first = (profile.get("rules") or section.get("rules") or [{"id": profile["harness"]}])[0]
+        prefix = str(first["id"]).split("-")[0]
+        for kind, outcome in components.items():
             n = facts["components"].get(kind, 0)
             effect = OUTCOME_EFFECT[outcome]
             if not n or effect is None or any(f["id"].endswith(f"-{kind.upper()}") for f in findings):
                 continue
-            prefix = str(profile["rules"][0]["id"]).split("-")[0]
-            findings.append(
-                {
-                    "id": f"{prefix}-PLUGIN-{kind.upper()}",
-                    "effect": effect,
-                    "outcome": outcome.replace("_", " "),
-                    "message": OUTCOME_TEXT[outcome].format(n=n, kind=kind),
-                }
-            )
+            finding = {
+                "id": f"{prefix}-PLUGIN-{kind.upper()}",
+                "effect": effect,
+                "outcome": outcome.replace("_", " "),
+                "message": OUTCOME_TEXT[outcome].format(n=n, kind=kind),
+            }
+            if outcome in OUTCOME_FIX:
+                finding["fix"] = OUTCOME_FIX[outcome]
+            findings.append(finding)
             worst = max(worst, _EFFECT_RANK[effect])
         declares_components = facts["declares_components"]
         if profile["harness"] == "claude-code":
             declares_components = declares_components or facts.get("claude_declares_components", False)
         elif profile["harness"] == "openclaw":
             declares_components = declares_components or facts.get("openclaw_declares_components", False)
-        if facts.get("any_manifest") and not declares_components and not any(facts["components"].values()):
-            prefix = str(profile["rules"][0]["id"]).split("-")[0]
+        hermes_installation_unconfirmed = profile["harness"] == "hermes" and facts.get("hermes_manifest_status") in (
+            "unchecked",
+            "runtime_only",
+        )
+        if (
+            facts.get("any_manifest")
+            and not hermes_installation_unconfirmed
+            and not declares_components
+            and not any(facts["components"].values())
+        ):
             findings.append(
                 {
                     "id": f"{prefix}-PLUGIN-NO-COMPONENTS",

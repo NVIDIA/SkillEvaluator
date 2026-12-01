@@ -112,9 +112,12 @@ The default folder still sits inside your authored tree, so Git reports it
 unless you ignore it: **in CI, pass `--results-dir` or set
 `SKILLEVALUATOR_RESULTS_DIR` to a folder outside the bundle.**
 
-The saved-run commands read the skill-style location by default, so give them
-the same results folder. The run prints these commands with your folder filled
-in, using PowerShell syntax on Windows:
+The saved-run commands accept the bundle root or a supported manifest file.
+They look first in `--results-dir`, then in `SKILLEVALUATOR_RESULTS_DIR`,
+then in the bundle's default results folder, and runs saved under
+`<bundle>/evals/results` by earlier versions are found too. Pass the same
+`--results-dir` if you used a custom folder. The run prints these commands with
+your folder filled in, using PowerShell syntax on Windows:
 
 ```bash title="Read a saved bundle run"
 skillevaluator tier3 view ./my-bundle --results-dir ./bundle-results
@@ -765,8 +768,9 @@ trial, as the command does.
   the [wording of a bundle run](#what-the-scores-call-the-bundle).
   `validate` reads the run directory the workflow returned, never the newest run in
   the results folder.
-- **No BENCHMARK.md.** `validate` writes none for a bundle. The run directory's
-  `tier3-benchmark.md` is the card.
+- **BENCHMARK.md.** `validate` also writes a `BENCHMARK.md` card for the bundle to
+  the report directory, from the same combined results. The run directory's
+  `tier3-benchmark.md` stays the card for the run itself.
 - **Insights.** The Tier 3 conclusions and recommendations in the combined report are
   the rule-based ones: `validate` makes no extra model call to write them.
 

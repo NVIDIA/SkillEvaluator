@@ -66,6 +66,17 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 1 verifies literal, single-line `${CLAUDE_PLUGIN_ROOT}` Markdown
   links in bundled skills when a complete static or confirmed LLM root scan
   accounts for the exact target. Unresolved caveats still keep the scan incomplete.
+- `harness-check` shows the plugin "adds nothing" note
+  (`…-PLUGIN-NO-COMPONENTS`) only for a folder that holds nothing but a
+  descriptive manifest. A `.mcp.json` without the `mcpServers` wrapper counts
+  for Claude Code; other harnesses get the new note `…-PLUGIN-MCP-FLAT`.
+- `harness-check` reports a Claude Code plugin as `not_loaded`
+  (`CC-PLUGIN-MCP-MANIFEST`) when Claude Code rejects its `mcpServers`
+  manifest declaration. Empty lists and maps preserve default MCP discovery.
+  The count merges usable endpoints from either layout of a bundled default
+  `.mcp.json`, including in-bundle aliases, with the declared endpoints.
+  If a configuration exceeds inspection limits, the panel marks discovery
+  incomplete and labels any count as partial.
 - SARIF rule descriptors no longer carry one finding's message as the rule
   `fullDescription`. GitHub Code Scanning showed the last finding's text next
   to every result for that rule, including results from other skills in a

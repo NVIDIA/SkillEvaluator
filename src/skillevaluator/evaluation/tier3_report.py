@@ -52,6 +52,7 @@ from skillevaluator.evaluation.tier3_findings import (
 from skillevaluator.evidence import evidence_ref_identity
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.source_identity import resolve_evaluated_source
+from skillevaluator.subject_wording import for_bundle_runs
 from skillevaluator.tier3.declarative_coverage import (
     COMPACT_CHECK_ROWS_PER_ARM,
     agent_declarative_checks,
@@ -692,6 +693,7 @@ def _validation_result_from_payload(payload: dict[str, Any] | None) -> Validatio
     return result
 
 
+@for_bundle_runs
 def render_agent_eval_html_report(
     skill_path: Path,
     run_dir: Path,

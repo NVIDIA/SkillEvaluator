@@ -4,8 +4,30 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Retained Tier 3 baselines are invalidated when a staged file or directory's
+  owner permissions or kind changes, including a script losing its executable bit or
+  an input directory becoming read-only with unchanged contents. Group and other
+  permission bits are excluded so staging umasks do not change the identity.
+  Digests carry a `sha256-v2:` format prefix, and comparisons against older
+  identities explain that the source predates the current task-tree format.
+  Baseline reuse requires a fresh no-skill baseline for runs that recorded the
+  older task-tree digest format. `tier3 evaluate --compare-to` and `tier3 compare-versions` also
+  require re-evaluating the prior revision's retained with-skill result in the new
+  format; refreshing only the no-skill baseline does not make an old-format
+  with-skill result comparable to a new run.
+
+- Stable PR comments can verify scans routed through an approved shared component.
+
+## 1.3.0 - 2026-11-29
+
+- Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.
+
 ### Added
 
+- Bundle runs name their arms and baseline lift after the bundle in the console,
+  HTML report and benchmark card; see [What the scores call the bundle](docs/bundle-evaluation.mdx#what-the-scores-call-the-bundle).
 - All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
   on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
   `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
@@ -166,9 +188,8 @@ All notable changes to SkillEvaluator are documented in this file.
 - NVIDIA Build Tier 2 defaults to `nvidia/nemotron-3.5-embed-1b`. Rebuild
   saved comparison catalogs when switching from the retired hosted model.
 - Tier 3 computes baseline task identities without loading whole staged
-  repository files into memory. A file that changes size while being hashed
-  fails before baseline reuse. The versioned metadata identity described below
-  still requires regenerating retained baselines and comparison results.
+  repository files into memory. Existing digests stay compatible, and a file
+  that changes size while being hashed fails before baseline reuse.
 - Tier 1 accepts automatically discovered SkillSpector releases starting at
   2.13.7 that report a plain `X.Y.Z` version. Other versions, such as
   `2.13.7rc1` or `2.13.7.post1`, use the managed runtime. Managed installs and
@@ -185,17 +206,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- Retained Tier 3 baselines are invalidated when a staged file or directory's
-  owner permissions or kind changes, including a script losing its executable bit or
-  an input directory becoming read-only with unchanged contents. Group and other
-  permission bits are excluded so staging umasks do not change the identity.
-  Digests carry a `sha256-v2:` format prefix, and comparisons against older
-  identities explain that the source predates the current task-tree format.
-  Baseline reuse requires a fresh no-skill baseline for runs that recorded the
-  older task-tree digest format. `tier3 evaluate --compare-to` and `tier3 compare-versions` also
-  require re-evaluating the prior revision's retained with-skill result in the new
-  format; refreshing only the no-skill baseline does not make an old-format
-  with-skill result comparable to a new run.
+- Local Tier 3 shell commands map virtual paths once, preserving existing host
+  paths when a run or installed runtime is under `/workspace` or contains
+  another virtual root. Artifact directory checks and collection retain the
+  intended host locations, including quoted paths and paths attached to short
+  options such as `-I`, `-C`, and `-o`.
 - `harness-check` checks a plugin's manifest file or manifest folder (for
   example `.claude-plugin/plugin.json`) as the plugin folder it belongs to. In
   `--json` output the plugin entry for such a target is now keyed by the plugin

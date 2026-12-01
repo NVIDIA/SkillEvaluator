@@ -1893,6 +1893,90 @@ class TestDiscoverabilityNameTooShortConfig:
         assert scores[1] == scores[0] + 10
 
 
+def _name_convention_issues(result, text: str = "not following convention") -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["discoverability"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _name_convention_finding_ids(result, text: str = "not following convention") -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+class TestDiscoverabilityNameConventionConfig:
+    def test_conforming_folder_name_emits_nothing(self, tmp_path: Path):
+        result = _validate_with(_write_named_skill(tmp_path, "my-skill"), tmp_path)
+
+        assert _name_convention_issues(result) == []
+        assert _name_convention_finding_ids(result) == []
+
+    @pytest.mark.parametrize(
+        ("folder", "fires"), [("my_skill", False), ("My_Skill", True), ("1abc", True), ("-x", True)]
+    )
+    def test_packaged_rule_matches_the_fixed_pattern(self, tmp_path: Path, folder: str, fires: bool):
+        result = _validate_with(_write_named_skill(tmp_path, folder), tmp_path)
+
+        if not fires:
+            assert _name_convention_issues(result) == []
+            return
+        (issue,) = _name_convention_issues(result)
+        assert issue["message"] == f"Skill name not following convention: '{folder}'"
+        assert issue["suggestion"] == "Use lowercase with hyphens: my-skill-name"
+        assert issue["deduction"] == 10
+        assert issue["severity"] == "warning"
+
+    @pytest.mark.parametrize(
+        ("folder", "finding_id"),
+        [
+            ("My_Skill", "SEF-60e166207eec7d1a646e"),
+            ("1abc", "SEF-dea1868dbc53a2125f42"),
+            ("-x", "SEF-6f7ceae2642fa2c3583b"),
+        ],
+    )
+    def test_packaged_finding_ids_match_the_former_hard_coded_rule(self, tmp_path: Path, folder: str, finding_id: str):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_write_named_skill(tmp_path, folder), tmp_path)
+
+        assert _name_convention_finding_ids(result) == [finding_id]
+
+    def test_the_folder_name_is_checked_not_the_frontmatter_name(self, tmp_path: Path):
+        bad_folder = _validate_with(_write_named_skill(tmp_path / "a", "My_Skill", "my-skill"), tmp_path)
+        good_folder = _validate_with(_write_named_skill(tmp_path / "b", "my-skill", "My_Skill"), tmp_path)
+
+        assert len(_name_convention_issues(bad_folder)) == 1
+        assert _name_convention_issues(good_folder) == []
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "discoverability:\n  name_convention:\n    points: 4\n"
+            "    message: Name breaks the pattern\n    suggestion: Rename the folder\n"
+        )
+        skill_dir = _write_named_skill(tmp_path, "My_Skill")
+        default = _validate_with(skill_dir, tmp_path)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _name_convention_issues(result, "Name breaks the pattern")
+        assert issue["message"] == "Name breaks the pattern: 'My_Skill'"
+        assert issue["suggestion"] == "Rename the folder"
+        assert issue["deduction"] == 4
+        assert _name_convention_finding_ids(result, "Name breaks the pattern") != _name_convention_finding_ids(default)
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_named_skill(tmp_path, "My_Skill")
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "discoverability:\n  name_convention:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            issues = result.metadata["quality_scores"]["dimensions"]["discoverability"]["issues"]
+            return [issue["message"] for issue in issues if "not following convention" not in issue["message"]]
+
+        assert _name_convention_issues(disabled) == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["discoverability"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 10
+
+
 class TestDiscoverabilityDescriptionTooLongConfig:
     def test_packaged_rule_fires_only_above_200_characters(self, tmp_path: Path):
         at_maximum = _validate_with(_write_described_skill(tmp_path / "at", "Use for logs. " + "x" * 186), tmp_path)

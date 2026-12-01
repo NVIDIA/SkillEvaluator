@@ -186,6 +186,12 @@ discoverability:
     message: "Skill name very short"
     suggestion: "Use descriptive names like 'crypto-utils' not 'crypto'"
     min_chars: 5
+  # The skill's folder name (not the frontmatter name) does not match ^[a-z][a-z0-9_-]*$.
+  # The pattern is fixed in code. The finding appends the name, in single quotes, to the message.
+  name_convention:
+    points: 10
+    message: "Skill name not following convention"
+    suggestion: "Use lowercase with hyphens: my-skill-name"
 
 # Correctness rules. They overlay the same way as the sections above.
 correctness:

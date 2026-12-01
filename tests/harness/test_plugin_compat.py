@@ -507,10 +507,11 @@ def test_hermes_component_findings_are_scoped_to_portable_packages(tmp_path: Pat
     assert _plugin_findings(only_mcp, "hermes")[0] == "loads"
 
 
-def test_hermes_prefers_native_manifest_over_portable_manifest(tmp_path: Path):
+@pytest.mark.parametrize("filename", ["plugin.yaml", "plugin.yml"])
+def test_hermes_prefers_native_manifest_over_portable_manifest(tmp_path: Path, filename: str):
     kinds = ("commands", "agents", "hooks", "mcp", "lsp")
-    mixed = _bundle(tmp_path / "mixed", ("agent", "plugin.yaml"), kinds)
-    native = _bundle(tmp_path / "native", ("plugin.yaml",), kinds)
+    mixed = _bundle(tmp_path / "mixed", ("agent", filename), kinds)
+    native = _bundle(tmp_path / "native", (filename,), kinds)
 
     status, findings = _plugin_findings(mixed, "hermes")
     assert status == "loads"
@@ -519,11 +520,67 @@ def test_hermes_prefers_native_manifest_over_portable_manifest(tmp_path: Path):
     assert {finding["outcome"] for finding in findings.values()} == {"untested"}
 
 
-@pytest.mark.parametrize("manifest", ["name: [\n", "- not a mapping\n"], ids=["syntax-error", "non-mapping"])
+@pytest.mark.parametrize(
+    "manifest",
+    ["name: [\n", "- not a mapping\n", "[]", "false", "0", '""', "name: first\nname: second\n"],
+    ids=["syntax-error", "non-mapping", "empty-list", "false", "zero", "empty-string", "duplicate-name"],
+)
 def test_hermes_rejects_invalid_native_manifest_without_portable_fallback(tmp_path: Path, manifest: str):
     mixed = _bundle(tmp_path / "mixed", ("agent", "plugin.yaml"), ("commands",))
     (mixed / "plugin.yaml").write_text(manifest, encoding="utf-8")
     assert _status(mixed)["hermes"] == ("not_loaded", ["HM-PLUGIN-NATIVE-MANIFEST-INVALID"])
+
+
+@pytest.mark.parametrize("manifest", ["", "null\n", "config_schema: {'n': {}, 'no': {}}\n"])
+def test_hermes_accepts_null_documents_and_unambiguous_mappings(tmp_path: Path, manifest: str):
+    root = _bundle(tmp_path / "native", ("plugin.yaml",), ("commands",))
+    (root / "plugin.yaml").write_text(manifest, encoding="utf-8")
+    assert _status(root)["hermes"] == ("loads", ["HM-PLUGIN-COMMANDS"])
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "%YAML 1.2\n---\nconfig_schema: {on: {}, true: {}}\n",
+        "config_schema: {n: {}, no: {}}\n",
+        "config_schema: {n, no}\n",
+        "config_schema: {1e3: {}, 1000: {}}\n",
+    ],
+    ids=["yaml-1.2", "yaml-1.1-bools", "implicit-flow-keys", "numeric-keys"],
+)
+def test_hermes_leaves_dialect_sensitive_keys_unchecked(tmp_path: Path, manifest: str):
+    root = _bundle(tmp_path / "mixed", ("agent", "plugin.yaml"))
+    (root / "plugin.yaml").write_text(manifest, encoding="utf-8")
+    assert _status(root)["hermes"] == ("degraded", ["HM-PLUGIN-NATIVE-MANIFEST-UNCHECKED"])
+
+
+def test_hermes_selects_plugin_yaml_before_plugin_yml(tmp_path: Path):
+    root = _bundle(tmp_path / "mixed", ("agent", "plugin.yaml", "plugin.yml"), ("commands",))
+    (root / "plugin.yaml").write_text("[]", encoding="utf-8")
+    status, findings = _plugin_findings(root, "hermes")
+    assert status == "not_loaded"
+    assert "plugin.yaml" in findings["HM-PLUGIN-NATIVE-MANIFEST-INVALID"]["message"]
+    (root / "plugin.yaml").unlink()
+    assert _status(root)["hermes"] == ("loads", ["HM-PLUGIN-COMMANDS"])
+
+
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_hermes_leaves_external_native_manifest_unchecked(tmp_path: Path, link: str):
+    root = _bundle(tmp_path / "mixed", ("agent", "plugin.yml"))
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("name: outside\n", encoding="utf-8")
+    native = root / "plugin.yaml"
+    try:
+        if link == "symlink":
+            native.symlink_to(outside)
+        else:
+            native.hardlink_to(outside)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Filesystem links unavailable ({exc})")
+    expected = ("degraded", ["HM-PLUGIN-NATIVE-MANIFEST-UNCHECKED"])
+    assert _status(root)["hermes"] == expected
+    outside.write_text("name: [broken\n", encoding="utf-8")
+    assert _status(root)["hermes"] == expected
 
 
 def test_hermes_reports_native_manifest_over_read_limit_as_unchecked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1226,6 +1283,7 @@ MANIFEST_LOCATIONS = (
     ".plugin/plugin.json",
     "plugin.json",
     "plugin.yaml",
+    "plugin.yml",
 )
 
 
@@ -1338,7 +1396,7 @@ def test_manifest_folder_without_a_plugin_manifest_is_not_read_as_its_parent(tmp
 
 
 @pytest.mark.parametrize(
-    "manifest", [".claude-plugin/plugin.json", "plugin.json", "plugin.yaml", "openclaw.plugin.json"]
+    "manifest", [".claude-plugin/plugin.json", "plugin.json", "plugin.yaml", "plugin.yml", "openclaw.plugin.json"]
 )
 def test_symlinked_manifest_is_checked_from_its_plugin_root(tmp_path: Path, manifest: str):
     root = _plugin(tmp_path / "demo-plugin", manifest)

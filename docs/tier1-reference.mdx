@@ -370,6 +370,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     When no client manifest is selected, `openclaw.plugin.json` is checked before the portable root `plugin.json`, which must declare the Agent Plugins 1.0.0 schema and include a non-blank `name`. A root native entrypoint takes precedence over default bundle markers. Native discovery requires `openclaw.plugin.json`, and the row reports native compatibility as unchecked when that manifest is present. The default bundle markers are `skills/`, `commands/`, `agents/`, `hooks/hooks.json`, `.mcp.json`, `.lsp.json`, and `settings.json`.
 
+    In the repository checkout, the Hermes row selects `plugin.yaml` before `plugin.yml` and considers a portable Agent Plugins `plugin.json` only when both native filenames are absent. The selected native manifest must parse as a YAML mapping or null. A syntax error or any other document type yields `not_loaded`. The row reports `degraded` with an unchecked finding when the check cannot safely read the manifest or verify how Hermes interprets its YAML.
+
     Plugin component rules cover skill namespacing, Codex's plugin-skill cap and Agent Plugins hooks, Copilot CLI MCP server names, disabled plugins, and components that did not reach the model or run when tested. In the repository checkout, a component kind that was not tested on a harness gets a note instead of a degraded status.
 
     `harness-check` takes the model setup some limits depend on: `--context-tokens`, `--custom-provider`, `--explicit-invocation` and `--headless`.

@@ -310,7 +310,14 @@ bundle contains a file at any of these relative paths.
 - `.plugin/plugin.json`
 - `plugin.json`
 - `plugin.yaml`
+- `plugin.yml` (current GitHub source)
 - `openclaw.plugin.json` (current GitHub source)
+
+In the current GitHub source, the Hermes row checks `plugin.yaml` first, then
+`plugin.yml`. It considers a portable Agent Plugins `plugin.json` only when
+both native filenames are absent. It rejects invalid native YAML and reports
+compatibility as unchecked when it cannot safely read the selected manifest
+or verify how Hermes interprets its YAML.
 
 A root `openclaw.plugin.json` is enough to show the plugin panel, even when
 the folder has no skills. When OpenClaw selects native discovery and finds

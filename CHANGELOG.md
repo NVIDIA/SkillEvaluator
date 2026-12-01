@@ -73,10 +73,12 @@ All notable changes to SkillEvaluator are documented in this file.
   CLI LSP findings, and Hermes component findings for native plugins. New rules
   say what was tested: `CX-PLUGIN-COMMANDS`, `CP-PLUGIN-LSP`,
   `HM-PLUGIN-COMMANDS`, `HM-PLUGIN-AGENTS`, `HM-PLUGIN-HOOKS`, `HM-PLUGIN-MCP`.
-  Hermes uses native component findings when a bundle contains both `plugin.yaml`
-  and a portable manifest. A malformed native manifest reports `not_loaded`.
-  Portable MCP now produces a `disputed` note instead
-  of degrading the Hermes row. The confidence for `CX-PLUGIN-NAMESPACE`,
+  The Hermes row selects `plugin.yaml` before `plugin.yml` and checks a portable
+  manifest only when both native filenames are absent. It rejects invalid
+  native YAML and reports compatibility as unchecked when it cannot read the
+  manifest safely or verify how Hermes interprets its YAML. Portable bundles
+  that previously degraded only because of MCP now report `loads` with a
+  `disputed` note. The confidence for `CX-PLUGIN-NAMESPACE`,
   `CP-PLUGIN-MCP-NAMES` and `HM-PLUGIN-DISABLED` is now medium.
   Custom plugin profiles report a clear error for an unsupported component
   outcome or a missing top-level fact read during rule evaluation.

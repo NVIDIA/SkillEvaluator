@@ -58,6 +58,7 @@ from skillevaluator.reporting.presentation import FinalRenderContext, build_fina
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, grade_style, lift_style
+from skillevaluator.reporting.tier2_views import tier2_target_label
 from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
@@ -961,7 +962,10 @@ class CLIReporter(ReporterBase):
                         details += f"; lift [{lift_style(lift)}]{lift:+.2f}[/]"
                     elif agent.get("verdict") == "inconclusive":
                         details += reword("; inconclusive (skill never activated)")
-            table.add_row(escape_markup(str(result.validator_name)), status, details)
+            name = escape_markup(str(result.validator_name))
+            if target := tier2_target_label(result):
+                name += f"\n[dim]{_rich_line(target)}[/dim]"
+            table.add_row(name, status, details)
 
         console.print(table)
 

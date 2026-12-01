@@ -13,6 +13,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Explain unverified activation in completed Tier 3 reports. The CLI shows
   that evaluation completed when it has an inconclusive activation result.
 
+## 1.3.1 - 2026-11-30
+
+- Stable PR comments can verify scans routed through an approved shared component.
+
 ## 1.3.0 - 2026-11-29
 
 - Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.
@@ -168,6 +172,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
 - Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
   Keep the existing environment modes and agent pins. E2B keeps its
   fixed sandbox lease and accepts both timeout option spellings. Incomplete

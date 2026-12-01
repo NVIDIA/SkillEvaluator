@@ -14,6 +14,10 @@ on:
       trusted-caller-blobs:
         type: string
         required: true
+      scan-workflow:
+        description: Exact approved outer scan component when it calls the stable scan workflow
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -29,5 +33,6 @@ jobs:
       run-id: ${{ inputs.run-id }}
       run-attempt: ${{ inputs.run-attempt }}
       trusted-caller-blobs: ${{ inputs.trusted-caller-blobs }}
-      trusted-wrapper-workflows: NVIDIA/SkillEvaluator/.github/workflows/skill-checks-stable.yml@stable
-      delegated-evaluator-wrapper: NVIDIA/SkillEvaluator/.github/workflows/skill-checks-stable.yml@stable
+      trusted-wrapper-workflows: >-
+        ${{ format('NVIDIA/SkillEvaluator/.github/workflows/skill-checks-stable.yml@stable{0}', inputs.scan-workflow && format(',{0}', inputs.scan-workflow) || '') }}
+      delegated-evaluator-wrapper: ${{ inputs.scan-workflow || 'NVIDIA/SkillEvaluator/.github/workflows/skill-checks-stable.yml@stable' }}

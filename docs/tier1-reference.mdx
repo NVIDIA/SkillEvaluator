@@ -721,7 +721,23 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `message` | `Skill name very short` | Start of the finding message |
     | `suggestion` | `Use descriptive names like 'crypto-utils' not 'crypto'` | Fix suggestion attached to the finding |
 
-    The rule measures the skill's folder name, not the frontmatter `name`. The finding appends the folder name in single quotes to `message`, as in `Skill name very short: 'ab'`. The separate folder-name convention check is not configurable yet. It requires a lowercase first letter, then lowercase letters, digits, hyphens or underscores.
+    The rule measures the skill's folder name, not the frontmatter `name`. The finding appends the folder name in single quotes to `message`, as in `Skill name very short: 'ab'`.
+
+    **Name convention.** Discoverability deducts points when the skill's folder name does not match `^[a-z][a-z0-9_-]*$`: a lowercase first letter, then lowercase letters, digits, hyphens or underscores. The rule is set in the `discoverability` section under `name_convention`. It has no settings other than `points`, `message` and `suggestion`, and the pattern is fixed in code. An omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding:
+
+    ```yaml title="quality.yaml"
+    discoverability:
+      name_convention:
+        points: 0
+    ```
+
+    | `name_convention` field | Packaged value | Meaning |
+    | --- | --- | --- |
+    | `points` | `10` | Non-negative number deducted from Discoverability. `0` turns the rule off |
+    | `message` | `Skill name not following convention` | Start of the finding message |
+    | `suggestion` | `Use lowercase with hyphens: my-skill-name` | Fix suggestion attached to the finding |
+
+    The rule checks the skill's folder name, not the frontmatter `name`. The finding appends the folder name in single quotes to `message`, as in `Skill name not following convention: 'My_Skill'`. This pattern allows underscores. The Correctness check on the frontmatter `name` does not.
 
     **Word lists.** The remaining keyword rules read their lists from the same file. Each rule takes `points`, `message`, `suggestion` and the list fields below; an omitted key keeps its packaged value, `points: 0` turns the rule off, and a list you set replaces the packaged list. Terms match as whole words or phrases in any case, with the same rules as `error_handling.mentioned.terms`. Many phrases match across a line break. Person phrases and broad-description exclusions use literal internal spacing. Han ideographs and Japanese kana match inside running text. Those characters also delimit English or Russian terms in mixed-script text.
 

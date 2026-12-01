@@ -31,6 +31,7 @@ _RUNTIME_SLOTS = {
     "eligibility": "overview",
     "conditions": "overview",
     "loading": "agents",
+    "hook_census": "agents",
     "coverage": "agents",
     "signals": "agents",
     "mcp": "agents",

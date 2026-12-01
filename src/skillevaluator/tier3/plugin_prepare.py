@@ -19,7 +19,7 @@ import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from skillevaluator.constants import (
     CONTENT_DEDUP_MAX_FILE_BYTES,
@@ -60,6 +60,10 @@ _RUNTIME_TYPES = frozenset({"skill", "rule", "mcp"})
 
 class PreparationError(ValueError):
     """The inventory cannot be prepared for a runtime evaluation."""
+
+
+class MissingDatasetError(PreparationError):
+    """The package supplies no evaluation cases, so there is nothing to run."""
 
 
 @dataclass(frozen=True)
@@ -611,7 +615,7 @@ def stage_wrapper_skill(
     try:
         entries, sources, fixtures = _collect_dataset(package, evals_source, max_cases=max_cases)
         if not entries:
-            raise PreparationError("plugin has no evaluation dataset: pass an eval source or add member evals")
+            raise MissingDatasetError("plugin has no evaluation dataset: pass an eval source or add member evals")
         if len(entries) > max_cases:
             raise PreparationError(f"plugin dataset has {len(entries)} cases, over the {max_cases}-case limit")
         evals_dir = temp / "evals"
@@ -694,18 +698,54 @@ def _collect_dataset(
             entries.append(combined)
             sources[case_id] = dataset.relative_to(root).as_posix() if skill else str(dataset)
 
+    for dataset, skill in _dataset_sources(package, evals_source):
+        collect(dataset, skill)
+    return entries, sources, fixtures
+
+
+def _dataset_sources(package: PreparedRuntimePackage, evals_source: Path | None) -> list[tuple[Path, str | None]]:
+    """The dataset files the wrapper reads, in order, each with its member skill (``None`` for an explicit source).
+
+    An explicit ``evals_source`` replaces the member datasets. Staging and :func:`read_dataset_entries` both
+    start here, so a check on the cases sees exactly the files the wrapper stages.
+    """
     if evals_source is not None:
         dataset = _dataset_file(evals_source, (("", "evals"),)) if evals_source.is_dir() else evals_source
         if dataset is None:
             raise PreparationError(f"no evaluation dataset in {evals_source}")
-        collect(dataset, None)
-    else:
-        for member in package.skills:
-            member_dir = root / str(member.path)
-            dataset = _dataset_file(member_dir, _MEMBER_LAYOUTS)
-            if dataset is not None:
-                collect(dataset, member_dir.name)
-    return entries, sources, fixtures
+        return [(dataset, None)]
+    sources: list[tuple[Path, str | None]] = []
+    for member in package.skills:
+        member_dir = package.native_source.plugin_root / str(member.path)
+        dataset = _dataset_file(member_dir, _MEMBER_LAYOUTS)
+        if dataset is not None:
+            sources.append((dataset, member_dir.name))
+    return sources
+
+
+class DatasetCase(NamedTuple):
+    """One authored evaluation case and the dataset file it was read from."""
+
+    #: The dataset file, relative to the bundle root when it lies inside it.
+    source: str
+    entry: dict[str, Any]
+
+
+def read_dataset_entries(package: PreparedRuntimePackage, evals_source: Path | None = None) -> list[DatasetCase]:
+    """The authored cases the wrapper will stage, read the way staging reads them, without staging any fixture.
+
+    Cases are as authored: the wrapper only adds its own keys and a unique id. An empty list means the
+    bundle has no dataset, which staging reports.
+    """
+    root = package.native_source.plugin_root
+    cases: list[DatasetCase] = []
+    for dataset, _skill in _dataset_sources(package, evals_source):
+        try:
+            source = dataset.relative_to(root).as_posix()
+        except ValueError:
+            source = str(dataset)
+        cases.extend(DatasetCase(source, entry) for entry in _read_dataset(dataset))
+    return cases
 
 
 def _collect_case_inputs(

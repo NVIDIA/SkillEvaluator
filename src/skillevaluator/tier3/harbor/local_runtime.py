@@ -3,7 +3,7 @@
 
 """Local runtime discovery for Harbor local mode.
 
-Local mode runs the vendor agent CLIs (claude-code, codex, opencode) that are
+Local mode runs the vendor agent CLIs (claude-code, codex, opencode, pi) that are
 already installed on the host or under ``SKILLEVALUATOR_RUNTIME_DIR``. This
 module discovers them on ``PATH``. Discovery never installs anything; only
 :func:`install_local_runtime`, run after the operator confirms, installs the
@@ -29,7 +29,7 @@ from typing import Any
 from skillevaluator.provider_config import is_claude_5_5_or_later, is_gpt6_model
 from skillevaluator.tier3.harbor.local_sandbox import SandboxUnavailable
 
-LOCAL_RUNTIME_AGENTS: tuple[str, ...] = ("claude-code", "codex", "opencode")
+LOCAL_RUNTIME_AGENTS: tuple[str, ...] = ("claude-code", "codex", "opencode", "pi")
 DEFAULT_RUNTIME_ROOT = Path("~/.local/share/skillevaluator/runtimes")
 RUNTIME_VERSION_TIMEOUT_SECONDS = 10
 
@@ -55,6 +55,7 @@ _AGENT_COMMANDS: dict[str, tuple[str, ...]] = {
     "claude-code": ("claude", "claude-code"),
     "codex": ("codex",),
     "opencode": ("opencode",),
+    "pi": ("pi",),
 }
 
 # npm packages and the releases SkillEvaluator was validated with. Harbor pins
@@ -63,9 +64,10 @@ _AGENT_PACKAGES: dict[str, str] = {
     "claude-code": "@anthropic-ai/claude-code",
     "codex": "@openai/codex",
     "opencode": "opencode-ai",
+    "pi": "@earendil-works/pi-coding-agent",
 }
 PINNED_RUNTIME_VERSIONS: Mapping[str, str] = MappingProxyType(
-    {"claude-code": "2.1.292", "codex": "0.161.0", "opencode": "1.19.5"}
+    {"claude-code": "2.1.292", "codex": "0.161.0", "opencode": "1.19.5", "pi": "1.6.0"}
 )
 RUNTIME_INSTALL_TIMEOUT_SECONDS = 600
 
@@ -84,7 +86,74 @@ _AGENT_INSTALL_HINTS: dict[str, str] = {
     "claude-code": "npm install -g @anthropic-ai/claude-code  (see https://docs.claude.com/en/docs/claude-code)",
     "codex": "npm install -g @openai/codex  (or: brew install codex)",
     "opencode": "npm install -g opencode-ai  (or: brew install sst/tap/opencode; see https://opencode.ai)",
+    "pi": "npm install -g @earendil-works/pi-coding-agent  (see https://earendil.works/pi)",
 }
+
+
+def rewrite_local_command_paths(
+    command: str, path_map: Sequence[tuple[str, Path]], *, host_roots: Sequence[Path] = ()
+) -> str:
+    """Map original shell paths once, preserving quotes and known host paths."""
+
+    def quote_path(path: str, quote: str) -> str:
+        if quote == "'":
+            return path.replace("'", "'\"'\"'")
+        if quote == '"':
+            return path.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+        return shlex.quote(path)
+
+    mappings: dict[str, list[tuple[str, str]]] = {}
+    for quote in ("", "'", '"'):
+        entries = [(remote, quote_path(str(local), quote)) for remote, local in path_map]
+        for root in (*host_roots, *(local for _, local in path_map)):
+            spelling = quote_path(str(root), quote) if quote else str(root)
+            entries.append((spelling, spelling))
+        mappings[quote] = sorted(entries, key=lambda entry: len(entry[0]), reverse=True)
+
+    output: list[str] = []
+    index = 0
+    quote = ""
+    shell_boundaries = "/ \t\r\n'\";&|<>"
+    while index < len(command):
+        match = None
+        option_start = index
+        if command[index] == "/":
+            while option_start and command[option_start - 1].isascii() and command[option_start - 1].isalpha():
+                option_start -= 1
+        short_option = (
+            option_start < index
+            and option_start > 0
+            and command[option_start - 1] == "-"
+            and (option_start == 1 or command[option_start - 2] in shell_boundaries[1:])
+        )
+        if index == 0 or short_option or not (command[index - 1].isalnum() or command[index - 1] in "_.-/"):
+            match = next(
+                (
+                    (remote, replacement)
+                    for remote, replacement in mappings[quote]
+                    if command.startswith(remote, index)
+                    and (index + len(remote) == len(command) or command[index + len(remote)] in shell_boundaries)
+                ),
+                None,
+            )
+        if match is not None:
+            remote, replacement = match
+            output.append(replacement)
+            index += len(remote)
+            continue
+
+        char = command[index]
+        output.append(char)
+        if char == "\\" and quote != "'" and index + 1 < len(command):
+            index += 1
+            output.append(command[index])
+        elif char in {"'", '"'}:
+            if not quote:
+                quote = char
+            elif quote == char:
+                quote = ""
+        index += 1
+    return "".join(output)
 
 
 def validate_runtime_root(root: Path | str) -> Path:

@@ -14,6 +14,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 from click.testing import CliRunner
 
@@ -58,6 +59,36 @@ def test_mcp_guide_examples_load_through_the_real_validators(tmp_path: Path) -> 
         "depends_on": {"tool-api": {"condition": "service_healthy"}},
     }
     assert "healthcheck" in sanitized["services"]["tool-api"]
+
+
+def test_mcp_guide_authenticated_and_stdio_examples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3.harbor.adapter import _load_mcp_servers
+
+    skill = tmp_path / "my-skill"
+    evals = skill / "evals"
+    environment = evals / "environment"
+    environment.mkdir(parents=True)
+    (evals / "config.yml").write_text(_fenced_block("mcp-servers", "evals/config.yml") + "\n", encoding="utf-8")
+    (environment / "mcp_servers.toml").write_text(
+        "\n\n".join(
+            _fenced_block("mcp-servers", title)
+            for title in ("Authenticated HTTP server in mcp_servers.toml", "Stdio server environment in mcp_servers.toml")
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "MCP_SERVICE_TOKEN")
+    monkeypatch.delenv("SKILLEVALUATOR_ALLOWED_MCP_HOSTS", raising=False)
+    with pytest.raises(ValueError, match="unapproved host"):
+        _load_mcp_servers(skill)
+
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_HOSTS", "mcp.example.com")
+    remote, stdio = _load_mcp_servers(skill)
+
+    assert remote["transport"] == "streamable-http"
+    assert remote["headers"] == {"Authorization": "Bearer ${MCP_SERVICE_TOKEN}"}
+    assert stdio["transport"] == "stdio"
+    assert stdio["env"] == {"TOOL_MODE": "read-only"}
 
 
 def test_cookbook_skill_passes_strict_validation(tmp_path: Path) -> None:

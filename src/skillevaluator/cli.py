@@ -21,6 +21,7 @@ import click
 
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
+from skillevaluator.cli_plugin_evaluation import build_evaluate_plugin_command
 from skillevaluator.cli_plugin_reporting import build_report_plugin_command
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
@@ -102,6 +103,7 @@ from skillevaluator.validators.pii_waivers import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from skillevaluator.evaluation.options import PluginOptions
     from skillevaluator.reporting.presentation import FinalRenderContext
     from skillevaluator.validators.policy import ValidationPolicy
 
@@ -2266,6 +2268,8 @@ def _finish_pipeline_view(
         advisory_failed = any(block.status == "fail" and block.number in {2, 3} for block in view.blocks)
         if advisory_failed:
             details += ("advisory tier reported findings (see report)",)
+        if any(block.status == "incomplete" and block.number in {2, 3} for block in view.blocks):
+            details += ("advisory tier did not complete (see report)",)
         lift = summary.get("overall_lift")
         if agent_eval and isinstance(lift, int | float) and not isinstance(lift, bool) and math.isfinite(lift):
             details += (f"skill lift {lift:+.2f}",)
@@ -2579,7 +2583,7 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
     help=(
-        "Comma-separated Harbor agents (hermes is experimental, Docker/NVIDIA Build only). Default follows the provider: "
+        "Comma-separated Harbor agents (hermes is experimental, Docker/NVIDIA Build only; pi is experimental). Default follows the provider: "
         "NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
@@ -3188,15 +3192,22 @@ def validate(
         if not quiet:
             _print_tier_banner(_TIER_BANNERS["tier2"])
         view.tier_start(tier2_index)
-        view.tier_progress(tier2_index, [stage_hint_row("stages", "chunk · embed · cluster · llm-judge")])
+        stages = "bundle dependencies · bundled skill context" if plugin_scan else "chunk · embed · cluster · llm-judge"
+        view.tier_progress(tier2_index, [stage_hint_row("stages", stages)])
         tier2_results = _run_dedup_or_skip(scan_source, **tier2_options)
         results.extend(tier2_results)
         tier2_gate_results.extend(tier2_results)
         if quiet:
             apply_policy(tier2_results, policy)
-        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results)
+        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results, bundle=plugin_scan)
         if tier2_ran:
-            view.tier_done(tier2_index, failed=not tier2_ok, rows=tier2_rows)
+            incomplete = False
+            if plugin_scan and not tier2_ok:
+                from skillevaluator.reporting.run_status import Status, result_status
+
+                statuses = {result_status(result) for result in tier2_results}
+                incomplete = Status.INCOMPLETE in statuses and Status.FAILED not in statuses
+            view.tier_done(tier2_index, failed=not tier2_ok, incomplete=incomplete, rows=tier2_rows)
         else:
             view.tier_skip(tier2_index, tier2_skip)
     elif dedup:
@@ -3479,7 +3490,7 @@ validate.help_group_descriptions = {
 
 
 @cli.command("harness-check")
-@_target_argument
+@click.argument("target_path", type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--harness",
     default="all",
@@ -3542,7 +3553,8 @@ def harness_check(
 ) -> None:
     """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
     from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.report import run_harness_check
+    from skillevaluator.harness.plugin import ROOT_MANIFESTS, plugin_root_for
+    from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3560,22 +3572,30 @@ def harness_check(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",
                 param_hint="--harness-version",
             )
+        skill_manifest = None
+        # Resolve skill-file aliases without losing the lexical owner of a linked plugin manifest.
+        if target_path.name.casefold() not in ROOT_MANIFESTS and target_path.is_file():
+            resolved = target_path.resolve()
+            if resolved.name.casefold() == "skill.md":
+                skill_manifest = resolved
+        target = (
+            skill_manifest.parent if skill_manifest is not None else plugin_root_for(target_path, resolve_path=True)
+        )
         block = run_harness_check(
-            target_path, harness, harness_profiles, console=make_view_console(), verbose=verbose, config=config
+            target,
+            harness,
+            harness_profiles,
+            console=make_view_console(),
+            verbose=verbose,
+            config=config,
+            skill_manifest=skill_manifest,
         )
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
-        raise click.ClickException(f"No skills found in {target_path}")
-    from skillevaluator.validators.schema import SchemaValidator
-
-    for skill in block:
-        schema = SchemaValidator().validate(Path(skill))
-        if not schema.passed and schema.errors:
-            click.echo(
-                f"Tier 1 schema also fails for {Path(skill).name}: {schema.errors[0].split(' in /', 1)[0]}. "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
+        raise click.ClickException(f"No skills found in {target_path.resolve()}")
+    for hint in schema_hints(block, target, skill_manifest):
+        click.echo(hint)
     if json_path is not None:
         json_path.write_text(json.dumps({"harness_compatibility": block}, indent=2), encoding="utf-8")
 
@@ -3843,7 +3863,7 @@ def similarity_check(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=similarity_basename,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("similarity check failed")
@@ -3890,7 +3910,7 @@ def context_optimization_check(
         output_dir=output_dir,
         basename=report_basename("context"),
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("context optimization check failed")
@@ -3961,7 +3981,7 @@ def dedup_scan(
         output_dir=output_dir,
         basename=dedup_basename,
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("dedup scan failed")
@@ -4167,8 +4187,8 @@ def _tier2_workflow(
     "--agents",
     default=None,
     help=(
-        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only). Default follows the provider: "
-        "NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
+        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+        "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
 @click.option("--env-mode", default="docker", show_default=True, type=ENV_MODE_CHOICE)
@@ -4359,8 +4379,13 @@ def evaluate(
     progress: str,
     progress_interval: float | None,
     verbose: bool,
+    *,
+    plugin_options: PluginOptions | None = None,
+    on_result: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Run Tier 3 live agent evaluation."""
+    # ``plugin_options`` and ``on_result`` are not command-line options: only the Tier 3 command for a
+    # prepared runtime package passes them, and both default to off, which leaves this command unchanged.
     from skillevaluator.evaluation import EvaluationOptions, EvaluationService
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
 
@@ -4373,8 +4398,13 @@ def evaluate(
         raise click.UsageError("--compare-to is mutually exclusive with --skip-with-skill")
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 
+    evaluation_root = skill_path
+    if plugin_options is not None:
+        from skillevaluator.cli_core import resolve_plugin_path
+
+        evaluation_root = resolve_plugin_path(skill_path)
     try:
-        merged_config, _ = load_evals_config(skill_path)
+        merged_config, _ = load_evals_config(evaluation_root)
     except EvalsConfigError as exc:
         raise click.UsageError(str(exc)) from exc
     harbor_config = merged_config.get("harbor", {})
@@ -4481,7 +4511,7 @@ def evaluate(
                 console.print(
                     Panel(
                         Text(
-                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.25.0 single-pod "
+                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.27.0 single-pod "
                             "GKE execution shares the pod service account and metadata server with evaluated skill commands.",
                             style="yellow",
                         ),
@@ -4495,7 +4525,11 @@ def evaluate(
             stream=click.get_text_stream("stderr"),
             refresh_interval=progress_interval,
         )
-        engine_result = service.evaluate(options, progress_reporter=progress_reporter)
+        engine_result = (
+            service.evaluate_plugin(options, plugin_options=plugin_options, progress_reporter=progress_reporter)
+            if plugin_options is not None
+            else service.evaluate(options, progress_reporter=progress_reporter)
+        )
         failure = service.failure_reason(engine_result)
         display_result = engine_result
         if failure and (
@@ -4510,7 +4544,9 @@ def evaluate(
         if isinstance(display_result, dict):
             from skillevaluator.tier3.result_display import render_evaluation_result
 
-            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=skill_path)
+            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=evaluation_root)
+        if on_result is not None and isinstance(engine_result, dict):
+            on_result(engine_result)
         if failure:
             raise click.exceptions.Exit(1)
     except (click.ClickException, click.exceptions.Exit):
@@ -4773,8 +4809,8 @@ def _tier3_doctor_options(func):
         "--agents",
         default=None,
         help=(
-            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only). Default follows the provider: "
-            "NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
+            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+            "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
         ),
     )(func)
 
@@ -5130,6 +5166,14 @@ tier3.add_command(init_harbor_task, "init-harbor-task")
 tier3.add_command(compare, "compare")
 tier3.add_command(view, "view")
 tier3.add_command(tier3_doctor_command, "doctor")
+tier3.add_command(
+    build_evaluate_plugin_command(
+        evaluate,
+        console=console,
+        command_class=tier3.command_class,
+        context_settings=CONTEXT_SETTINGS,
+    )
+)
 tier3.add_command(
     build_report_plugin_command(
         report_options=_report_options,

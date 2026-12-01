@@ -1228,11 +1228,6 @@ def _run_agent_eval_or_skip(
         else:
             engine_result = service.evaluate(options)
     except Exception as exc:
-        if bundle_options is not None:
-            from skillevaluator.tier3.plugin_preflight import LiftModeUsageError
-
-            if isinstance(exc, LiftModeUsageError):
-                raise click.UsageError(str(exc)) from exc
         # Preserve a reportable Tier 3 result rather than aborting after the
         # earlier tiers have already completed. The caller's gating metadata
         # decides whether this failure is advisory or blocking.
@@ -2650,8 +2645,9 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     default=None,
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
-    help="Reuse the evaluation dataset or generate one when missing. On by default for skills; "
-    "--no-autopilot requires an existing dataset. Explicit --no-tier3 or --tiers can exclude Tier 3.",
+    help="Reuse the evaluation dataset or generate one when missing. On by default for skills. "
+    "--no-autopilot requires an existing dataset. Bundle evaluation requires authored cases and refuses "
+    "--autopilot. Explicit --no-tier3 or --tiers can exclude Tier 3.",
 )
 @click.option(
     "-a",

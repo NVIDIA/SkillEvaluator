@@ -1139,8 +1139,8 @@ def resolve_latest_results(
                 link_target = candidate.readlink()
                 relative_child = not link_target.is_absolute() and len(link_target.parts) == 1
                 if relative_child and root == bundle_default:
-                    # Validate the lexical child through SecureRoot. Resolving
-                    # latest first would hide links in the source-controlled root.
+                    # Keep the lexical child so the completion check can reject
+                    # linked directories and securely read the run's own artifacts.
                     target = root / link_target
                     if _is_completed_run_dir(target):
                         return target

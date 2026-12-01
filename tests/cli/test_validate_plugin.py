@@ -225,6 +225,7 @@ def test_validate_bundle_keeps_the_returned_run_and_combines_evidence(tmp_path, 
     )
     assert "Plugin static evidence" in outcome.output
     assert "Plugin runtime evidence" in outcome.output
+    assert "lift over baseline +0.00" in outcome.output
     html = next(output.glob("*.html")).read_text(encoding="utf-8")
     assert "Plugin static evidence" in html and "Plugin runtime evidence" in html
     assert "# Plugin Benchmark:" in (output / "BENCHMARK.md").read_text(encoding="utf-8")
@@ -296,6 +297,43 @@ def test_validate_refuses_unusable_bundle_runtime_options(tmp_path, extra, expec
     assert outcome.exit_code == 2
     assert expected in outcome.output.replace("\n", " ")
     assert not output.exists()
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_authored_bundle_lift_conflict_keeps_static_report(tmp_path, block):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+
+    root = _runtime_bundle(tmp_path)
+    config = root / "evals/config.yml"
+    config.parent.mkdir()
+    config.write_text("schema_version: 1\nplugin:\n  lift_mode: both\n", encoding="utf-8")
+    output = tmp_path / "reports"
+    outcome = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(root),
+            "--checks",
+            "schema",
+            "--tiers",
+            "1,3",
+            "--skip-baseline",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+            *(("--block-on-agent-eval",) if block else ()),
+        ],
+    )
+
+    assert outcome.exit_code == int(block), outcome.output
+    report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
+    assert report["plugin_static"]["name"] == "demo"
+    assert report["tier3"]["execution_status"] == "skipped"
+    assert "--skip-baseline cannot be combined with lift mode 'both'" in report["tier3"]["execution_errors"][0]
+    assert (output / "BENCHMARK.md").is_file()
 
 
 @pytest.mark.parametrize(

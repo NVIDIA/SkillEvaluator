@@ -12,6 +12,12 @@ All notable changes to SkillEvaluator are documented in this file.
   advisory by default. Loading, lift, and host probes can be set from the
   command line.
 
+### Changed
+
+- Live bundle validation requires an authored bundle or member dataset. Use
+  `validate --tier3` or `validate --tiers 1,2,3` to request it. An explicit
+  `--autopilot` is a usage error when Tier 3 is enabled for a bundle.
+
 ### Fixed
 
 - Tier 3 view, compare, history, and Python report discovery find retained

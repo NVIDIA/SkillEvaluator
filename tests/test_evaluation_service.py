@@ -1115,7 +1115,49 @@ def test_saved_bundle_readers_accept_root_and_manifest_at_default_location(tmp_p
             if command == "history":
                 payload = json.loads(outcome.output)
                 assert payload["results_root"] == str(run.parent)
+            elif command == "compare":
+                assert "Bundle Evaluation - bundle" in outcome.output
     assert opened == [report.as_uri(), report.as_uri()]
+
+
+def test_missing_bundle_report_suggests_runnable_evaluation(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.cli_plugin_evaluation import quote_argument
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin
+
+    monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    bundle = _plugin(tmp_path.resolve() / "example bundle")
+    manifest = bundle / ".claude-plugin/plugin.json"
+    results = tmp_path.resolve() / "selected results"
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(manifest), "--results-dir", str(results)])
+
+    assert outcome.exit_code == 1
+    assert (
+        f"skillevaluator tier3 evaluate-plugin {quote_argument(manifest)} --results-dir {quote_argument(results)}"
+        in outcome.output
+    )
+
+
+def test_bundle_history_cannot_write_inside_default_results_root(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin
+
+    monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    bundle = _plugin(tmp_path.resolve() / "bundle")
+    manifest = bundle / ".claude-plugin/plugin.json"
+    output = bundle / "results/bundle/history.json"
+    output.parent.mkdir(parents=True)
+    outcome = CliRunner().invoke(cli, ["tier3", "history", str(manifest), "--output", str(output)])
+
+    assert outcome.exit_code == 2
+    assert "--output must be outside the results roots" in outcome.output
+    assert not output.exists()
 
 
 def test_bundle_result_discovery_prefers_explicit_then_configured_then_current_and_legacy(tmp_path, monkeypatch):

@@ -317,7 +317,10 @@ In the current GitHub source, the Hermes row checks `plugin.yaml` first, then
 `plugin.yml`. It considers a portable Agent Plugins `plugin.json` only when
 both native filenames are absent. It rejects invalid native YAML and reports
 compatibility as unchecked when it cannot safely read the selected manifest
-or verify how Hermes interprets its YAML.
+or verify how Hermes interprets its YAML. For values such as `[]`, `false`,
+`0`, or `""`, Hermes runtime discovery uses empty defaults. The
+`hermes plugins install` command rejects those document types, so the row
+shows `degraded` with the outcome `installation rejected`.
 
 A root `openclaw.plugin.json` is enough to show the plugin panel, even when
 the folder has no skills. When OpenClaw selects native discovery and finds

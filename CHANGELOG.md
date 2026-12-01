@@ -76,9 +76,10 @@ All notable changes to SkillEvaluator are documented in this file.
   The Hermes row selects `plugin.yaml` before `plugin.yml` and checks a portable
   manifest only when both native filenames are absent. It rejects invalid
   native YAML and reports compatibility as unchecked when it cannot read the
-  manifest safely or verify how Hermes interprets its YAML. Portable bundles
-  that previously degraded only because of MCP now report `loads` with a
-  `disputed` note. The confidence for `CX-PLUGIN-NAMESPACE`,
+  manifest safely or verify how Hermes interprets its YAML. Falsey non-mappings
+  that Hermes runtime discovery treats as empty get an installation rejection
+  finding. Portable bundles that previously degraded only because of MCP now
+  report `loads` with a `disputed` note. The confidence for `CX-PLUGIN-NAMESPACE`,
   `CP-PLUGIN-MCP-NAMES` and `HM-PLUGIN-DISABLED` is now medium.
   Custom plugin profiles report a clear error for an unsupported component
   outcome or a missing top-level fact read during rule evaluation.

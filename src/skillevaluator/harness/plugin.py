@@ -16,7 +16,6 @@ import stat
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-import yaml
 from yaml.events import (
     AliasEvent,
     CollectionEndEvent,
@@ -32,10 +31,10 @@ from skillevaluator.plugin_format_schema import _claude_name_refused_by_path
 from skillevaluator.plugin_paths import PluginRootReader
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 from skillevaluator.utils.structured_data import (
-    MAX_STRUCTURED_DEPTH,
     StructuredDataLimitError,
     StructuredDataSyntaxError,
     _reject_json_constant,
+    iter_bounded_yaml_events,
     load_bounded_json,
     load_bounded_yaml,
 )
@@ -178,39 +177,63 @@ def _select_hermes_manifest(root: Path) -> str:
 
 _HERMES_PLAIN_KEY = re.compile(r"[a-zA-Z_][a-zA-Z_0-9.-]*")
 _HERMES_TYPED_KEYS = frozenset(("y", "n", "yes", "no", "on", "off", "true", "false", "null"))
+_HERMES_DECIMAL_SCALAR = re.compile(r"[+-]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 
 
-def _hermes_yaml_keys_are_unambiguous(source: str) -> bool:
-    """Limit definite verdicts to keys that PyYAML and Hermes resolve the same way."""
+def _hermes_yaml_is_unambiguous(source: str) -> bool:
+    """Check the complete YAML stream before deciding whether local construction is reliable."""
     # Each mapping alternates key and value nodes. A sequence has no key positions.
     key_positions: list[bool | None] = []
-    for event in yaml.parse(source, Loader=yaml.SafeLoader):
-        if isinstance(event, DocumentStartEvent) and (event.version or event.tags):
-            return False
+    anchors: set[str] = set()
+    seen_document = False
+    unambiguous = True
+    for event in iter_bounded_yaml_events(source):
+        if isinstance(event, DocumentStartEvent):
+            if seen_document:
+                raise StructuredDataSyntaxError("A native Hermes manifest must contain one YAML document")
+            seen_document = True
+            if event.version or event.tags:
+                unambiguous = False
+            continue
         if isinstance(event, CollectionEndEvent):
             key_positions.pop()
             continue
         if not isinstance(event, (ScalarEvent, AliasEvent, CollectionStartEvent)):
             continue
+        if isinstance(event, AliasEvent):
+            if event.anchor not in anchors:
+                raise StructuredDataSyntaxError("A native Hermes manifest refers to an undefined YAML anchor")
+        else:
+            if event.tag is not None:
+                unambiguous = False
+            if event.anchor is not None:
+                if event.anchor in anchors:
+                    unambiguous = False
+                anchors.add(event.anchor)
+        if not key_positions and isinstance(event, ScalarEvent) and event.style is None:
+            scalar = event.value
+            if (
+                scalar not in ("", "~")
+                and not _HERMES_DECIMAL_SCALAR.fullmatch(scalar)
+                and (not _HERMES_PLAIN_KEY.fullmatch(scalar) or scalar.casefold() in ("y", "n"))
+            ):
+                unambiguous = False
         if key_positions and (is_key := key_positions[-1]) is not None:
             if is_key and (
                 not isinstance(event, ScalarEvent)
-                or event.tag is not None
                 or (
                     event.style is None
                     and (not _HERMES_PLAIN_KEY.fullmatch(event.value) or event.value.casefold() in _HERMES_TYPED_KEYS)
                 )
             ):
-                return False
+                unambiguous = False
             key_positions[-1] = not is_key
         if isinstance(event, CollectionStartEvent):
             key_positions.append(True if isinstance(event, MappingStartEvent) else None)
-            if len(key_positions) > MAX_STRUCTURED_DEPTH:
-                return False
-    return True
+    return unambiguous
 
 
-def _hermes_manifest_status(root: Path, filename: str) -> Literal["valid", "invalid", "unchecked"]:
+def _hermes_manifest_status(root: Path, filename: str) -> Literal["valid", "invalid", "unchecked", "runtime_only"]:
     """Inspect a selected native manifest without reading outside the plugin."""
     try:
         raw = _read_manifest_bytes(root, filename, max_bytes=PLUGIN_CONFIG_MAX_BYTES)
@@ -218,14 +241,17 @@ def _hermes_manifest_status(root: Path, filename: str) -> Literal["valid", "inva
         return "unchecked"
     try:
         source = raw.decode("utf-8-sig")
-        if not _hermes_yaml_keys_are_unambiguous(source):
+        if not _hermes_yaml_is_unambiguous(source):
             return "unchecked"
         data = load_bounded_yaml(source)
     except (StructuredDataLimitError, RecursionError, OverflowError):
         return "unchecked"
-    except (ValueError, yaml.YAMLError):
+    except (UnicodeDecodeError, StructuredDataSyntaxError):
         return "invalid"
-    return "valid" if data is None or isinstance(data, dict) else "invalid"
+    if data is None or isinstance(data, dict):
+        return "valid"
+    # Runtime discovery uses empty defaults for falsey values. The installer requires a mapping or null.
+    return "invalid" if data else "runtime_only"
 
 
 _UNPARSED = object()
@@ -601,12 +627,13 @@ def evaluate_plugin(
             declares_components = declares_components or facts.get("claude_declares_components", False)
         elif profile["harness"] == "openclaw":
             declares_components = declares_components or facts.get("openclaw_declares_components", False)
-        hermes_manifest_unchecked = (
-            profile["harness"] == "hermes" and facts.get("hermes_manifest_status") == "unchecked"
+        hermes_installation_unconfirmed = profile["harness"] == "hermes" and facts.get("hermes_manifest_status") in (
+            "unchecked",
+            "runtime_only",
         )
         if (
             facts.get("any_manifest")
-            and not hermes_manifest_unchecked
+            and not hermes_installation_unconfirmed
             and not declares_components
             and not any(facts["components"].values())
         ):

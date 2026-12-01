@@ -522,8 +522,26 @@ def test_hermes_prefers_native_manifest_over_portable_manifest(tmp_path: Path, f
 
 @pytest.mark.parametrize(
     "manifest",
-    ["name: [\n", "- not a mapping\n", "[]", "false", "0", '""', "name: first\nname: second\n"],
-    ids=["syntax-error", "non-mapping", "empty-list", "false", "zero", "empty-string", "duplicate-name"],
+    [
+        "name: [\n",
+        "- not a mapping\n",
+        "42",
+        "name: first\nname: second\n",
+        "config_schema:\n  on: [\n",
+        "config_schema: {on: *missing}\n",
+        "%YAML 1.2\n---\nconfig_schema: [\n",
+        "config_schema: {on: true}\n---\nname: other\n",
+    ],
+    ids=[
+        "syntax-error",
+        "non-mapping",
+        "truthy-scalar",
+        "duplicate-name",
+        "syntax-after-ambiguous-key",
+        "undefined-alias-after-ambiguous-key",
+        "syntax-after-directive",
+        "multiple-documents",
+    ],
 )
 def test_hermes_rejects_invalid_native_manifest_without_portable_fallback(tmp_path: Path, manifest: str):
     mixed = _bundle(tmp_path / "mixed", ("agent", "plugin.yaml"), ("commands",))
@@ -531,11 +549,33 @@ def test_hermes_rejects_invalid_native_manifest_without_portable_fallback(tmp_pa
     assert _status(mixed)["hermes"] == ("not_loaded", ["HM-PLUGIN-NATIVE-MANIFEST-INVALID"])
 
 
-@pytest.mark.parametrize("manifest", ["", "null\n", "config_schema: {'n': {}, 'no': {}}\n"])
-def test_hermes_accepts_null_documents_and_unambiguous_mappings(tmp_path: Path, manifest: str):
-    root = _bundle(tmp_path / "native", ("plugin.yaml",), ("commands",))
+@pytest.mark.parametrize(
+    ("manifest", "installable"),
+    [
+        ("", True),
+        ("null\n", True),
+        ("config_schema: {'n': {}, 'no': {}}\n", True),
+        ("[]", False),
+        ("false", False),
+        ("0", False),
+        ('""', False),
+    ],
+    ids=["empty-document", "null", "mapping", "empty-list", "false", "zero", "empty-string"],
+)
+def test_hermes_distinguishes_runtime_defaults_from_installable_manifests(
+    tmp_path: Path, manifest: str, installable: bool
+):
+    root = _plugin(tmp_path / "native", None, components=("commands",) if installable else ())
     (root / "plugin.yaml").write_text(manifest, encoding="utf-8")
-    assert _status(root)["hermes"] == ("loads", ["HM-PLUGIN-COMMANDS"])
+    if installable:
+        assert _status(root)["hermes"] == ("loads", ["HM-PLUGIN-COMMANDS"])
+    else:
+        status, findings = _plugin_findings(root, "hermes")
+        assert status == "degraded"
+        assert list(findings) == ["HM-PLUGIN-NATIVE-MANIFEST-INSTALL-REJECTED"]
+        finding = findings["HM-PLUGIN-NATIVE-MANIFEST-INSTALL-REJECTED"]
+        assert finding["outcome"] == "installation rejected"
+        assert "runtime discovery" in finding["message"] and "hermes plugins install" in finding["message"]
 
 
 @pytest.mark.parametrize(
@@ -545,10 +585,21 @@ def test_hermes_accepts_null_documents_and_unambiguous_mappings(tmp_path: Path, 
         "config_schema: {n: {}, no: {}}\n",
         "config_schema: {n, no}\n",
         "config_schema: {1e3: {}, 1000: {}}\n",
+        "first: &item one\nsecond: &item two\nthird: *item\n",
+        "n",
+        "0e0",
     ],
-    ids=["yaml-1.2", "yaml-1.1-bools", "implicit-flow-keys", "numeric-keys"],
+    ids=[
+        "yaml-1.2",
+        "yaml-1.1-bools",
+        "implicit-flow-keys",
+        "numeric-keys",
+        "repeated-anchor",
+        "bare-n",
+        "exponent-zero",
+    ],
 )
-def test_hermes_leaves_dialect_sensitive_keys_unchecked(tmp_path: Path, manifest: str):
+def test_hermes_leaves_dialect_sensitive_yaml_unchecked(tmp_path: Path, manifest: str):
     root = _bundle(tmp_path / "mixed", ("agent", "plugin.yaml"))
     (root / "plugin.yaml").write_text(manifest, encoding="utf-8")
     assert _status(root)["hermes"] == ("degraded", ["HM-PLUGIN-NATIVE-MANIFEST-UNCHECKED"])
@@ -556,7 +607,7 @@ def test_hermes_leaves_dialect_sensitive_keys_unchecked(tmp_path: Path, manifest
 
 def test_hermes_selects_plugin_yaml_before_plugin_yml(tmp_path: Path):
     root = _bundle(tmp_path / "mixed", ("agent", "plugin.yaml", "plugin.yml"), ("commands",))
-    (root / "plugin.yaml").write_text("[]", encoding="utf-8")
+    (root / "plugin.yaml").write_text("- not a mapping", encoding="utf-8")
     status, findings = _plugin_findings(root, "hermes")
     assert status == "not_loaded"
     assert "plugin.yaml" in findings["HM-PLUGIN-NATIVE-MANIFEST-INVALID"]["message"]

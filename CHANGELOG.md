@@ -29,7 +29,11 @@ All notable changes to SkillEvaluator are documented in this file.
   carry its retained runtime evidence. `validate` writes no `BENCHMARK.md` for a
   bundle: the run directory keeps `tier3-benchmark.md`. `--autopilot`,
   `--include-skills` and `--copy-repo` are refused for a bundle when Tier 3 is
-  requested. Skills, runs of Tier 1 and Tier 2 only, and rules and workflows are
+  requested. A bundle's run, from `validate` or from `tier3 evaluate-plugin`, now
+  prints a loading mode other than `wrapper` and any setup retries with the arms,
+  just before the first agent starts, each with its source (the option or
+  `evals/config.yml`), so the settings a bundle's own config chooses show in a CI
+  log. Skills, runs of Tier 1 and Tier 2 only, and rules and workflows are
   unchanged.
 
 ## 1.3.0 - 2026-11-29

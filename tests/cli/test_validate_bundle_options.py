@@ -319,6 +319,26 @@ def test_validate_help_lists_the_five_options_in_the_tier_3_panel():
     assert "--evaluated-source-repository" not in panel
 
 
+def test_validate_help_says_what_a_bundle_does_for_tier_3():
+    flat = _flat(CliRunner().invoke(cli, ["validate", "--help"]).output)
+
+    for phrase in (
+        # The Tier 3 panel, the Tiers section, the example, the command's own paragraph and three options.
+        "For a bundle it runs only when requested, with the bundle run options below.",
+        "A bundle runs Tier 3 only on request (--tiers 1,3); it uses the live bundle workflow of tier3 "
+        "evaluate-plugin, a paid run.",
+        "skillevaluator validate ./my-bundle --tiers 1,3 --lift-mode both",
+        "Rules and workflows run Tier 3 only when you ask (--tiers 1,3, --tier3, --autopilot, or --full) and use "
+        "the skill engine. A bundle (a directory with a supported manifest) runs Tier 3 only when you ask "
+        "(--tiers 1,3, --tier3, or --full), and then runs the live bundle workflow of 'tier3 evaluate-plugin' on "
+        "the unchanged tree: a paid run, advisory unless --block-on-agent-eval. Autopilot does not apply to a bundle.",
+        "A bundle runs its bundle workflow, without autopilot.",
+        "A bundle runs the live bundle workflow of tier3 evaluate-plugin, only when requested.",
+        "Not for a bundle: asking for it with Tier 3 is a usage error.",
+    ):
+        assert _flat(phrase) in flat, phrase
+
+
 # --trial-retries --------------------------------------------------------------------------------------------
 
 
@@ -394,6 +414,25 @@ def test_probe_mcp_env_with_the_probe_is_accepted(tmp_path, monkeypatch):
     assert outcome.exit_code == 0, outcome.output
     assert calls[0].plugin_options.probe_mcp is True
     assert calls[0].plugin_options.probe_mcp_env == ("TOKEN=docs.example.com",)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("the repository root cannot be read"), ValueError("a run control is out of range")],
+    ids=["os-error", "value-error"],
+)
+def test_run_controls_the_options_refuse_stop_the_command_before_any_tier_starts(tmp_path, monkeypatch, error):
+    def refuse(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(cli_plugin_evaluation, "build_plugin_options", refuse)
+    _nothing_runs(monkeypatch)
+
+    outcome = _validate(_bundle(tmp_path / "bundle"), tmp_path / "out", "--tiers", "1,3")
+
+    # A message and exit status 1, as the command gives, and not a traceback.
+    assert outcome.exit_code == 1 and f"Error: {error}" in outcome.output, outcome.output
+    assert isinstance(outcome.exception, SystemExit) and not (tmp_path / "out").exists()
 
 
 @pytest.mark.parametrize(
@@ -679,6 +718,44 @@ def test_validate_forwards_the_run_options_to_the_bundle_workflow(tmp_path, monk
     assert tier1[0]["repo_root"] == repo
 
 
+def _npx_bundle(root: Path, package: str) -> Path:
+    """The bundle with one MCP server started by ``npx``: no pinned version is a MEDIUM finding and ``@latest`` a
+    HIGH one, and the workflow stops before any trial on a HIGH or CRITICAL finding."""
+    _bundle(root)
+    manifest = {"name": "demo", "mcpServers": {"server": {"command": "npx", "args": [package]}}}
+    (root / ".claude-plugin/plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("package", "overrides", "finding", "runs_by_default"),
+    [
+        ("some-package", {"MCP_DECLARATION.mcp_unpinned_package": "critical"}, "mcp_unpinned_package", True),
+        ("some-package@latest", {"MCP_DECLARATION.*": "medium"}, "mcp_command_floating_version", False),
+    ],
+    ids=["promoted-to-blocking", "demoted-from-blocking"],
+)
+def test_the_policy_given_to_validate_decides_which_findings_stop_the_bundle_run(
+    tmp_path, monkeypatch, package, overrides, finding, runs_by_default
+):
+    bundle = _npx_bundle(tmp_path / "bundle", package)
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(json.dumps({"severity_overrides": overrides}), encoding="utf-8")
+    seen = _harbor(monkeypatch, _scored(tmp_path / "results" / "bundle" / RUN_NAME))
+    blocked = f"policy blocks runtime evaluation: {finding}"
+
+    def run(name: str, *extra: str) -> tuple[bool, bool]:
+        """Whether the workflow launched the engine, and whether Tier 3 was skipped for this finding."""
+        before = len(seen)
+        _validate(bundle, tmp_path / name, "--tiers", "1,3", "--results-dir", str(tmp_path / "results"), *extra)
+        errors = " ".join(_report(tmp_path / name)["tier3"]["execution_errors"])
+        return len(seen) > before, blocked in errors
+
+    # The finding's own severity decides without a policy, and the policy of the command line turns it around.
+    assert run("default") == (runs_by_default, not runs_by_default)
+    assert run("given", "--policy", str(policy)) == (not runs_by_default, runs_by_default)
+
+
 @pytest.mark.parametrize("given", ["claude-manifest", "codex-manifest"])
 def test_manifest_file_argument_selects_that_manifest_in_a_multi_manifest_bundle(tmp_path, monkeypatch, given):
     bundle = _bundle(tmp_path / "bundle")
@@ -786,10 +863,41 @@ def test_a_bundle_without_cases_is_dataset_required_and_blocks_only_on_request(t
     applicability = report["tier3_applicability"]
     assert applicability["reason_code"] == "eval_dataset_required" and applicability["source_kind"] == "plugin"
     assert applicability["applicability"] == ("required" if blocking else "not_required")
-    # The guidance names the places a bundle's cases come from, not a skill's evals/ directory.
+    # The guidance names the places a bundle's cases come from, not a skill's evals/ directory, and the folder
+    # the author is told to fix is the evals/ folder of the bundle.
     assert NO_DATASET_GUIDANCE in json.dumps(report["tier3"])
+    folder = json.dumps(str(tmp_path / "bundle" / "evals"))[1:-1]
+    assert f"under {folder} and rerun validation" in json.dumps(report)
     assert report["gating"]["tiers"]["3"]["blocking"] is blocking
     _tiers_1_and_2_were_kept(report)
+
+
+@pytest.mark.parametrize(
+    "case", ["no-dataset", "refused", "failed-run", "no-results", "normalizer-raises"], ids=lambda case: case
+)
+def test_a_tier_3_result_with_no_scores_is_named_as_every_report_names_the_bundle(tmp_path, monkeypatch, case):
+    # On a filesystem that ignores case, the folder is recorded under the spelling it has on disk, which may not
+    # be the one given on the command line. The name is stubbed, so the test does not depend on the filesystem.
+    monkeypatch.setattr("skillevaluator.publication_identity.publication_target_name", lambda _path: "Canonical-Name")
+    never_written = _engine_result(tmp_path / "results" / "bundle" / RUN_NAME)
+    behaviour = {
+        "no-dataset": MissingDatasetError("no cases"),
+        "refused": RuntimeError("refused"),
+        "failed-run": {"execution_status": "failed", "error": "it crashed"},
+        "no-results": never_written,
+        "normalizer-raises": never_written,
+    }[case]
+    if case == "normalizer-raises":
+        from skillevaluator.evaluation import tier3_report
+
+        def raises(*_args, **_kwargs):
+            raise ValueError("the summary is not readable")
+
+        monkeypatch.setattr(tier3_report, "agent_eval_result_from_engine_run", raises)
+
+    _outcome, report, _calls = _combined_gate(tmp_path, monkeypatch, behaviour)
+
+    assert report["tier3"]["skill_name"] == report["tier3"]["summary"]["skill_name"] == "Canonical-Name"
 
 
 REFUSALS = [
@@ -883,6 +991,28 @@ def test_a_failure_with_scored_agents_and_no_error_list_still_says_why(tmp_path,
     _tiers_1_and_2_were_kept(report)
 
 
+@pytest.mark.parametrize(
+    ("given", "errors"),
+    [
+        # An engine result the workflow cannot read as a list of errors is no reason to lose the run.
+        ({"execution_errors": 5}, ["5"]),
+        ({"execution_errors": {"agent": "b"}}, ["{'agent': 'b'}"]),
+    ],
+    ids=["a-number", "a-mapping"],
+)
+def test_a_failure_with_scored_agents_reads_the_errors_the_engine_gave_in_any_shape(
+    tmp_path, monkeypatch, given, errors
+):
+    run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
+    failed = _engine_result(run_dir, execution_status="failed", **given)
+
+    outcome, report, _calls = _combined_gate(tmp_path, monkeypatch, failed, "--results-dir", str(tmp_path / "results"))
+
+    assert outcome.exit_code == 0, outcome.output
+    assert report["tier3"]["run_id"] == RUN_NAME and report["tier3"]["execution_errors"] == errors
+    _tiers_1_and_2_were_kept(report)
+
+
 @pytest.mark.parametrize("state", ["missing", "empty", "unreadable"])
 def test_a_run_directory_that_cannot_be_scored_becomes_a_skip(tmp_path, monkeypatch, state):
     run_dir = tmp_path / "results" / "bundle" / RUN_NAME
@@ -900,6 +1030,40 @@ def test_a_run_directory_that_cannot_be_scored_becomes_a_skip(tmp_path, monkeypa
     assert _tier3_entry(report)["skipped"] is True
     assert report["tier3"]["execution_errors"] == ["Tier 3 live evaluation produced no parseable results."]
     _tiers_1_and_2_were_kept(report)
+
+
+@pytest.mark.parametrize("value", ["file", "embedded-nul", "number"])
+def test_a_run_that_is_not_a_directory_becomes_a_skip_with_no_parseable_results(tmp_path, monkeypatch, value):
+    run_dir = tmp_path / "results" / "bundle" / RUN_NAME
+    run_dir.parent.mkdir(parents=True)
+    run_dir.write_text("a file, not a run", encoding="utf-8")
+    given = {"file": str(run_dir), "embedded-nul": f"{run_dir}\x00", "number": 123}[value]
+
+    outcome, report, _calls = _combined_gate(
+        tmp_path, monkeypatch, {**_engine_result(run_dir), "run_dir": given}, "--results-dir", str(tmp_path / "results")
+    )
+
+    # A path the engine gave that is no folder of a run is nothing to read, whatever it is: a skip with this text
+    # and not a normalization failure, which is for a run that was read and broke.
+    assert outcome.exit_code == 0, outcome.output
+    assert _tier3_entry(report)["skipped"] is True
+    assert report["tier3"]["execution_errors"] == ["Tier 3 live evaluation produced no parseable results."]
+    _tiers_1_and_2_were_kept(report)
+
+
+@pytest.mark.parametrize(
+    "named",
+    ["text", None, 5, ["run_dir"], {}, {"run_dir": None}, {"run_dir": 123}, {"run_dir": "x\x00y"}, "file", "missing"],
+    ids=["str", "none", "int", "list", "empty", "no-run", "number", "embedded-nul", "file", "missing-folder"],
+)
+def test_the_result_of_an_engine_run_is_built_only_from_a_folder_the_run_names(tmp_path, named):
+    from skillevaluator.evaluation.tier3_report import agent_eval_result_from_engine_run
+
+    (tmp_path / "a-file").write_text("not a run", encoding="utf-8")
+    if named in ("file", "missing"):
+        named = {"run_dir": str(tmp_path / ("a-file" if named == "file" else "no-such-folder"))}
+
+    assert agent_eval_result_from_engine_run(tmp_path, named, env_mode="docker") is None
 
 
 @pytest.mark.parametrize("status", ["succeeded", "failed"])
@@ -983,8 +1147,11 @@ def test_an_incomplete_package_is_marked_and_fails_the_gate_only_on_request(tmp_
     assert entry["incomplete_scans"] == ["plugin-components"] and entry["status"] == "incomplete"
     # Every reason, the run's warnings and the error the provenance holds reach the report, each once.
     warnings = entry["legacy"]["warnings"]
-    for note in (*provenance["incomplete_reasons"], "a run warning", provenance[error]):
+    notes = (*provenance["incomplete_reasons"], "a run warning", provenance[error])
+    for note in notes:
         assert warnings.count(note) == 1, (note, warnings)
+    # They come in the order the report lists them: why the package is incomplete, the warnings, then the errors.
+    assert [warnings.index(note) for note in notes] == sorted(warnings.index(note) for note in notes)
     _tiers_1_and_2_were_kept(report)
     # The run says so where it says where it was kept, and points at the flag that makes it fail.
     assert "INCOMPLETE" in outcome.output
@@ -1187,6 +1354,57 @@ def test_the_announced_lines_go_where_the_view_writes_in_the_compact_run_and_to_
         assert line in outcome.output and line not in elsewhere.getvalue()
 
 
+ARMS_END = "Every arm runs every case and attempt, and --max-attempts-total counts all of them."
+
+
+def _configured(bundle: Path, config: str) -> Path:
+    (bundle / "evals").mkdir(exist_ok=True)
+    (bundle / "evals/config.yml").write_text(config, encoding="utf-8")
+    return bundle
+
+
+@pytest.mark.parametrize("verbose", [[], ["--verbose"]], ids=["compact-view", "verbose"])
+@pytest.mark.parametrize(
+    ("given", "lines"),
+    [
+        (
+            [],
+            [
+                "Loading mode: native (evals/config.yml).",
+                "Setup retries: up to 2 (evals/config.yml); each retry repeats every arm.",
+            ],
+        ),
+        (
+            ["--plugin-load", "auto", "--trial-retries", "1"],
+            [
+                "Loading mode: auto (--plugin-load).",
+                "Setup retries: up to 1 (--trial-retries); each retry repeats every arm.",
+            ],
+        ),
+        (["--plugin-load", "wrapper", "--trial-retries", "0"], []),
+    ],
+    ids=["from-config", "from-options", "options-back-to-defaults"],
+)
+def test_a_non_default_loading_mode_and_retries_follow_the_arms_through_the_view_with_their_source(
+    tmp_path, monkeypatch, verbose, given, lines
+):
+    bundle = _configured(
+        _bundle(tmp_path / "bundle"), "schema_version: 1\nplugin:\n  load: native\nharbor:\n  trial_retries: 2\n"
+    )
+    _harbor(monkeypatch, _scored(tmp_path / "results" / "bundle" / RUN_NAME))
+
+    outcome = _validate(
+        bundle, tmp_path / "out", "--tiers", "1,3", "--results-dir", str(tmp_path / "results"), *given, *verbose
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    # They are said once, after the arms and before the first trial, in the order of the loading mode, then retries.
+    output = outcome.output
+    positions = [output.index(text) for text in (ARMS_END, *lines, ENGINE_MARKER)]
+    assert positions == sorted(positions)
+    assert output.count("Loading mode:") + output.count("Setup retries:") == len(lines)
+
+
 def _rows(rows) -> str:
     """The case rows the view shows, label first, one row per line."""
     return "\n".join(f"{row.label} " + "".join(segment for segment, _style in row.segments) for row in rows)
@@ -1215,6 +1433,47 @@ def test_quiet_view_rows_say_bundle(tmp_path, monkeypatch):
     assert _flat(f"card {run_dir / 'tier3-benchmark.md'}") in _flat(outcome.output)
     # The compact view leaves the run's own lines to those rows.
     assert "Run directory:" not in outcome.output and "Bundle loading (requested" not in outcome.output
+    # The defaults (wrapper loading, no retries) are not announced: only the arms are.
+    assert "Lift mode: effectiveness. Arms per agent" in outcome.output
+    assert "Loading mode:" not in outcome.output and "Setup retries:" not in outcome.output
+
+
+def test_a_run_path_longer_than_the_panel_keeps_its_value_column_and_every_character(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path / "bundle")
+    # Far longer than the panel, whatever the terminal and the temporary folder are.
+    results = tmp_path / ("a-results-folder-longer-than-the-panel-" + "x" * 31)
+    run_dir = _scored(results / "bundle" / RUN_NAME)
+    _harbor(monkeypatch, run_dir)
+
+    outcome = _validate(bundle, tmp_path / "out", "--tiers", "1,3", "--results-dir", str(results))
+
+    assert outcome.exit_code == 0, outcome.output
+    paths = {"run": run_dir, "card": run_dir / "tier3-benchmark.md"}
+    for label, path in paths.items():
+        assert _flat(f"{label} {path}") in _flat(outcome.output)
+    # The path folds inside the value column: every line after its label's own line leaves the label column blank,
+    # and the lines read back as the path. Without the wrapping, Rich folds the value under the label.
+    lines = [line for line in _plain(outcome.output).splitlines() if line.startswith("│")]
+    column = next(line for line in lines if line[1:].lstrip().startswith("bundle ")).index("loading wrapper")
+    for label, path in paths.items():
+        start = next(index for index, line in enumerate(lines) if line[1:column].strip() == label)
+        row = [lines[start]]
+        for line in lines[start + 1 :]:
+            if line[1:column].strip():
+                break
+            row.append(line)
+        assert row[0][column:].strip(" │"), f"the {label} row starts with its label alone"
+        assert len(row) > 1, f"the {label} path fits on one line"
+        assert "".join(line[column:].rstrip(" │") for line in row) == str(path)
+    # The rows come after the agent and the lift, in the order of the bundle, the run and the card.
+    panel = _plain(outcome.output).split("Live Agent Eval")[1].split("╰")[0].splitlines()
+    assert [line[1:].split()[0] for line in panel if line.startswith("│") and line[1:column].strip()] == [
+        "agent",
+        "lift",
+        "bundle",
+        "run",
+        "card",
+    ]
 
 
 def test_verbose_mode_prints_the_run_facts_and_the_bundle_wording(tmp_path, monkeypatch):
@@ -1255,6 +1514,26 @@ def test_verbose_mode_prints_the_run_facts_and_the_bundle_wording(tmp_path, monk
     assert "Plugin runtime evidence" in output and "opencode loading | wrapper" in output
 
 
+def test_a_verbose_run_without_the_probe_prints_no_mcp_proof_and_no_probe_plan(tmp_path, monkeypatch):
+    bundle = _url_bundle(tmp_path / "bundle")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "DOCS_TOKEN")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_HOSTS", "docs.example.com")
+    monkeypatch.setenv("DOCS_TOKEN", TOKEN_VALUE)
+    run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
+    _harbor(monkeypatch, run_dir)
+    probes = _fake_probe(monkeypatch)
+
+    outcome = _validate(
+        bundle, tmp_path / "out", *("--tiers", "1,3", "--results-dir", str(tmp_path / "results"), "--verbose")
+    )
+
+    # The bundle declares a URL server, and the run's report records it as declared only. The console says nothing
+    # of proof: no host probe was asked for, as the run with the probe, which says it, shows.
+    assert outcome.exit_code == 0, outcome.output
+    assert f"Run directory: {run_dir}" in outcome.output and probes == []
+    assert "MCP proof" not in outcome.output and "Host probe" not in outcome.output
+
+
 @pytest.mark.parametrize("blocking", [False, True], ids=["advisory", "blocking"])
 @pytest.mark.parametrize(
     ("reasons", "count"),
@@ -1291,6 +1570,45 @@ def test_an_incomplete_package_is_said_with_the_flag_that_fails_the_run(
     assert "--block-on-incomplete" not in output and "--block-on-incomplete" not in quiet.output
     # The compact view counts the reasons, in the singular for one.
     assert _flat(f"INCOMPLETE: {count}, see report") in _flat(quiet.output)
+
+
+def test_the_rows_a_bundle_adds_to_the_compact_block_never_carry_terminal_controls():
+    # The run folder is named after the bundle and the provenance holds what its manifest said.
+    facts = {
+        "plugin_provenance": {
+            "load": "native\x1b]0;title\x07",
+            "lift_mode": "both",
+            "complete": False,
+            "incomplete_reasons": ["a rule was not staged"],
+        },
+        "run_dir": "/results/bu\x1b[31mndle/run\x07",
+        "benchmark_path": "/results/bundle/run/tier3-benchmark.md",
+    }
+
+    rows = cli_plugin_evaluation.bundle_rows(facts)
+
+    assert [label for label, _text in rows] == ["bundle", "run", "card"]
+    assert not any(ord(character) < 32 for _label, text in rows for character in text), rows
+    assert rows[1][1].endswith("ndle/run") and rows[2][1] == facts["benchmark_path"]
+    assert rows[0][1].endswith("lift both · INCOMPLETE: 1 reason, see report")
+    assert cli_plugin_evaluation.bundle_rows({}) == []
+
+
+@pytest.mark.parametrize("status", [{"complete": True}, {}], ids=["complete", "no-status"])
+def test_a_package_that_is_complete_or_records_no_status_prints_no_package_status(tmp_path, monkeypatch, status):
+    run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
+    provenance = {**status, "load": "wrapper", "lift_mode": "effectiveness"}
+    _workflow(monkeypatch, _engine_result(run_dir, plugin_provenance=provenance))
+    args = ("--tiers", "1,3", "--results-dir", str(tmp_path / "results"))
+
+    verbose = _validate(_bundle(tmp_path / "bundle"), tmp_path / "verbose", *args, "--verbose", reports="cli,json")
+    quiet = _validate(_bundle(tmp_path / "quiet-bundle"), tmp_path / "quiet", *args)
+
+    assert verbose.exit_code == quiet.exit_code == 0, (verbose.output, quiet.output)
+    assert f"Run directory: {run_dir}" in verbose.output
+    for output in (verbose.output, quiet.output):
+        assert "Package status" not in output and "INCOMPLETE" not in output
+        assert "Pass --block-on-agent-eval" not in output
 
 
 def test_view_progress_reporter_labels_conditions_with_the_bundle_wording_from_its_thread(tmp_path):

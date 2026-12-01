@@ -416,3 +416,5 @@ def test_a_retry_of_the_run_leaves_the_live_view_polling(tmp_path, monkeypatch):
     # attempt must not be told to stop by the close of the first, or the case rows freeze for the whole retry.
     assert asked == [1, 2] and len(launches) == 4
     assert len(stopped) >= 2 and not any(stopped), stopped
+    # The run said what it would retry once, before the first attempt, and the retry did not say it again.
+    assert outcome.output.count("Setup retries: up to 1 (--trial-retries); each retry repeats every arm.") == 1

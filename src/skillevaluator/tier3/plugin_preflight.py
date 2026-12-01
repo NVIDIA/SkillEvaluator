@@ -188,6 +188,23 @@ def plan_arms(
     return ArmPlan(mode, arms, missing)
 
 
+def setting_lines(*, load: object, load_given: bool, retries: object, retries_given: bool) -> list[str]:
+    """The loading mode and setup retries the run will use, said only when they are not the defaults.
+
+    The defaults are wrapper loading and no retries. A value that is not given on the command line comes from
+    the bundle's own ``evals/config.yml``, which a run with no option still reads, so each line says which.
+    A retry runs the whole evaluation again (``run_private_evaluation``), so every arm repeats.
+    """
+    lines = []
+    if isinstance(load, str) and load != "wrapper":
+        source = "--plugin-load" if load_given else "evals/config.yml"
+        lines.append(f"Loading mode: {_printable(load, limit=20)} ({source}).")
+    if type(retries) is int and retries > 0:
+        source = "--trial-retries" if retries_given else "evals/config.yml"
+        lines.append(f"Setup retries: up to {retries} ({source}); each retry repeats every arm.")
+    return lines
+
+
 def probe_plan_lines(targets: Sequence[Mapping[str, Any]], grants: Sequence[str]) -> list[str]:
     """What the host probe will do, and which header variables it would send to which host.
 

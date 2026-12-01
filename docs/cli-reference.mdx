@@ -901,7 +901,9 @@ matrix and the limits of the evidence.
 
 Before any agent starts, the run checks the cases it will run (the dataset the wrapper will stage, cut to the first
 `--max-cases` or `harbor.max_cases` cases) and prints the arms each agent will launch and,
-when `--n-attempts` is given, the trials they multiply to (cases, attempts and arms). `integration` without a
+when `--n-attempts` is given, the trials they multiply to (cases, attempts and arms). It then prints a loading mode
+other than `wrapper` and any setup retries, each with its source: `--plugin-load` or `--trial-retries`, else
+`evals/config.yml`, which applies even when no option is given. `integration` without a
 cross-component case is refused (exit status 1), `both` and `ladder` fall back to `effectiveness` with the reason printed,
 `--skip-baseline` with `both` or `ladder` is a usage error (exit status 2), and a behavior-signal field that cannot be
 scored stops the run in any mode

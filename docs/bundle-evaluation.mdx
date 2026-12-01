@@ -70,6 +70,9 @@ An authored `evals/config.yml` at the bundle root can set the loading mode
 (`harbor.trial_retries`). `--plugin-load`, `--lift-mode` and `--trial-retries`
 override them for one run. The config has no key for the host probe: only
 `--probe-mcp` turns it on (see [Probe URL MCP servers](#probe-url-mcp-servers)).
+A bundle's config applies even when the command line names no option, so the run
+announces a loading mode other than `wrapper` and any setup retries, and says where
+each came from (see [How agents load the bundle](#how-agents-load-the-bundle)).
 This page describes the defaults.
 </Note>
 
@@ -132,7 +135,29 @@ baseline arm is the same ordinary run in every mode.
 | `auto` | `native` where the agent and environment support it. Otherwise the wrapper, with the reason recorded in the run and printed as `(fell back)`. Hermes stays on the wrapper. |
 
 The option overrides `plugin.load` in `evals/config.yml`; with neither, the
-wrapper is used. The run prints one line per agent when it finishes:
+wrapper is used. A mode other than `wrapper` is announced with the arms, just before
+the first agent starts, and so are any setup retries (`--trial-retries`, or
+`harbor.trial_retries` in the config). Each line names where its value came from:
+the option, or `evals/config.yml`. A bundle you did not write can set either one
+without an option on your command line, so read these lines in a CI log. This is the
+announcement of a bundle whose config sets `plugin.load: native`,
+`plugin.lift_mode: both` and `harbor.trial_retries: 5`, run with
+`--agents claude-code --n-attempts 2` on a five-case dataset (`tier3 evaluate-plugin`
+and `validate` print the same lines):
+
+```text
+Lift mode: both. Arms per agent (trials = 5 cases x 2 x arms):
+  claude-code: full bundle, baseline, member skills (3 arms, 30 trials, 1.5x an effectiveness run)
+Every arm runs every case and attempt, and --max-attempts-total counts all of them.
+Loading mode: native (evals/config.yml).
+Setup retries: up to 5 (evals/config.yml); each retry repeats every arm.
+```
+
+A retry runs the whole evaluation again, so it repeats every arm. It happens only
+when every trial of every arm failed because an agent's setup could not reach the
+network. A run with wrapper loading and no retries prints neither line.
+
+The run prints one line per agent when it finishes:
 
 ```text
 Bundle loading (requested: auto):
@@ -655,7 +680,8 @@ skillevaluator validate ./my-bundle --tiers 1,3 --lift-mode both \
 **This is a paid run.** It launches the arms and trials that `tier3 evaluate-plugin`
 would, under the same cost controls (`--max-cases`, `--n-attempts`,
 `--max-attempts-total`, and `--max-cost-usd` with `--price-file`), and prints the
-arms before the first trial.
+arms, a loading mode other than `wrapper` and any setup retries before the first
+trial, as the command does.
 
 - **Options.** `validate` takes the five run options of the command
   (`--plugin-load`, `--lift-mode`, `--probe-mcp` and `--no-probe-mcp`,

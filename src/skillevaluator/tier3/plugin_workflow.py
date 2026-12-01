@@ -106,6 +106,7 @@ def evaluate_plugin(
         plan_arms,
         probe_plan_lines,
         require_baseline_for_lift,
+        setting_lines,
     )
     from skillevaluator.tier3.plugin_prepare import SourceIdentity, prepare_runtime_package, read_dataset_entries
     from skillevaluator.tier3.results_location import plugin_results_directory
@@ -195,6 +196,12 @@ def evaluate_plugin(
         plan_lines = [
             *([lift_note] if lift_note else []),
             *arm_plan.lines(n_cases=readiness.n_cases, n_attempts=options.n_attempts),
+            *setting_lines(
+                load=load,
+                load_given=bool(plugin_options.plugin_load),
+                retries=retries,
+                retries_given=plugin_options.trial_retries is not None,
+            ),
         ]
     evidence = EvidenceOptions(
         probe_mcp=bool(plugin_options.probe_mcp),

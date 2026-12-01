@@ -1283,30 +1283,39 @@ def test_host_judge_tries_only_distinct_configured_models_on_missing_model(monke
 
 
 @pytest.mark.parametrize(
-    ("provider", "status", "error", "fallback"),
+    ("provider", "status", "error", "expected_models"),
     [
-        ("anthropic", 404, {"type": "not_found_error", "message": "model: primary"}, True),
-        ("anthropic", 404, {"type": "not_found_error", "message": "Not found"}, False),
-        ("openai", 404, {"message": "The model `primary` does not exist."}, True),
-        ("openai", 404, {"message": "Endpoint not found."}, False),
+        ("openai", 401, {"message": "Invalid API key"}, ["primary"]),
+        ("openai", 429, {"code": "insufficient_quota", "message": "Quota exceeded"}, ["primary", "primary"]),
+        ("anthropic", 404, {"type": "not_found_error", "message": "model: primary"}, ["primary", "backup"]),
+        ("anthropic", 404, {"type": "not_found_error", "message": "Not found"}, ["primary"]),
+        ("openai", 404, {"message": "The model `primary` does not exist."}, ["primary", "backup"]),
+        ("openai", 404, {"message": "Endpoint not found."}, ["primary"]),
         (
             "openai",
             403,
             {"code": "insufficient_quota", "message": "Not allowed to access model until credits are replenished."},
-            False,
+            ["primary"],
         ),
         (
             "openai",
             400,
             {"code": "invalid_parameter", "param": "temperature", "message": "Invalid model parameter: temperature."},
-            False,
+            ["primary"],
         ),
-        ("nv_build", 403, {"code": "key_model_access_denied", "message": "Access denied."}, True),
-        ("bedrock", 400, {"message": "The provided model identifier is invalid."}, True),
-        ("bedrock", 403, {"message": "You don't have access to the model with the specified model ID."}, True),
-        ("bedrock", 403, {"message": "The service rejected the credentials."}, False),
+        ("nv_build", 403, {"code": "key_model_access_denied", "message": "Access denied."}, ["primary", "backup"]),
+        ("bedrock", 400, {"message": "The provided model identifier is invalid."}, ["primary", "backup"]),
+        (
+            "bedrock",
+            403,
+            {"message": "You don't have access to the model with the specified model ID."},
+            ["primary", "backup"],
+        ),
+        ("bedrock", 403, {"message": "The service rejected the credentials."}, ["primary"]),
     ],
     ids=[
+        "authentication",
+        "quota",
         "anthropic-missing-model",
         "anthropic-generic-404",
         "compatible-missing-model",
@@ -1319,10 +1328,10 @@ def test_host_judge_tries_only_distinct_configured_models_on_missing_model(monke
         "bedrock-generic-403",
     ],
 )
-def test_host_judge_falls_back_only_for_model_specific_errors(monkeypatch, provider, status, error, fallback):
-    import anthropic
+def test_host_judge_falls_back_only_for_model_specific_errors(monkeypatch, provider, status, error, expected_models):
+    from functools import partial
+
     import httpx
-    import openai
 
     from skillevaluator.inference.client import LLMClient
 
@@ -1332,22 +1341,44 @@ def test_host_judge_falls_back_only_for_model_specific_errors(monkeypatch, provi
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
     monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", "backup")
     monkeypatch.setenv("LLM_JUDGE_FALLBACK_POLICY", "replace")
-    monkeypatch.delenv("SKILL_EVAL_LLM_BASE_URL", raising=False)
-    response = httpx.Response(status, request=httpx.Request("POST", "https://example.test"))
-    # The native SDK unwraps its error object. Compatible endpoints may leave it nested.
-    if provider == "anthropic":
-        failure = anthropic.NotFoundError(f"Error code: 404 - {error}", response=response, body=error)
-    else:
-        detail = f"Error code: {status} - {error}" if "code" in error else "Provider rejected the request."
-        failure = openai.APIStatusError(detail, response=response, body={"error": error})
-    with patch.object(LLMClient, "completions", autospec=True, side_effect=[failure, "result"]) as complete:
+    monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "1")
+    monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_BASE_DELAY", "0")
+    requested = []
+    choices = [{"finish_reason": "stop", "message": {"role": "assistant", "content": "result"}}]
+
+    def respond(request):
+        model = json.loads(request.content)["model"]
+        requested.append(model)
+        if model == "primary":
+            return httpx.Response(status, json={"error": error})
+        if provider == "anthropic":
+            return httpx.Response(
+                200, json={"content": [{"type": "text", "text": "result"}], "stop_reason": "end_turn"}
+            )
+        return httpx.Response(200, json={"choices": choices})
+
+    if provider == "bedrock":
+        monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+        import litellm
+
+        def bedrock_completion(*, model, **kwargs):
+            requested.append(model.removeprefix("bedrock/"))
+            if model == "bedrock/primary":
+                failure = litellm.BadRequestError if status == 400 else litellm.PermissionDeniedError
+                response = httpx.Response(status, request=httpx.Request("POST", "https://example.test/"))
+                raise failure(error["message"], model=model, llm_provider="bedrock", response=response)
+            return litellm.ModelResponse(choices=choices)
+
+        monkeypatch.setattr(litellm, "completion", bedrock_completion)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        monkeypatch.setattr("skillevaluator.inference.client.LLMClient", partial(LLMClient, http_client=transport))
         content, detail = llm_judge.call_public_llm("prompt", model="primary")
-    if fallback:
+    assert requested == expected_models
+    if expected_models[-1] == "backup":
         assert (content, detail) == ("result", None)
-        assert [call.args[0].model for call in complete.call_args_list] == ["primary", "backup"]
     else:
-        assert content is None and detail
-        assert [call.args[0].model for call in complete.call_args_list] == ["primary"]
+        assert content is None and error["message"] in detail
 
 
 @pytest.mark.parametrize(
@@ -1370,26 +1401,3 @@ def test_host_judge_native_claude_respects_fallback_policy(monkeypatch, policy, 
         request = create.call_args.kwargs
         assert ("fallbacks" in request.get("extra_body", {})) == expect_target
         assert ("anthropic-beta" in request.get("extra_headers", {})) == expect_target
-
-
-@pytest.mark.parametrize(("status", "requests"), [(401, 1), (429, 2)])
-def test_host_judge_keeps_authentication_and_quota_errors_on_the_primary(monkeypatch, status, requests):
-    import httpx
-    import openai
-
-    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", "backup")
-    monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "1")
-    monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_BASE_DELAY", "0")
-    monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_MAX_DELAY", "0")
-    with patch("openai.OpenAI") as sdk:
-        create = sdk.return_value.chat.completions.create
-        create.side_effect = openai.APIStatusError(
-            "request denied",
-            response=httpx.Response(status, request=httpx.Request("POST", "https://example.test/")),
-            body={},
-        )
-        content, error = llm_judge.call_public_llm("prompt", model="primary")
-        assert content is None and "request denied" in error
-    assert [call.kwargs["model"] for call in create.call_args_list] == ["primary"] * requests

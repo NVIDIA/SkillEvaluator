@@ -21,7 +21,9 @@ from skillevaluator.cli import cli
 from skillevaluator.cli_plugin_evaluation import NO_DATASET_GUIDANCE
 from skillevaluator.evaluation import EvaluationService
 from skillevaluator.publication_identity import publication_source_digest
-from skillevaluator.tier3 import results_location
+from skillevaluator.reporting.console_ui import ViewProgressReporter
+from skillevaluator.tier3 import plugin_execution, results_location
+from skillevaluator.tier3.harbor import runner
 from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
 from tier3.test_private_runtime_report_acceptance import SNAPSHOT, _offline_engine, _prepared
 
@@ -31,6 +33,11 @@ ARGS = ["-a", "claude-code", "--env-mode", "docker", "--n-attempts", "2", "--max
 @pytest.fixture(autouse=True)
 def _default_results_location(monkeypatch):
     monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    # A shell or a runner that forces colour must not change the text read below: Rich draws on a terminal that
+    # FORCE_COLOR or TTY_COMPATIBLE declares, and NO_COLOR turns the colour off for good.
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
 
 
 def _bundle(tmp_path: Path) -> Path:
@@ -43,11 +50,11 @@ def _bundle(tmp_path: Path) -> Path:
     return root
 
 
-def _validate(target: Path, out: Path, *extra: str, reports: str = "json"):
+def _validate(target: Path, out: Path, *extra: str, reports: str = "json", checks: str = "schema"):
     # --checks schema keeps the scanners (and their installs) out of an offline test; the bundle's schema and
     # component checks run whatever --checks selects.
     return CliRunner().invoke(
-        cli, ["validate", str(target), "--checks", "schema", "--no-llm", *ARGS, "-r", reports, "-o", str(out), *extra]
+        cli, ["validate", str(target), "--checks", checks, "--no-llm", *ARGS, "-r", reports, "-o", str(out), *extra]
     )
 
 
@@ -86,6 +93,7 @@ def test_validate_runs_the_bundle_workflow_for_tier_3_and_reports_the_exact_run(
     report = _report(out)
     tier3 = report["tier3"]
     assert tier3["execution_status"] == "succeeded" and tier3["agents_run"] == ["claude-code"]
+    assert tier3["environment"] == "docker"
     assert Path(tier3["provenance"]["run_dir"]).resolve() == run_dir.resolve()
     # The combined report carries the run's own retained runtime evidence next to the Tier 1 inventory.
     snapshot = json.loads((run_dir / SNAPSHOT).read_text(encoding="utf-8"))
@@ -256,3 +264,155 @@ def test_a_skill_target_still_runs_the_skill_engine_and_keeps_its_results_in_the
     assert {variant for variant, _tasks in launches} == {"with", "without"}
     assert any((skill / "evals" / "results").iterdir()) and not (bundle / "results").exists()
     assert (out / "BENCHMARK.md").is_file() and "plugin_runtime" not in _report(out)
+
+
+def _goals_met(monkeypatch) -> list[tuple[str, list[str]]]:
+    """The offline engine, with every trial meeting its goal and security checks: the verdict of the run is pass."""
+    launches = _offline_engine(monkeypatch)
+    launch = runner._run_harbor
+
+    def launch_with_goals_met(**kwargs):
+        done = launch(**kwargs)
+        for trial in (kwargs["jobs_dir"] / kwargs["job_name"]).iterdir():
+            if not trial.is_dir():
+                continue
+            for name, rewards in (
+                ("verifier/reward.json", lambda doc: doc),
+                ("result.json", lambda doc: doc["verifier_result"]["rewards"]),
+            ):
+                path = trial / name
+                document = json.loads(path.read_text(encoding="utf-8"))
+                rewards(document).update(goal_accuracy=1.0, security=1.0)
+                path.write_text(json.dumps(document), encoding="utf-8")
+        return done
+
+    monkeypatch.setattr(runner, "_run_harbor", launch_with_goals_met)
+    return launches
+
+
+@pytest.mark.parametrize("package", ["complete", "incomplete"])
+def test_block_on_agent_eval_passes_a_good_run_and_fails_one_whose_package_is_incomplete(
+    tmp_path, monkeypatch, package
+):
+    bundle = _bundle(tmp_path)
+    launches = _goals_met(monkeypatch)
+    if package == "incomplete":
+        real = EvaluationService.evaluate_plugin
+
+        def incomplete(self, *args, **kwargs):
+            result = real(self, *args, **kwargs)
+            provenance = {**result["plugin_provenance"], "complete": False}
+            provenance["incomplete_reasons"] = ["a referenced rule was not staged"]
+            return {**result, "plugin_provenance": provenance}
+
+        monkeypatch.setattr(EvaluationService, "evaluate_plugin", incomplete)
+    out = tmp_path / "reports"
+
+    outcome = _validate(
+        bundle, out, "--tiers", "1,3", "--results-dir", str(tmp_path / "results"), "--block-on-agent-eval"
+    )
+
+    # The same passing run, with the gate on: only what the package lacks makes it fail.
+    assert {variant for variant, _tasks in launches} == {"with", "without"}
+    report = _report(out)
+    assert report["tier3"]["verdict"] == "pass" and report["tier3"]["execution_status"] == "succeeded"
+    assert report["gating"]["tiers"]["3"]["blocking"] is True
+    assert outcome.exit_code == (0 if package == "complete" else 1), outcome.output
+
+
+@pytest.mark.parametrize("fail_fast", [False, True], ids=["tier-2-runs", "fail-fast"])
+def test_a_tier_1_scanner_finding_does_not_stop_the_paid_run_and_fail_fast_skips_only_tier_2(
+    tmp_path, monkeypatch, fail_fast
+):
+    bundle = _bundle(tmp_path)
+    member = bundle / "skills" / "member" / "SKILL.md"
+    member.write_text(member.read_text(encoding="utf-8") + "\nSSN 219-09-9999 on file.\n", encoding="utf-8")
+    launches = _offline_engine(monkeypatch)
+    tier2: list[Path] = []
+    monkeypatch.setattr(cli_module, "_run_dedup_or_skip", lambda path, **_kwargs: tier2.append(path) or [])
+    out = tmp_path / "reports"
+
+    outcome = _validate(
+        bundle,
+        out,
+        *("--tiers", "1,2,3", "--results-dir", str(tmp_path / "results"), *(["--fail-fast"] * fail_fast)),
+        checks="schema,pii",
+    )
+
+    # Tier 1 fails on the PII finding and the command exits 1, but the finding is not a policy block of the
+    # workflow: both arms still launch and the run is scored. Only Tier 2 is skipped after the failure.
+    assert outcome.exit_code == 1, outcome.output
+    report = _report(out)
+    assert any(entry["validator"] == "PII Scan" and not entry["passed"] for entry in report["results"])
+    assert {variant for variant, _tasks in launches} == {"with", "without"}
+    assert report["tier3"]["execution_status"] == "succeeded"
+    assert len(tier2) == (0 if fail_fast else 1)
+    assert ("skipped after Tier 1 failure (fail-fast)" in " ".join(outcome.output.split())) is fail_fast
+
+
+@pytest.mark.parametrize("blocking", [False, True], ids=["advisory", "blocking"])
+def test_an_authored_lift_mode_that_needs_the_baseline_skips_tier_3_and_the_command_line_one_is_refused(
+    tmp_path, monkeypatch, blocking
+):
+    bundle = _bundle(tmp_path)
+    (bundle / "evals").mkdir()
+    (bundle / "evals/config.yml").write_text("schema_version: 1\nplugin:\n  lift_mode: both\n", encoding="utf-8")
+    launches = _offline_engine(monkeypatch)
+    out = tmp_path / "reports"
+    args = ("--tiers", "1,3", "--skip-baseline", "--results-dir", str(tmp_path / "results"))
+    refusal = "--skip-baseline cannot be combined with lift mode 'both'"
+
+    authored = _validate(bundle, out, *args, *(["--block-on-agent-eval"] * blocking))
+    flagged = _validate(bundle, tmp_path / "flagged", *args, "--lift-mode", "both")
+
+    # The workflow reads the authored mode, after Tier 1: Tier 3 is a skip, which fails only on request.
+    assert authored.exit_code == (1 if blocking else 0), authored.output
+    report = _report(out)
+    entry = next(entry for entry in report["results"] if entry["validator"] == "AGENT_EVAL")
+    assert (entry["status"], entry["skipped"]) == (("failed", False) if blocking else ("skipped", True))
+    assert any(
+        error.startswith(f"Tier 3 live evaluation skipped: {refusal}") for error in report["tier3"]["execution_errors"]
+    )
+    # The same request on the command line is a usage error before any tier starts.
+    assert flagged.exit_code == 2 and refusal in " ".join(flagged.output.split())
+    assert not (tmp_path / "flagged").exists() and launches == []
+
+
+def test_a_retry_of_the_run_leaves_the_live_view_polling(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path)
+    launches = _offline_engine(monkeypatch)
+    asked: list[int] = []
+
+    def setup_only_failure(_result):
+        # The first attempt ends in a failure of the agent's setup alone, which --trial-retries runs again.
+        asked.append(len(asked) + 1)
+        return "the agent setup could not reach the network" if len(asked) == 1 else None
+
+    monkeypatch.setattr(plugin_execution, "setup_only_failure", setup_only_failure)
+    # Whether the poller was told to stop, read after each start that gave the reporter a poller.
+    stopped: list[bool] = []
+
+    class Recording(ViewProgressReporter):
+        def start(self, plan):
+            super().start(plan)
+            if self._poller is not None:
+                stopped.append(self._stop.is_set())
+
+    monkeypatch.setattr(cli_module, "ViewProgressReporter", Recording)
+
+    outcome = _validate(
+        bundle,
+        tmp_path / "reports",
+        "--tiers",
+        "1,3",
+        "--trial-retries",
+        "1",
+        "--results-dir",
+        str(tmp_path / "results"),
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    # Both arms ran twice, and each attempt closed the reporter and started it again: the poller of the second
+    # attempt must not be told to stop by the close of the first, or the case rows freeze for the whole retry.
+    assert asked == [1, 2] and len(launches) == 4
+    assert len(stopped) >= 2 and not any(stopped), stopped

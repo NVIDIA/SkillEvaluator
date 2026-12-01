@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Command that runs live agent evaluation on a prepared runtime package."""
+"""The bundle's Tier 3 workflow on the command line.
+
+Holds the new Tier 3 command, the run options it shares with ``validate``, and the runner ``validate`` uses.
+"""
 
 from __future__ import annotations
 
@@ -118,7 +121,9 @@ _TRIAL_RETRIES_HELP = (
 
 # The run options a bundle takes, declared once for ``tier3 evaluate-plugin`` and ``validate``: (the
 # ``PluginOptions`` field, the click declaration, the click settings). The order is the order of both
-# commands' help. A new option needs a row here and a ``PluginOptions`` field, and nothing else.
+# commands' help. A new option needs a row here and a ``PluginOptions`` field, and nothing else, as long as its
+# default is ``None`` or ``()``: an option counts as given when it is not, so use a tri-state ``--x/--no-x`` and
+# not a plain flag.
 _BUNDLE_RUN_OPTIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
     (
         "plugin_load",

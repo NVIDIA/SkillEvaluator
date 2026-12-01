@@ -172,6 +172,8 @@ class ViewProgressReporter:
         self._plan = plan
         self.poll_cases()
         if self._poller is None:
+            # A retry of the run closes the reporter after each attempt and starts it again for the next.
+            self._stop.clear()
             self._poller = threading.Thread(target=self._poll_loop, name="tier3-case-poller", daemon=True)
             self._poller.start()
 

@@ -34,6 +34,7 @@ from skillevaluator.cli_plugin_evaluation import (
     BUNDLE_RUN_OPTION_NAMES,
     NO_DATASET_GUIDANCE,
     build_evaluate_plugin_command,
+    bundle_run_given,
     bundle_run_options,
 )
 from skillevaluator.evaluation import EvaluationService, PluginOptions
@@ -67,6 +68,11 @@ EVALUATE_PLUGIN = cli.commands["tier3"].commands["evaluate-plugin"]
 def _environment(monkeypatch):
     monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
     monkeypatch.delenv("SKILLEVALUATOR_PROFILE", raising=False)
+    # A shell or a runner that forces colour must not change the text these tests read: Rich draws on a
+    # terminal that FORCE_COLOR or TTY_COMPATIBLE declares, and NO_COLOR turns the colour off for good.
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TTY_COMPATIBLE", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
     monkeypatch.setattr("skillevaluator.cli._offer_local_runtime_install", lambda _agents: None)
 
 
@@ -128,9 +134,15 @@ def _tier3_entry(report: dict) -> dict:
     return next(entry for entry in report["results"] if entry["validator"] == "AGENT_EVAL")
 
 
+def _plain(text: str) -> str:
+    """The text without colour codes. The console of the command is made when the package is imported, and reads
+    FORCE_COLOR then: no fixture can undo that, so the text read from it is stripped instead."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 def _text(outcome) -> str:
     """The console output on one line: where Rich wrapped it does not matter."""
-    return " ".join(outcome.output.split())
+    return " ".join(_plain(outcome.output).split())
 
 
 def _workflow(monkeypatch, behaviour=None) -> list[SimpleNamespace]:
@@ -231,8 +243,27 @@ def test_validate_and_evaluate_plugin_share_one_definition():
         assert not {param.name for param in command.params} & set(OPTIONS)
 
 
+def test_every_row_of_the_table_defaults_to_none_or_an_empty_tuple():
+    # An option counts as given when its value is neither, so a row with any other default (a plain flag defaults
+    # to False) would read as given on every ``validate`` of a skill and refuse it. What a row defaults to is read
+    # from the value the command receives: click's own default of an option that is not given varies by version.
+    received: list[dict] = []
+
+    @click.command()
+    @bundle_run_options()
+    def probe(**bundle_run):
+        received.append(dict(bundle_run))
+
+    assert CliRunner().invoke(probe, []).exit_code == 0
+    assert set(received[0]) == {name for name, _declaration, _settings in cli_plugin_evaluation._BUNDLE_RUN_OPTIONS}
+    for name, value in received[0].items():
+        assert value in (None, ()), name
+    assert not bundle_run_given(received[0])
+
+
 def test_an_option_added_to_the_table_appears_on_both_commands(monkeypatch, tmp_path):
-    extra = ("extra_probe", "--extra-probe", {"is_flag": True, "default": False, "help": "A table row."})
+    # A row defaults to None, as every row must: an option counts as given when it is not None or ().
+    extra = ("extra_probe", "--extra-probe", {"is_flag": True, "default": None, "help": "A table row."})
     monkeypatch.setattr(
         cli_plugin_evaluation, "_BUNDLE_RUN_OPTIONS", (*cli_plugin_evaluation._BUNDLE_RUN_OPTIONS, extra)
     )
@@ -555,6 +586,18 @@ def test_autopilot_and_full_do_not_generate_a_dataset_for_a_bundle(tmp_path, mon
     assert not (bundle / "evals").exists()
 
 
+def test_tier3_alone_on_a_bundle_runs_tier_1_and_the_bundle_workflow(tmp_path, monkeypatch):
+    bundle = _bundle(tmp_path / "bundle")
+    calls = _workflow(monkeypatch)
+    tiers = _tiers_12_stubs(monkeypatch)
+
+    outcome = _validate(bundle, tmp_path / "out", "--tier3")
+
+    assert outcome.exit_code == 0, outcome.output
+    assert len(calls) == 1 and tiers["tier1"] == 1
+    assert "tier3" in _report(tmp_path / "out") and not (bundle / "evals").exists()
+
+
 # What reaches the workflow ----------------------------------------------------------------------------------------
 
 
@@ -570,6 +613,14 @@ def test_validate_forwards_the_run_options_to_the_bundle_workflow(tmp_path, monk
         "mcp:\n  allowed_private_hosts: [localhost]\nhooks:\n  allowed_urls: ['https://hooks.example.test/']\n",
         encoding="utf-8",
     )
+    from skillevaluator.tier3.harbor.run_budget import PriceBook
+
+    prices = tmp_path / "prices.json"
+    prices.write_text(
+        json.dumps({"claude-sonnet-4-6": {"input_per_mtok": 3.0, "output_per_mtok": 15.0}}), encoding="utf-8"
+    )
+    # The file is one the run budget accepts, so a refusal of it would not hide the option under test.
+    assert PriceBook.load(prices).price_for("claude-sonnet-4-6").output_per_mtok == 15.0
     calls = _workflow(monkeypatch)
     tier1 = []
     real = cli_module.run_validation
@@ -577,6 +628,10 @@ def test_validate_forwards_the_run_options_to_the_bundle_workflow(tmp_path, monk
     run_options = [
         *("--plugin-load", "native", "--lift-mode", "both", "--probe-mcp", "--probe-mcp-env", "TOKEN=docs.example.com"),
         *("--trial-retries", "2", "--repo-root", str(repo), "--policy", str(policy)),
+        # The caps on a paid run, and the run controls: every one of them is the bundle run's too.
+        *("--max-cost-usd", "1.5", "--max-attempts-total", "7", "--price-file", str(prices)),
+        *("--max-agent-tokens", "1000", "--max-judge-calls", "3", "--n-concurrent", "2"),
+        *("--timeout-multiplier", "2", "--harbor-keep-jobs", "--pass-threshold", "0.5"),
     ]
 
     through_validate = _validate(
@@ -605,6 +660,21 @@ def test_validate_forwards_the_run_options_to_the_bundle_workflow(tmp_path, monk
     # The command passes no repository context folders and offers no --copy-repo: neither does a bundle's Tier 3.
     assert validated.options.repo_context_exclude_paths == () == commanded.options.repo_context_exclude_paths
     assert (validated.options.agents, validated.options.max_cases, validated.options.n_attempts) == ("opencode", 3, 2)
+    # The caps are the only guard on a run that spends money: each one reaches the workflow, on both commands.
+    caps = {
+        "max_cost_usd": 1.5,
+        "max_attempts_total": 7,
+        "price_file": prices,
+        "max_agent_tokens": 1000,
+        "max_judge_calls": 3,
+        "n_concurrent": 2,
+        "timeout_multiplier": 2.0,
+        "harbor_keep_jobs": True,
+        "pass_threshold": 0.5,
+    }
+    for name, value in caps.items():
+        assert getattr(validated.options, name) == value, name
+        assert getattr(commanded.options, name) == value, name
     # The static checks still take the repository root.
     assert tier1[0]["repo_root"] == repo
 
@@ -674,6 +744,8 @@ def test_the_report_reads_the_run_the_engine_returned_not_the_newest(tmp_path, m
     tier3 = _report(tmp_path / "out")["tier3"]
     assert tier3["run_id"] == RUN_NAME and tier3["overall_score"] == pytest.approx(0.8)
     assert tier3["overall_lift"] == pytest.approx(0.4)
+    # The environment the run was asked for is the one the report names.
+    assert tier3["environment"] == "docker"
     # Only the run the engine named is read, and without a second model call for the insights: the run's own
     # report.html keeps the ones it saved.
     assert normalized == [(run_dir, False)]
@@ -682,7 +754,7 @@ def test_the_report_reads_the_run_the_engine_returned_not_the_newest(tmp_path, m
 # A refusal, a failed run and an unreadable result each become a Tier 3 result --------------------------------------
 
 
-def _combined_gate(tmp_path: Path, monkeypatch, behaviour, *extra: str, tiers: str = "1,2,3"):
+def _combined_gate(tmp_path: Path, monkeypatch, behaviour, *extra: str, tiers: str = "1,2,3", reports: str = "json"):
     """Run ``validate`` on a bundle through all three tiers, with the workflow replaced by ``behaviour``."""
     from skillevaluator.models.result import ValidationResult
 
@@ -695,7 +767,7 @@ def _combined_gate(tmp_path: Path, monkeypatch, behaviour, *extra: str, tiers: s
         return [result]
 
     monkeypatch.setattr(cli_module, "_run_dedup_or_skip", tier2)
-    outcome = _validate(bundle, tmp_path / "out", "--tiers", tiers, *extra)
+    outcome = _validate(bundle, tmp_path / "out", "--tiers", tiers, *extra, reports=reports)
     return outcome, _report(tmp_path / "out"), calls
 
 
@@ -784,6 +856,75 @@ def test_a_failure_with_scored_agents_keeps_the_run_and_adds_each_error_once(tmp
     assert tier3["run_id"] == RUN_NAME and tier3["agents_run"] == ["opencode"] and tier3["overall_score"] > 0
     assert tier3["execution_errors"] == ["agent b crashed", "disk full"]
     assert _tier3_entry(report)["legacy"]["errors"] == ["agent b crashed", "disk full"]
+    # The partial run is normalized for the environment it was asked for, as a completed one is.
+    assert tier3["environment"] == "docker"
+    _tiers_1_and_2_were_kept(report)
+
+
+@pytest.mark.parametrize("blocking", [False, True], ids=["advisory", "blocking"])
+def test_a_failure_with_scored_agents_and_no_error_list_still_says_why(tmp_path, monkeypatch, blocking):
+    run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
+    failed = _engine_result(run_dir, execution_status="failed")
+
+    outcome, report, _calls = _combined_gate(
+        tmp_path,
+        monkeypatch,
+        failed,
+        "--results-dir",
+        str(tmp_path / "results"),
+        *(["--block-on-agent-eval"] * blocking),
+    )
+
+    assert outcome.exit_code == (1 if blocking else 0), outcome.output
+    entry = _tier3_entry(report)
+    # The run is kept with its scores and fails, and the reason the engine gave for it is among the errors.
+    assert report["tier3"]["run_id"] == RUN_NAME and (entry["status"], entry["skipped"]) == ("failed", False)
+    assert "Tier 3 evaluation execution status is failed" in entry["legacy"]["errors"]
+    _tiers_1_and_2_were_kept(report)
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "unreadable"])
+def test_a_run_directory_that_cannot_be_scored_becomes_a_skip(tmp_path, monkeypatch, state):
+    run_dir = tmp_path / "results" / "bundle" / RUN_NAME
+    if state == "empty":
+        run_dir.mkdir(parents=True)
+    if state == "unreadable":
+        _scored(run_dir)
+        (run_dir / "opencode" / "with-skill" / "summary.json").write_text("{not json", encoding="utf-8")
+
+    outcome, report, _calls = _combined_gate(
+        tmp_path, monkeypatch, _engine_result(run_dir), "--results-dir", str(tmp_path / "results")
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    assert _tier3_entry(report)["skipped"] is True
+    assert report["tier3"]["execution_errors"] == ["Tier 3 live evaluation produced no parseable results."]
+    _tiers_1_and_2_were_kept(report)
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed"])
+def test_a_normalizer_that_raises_becomes_a_skip_for_any_run(tmp_path, monkeypatch, status):
+    from skillevaluator.evaluation import tier3_report
+
+    def raises(*_args, **_kwargs):
+        raise ValueError("the summary is not readable")
+
+    monkeypatch.setattr(tier3_report, "agent_eval_result_from_engine_run", raises)
+    run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
+    errors = {"execution_errors": ["engine exploded"]} if status == "failed" else {}
+    engine = _engine_result(run_dir, execution_status=status, **errors)
+
+    outcome, report, _calls = _combined_gate(tmp_path, monkeypatch, engine, "--results-dir", str(tmp_path / "results"))
+
+    # A succeeded run that cannot be read says so; a failed one keeps the engine's own explanation. Neither is lost.
+    assert outcome.exit_code == 0, outcome.output
+    assert _tier3_entry(report)["skipped"] is True
+    expected = (
+        "Tier 3 result normalization failed: the summary is not readable"
+        if status == "succeeded"
+        else "Tier 3 live evaluation did not complete: engine exploded"
+    )
+    assert report["tier3"]["execution_errors"] == [expected]
     _tiers_1_and_2_were_kept(report)
 
 
@@ -809,13 +950,18 @@ def test_a_failure_without_a_run_is_a_skip_that_keeps_the_runtime_evidence(tmp_p
     _tiers_1_and_2_were_kept(report)
 
 
+# Each is one of the provenance's own notes about how the run ended; the workflow keeps them out of ``warnings``.
+PROVENANCE_ERRORS = ["cleanup_error", "publication_error", "runtime_report_render_error"]
+
+
 @pytest.mark.parametrize("blocking", [False, True], ids=["advisory", "blocking"])
-def test_an_incomplete_package_is_marked_and_fails_the_gate_only_on_request(tmp_path, monkeypatch, blocking):
+@pytest.mark.parametrize("error", PROVENANCE_ERRORS)
+def test_an_incomplete_package_is_marked_and_fails_the_gate_only_on_request(tmp_path, monkeypatch, blocking, error):
     run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
     provenance = {
         "complete": False,
         "incomplete_reasons": ["a referenced rule was not staged", "a referenced skill was not staged"],
-        "cleanup_error": "OSError: the wrapper could not be removed",
+        error: f"OSError: the {error} text",
         "load": "wrapper",
         "lift_mode": "effectiveness",
     }
@@ -834,14 +980,65 @@ def test_an_incomplete_package_is_marked_and_fails_the_gate_only_on_request(tmp_
 
     assert outcome.exit_code == (1 if blocking else 0), outcome.output
     entry = _tier3_entry(report)
-    assert entry["incomplete_scans"] == ["plugin-components"] and entry["status"] in {"incomplete", "failed"}
-    # Every reason, the run's warnings and the cleanup error reach the report, each once.
+    assert entry["incomplete_scans"] == ["plugin-components"] and entry["status"] == "incomplete"
+    # Every reason, the run's warnings and the error the provenance holds reach the report, each once.
     warnings = entry["legacy"]["warnings"]
-    for note in (*provenance["incomplete_reasons"], "a run warning", provenance["cleanup_error"]):
+    for note in (*provenance["incomplete_reasons"], "a run warning", provenance[error]):
         assert warnings.count(note) == 1, (note, warnings)
     _tiers_1_and_2_were_kept(report)
     # The run says so where it says where it was kept, and points at the flag that makes it fail.
     assert "INCOMPLETE" in outcome.output
+
+
+def test_a_run_warning_given_as_one_string_is_one_warning(tmp_path, monkeypatch):
+    run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
+
+    outcome, report, _calls = _combined_gate(
+        tmp_path,
+        monkeypatch,
+        _engine_result(run_dir, warnings="one warning given as a string"),
+        "--results-dir",
+        str(tmp_path / "results"),
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    warnings = _tier3_entry(report)["legacy"]["warnings"]
+    # Not one warning per character of the string.
+    assert warnings.count("one warning given as a string") == 1 and all(len(note) > 1 for note in warnings), warnings
+
+
+def test_the_reasons_and_warnings_of_a_run_are_redacted_and_bounded_in_the_reports_and_on_screen(tmp_path, monkeypatch):
+    run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
+    # Reasons and warnings come from the bundle's manifest and the run, so they are untrusted: the credential is
+    # one that the redaction knows and no secret scanner flags, and the terminal controls are an escape sequence
+    # and a window title.
+    credential = "sk-" + "abcdefghijk"
+    reason = f"bad \x1b[31mreason\x1b[0m {credential}"
+    warning = "w \x1b]0;title\x07 end " + "x" * 600
+    provenance = {"complete": False, "incomplete_reasons": [reason], "load": "wrapper", "lift_mode": "effectiveness"}
+    engine = _engine_result(run_dir, plugin_provenance=provenance, warnings=[warning, f"also {credential}"])
+
+    outcome, report, _calls = _combined_gate(
+        tmp_path,
+        monkeypatch,
+        engine,
+        "--results-dir",
+        str(tmp_path / "results"),
+        "--verbose",
+        reports="cli,json",
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    warnings = _tier3_entry(report)["legacy"]["warnings"]
+    assert "bad reason sk-<redacted>" in warnings and "also sk-<redacted>" in warnings
+    # The long warning is kept, cut to the bound, with its escape sequence gone.
+    [bounded] = [note for note in warnings if note.startswith("w ")]
+    assert 0 < len(bounded) <= 400 and "\x1b" not in bounded
+    assert all(len(note) <= 400 and "\x1b" not in note for note in warnings)
+    # No report holds the credential, and the console says the reason as the report does.
+    assert credential not in json.dumps(report) and credential not in outcome.output
+    assert "  - bad reason sk-<redacted>" in outcome.output
+    assert "\x1b" not in next(line for line in outcome.output.splitlines() if "bad reason" in line)
 
 
 # What the run says while it runs -----------------------------------------------------------------------------------
@@ -914,6 +1111,10 @@ def test_plan_and_mcp_probe_lines_are_announced_before_the_first_trial_and_never
     arms = "  opencode: full bundle, baseline, member skills (3 arms, 6 trials, 1.5x an effectiveness run)"
     assert output.index(PROBE_STARTED) < output.index(arms) < output.index(ENGINE_MARKER)
     assert "Lift mode: both. Arms per agent" in output
+    # The verbose run says what the probe proved, from the report's own MCP proof section; the compact one leaves
+    # that to the report.
+    for line in ("MCP proof docs: reachable-host (initialize and tools/list succeeded)", "MCP proof: 1 of 1 URL MCP"):
+        assert (line in output) is bool(verbose), line
     # Variable values are never printed, and the announcer is back to silent for the next caller.
     assert TOKEN_VALUE not in output
     assert all(TOKEN_VALUE not in path.read_text(encoding="utf-8") for path in (tmp_path / "out").glob("*.json"))
@@ -949,10 +1150,41 @@ def test_the_announcer_carries_the_lines_to_the_console_in_order(tmp_path, monke
     outcome = _validate(_bundle(tmp_path / "bundle"), tmp_path / "out", "--tiers", "1,3")
 
     assert outcome.exit_code == 0, outcome.output
-    # Terminal controls in a line are stripped, and every line precedes the first trial.
-    assert "\x1b" not in outcome.output
+    # Terminal controls in a line are stripped, and every line precedes the first trial. The line is read on its
+    # own: what else the console draws is not what is under test.
+    announced = next(line for line in outcome.output.splitlines() if "second line of the plan" in line)
+    assert announced.strip() == "second line of the plan red" and "\x1b" not in announced
     assert outcome.output.index("first line of the plan") < outcome.output.index("second line of the plan red")
     assert outcome.output.index("second line of the plan red") < outcome.output.index(ENGINE_MARKER)
+
+
+@pytest.mark.parametrize("verbose", [[], ["--verbose"]], ids=["compact-view", "verbose"])
+def test_the_announced_lines_go_where_the_view_writes_in_the_compact_run_and_to_the_console_in_a_verbose_one(
+    tmp_path, monkeypatch, verbose
+):
+    from skillevaluator.tier3.plugin_preflight import announcer
+
+    # The console of the command is another stream here, so a line that went to it can be told from one that
+    # went to the view (which writes to the standard output, where the runner captures it).
+    elsewhere = io.StringIO()
+    monkeypatch.setattr(
+        cli_module, "console", Console(file=elsewhere, width=120, highlight=False, emoji=False, color_system=None)
+    )
+    line = "a line the run announces"
+
+    def evaluate_plugin(self, options, *, plugin_options=None, progress_reporter=None):
+        announcer.get()(line)
+        return {"execution_status": "succeeded"}
+
+    monkeypatch.setattr(EvaluationService, "evaluate_plugin", evaluate_plugin)
+
+    outcome = _validate(_bundle(tmp_path / "bundle"), tmp_path / "out", "--tiers", "1,3", *verbose)
+
+    assert outcome.exit_code == 0, outcome.output
+    if verbose:
+        assert line in elsewhere.getvalue() and line not in outcome.output
+    else:
+        assert line in outcome.output and line not in elsewhere.getvalue()
 
 
 def _rows(rows) -> str:
@@ -962,7 +1194,7 @@ def _rows(rows) -> str:
 
 def _flat(text: str) -> str:
     """The text without spaces and panel borders: a long path that Rich folded over several rows reads whole."""
-    return re.sub(r"[│\s]+", "", text)
+    return re.sub(r"[│\s]+", "", _plain(text))
 
 
 def test_quiet_view_rows_say_bundle(tmp_path, monkeypatch):
@@ -1001,10 +1233,16 @@ def test_verbose_mode_prints_the_run_facts_and_the_bundle_wording(tmp_path, monk
     )
 
     assert outcome.exit_code == 0, outcome.output
-    output = outcome.output
+    output = _plain(outcome.output)
     assert f"Run directory: {run_dir}" in output
     assert f"--results-dir {quote_argument(results)}" in output
     assert f"skillevaluator tier3 report-plugin {quote_argument(run_dir)} -r cli" in output
+    # The commands that read the run again name the bundle (as the run resolved it), not the reports folder.
+    for command in ("view", "compare", "history"):
+        hint = (
+            f"skillevaluator tier3 {command} {quote_argument(bundle.resolve())} --results-dir {quote_argument(results)}"
+        )
+        assert hint in output, command
     assert "Bundle loading (requested: wrapper):" in output
     # The combined reports name the arms and the lift after the bundle, where a skill run says "skill". The console
     # wraps at the terminal's width, so its table is read from the markdown report and its sentence unwrapped.
@@ -1018,14 +1256,19 @@ def test_verbose_mode_prints_the_run_facts_and_the_bundle_wording(tmp_path, monk
 
 
 @pytest.mark.parametrize("blocking", [False, True], ids=["advisory", "blocking"])
-def test_an_incomplete_package_is_said_with_the_flag_that_fails_the_run(tmp_path, monkeypatch, blocking):
+@pytest.mark.parametrize(
+    ("reasons", "count"),
+    [
+        (["a referenced rule was not staged"], "1 reason"),
+        (["a referenced rule was not staged", "a referenced skill was not staged"], "2 reasons"),
+    ],
+    ids=["one-reason", "two-reasons"],
+)
+def test_an_incomplete_package_is_said_with_the_flag_that_fails_the_run(
+    tmp_path, monkeypatch, blocking, reasons, count
+):
     run_dir = _scored(tmp_path / "results" / "bundle" / RUN_NAME)
-    provenance = {
-        "complete": False,
-        "incomplete_reasons": ["a referenced rule was not staged", "a referenced skill was not staged"],
-        "load": "wrapper",
-        "lift_mode": "effectiveness",
-    }
+    provenance = {"complete": False, "incomplete_reasons": reasons, "load": "wrapper", "lift_mode": "effectiveness"}
     _workflow(monkeypatch, _engine_result(run_dir, plugin_provenance=provenance))
     extra = ["--block-on-agent-eval"] if blocking else []
     args = ("--tiers", "1,3", "--results-dir", str(tmp_path / "results"), *extra)
@@ -1036,7 +1279,8 @@ def test_an_incomplete_package_is_said_with_the_flag_that_fails_the_run(tmp_path
     assert verbose.exit_code == quiet.exit_code == (1 if blocking else 0), (verbose.output, quiet.output)
     output = verbose.output
     assert "Package status: INCOMPLETE. Scores cover only the components that were staged:" in output
-    assert "  - a referenced rule was not staged" in output and "  - a referenced skill was not staged" in output
+    for reason in reasons:
+        assert f"  - {reason}" in output
     expected = (
         "--block-on-agent-eval is set, so this run exits with status 1."
         if blocking
@@ -1045,7 +1289,8 @@ def test_an_incomplete_package_is_said_with_the_flag_that_fails_the_run(tmp_path
     assert expected in output
     # ``validate`` has no --block-on-incomplete: it never points at one.
     assert "--block-on-incomplete" not in output and "--block-on-incomplete" not in quiet.output
-    assert _flat("INCOMPLETE: 2 reasons, see report") in _flat(quiet.output)
+    # The compact view counts the reasons, in the singular for one.
+    assert _flat(f"INCOMPLETE: {count}, see report") in _flat(quiet.output)
 
 
 def test_view_progress_reporter_labels_conditions_with_the_bundle_wording_from_its_thread(tmp_path):
@@ -1084,24 +1329,114 @@ def test_view_progress_reporter_labels_conditions_with_the_bundle_wording_from_i
 @pytest.mark.parametrize("target", ["bundle", "skill"])
 def test_validate_tells_the_view_reporter_whether_the_run_is_a_bundle(tmp_path, monkeypatch, target):
     created: list[dict] = []
+    reporters: list[ViewProgressReporter] = []
 
     class Recording(ViewProgressReporter):
         def __init__(self, *args, **kwargs):
             created.append(kwargs)
+            reporters.append(self)
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(cli_module, "ViewProgressReporter", Recording)
     if target == "bundle":
-        _workflow(monkeypatch)
+        calls = _workflow(monkeypatch)
         subject, args = _bundle(tmp_path / "bundle"), ["--tiers", "1,3"]
     else:
-        _record_tier3(monkeypatch)
+        seen = _record_tier3(monkeypatch)
         subject, args = _skill(tmp_path / "skill"), ["--tiers", "1,3", "--no-autopilot"]
 
-    outcome = CliRunner().invoke(cli, ["validate", str(subject), *args, "-o", str(tmp_path / "out")])
+    # Tier 1 is limited to the schema check, so no scanner starts (the skill run replaces Tier 1 altogether).
+    outcome = CliRunner().invoke(
+        cli, ["validate", str(subject), "--checks", "schema", "--no-llm", *args, "-o", str(tmp_path / "out")]
+    )
 
     assert outcome.exit_code == 0, outcome.output
     assert [kwargs.get("bundle", False) for kwargs in created] == [target == "bundle"]
+    # The reporter the Tier 3 step is given is the one that drives the live rows.
+    given = calls[0].reporter if target == "bundle" else seen[0][1]["progress_reporter"]
+    assert given is reporters[0]
+
+
+def test_a_verbose_run_has_no_live_view_and_gives_the_workflow_no_reporter(tmp_path, monkeypatch):
+    calls = _workflow(monkeypatch)
+
+    outcome = _validate(_bundle(tmp_path / "bundle"), tmp_path / "out", "--tiers", "1,3", "--verbose")
+
+    assert outcome.exit_code == 0, outcome.output
+    assert calls[0].reporter is None
+
+
+def test_a_closed_view_reporter_polls_again_when_the_run_starts_it_again(tmp_path):
+    for variant in ("with", "without"):
+        (tmp_path / "_harbor-tasks" / "claude-code" / variant / "case-1").mkdir(parents=True)
+    from_thread = threading.Event()
+
+    def on_cases(_rows):
+        if threading.current_thread().name == "tier3-case-poller":
+            from_thread.set()
+
+    plan = SimpleNamespace(
+        output_dir=str(tmp_path), agents=("claude-code",), baseline=True, attempts=1, matrix_trials=2
+    )
+    reporter = ViewProgressReporter(lambda _lines: None, on_cases=on_cases, poll_seconds=0.01, bundle=True)
+
+    # A retry of the run closes the reporter at the end of each attempt, and starts it for the next.
+    reporter.start(plan)
+    reporter.close()
+    reporter.start(plan)
+    try:
+        trial = tmp_path / "_harbor-jobs" / "case-claude-code-with" / "case-1__a"
+        trial.mkdir(parents=True)
+        (trial / "result.json").write_text(
+            json.dumps({"finished_at": "t", "verifier_result": {"rewards": {"overall": 0.9}}}), encoding="utf-8"
+        )
+        # A result of the second attempt changes the rows, and the poller of that attempt is the one that pushes them.
+        assert from_thread.wait(timeout=60), "the poller of the second start never pushed rows"
+    finally:
+        reporter.close()
+
+
+# The two places where the combined summary names the arm or the subject outside a table of arms --------------------
+
+
+def _printed(agent_eval: dict) -> str:
+    from skillevaluator.reporting.cli import CLIReporter
+
+    output = io.StringIO()
+    CLIReporter._print_agent_eval_tables(agent_eval, Console(file=output, width=140, color_system=None))
+    return output.getvalue()
+
+
+def test_the_case_table_of_a_baseline_only_run_is_titled_after_the_bundle():
+    from skillevaluator.subject_wording import bundle_run_wording
+
+    cases = {"case-1": {"best_score": 0.5, "passed": True, "attempts_used": 1}}
+    # With no case of the with-bundle arm, the table is the baseline's.
+    agent_eval = {"verdict": "pass", "pass_at_k": {"without_skill": {"cases": cases}}}
+
+    with bundle_run_wording():
+        assert "Tier 3 Cases (without bundle)" in _printed(agent_eval)
+    assert "Tier 3 Cases (without skill)" in _printed(agent_eval)
+
+
+def test_an_inconclusive_verdict_names_the_bundle_in_the_compact_summary():
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.reporting.console_ui import summarize_tier3
+    from skillevaluator.subject_wording import bundle_run_wording
+
+    result = ValidationResult(validator_name="AGENT_EVAL")
+    result.metadata["agent_eval"] = {"verdict": "inconclusive", "agents_run": ["opencode"]}
+
+    def verdict_rows() -> list[str]:
+        return [
+            "".join(text for text, _style in row.segments)
+            for row in summarize_tier3(result)[2]
+            if row.label == "verdict"
+        ]
+
+    with bundle_run_wording():
+        assert verdict_rows() == ["INCONCLUSIVE: bundle never activated"]
+    assert verdict_rows() == ["INCONCLUSIVE: skill never activated"]
 
 
 def test_view_progress_reporter_keeps_the_skill_wording_by_default(tmp_path):

@@ -705,9 +705,13 @@ arms before the first trial.
   Tier 3 live evaluation skipped: --plugin-load native is not supported for claude-code: local environment mode runs the agent on the host, and native staging needs a task container
   ```
 
-  The exit status is 0, or 1 with `--block-on-agent-eval`. Tier 3 is also asked
-  when Tier 1 has a blocking finding, and then refuses with
-  `plugin policy blocks runtime evaluation: <check>`; Tier 1 itself exits 1.
+  The exit status is 0, or 1 with `--block-on-agent-eval`. Tier 3 does not wait for
+  Tier 1, as for a skill. When Tier 1 has a blocking finding in the bundle's components
+  or manifest, the workflow checks the same policy and refuses with
+  `plugin policy blocks runtime evaluation: <check>`; Tier 1 itself exits 1. A
+  finding of another Tier 1 check (PII, hidden text, secrets, code risk) does not stop
+  the run, so the paid trials still start, and `--fail-fast` skips Tier 2 but not Tier 3.
+  Run `--tiers 1` first to read Tier 1 before paying for Tier 3.
 - **A failed run.** A run that fails after some agents scored keeps their scores and
   lists each error once. One that fails with nothing scored is a skipped Tier 3
   result (`Tier 3 live evaluation did not complete: <reason>`) that still carries
@@ -758,9 +762,10 @@ with lift mode `both` or `ladder` and the probe grant errors above are reported
 as usage errors with exit status 2. A run that completes exits with status 0, even
 when its quality verdict is FAIL.
 
-Under `validate`, only `--skip-baseline` with `both` or `ladder` and the probe grant
-errors stop the command with exit status 2, before any tier starts. Every other item
-above, including an `evals/config.yml` the workflow cannot read and `--max-cost-usd`
+Under `validate`, only `--skip-baseline` together with `--lift-mode both` or `ladder`
+on the command line and the probe grant errors stop the command with exit status 2,
+before any tier starts. Every other item above, including a `both` or `ladder` lift mode
+set in `evals/config.yml`, an `evals/config.yml` the workflow cannot read and `--max-cost-usd`
 without a price file, becomes a skipped Tier 3 result with the message, and a bundle with
 no cases becomes the dataset-needed result described in
 [Use it in the combined gate](#use-it-in-the-combined-gate). Either way the exit status is

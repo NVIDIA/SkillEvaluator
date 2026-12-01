@@ -450,8 +450,8 @@ key is available. Autopilot never overwrites an existing source; if
 `evals/evals.json` (or `evals/harbor/`) is already there, it runs with what
 you wrote. Dataset generation does not replace the provider and runtime
 requirements for the live evaluation. A bundle gets no generated case: `validate`
-refuses `--autopilot` for one, and its cases come from `evals/` or its member skills
-(see [Add a dataset](/skills/skillevaluator/bundle-evaluation#add-a-dataset)). Use `validate PATH --no-autopilot` to
+refuses `--autopilot` for one when Tier 3 is requested, and its cases come from `evals/` or its member skills
+(see [Add a dataset](/skills/skillevaluator/bundle-evaluation#add-a-dataset)). For a skill, use `validate PATH --no-autopilot` to
 require an existing source instead of generating one.
 
 <Warning>

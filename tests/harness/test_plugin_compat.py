@@ -797,6 +797,32 @@ def test_openclaw_considers_native_entry_after_a_nameless_portable_manifest(tmp_
     )
 
 
+@pytest.mark.parametrize("link", ["hard", "external-symlink"])
+def test_claude_compatibility_is_unchecked_when_a_linked_manifest_cannot_be_inspected(tmp_path: Path, link: str):
+    root = _plugin(tmp_path / "p", None, components=("mcp",) if link == "hard" else ())
+    target = tmp_path / "shared.json"
+    target.write_text(VALID, encoding="utf-8")
+    manifest = root / ".claude-plugin/plugin.json"
+    manifest.parent.mkdir()
+    try:
+        if link == "hard":
+            manifest.hardlink_to(target)
+        else:
+            manifest.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Filesystem links unavailable ({exc})")
+
+    report_path = tmp_path / "report.json"
+    result = CliRunner().invoke(
+        cli, ["harness-check", str(root), "--harness", "claude-code,openclaw", "--json", str(report_path)]
+    )
+    assert result.exit_code == 0, result.output
+    rows = json.loads(report_path.read_text(encoding="utf-8"))["harness_compatibility"][f"{root.resolve()} (plugin)"]
+    statuses = {row["harness"]: (row["status"], [finding["id"] for finding in row["findings"]]) for row in rows}
+    assert statuses["claude-code"] == ("degraded", ["CC-PLUGIN-MANIFEST-UNCHECKED"])
+    assert statuses["openclaw"] == ("not_loaded", ["OW-PLUGIN-MANIFEST-INVALID"])
+
+
 def test_claude_lenient_manifest_keeps_its_declared_components(tmp_path: Path):
     root = _manifest(tmp_path / "mixed", "plugin.yaml", "name: demo\n")
     _manifest(root, "custom/commands/hello.md", "# Hello\n")

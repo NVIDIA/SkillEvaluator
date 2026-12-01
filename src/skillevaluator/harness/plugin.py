@@ -335,29 +335,36 @@ def plugin_facts(root: Path) -> dict[str, Any]:
     """Facts about a plugin folder: manifest formats, manifest validity, name and component counts.
 
     ``invalid_claude`` indicates a Claude manifest that fails strict UTF-8 JSON.
-    ``unparsed_claude`` also fails the more lenient read Claude Code does.
+    ``unparsed_claude`` also fails the more lenient decode Claude Code does.
+    ``unchecked_claude`` indicates that the manifest could not be inspected safely.
     ``nameless_claude`` covers missing names and names refused by Claude Code's path loader.
     ``default_dirs`` is any default component folder; ``default_layout`` also counts a root ``.mcp.json``
     or ``.lsp.json``. OpenClaw uses separate facts for its selected manifest and default markers.
     """
     facts: dict[str, Any] = {"plugin_name": root.name, "manifest_invalid": False, "declares_components": False}
-    facts["invalid_claude"] = False
+    facts["invalid_claude"] = facts["unchecked_claude"] = False
     facts["nameless_claude"] = facts["unparsed_claude"] = facts["claude_declares_components"] = False
     for fmt, rel in MANIFESTS.items():
         path = root / rel
         facts[f"fmt_{fmt}"] = _is_file(path)
         if not facts[f"fmt_{fmt}"] or path.suffix != ".json":
             continue
-        raw = None
         try:
             raw = _read_manifest_bytes(root, rel)
-            data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
         except (OSError, ValueError, RuntimeError):
             facts["manifest_invalid"] = True
             facts[f"fmt_{fmt}"] = False
             if fmt == "claude":
+                facts["unchecked_claude"] = True
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            facts["manifest_invalid"] = True
+            facts[f"fmt_{fmt}"] = False
+            if fmt == "claude":
                 facts["invalid_claude"] = True
-                lenient = _claude_lenient(raw) if raw is not None else _UNPARSED
+                lenient = _claude_lenient(raw)
                 facts["unparsed_claude"] = lenient is _UNPARSED
                 facts["nameless_claude"] = lenient is not _UNPARSED and _claude_name_invalid(lenient)
                 facts["claude_declares_components"] = _declares_components(lenient)
@@ -455,7 +462,8 @@ def evaluate_plugin(
     openclaw_bundle_unconfirmed = profile["harness"] == "openclaw" and (
         facts.get("openclaw_native_path") or facts.get("openclaw_manifest_unchecked")
     )
-    if worst < 2 and not openclaw_bundle_unconfirmed:
+    claude_bundle_unconfirmed = profile["harness"] == "claude-code" and facts.get("unchecked_claude")
+    if worst < 2 and not (openclaw_bundle_unconfirmed or claude_bundle_unconfirmed):
         for kind, outcome in (section.get("components") or {}).items():
             n = facts["components"].get(kind, 0)
             effect = OUTCOME_EFFECT[outcome]

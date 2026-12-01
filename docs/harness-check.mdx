@@ -310,6 +310,12 @@ bundle contains a file at any of these relative paths.
 - `.plugin/plugin.json`
 - `plugin.json`
 - `plugin.yaml`
+- `openclaw.plugin.json` (current GitHub source)
+
+A root `openclaw.plugin.json` is enough to show the plugin panel, even when
+the folder has no skills. When OpenClaw selects native discovery and finds
+the manifest, its row shows `degraded` with the outcome
+`native compatibility unchecked`.
 
 With the current GitHub source, you can also pass a conventional manifest file
 or folder. Passing `.claude-plugin/plugin.json` checks the outer plugin even
@@ -320,8 +326,8 @@ the expected manifest file, such as `.claude-plugin/plugin.json`. A folder
 containing only `marketplace.json` remains the scan target, even if its parent
 has a Codex manifest.
 
-Bundles with only `agent_plugin.yaml`, `agent_plugin.yml`, or
-`openclaw.plugin.json` receive skill-level results for any discoverable skills.
+Bundles with only `agent_plugin.yaml` or `agent_plugin.yml` receive skill-level
+results for any discoverable skills.
 When the command finds neither a supported plugin manifest nor skills, it
 exits `1`. Use [Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
 to check component inventory for those manifests.

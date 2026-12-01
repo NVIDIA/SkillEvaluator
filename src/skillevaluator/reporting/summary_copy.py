@@ -6,6 +6,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 
+from skillevaluator.subject_wording import reword
+
 SKILL_LIFT_DEFINITION = (
     "Skill Lift compares Overall on the metrics and cases both arms scored, so it can differ from subtracting the "
     "displayed Overall scores."
@@ -78,7 +80,7 @@ def pass_at_k_summary(pass_at_k: object, attempt_policy: object = None) -> str |
         else:
             shared_clause = " Shared-metric pass-rate difference N/A."
 
-    return (
+    return reword(
         f"Pass@{k} (supporting reliability: share of cases with a passing attempt, "
         f"attempt passes at {threshold_text}): with skill {with_rate_text}, "
         f"without skill {without_rate_text}; Pass-rate difference {delta_text}.{shared_clause}"

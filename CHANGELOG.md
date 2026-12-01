@@ -4,8 +4,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Native bundle evaluation accepts packages containing only hooks, LSP servers,
+  or supported settings when a selected native adapter can stage them. Each
+  agent's native plan must support a present component; unsupported plans are
+  refused in native mode or fall back in auto mode with the reason recorded.
+  Packages with no runnable plan stop before any trial, naming their components
+  and the selected agents' loading modes.
+
+- Stable PR comments can verify scans routed through an approved shared component.
+
+## 1.3.0 - 2026-11-29
+
+- Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.
+
 ### Added
 
+- Bundle runs name their arms and baseline lift after the bundle in the console,
+  HTML report and benchmark card; see [What the scores call the bundle](docs/bundle-evaluation.mdx#what-the-scores-call-the-bundle).
 - All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
   on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
   `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
@@ -184,12 +201,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- Native bundle evaluation accepts packages containing only hooks, LSP servers,
-  or supported settings when a selected native adapter can stage them. Each
-  agent's native plan must support a present component; unsupported plans are
-  refused in native mode or fall back in auto mode with the reason recorded.
-  Packages with no runnable plan stop before any trial, naming their components
-  and the selected agents' loading modes.
+- Local Tier 3 shell commands map virtual paths once, preserving existing host
+  paths when a run or installed runtime is under `/workspace` or contains
+  another virtual root. Artifact directory checks and collection retain the
+  intended host locations, including quoted paths and paths attached to short
+  options such as `-I`, `-C`, and `-o`.
 - `harness-check` checks a plugin's manifest file or manifest folder (for
   example `.claude-plugin/plugin.json`) as the plugin folder it belongs to. In
   `--json` output the plugin entry for such a target is now keyed by the plugin

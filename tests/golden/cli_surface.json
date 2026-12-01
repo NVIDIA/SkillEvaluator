@@ -1226,6 +1226,7 @@
         {"default": "False", "is_flag": true, "name": "llm", "opts": ["--llm", "--tier1-llm"], "param_type": "option", "secondary_opts": ["--no-llm", "--no-tier1-llm"], "type": "boolean"},
         {"default": "False", "is_flag": true, "name": "llm_verify", "opts": ["--llm-verify"], "param_type": "option", "type": "boolean"},
         {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
+        {"multiple": true, "name": "skillspector_baseline_for", "opts": ["--skillspector-baseline-for"], "param_type": "option", "type": "<text file>"},
         {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
         {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer"},
         {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},

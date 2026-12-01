@@ -997,6 +997,16 @@ Fingerprints only match static-only runs: `tier1 --no-llm`, or `validate` and `s
 
 A baseline stored inside the skill is excluded from the scan, including when SkillEvaluator scans a staged copy without `evals/` outputs. For a folder of skills, the same baseline applies to each skill, and rule paths are relative to each skill.
 
+To give a bundle's scan units independent baselines, repeat `--skillspector-baseline-for UNIT FILE` in `validate`. Use `.` for bundle-owned files and the exact bundle-relative directory for each member. Rule paths are relative to their selected unit. A unit with no specified baseline runs without suppressions.
+
+```bash title="Apply separate bundle and member baselines"
+skillevaluator validate ./my-bundle --tiers 1 \
+  --skillspector-baseline-for . ./trusted/bundle.yaml \
+  --skillspector-baseline-for skills/summarize ./trusted/summarize.yaml
+```
+
+Each unit can be specified once. This option requires the `security` check and is incompatible with `--skillspector-baseline` and `--hook-waivers`. The latter uses a single whole-bundle scan. SkillEvaluator resolves the caller-selected parent directory, then pins the bytes of a regular baseline file without following links to the file. SkillSpector leaves the selected in-bundle policy files out of its scan. JSON reports include `scan_unit` with the results for each scoped baseline, alongside its file, digest, and suppression counts.
+
 For a single-skill target, when SkillSpector is installed, JSON reports record the outcome under `results[].skillspector_baseline`:
 
 - `status`: `applied`, `no_matches`, `fingerprint_version_mismatch`, `llm_stage_unmatched`, or `not_applied`.

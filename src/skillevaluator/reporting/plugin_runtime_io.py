@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from skillevaluator.reporting.plugin_runtime import SCHEMA_VERSION, SECTIONS, RuntimePluginReport
+from skillevaluator.reporting.plugin_runtime import OPTIONAL_SECTIONS, SCHEMA_VERSION, SECTIONS, RuntimePluginReport
 from skillevaluator.reporting.plugin_static import MAX_OUTPUT_BYTES, _clean_text, _count, _number
 from skillevaluator.utils.secure_fs import SecureRoot
 from skillevaluator.utils.structured_data import load_bounded_json
@@ -29,7 +29,7 @@ def _settle(value: str) -> tuple[str, bool]:
     return value, cut
 
 
-def _validate(payload: object) -> RuntimePluginReport:
+def _validate(payload: object, *, expected_run_id: str | None = None) -> RuntimePluginReport:
     if (
         not isinstance(payload, dict)
         or type(payload.get("schema_version")) is not int
@@ -55,6 +55,8 @@ def _validate(payload: object) -> RuntimePluginReport:
         if not isinstance(payload.get(key), str):
             raise ValueError(f"Invalid runtime report {key}")
         payload[key] = settle(payload[key])
+    if expected_run_id is not None and payload["run_id"] != expected_run_id:
+        raise ValueError("Runtime report belongs to a different run")
     source = payload.get("source")
     if (
         not isinstance(source, dict)
@@ -64,7 +66,8 @@ def _validate(payload: object) -> RuntimePluginReport:
         raise ValueError("Invalid runtime report source")
     payload["source"] = {key: settle(value) for key, value in source.items()}
     sections = payload.get("sections")
-    if not isinstance(sections, list) or len(sections) != len(SECTIONS):
+    required = SECTIONS.keys() - OPTIONAL_SECTIONS
+    if not isinstance(sections, list) or not len(required) <= len(sections) <= len(SECTIONS):
         raise ValueError("Invalid runtime report sections")
     seen, row_count = set(), 0
     for section in sections:
@@ -102,6 +105,8 @@ def _validate(payload: object) -> RuntimePluginReport:
         if _count(total) is None or _count(omitted) is None or total != len(rows) + omitted:
             raise ValueError("Invalid runtime report omission counts")
         row_count += len(rows)
+    if not required <= seen:
+        raise ValueError("Invalid runtime report sections")
     if row_count > 256:
         raise ValueError("Runtime report row bound exceeded")
     allowed = {
@@ -125,7 +130,7 @@ def _validate(payload: object) -> RuntimePluginReport:
     return RuntimePluginReport(serialized)
 
 
-def runtime_report_from_payload(payload: object) -> RuntimePluginReport:
+def runtime_report_from_payload(payload: object, *, expected_run_id: str | None = None) -> RuntimePluginReport:
     """Validate a bounded, detached snapshot supplied by an in-process caller."""
     chunks = []
     size = 0
@@ -135,7 +140,7 @@ def runtime_report_from_payload(payload: object) -> RuntimePluginReport:
             raise ValueError("Runtime report exceeds its publication bound")
         chunks.append(chunk)
     detached = load_bounded_json("".join(chunks), max_nodes=50_000, max_tokens=50_000, max_collection_items=4096)
-    return _validate(detached)
+    return _validate(detached, expected_run_id=expected_run_id)
 
 
 def save_plugin_runtime_report(report: RuntimePluginReport, run_dir: Path) -> None:
@@ -148,12 +153,12 @@ def save_plugin_runtime_report(report: RuntimePluginReport, run_dir: Path) -> No
     write_output_file_atomically(run_dir / RUNTIME_REPORT_FILENAME, encoded)
 
 
-def load_plugin_runtime_report(run_dir: Path) -> RuntimePluginReport:
-    """Replay a selected snapshot; missing older snapshots are explicitly unavailable."""
+def load_plugin_runtime_report(run_dir: Path, *, expected_run_id: str | None = None) -> RuntimePluginReport:
+    """Replay a selected snapshot, optionally requiring the identity of a scored run."""
     try:
         with SecureRoot(run_dir) as root:
             raw, _ = root.read_bytes(Path(RUNTIME_REPORT_FILENAME), MAX_OUTPUT_BYTES)
         payload = load_bounded_json(raw.decode("utf-8"), max_nodes=50_000, max_tokens=50_000, max_collection_items=4096)
-        return _validate(payload)
+        return _validate(payload, expected_run_id=expected_run_id)
     except (OSError, UnicodeError, ValueError) as exc:
         raise ValueError(f"Saved private runtime report unavailable: {exc}") from exc

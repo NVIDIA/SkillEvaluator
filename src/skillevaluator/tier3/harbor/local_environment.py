@@ -33,6 +33,7 @@ from skillevaluator.tier3.harbor.local_runtime import (
     LOCAL_RUNTIME_AGENTS,
     default_runtime_root,
     local_subprocess_env,
+    rewrite_local_command_paths,
     runtime_bin_dirs,
     runtime_command_roots,
     validate_runtime_root,
@@ -484,6 +485,7 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         allow_net: str | bool | None = None,
         inherit_agent_keys: str | bool | None = None,
         strict_reads: str | bool | None = None,
+        planted_canary: bool = False,
         **kwargs,
     ):
         if runtime_agent not in LOCAL_RUNTIME_AGENTS:
@@ -503,6 +505,7 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
             inherit_agent_keys, env_var=local_sandbox.INHERIT_AGENT_KEYS_ENV
         )
         self._strict_reads = local_sandbox.coerce_flag(strict_reads, env_var=local_sandbox.STRICT_READS_ENV)
+        self._planted_canary = planted_canary is True
         self._sandbox: local_sandbox.Sandbox | None = None
         self._active_processes: dict[
             asyncio.subprocess.Process,
@@ -593,10 +596,6 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         # source/destination files; secure_copy keeps its no-follow policy.
         if self._logs_dir.resolve().is_relative_to(path.resolve()):
             raise ValueError("local logs parent cannot be transferred; select a role or the artifacts directory")
-
-    @classmethod
-    def preflight(cls) -> None:
-        return None
 
     def _validate_definition(self) -> None:
         if not self.environment_dir.exists():
@@ -1537,6 +1536,10 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         if linked_root_src.is_dir():
             self._copy_dir_contents(linked_root_src, self._workspace)
 
+        if self._planted_canary:
+            # Only the evaluator's launch can opt into the decoy projection.
+            self._copy_dir_contents(self.environment_dir / "skilleval-canary", self._workspace / ".skilleval")
+
         codex_config = self.environment_dir / "codex-config" / "config.toml"
         if codex_config.is_file():
             shutil.copy2(codex_config, self._home / ".codex" / "config.toml")
@@ -1960,10 +1963,11 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         ]
 
     def _rewrite_command(self, command: str) -> str:
-        rewritten = command
-        for remote, local in self._path_map():
-            rewritten = self._replace_shell_path(rewritten, remote, local)
-        return rewritten
+        return rewrite_local_command_paths(
+            command,
+            self._path_map(),
+            host_roots=(*self._allowed_write_roots(), self._runtime_root, Path(sys.executable).parent),
+        )
 
     def _rewrite_raw_paths(self, value: str) -> str:
         path_map = dict(self._path_map())
@@ -1984,43 +1988,6 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
             return f"{path_map[match.group('root')]}{separator}"
 
         return pattern.sub(replace, value)
-
-    @staticmethod
-    def _replace_shell_path(command: str, remote: str, local: Path) -> str:
-        """Replace a container path while preserving shell token boundaries."""
-        output: list[str] = []
-        index = 0
-        quote = ""
-        local_text = str(local)
-        shell_boundaries = "/ \t\r\n'\";&|<>"
-        while index < len(command):
-            if command.startswith(remote, index) and (
-                index + len(remote) == len(command) or command[index + len(remote)] in shell_boundaries
-            ):
-                if quote == "'":
-                    replacement = local_text.replace("'", "'\"'\"'")
-                elif quote == '"':
-                    replacement = (
-                        local_text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
-                    )
-                else:
-                    replacement = shlex.quote(local_text)
-                output.append(replacement)
-                index += len(remote)
-                continue
-
-            char = command[index]
-            output.append(char)
-            if char == "\\" and quote != "'" and index + 1 < len(command):
-                index += 1
-                output.append(command[index])
-            elif char in {"'", '"'}:
-                if not quote:
-                    quote = char
-                elif quote == char:
-                    quote = ""
-            index += 1
-        return "".join(output)
 
     def _rewrite_uploaded_scripts(self, target: Path) -> None:
         if target.is_file():
@@ -2050,6 +2017,13 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
         if path is None:
             return self._workspace
         raw = str(path)
+        candidate = Path(raw)
+        if candidate.is_absolute() and any(
+            candidate.is_relative_to(root.absolute()) for root in self._allowed_write_roots()
+        ):
+            if not self._path_is_within_allowed_local_roots(candidate):
+                raise ValueError(f"path {raw} is outside the local run directory")
+            return candidate
         # Normalize logical spellings before choosing a role mapping, without
         # following untrusted filesystem links through the virtual parent.
         logical = str(PurePosixPath(raw))
@@ -2060,7 +2034,6 @@ class SkillEvaluatorLocalEnvironment(BaseEnvironment):
                 return local / logical[len(remote) + 1 :]
         if raw.startswith("~/"):
             return self._home / raw[2:]
-        candidate = Path(raw)
         if candidate.is_absolute():
             if not self._path_is_within_allowed_local_roots(candidate):
                 raise ValueError(f"path {raw} is outside the local run directory")

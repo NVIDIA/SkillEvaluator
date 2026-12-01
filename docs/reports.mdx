@@ -2066,6 +2066,16 @@ another model.
 Exit codes and a ready-made JSON gating recipe live in
 [Gate Your CI](/skills/skillevaluator/ci-integration).
 
+## Compare two reports
+
+`report-diff` reads two JSON reports from `-r json` and lists findings the second run introduced, findings it fixed, and the quality-score change for each skill scored in both, including each skill in a catalog (`results[].quality_scores_all`).
+
+```bash
+skillevaluator report-diff before.json after.json --fail-on-new=high
+```
+
+Exit 1 when a new finding is at or above the threshold (`low` when `--fail-on-new` has no severity). Exit 2 when an input is unreadable or not a SkillEvaluator JSON report. Different report versions warn and still compare. The [command reference](/skills/skillevaluator/cli-reference#report-diff) has the JSON fields.
+
 ## Next steps
 
 <CardGroup cols={2}>

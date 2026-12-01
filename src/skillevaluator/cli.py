@@ -305,6 +305,7 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
         "Tier 3 · Live evaluation",
         ("create-eval-dataset", "init-custom-grader", "init-harbor-task", "compare", "view", "harbor-view"),
     ),
+    ("Reports", ("report-diff",)),
 )
 
 
@@ -5280,6 +5281,10 @@ tier3.add_command(
         context_settings=CONTEXT_SETTINGS,
     )
 )
+
+from skillevaluator.cli_report_diff import build_report_diff_command
+
+cli.add_command(build_report_diff_command(cli.command_class, CONTEXT_SETTINGS))
 
 from skillevaluator.tier3.decoy_commands import select_decoys_command
 from skillevaluator.tier3.grader_validation import validate_grader

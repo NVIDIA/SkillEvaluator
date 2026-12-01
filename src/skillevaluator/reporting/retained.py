@@ -70,6 +70,34 @@ def _strings(value: Any, field: str) -> list[str]:
     return list(value)
 
 
+def _quality_record(quality: dict, field: str, *, catalog_average: bool = False) -> None:
+    if catalog_average:
+        count = quality.get("skill_count")
+        _require(type(count) is int and count > 0, f"Invalid {field}.skill_count")
+    else:
+        _text(quality.get("skill_name"), f"{field}.skill_name")
+    _text(quality.get("grade"), f"{field}.grade")
+    score = quality.get("overall_score")
+    _require(type(score) in (int, float) and 0 <= score <= 100, f"Invalid {field} overall_score")
+    for key in ("dimensions",) if catalog_average else ("dimensions", "metrics"):
+        _require(isinstance(quality.get(key), dict), f"Invalid {field}.{key}")
+    for dimension in quality["dimensions"].values():
+        _require(isinstance(dimension, dict), "Invalid quality dimension")
+        for key in ("score", "weight"):
+            _require(type(dimension.get(key)) in (int, float), f"Invalid dimension.{key}")
+        _require(0 <= dimension["score"] <= 100 and 0 <= dimension["weight"] <= 1, "Invalid dimension score or weight")
+        _require(
+            type(dimension.get("issues_count")) is int and dimension["issues_count"] >= 0,
+            "Invalid dimension issues_count",
+        )
+        if catalog_average:
+            continue
+        _require(
+            isinstance(dimension.get("issues"), list) and all(isinstance(issue, dict) for issue in dimension["issues"]),
+            "Invalid dimension issues",
+        )
+
+
 def _typed_metadata(metadata: dict) -> None:
     """Validate nested containers dereferenced by native report templates."""
     workflow = metadata.get("workflow")
@@ -81,29 +109,13 @@ def _typed_metadata(metadata: dict) -> None:
             if "reason" in stage:
                 _text(stage["reason"], "workflow reason")
     quality = metadata.get("quality_scores")
+    per_skill = metadata.get("quality_scores_all")
     if quality is not None:
-        for key in ("skill_name", "grade"):
-            _text(quality.get(key), f"quality.{key}")
-        score = quality.get("overall_score")
-        _require(type(score) in (int, float) and 0 <= score <= 100, "Invalid quality overall_score")
-        for key in ("dimensions", "metrics"):
-            _require(isinstance(quality.get(key), dict), f"Invalid quality.{key}")
-        for dimension in quality["dimensions"].values():
-            _require(isinstance(dimension, dict), "Invalid quality dimension")
-            for key in ("score", "weight"):
-                _require(type(dimension.get(key)) in (int, float), f"Invalid dimension.{key}")
-            _require(
-                0 <= dimension["score"] <= 100 and 0 <= dimension["weight"] <= 1, "Invalid dimension score or weight"
-            )
-            _require(
-                type(dimension.get("issues_count")) is int and dimension["issues_count"] >= 0,
-                "Invalid dimension issues_count",
-            )
-            _require(
-                isinstance(dimension.get("issues"), list)
-                and all(isinstance(issue, dict) for issue in dimension["issues"]),
-                "Invalid dimension issues",
-            )
+        # A catalog's ``quality`` is the collection average: it has a skill
+        # count instead of a name and metrics, and it sits beside per-skill scores.
+        _quality_record(quality, "quality", catalog_average=per_skill is not None and "skill_name" not in quality)
+    for item in per_skill or ():
+        _quality_record(item, "quality_scores_all item")
     policy = metadata.get("policy")
     if policy is not None:
         for key in ("profile", "audience", "digest", "source"):
@@ -276,6 +288,11 @@ def retained_results(
         for source, dest in mappings.items():
             if source in row:
                 metadata[dest] = mapping(row[source], source)
+        # A catalog's per-skill quality scores sit beside its collection average.
+        if "quality_scores_all" in row:
+            per_skill = row["quality_scores_all"]
+            _require(isinstance(per_skill, list), "Invalid quality_scores_all")
+            metadata["quality_scores_all"] = [mapping(item, "quality_scores_all item") for item in per_skill]
         if "skillspector_version" in row:
             metadata["skillspector_version"] = _text(row["skillspector_version"], "skillspector_version")
         # Revalidated like every report boundary; a non-canonical record is left out.
@@ -372,7 +389,10 @@ def retained_results(
             )
         if "quality_scores" in metadata:
             quality = metadata["quality_scores"]
-            _require(isinstance(quality.get("skill_name"), str), "Invalid quality skill_name")
+            _require(
+                isinstance(quality.get("skill_name"), str) or "quality_scores_all" in metadata,
+                "Invalid quality skill_name",
+            )
             for key in ("overall_score", "score"):
                 if key in quality:
                     _require(type(quality[key]) in (int, float) and 0 <= quality[key] <= 100, "Invalid quality score")

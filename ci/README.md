@@ -169,8 +169,9 @@ reports. No Pages settings, site history branch or report URL are needed.
    - For `skill-checks-stable.yml@stable`, use the
      [stable comment template](templates/manual/comment-skill-checks-stable.yml) once
      the channel includes `comment-skill-checks-stable.yml`.
-   - For a versioned scan, use the
-     [1.2.1 comment template](bundles/1.2.1/comment-skill-checks.yml).
+   - For a versioned scan, copy the comment template from the same bundle as
+     your scan workflow. For new setups, use the
+     [1.3.0 comment template](bundles/1.3.0/comment-skill-checks.yml).
      Set its `uses:` and `tools-ref` to the reviewed comment revision and
      `trusted-evaluator-shas` to the approved scanner revision.
 3. After all scan-file edits, run
@@ -284,6 +285,13 @@ The comments-only workflow accepts the same `trusted-wrapper-workflows` and
 caller blob approvals. Its wrapper continues to forward scan settings and pins;
 the standard comment renderer stays in SkillEvaluator.
 
+For a shared component that follows the stable scanner, call
+`comment-skill-checks-stable.yml@stable` with `scan-workflow` set to the exact
+component that the approved consumer scan file calls. Use a stable release that
+declares this input. The commenter reads the public stable scan workflow at the
+historical commit and verifies that it pins the evaluator that signed the run.
+Existing direct stable callers can omit this input.
+
 Direct consumers need no wrapper configuration. If the scan calls a shared
 workflow that then calls SkillEvaluator, use a reviewed publisher revision that
 exposes `trusted-wrapper-workflows`. The archived 0.7.1 publisher pin predates
@@ -327,7 +335,8 @@ commit. Component maintainers can update evaluator pins behind the approved tag
 without changing each consumer; edits to the consumer scan file still need a
 new approved blob. Tag delegation grants that component control over evaluator
 versions and common policy, so enable it only for a component your team trusts.
-Multiple wrapper levels and matrix callers require the explicit SHA allowlists.
+The stable comments setup above supports one additional stable scanner wrapper.
+Other nested configurations and matrix callers require explicit SHA allowlists.
 
 `skillevaluator ci init` detects this existing caller, keeps its configuration,
 and prepares the publisher and caller approval automatically. The CLI checks

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.dataset_sufficiency import MIN_DISTINCT_CASES
 
 
@@ -179,7 +180,7 @@ def format_evidence_volume(value: object) -> str | None:
             arm_scored = _count(details.get("attempts_scored"))
             arm_execution_failures = _count(details.get("execution_failures"))
             arm_judge_failures = _count(details.get("judge_failures"))
-            label = "with skill" if arm == "with_skill" else "without skill"
+            label = reword("with skill" if arm == "with_skill" else "without skill")
             scored_text = (
                 f"{arm_scored} scored {'attempt' if arm_scored == 1 else 'attempts'}"
                 if arm_scored == arm_planned

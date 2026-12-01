@@ -53,6 +53,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The host-side Tier 3 report judge honors the configured judge model and tries
+  each listed fallback once when the provider rejects a missing or inaccessible
+  model. With `LLM_JUDGE_FALLBACK_POLICY=replace`, the host omits Claude's
+  automatic refusal fallback.
 - The `harness-check` plugin panel distinguishes broken Claude Code manifests
   from missing manifests, checks plugin names, and recognizes declared
   components in manifests with a UTF-8 byte order mark. If the panel cannot

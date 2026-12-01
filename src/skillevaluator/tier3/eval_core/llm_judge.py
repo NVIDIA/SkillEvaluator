@@ -14,6 +14,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from functools import partial
 from typing import Any
 
 from skillevaluator.inference.json_span import (
@@ -22,6 +23,7 @@ from skillevaluator.inference.json_span import (
     balanced_json_container_end,
     json_nesting_within_limit,
 )
+from skillevaluator.inference.retry import extract_http_status
 from skillevaluator.inference.types import EmptyLLMResponseError, LLMClientTruncatedError
 from skillevaluator.provider_config import (
     MAX_COMPLETION_TOKENS,
@@ -271,26 +273,43 @@ def call_public_llm(
     and Bedrock. Keeping this judge on that path prevents provider behavior from
     drifting between dataset generation, Tier 1, and Tier 3.
     """
-    _ = timeout, allow_model_fallback
+    fallback_policy = os.environ.get("LLM_JUDGE_FALLBACK_POLICY", "").strip().lower() or "append"
+    if fallback_policy not in {"append", "replace"}:
+        return None, "LLM_JUDGE_FALLBACK_POLICY must be append or replace"
     try:
         from skillevaluator.inference.client import LLMClient
 
-        client = LLMClient(
-            model=model,
+        make_client = partial(
+            LLMClient,
             api_key=api_key,
             max_tokens=max_tokens,
             temperature=temperature,
             reasoning_effort=JUDGE_REASONING_EFFORT,
+            allow_refusal_fallback=allow_model_fallback and fallback_policy == "append",
         )
-        return (
-            client.completions(
-                "You are a precise evaluation judge.",
-                prompt,
-                response_schema=response_schema,
-                schema_name=schema_name,
-            ),
-            None,
+        primary = make_client(
+            model=model or os.environ.get("LLM_JUDGE_MODEL") or os.environ.get("SKILL_EVAL_JUDGE_MODEL")
         )
+        models = _fallback_models(primary.model) if allow_model_fallback else [primary.model]
+        for index, candidate in enumerate(models):
+            client = make_client(model=candidate) if index else primary
+            try:
+                content = client.completions(
+                    "You are a precise evaluation judge.",
+                    prompt,
+                    response_schema=response_schema,
+                    schema_name=schema_name,
+                )
+            except Exception as exc:
+                # Shared clients exhaust their per-model retry budget first.
+                # Only a missing or inaccessible model selects the next one.
+                if index == len(models) - 1 or extract_http_status(exc) not in {400, 403, 404}:
+                    raise
+                if getattr(exc, "code", None) != "model_not_found" and not _should_try_fallback(str(exc)):
+                    raise
+            else:
+                return content, None
+        return None, "No judge model configured"
     except EmptyLLMResponseError:
         return "", None
     except LLMClientTruncatedError as exc:

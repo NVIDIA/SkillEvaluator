@@ -1245,3 +1245,75 @@ def test_schema_rejection_grammar_accepts_direct_option_errors(message: str) -> 
     eval_template = load_harbor_eval_template("harbor_template_eval_rejection_grammar")
     assert client_mod._message_rejects_schema_option(message)
     assert eval_template._message_rejects_schema_option(message)
+
+
+@pytest.mark.parametrize("policy", ["append", " Replace "])
+def test_host_judge_tries_only_distinct_configured_models_on_missing_model(monkeypatch, policy):
+    import httpx
+    import openai
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_JUDGE_MODEL", "primary")
+    monkeypatch.setenv("SKILL_EVAL_JUDGE_MODEL", "lower-priority")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", "primary, backup, backup")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_POLICY", policy)
+    missing = openai.NotFoundError(
+        "model not found",
+        response=httpx.Response(404, request=httpx.Request("POST", "https://example.test/")),
+        body={"code": "model_not_found"},
+    )
+    with patch("openai.OpenAI") as sdk:
+        create = sdk.return_value.chat.completions.create
+        reply = MagicMock()
+        reply.choices = [MagicMock(finish_reason="stop", message=MagicMock(content="result", refusal=None))]
+        create.side_effect = [missing, reply]
+        assert llm_judge.call_public_llm("prompt") == ("result", None)
+        assert [call.kwargs["model"] for call in create.call_args_list] == ["primary", "backup"]
+        create.reset_mock()
+        create.side_effect = missing
+        content, error = llm_judge.call_public_llm("prompt", model="explicit", allow_model_fallback=False)
+        assert content is None and "model not found" in error
+        assert [call.kwargs["model"] for call in create.call_args_list] == ["explicit"]
+
+
+@pytest.mark.parametrize(
+    ("policy", "expect_target"), [("", True), ("append", True), (" Replace ", False), ("other", None)]
+)
+def test_host_judge_native_claude_respects_fallback_policy(monkeypatch, policy, expect_target):
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_POLICY", policy)
+    with patch("anthropic.Anthropic") as sdk:
+        create = sdk.return_value.messages.create
+        if expect_target is None:
+            assert llm_judge.call_public_llm("prompt") == (None, "LLM_JUDGE_FALLBACK_POLICY must be append or replace")
+            sdk.assert_not_called()
+            return
+        create.return_value.content = [MagicMock(type="text", text="result")]
+        create.return_value.stop_reason = "end_turn"
+        assert llm_judge.call_public_llm("prompt", model="claude-opus-5-5") == ("result", None)
+        request = create.call_args.kwargs
+        assert ("fallbacks" in request.get("extra_body", {})) == expect_target
+        assert ("anthropic-beta" in request.get("extra_headers", {})) == expect_target
+
+
+@pytest.mark.parametrize("status", [401, 429])
+def test_host_judge_stops_on_authentication_and_quota_errors(monkeypatch, status):
+    import httpx
+    import openai
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", "backup")
+    monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "0")
+    with patch("openai.OpenAI") as sdk:
+        create = sdk.return_value.chat.completions.create
+        create.side_effect = openai.APIStatusError(
+            "request denied",
+            response=httpx.Response(status, request=httpx.Request("POST", "https://example.test/")),
+            body={},
+        )
+        content, error = llm_judge.call_public_llm("prompt", model="primary")
+        assert content is None and "request denied" in error
+        assert {call.kwargs["model"] for call in create.call_args_list} == {"primary"}

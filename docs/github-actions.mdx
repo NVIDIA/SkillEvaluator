@@ -27,8 +27,8 @@ this same policy `external`; that label does not publish your repository or repo
 
 ### Copy the ready-to-use template
 
-Open [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/skill-checks.yml)
-from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.2.1).
+Open [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.1/skill-checks.yml)
+from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.3.1).
 Use GitHub's **Raw** view to copy it into `.github/workflows/skill-checks.yml`.
 The template already supplies pinned workflow and image versions.
 
@@ -50,7 +50,7 @@ Use your own skill folders. Keep `auto` to scan changed skills in PRs;
 `all` checks the configured collection. If your default branch is not `main`,
 update the template's push branch.
 
-The 1.2.1 template supports `enforcement-mode`. Omit it for strict merge
+The template supports `enforcement-mode`. Omit it for strict merge
 gating, or choose advisory enforcement as described below.
 
 ### Commit the workflow and open a skill PR
@@ -64,7 +64,7 @@ reusable workflow and actions.
 <Note>
   The released template provides **checks and downloadable reports**.
   Add [PR comments](#enable-pr-comments) or [hosted reports and PR comments](#enable-hosted-reports)
-  with a second workflow. Both templates are included in the 1.2.1 bundle.
+  with a second workflow. Both templates are included in the release bundle.
 </Note>
 
 <Accordion title="I prefer to inspect the source templates">
@@ -221,7 +221,7 @@ error, 10 warning, and 10 notice annotations per step; see
     when scanning large collections.
   </Accordion>
   <Accordion title="Use advisory enforcement">
-    The 1.2.1 bundle pins a matching workflow and scanner image with
+    The current bundle pins a matching workflow and scanner image with
     `enforcement-mode` support. For an existing 0.8.0 workflow, review both
     pins together before adding this input; the older workflow does not
     accept it.
@@ -306,7 +306,7 @@ If your checks follow `@stable`, use the [stable comment setup](#set-up-stable-p
 For versioned checks, follow the pinned setup below.
 
 <Note>
-  The 1.2.1 bundle includes the comments-only workflow; the archived 0.9.0
+  The current bundle includes the comments-only workflow; the archived 0.9.0
   bundle does not. Default `skillevaluator ci init` feedback still configures
   the hosted publisher.
 </Note>
@@ -314,7 +314,7 @@ For versioned checks, follow the pinned setup below.
 1. Keep the **Skill checks** scan as one reusable job in
    `.github/workflows/skill-checks.yml`, with its reviewed evaluator and image
    pins. Enable `id-token: write` for signed execution receipts.
-2. Add the [comment workflow template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/comment-skill-checks.yml)
+2. Add the [comment workflow template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.1/comment-skill-checks.yml)
    as `.github/workflows/comment-skill-checks.yml`. Pin its workflow and tools to
    the reviewed comment revision, approve the scanner revision, and set
    `trusted-caller-blobs` to the output of
@@ -342,7 +342,7 @@ succeeds**. It needs a second workflow plus one-time hosting and approval settin
   get both workflows.
 </Card>
 
-Copy [publish-skill-reports.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/publish-skill-reports.yml)
+Copy [publish-skill-reports.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.1/publish-skill-reports.yml)
 from the same template folder as your scan workflow. Complete the one-time setup below,
 or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
 

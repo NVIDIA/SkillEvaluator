@@ -25,7 +25,13 @@ All notable changes to SkillEvaluator are documented in this file.
   applies the same anchor to reports from earlier images and rejects a
   supplied location that names no file.
 
+## 1.3.1 - 2026-11-30
+
+- Stable PR comments can verify scans routed through an approved shared component.
+
 ## 1.3.0 - 2026-11-29
+
+- Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.
 
 ### Added
 

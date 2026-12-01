@@ -76,13 +76,15 @@ def _no_engine(monkeypatch) -> None:
 # The option ------------------------------------------------------------------------------------------
 
 
-def test_the_option_is_offered_by_the_new_command_only_and_matches_the_modes_the_options_accept():
-    command = cli.commands["tier3"].commands["evaluate-plugin"]
-    (option,) = (param for param in command.params if "--lift-mode" in param.opts)
+def test_the_option_is_offered_by_the_bundle_commands_and_matches_the_modes_the_options_accept():
+    # ``validate`` offers it too, from the same definition; the skill command ``tier3 evaluate`` does not.
+    for command in (cli.commands["tier3"].commands["evaluate-plugin"], cli.commands["validate"]):
+        (option,) = (param for param in command.params if "--lift-mode" in param.opts)
 
-    assert isinstance(option.type, click.Choice) and option.default is None
-    # The command keeps its own copy of the choices to stay cheap to load: each must be a mode the workflow accepts.
-    assert tuple(option.type.choices) == LIFT_MODE_CHOICES == ("effectiveness", "integration", "both", "ladder")
+        assert isinstance(option.type, click.Choice) and option.default is None
+        # The command keeps its own copy of the choices to stay cheap to load: each must be a mode the workflow
+        # accepts.
+        assert tuple(option.type.choices) == LIFT_MODE_CHOICES == ("effectiveness", "integration", "both", "ladder")
     for mode in LIFT_MODE_CHOICES:
         assert PluginOptions(lift_mode=mode).lift_mode == mode
     assert "--lift-mode" not in CliRunner().invoke(cli, ["tier3", "evaluate", "--help"]).output

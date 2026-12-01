@@ -751,6 +751,9 @@ def emit_reports(
         for result in results
     )
     plugin_report_options = {"plugin_static": True} if has_static_plugin_evidence else {}
+    # A live bundle run keeps its runtime evidence on the Tier 3 result; the combined report carries it too.
+    if any(isinstance(result.metadata.get("plugin_runtime_report"), dict) for result in results):
+        plugin_report_options["plugin_runtime"] = True
     if "cli" in report_formats:
         # The CLI report previews failed Tier 3 source checks only when a file written below lists them all.
         CLIReporter(console=console, report_formats=report_formats, presentation_context=context).print_all(

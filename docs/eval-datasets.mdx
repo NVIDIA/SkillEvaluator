@@ -284,7 +284,7 @@ including sample sizes and the lack of independent human labels.
 
 ### Bundle cases
 
-A bundle run (`tier3 evaluate-plugin`, see
+A bundle run (`tier3 evaluate-plugin`, or `validate` with Tier 3 on a bundle; see
 [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation)) reads the same
 case format, plus two optional kinds of field that tell the run what the bundle's
 parts should do together.
@@ -449,7 +449,9 @@ configured provider, falling back to a deterministic template case when no
 key is available. Autopilot never overwrites an existing source; if
 `evals/evals.json` (or `evals/harbor/`) is already there, it runs with what
 you wrote. Dataset generation does not replace the provider and runtime
-requirements for the live evaluation. Use `validate PATH --no-autopilot` to
+requirements for the live evaluation. A bundle gets no generated case: `validate`
+refuses `--autopilot` for one when Tier 3 is requested, and its cases come from `evals/` or its member skills
+(see [Add a dataset](/skills/skillevaluator/bundle-evaluation#add-a-dataset)). For a skill, use `validate PATH --no-autopilot` to
 require an existing source instead of generating one.
 
 <Warning>
@@ -823,8 +825,10 @@ object containing
 `cases_with_expected_behaviors` and `gaps`. Native Harbor task sources do not
 receive this eval-dataset summary.
 
-`validate PATH` also checks the selected Tier 3 source (dataset entries and
-case IDs, `config.yml`, or the native Harbor task layout) before any live run.
+For a skill, `validate PATH` also checks the selected Tier 3 source (dataset entries and
+case IDs, `config.yml`, or the native Harbor task layout) before any live run. A
+bundle's workflow checks its own cases before any trial; see
+[Before any trial](/skills/skillevaluator/bundle-evaluation#before-any-trial).
 When that check fails, each error names the entry or file and what is wrong,
 for example `entry case-3: Missing required fields: question`:
 

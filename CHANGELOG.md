@@ -10,6 +10,8 @@ All notable changes to SkillEvaluator are documented in this file.
   whole-file text copies alongside parsed rows. A row beyond the JSON decoder
   nesting limit is reported as unreadable while healthy rows remain available.
 
+## 1.3.1 - 2026-11-30
+
 - Stable PR comments can verify scans routed through an approved shared component.
 
 ## 1.3.0 - 2026-11-29

@@ -18,6 +18,8 @@ All notable changes to SkillEvaluator are documented in this file.
   format; refreshing only the no-skill baseline does not make an old-format
   with-skill result comparable to a new run.
 
+## 1.3.1 - 2026-11-30
+
 - Stable PR comments can verify scans routed through an approved shared component.
 
 ## 1.3.0 - 2026-11-29

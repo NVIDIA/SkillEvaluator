@@ -169,6 +169,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
 - Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
   Keep the existing environment modes and agent pins. E2B keeps its
   fixed sandbox lease and accepts both timeout option spellings. Incomplete

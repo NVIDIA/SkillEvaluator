@@ -53,6 +53,17 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The `harness-check` plugin panel distinguishes broken Claude Code manifests
+  from missing manifests, checks plugin names, and recognizes declared
+  components in manifests with a UTF-8 byte order mark. If the panel cannot
+  safely read a Claude manifest, it reports compatibility as unchecked
+  (`CC-PLUGIN-MANIFEST-UNCHECKED`). For OpenClaw, the panel checks declared
+  native package extensions before client bundles, checks
+  the first present Codex, Cursor, or Claude manifest as JSON5, and accounts
+  for native root entrypoint fallback when that bundle fails, including
+  symlinks to in-plugin regular files with a single hard link. The panel
+  recognizes the native OpenClaw manifest on its own and reports native
+  compatibility as unchecked. The panel requires a recognized plugin manifest.
 - Tier 3 view, compare, history, and Python report discovery find retained
   bundle runs from a root or manifest input, including the default results
   folder and the historical layout.

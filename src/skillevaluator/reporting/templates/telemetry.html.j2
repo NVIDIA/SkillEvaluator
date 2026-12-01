@@ -34,7 +34,7 @@
     <p id="tier3-recorded-token-chart-description" class="chart-description">Recorded agent totals for both conditions: uncached prompt, cached prompt and completion tokens. Partial groups are labelled; missing components remain unavailable. Long chart labels may be shortened. <a href="#t3-recorded-token-usage-table">View recorded token values and scope labels.</a></p>
     <p id="tier3-recorded-token-chart-fallback" class="chart-fallback">Token chart unavailable. <a href="#t3-recorded-token-usage-table">Read the recorded token table.</a></p>
     {% endif %}
-    <details class="t3-details"><summary>Token accounting</summary><div class="t3-details-body">Prompt includes cached reads. Total = Prompt + Completion. Efficiency Tokens = Uncached prompt + Completion. Cached reads are never added to Prompt again. Change = with skill − without skill; percentages require a valid recorded comparison. No missing counters are estimated. Coverage shows measured / expected attempts; observed, partial and unscored attempts and recorded reasons follow when available.</div></details>
+    <details class="t3-details"><summary>Token accounting</summary><div class="t3-details-body">Prompt includes cached reads. Total = Prompt + Completion. Efficiency Tokens = Uncached prompt + Completion. Cached reads are never added to Prompt again. Change = {% set subject = subject_word() if subject_word is defined else 'skill' %}with {{ subject }} − without {{ subject }}; percentages require a valid recorded comparison. No missing counters are estimated. Coverage shows measured / expected attempts; observed, partial and unscored attempts and recorded reasons follow when available.</div></details>
     </div>
 </details>
 {% endif %}

@@ -210,10 +210,10 @@ Choose checks and optional hosted feedback, then review the setup PR.
 
 | Your repository | Ready-to-use template | Copy destination |
 | --- | --- | --- |
-| GitHub | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
-| GitLab | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing pipeline |
-| GitHub PR comments without hosting | [Optional comments](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/comment-skill-checks.yml) | [Setup for pinned and stable scans](https://docs.nvidia.com/skills/skillevaluator/github-actions#enable-pr-comments) |
-| GitHub hosted reports and PR comments | [Optional publisher](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/publish-skill-reports.yml) | Second workflow; complete [publisher setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/README.md#one-time-publisher-setup) |
+| GitHub | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
+| GitLab | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing pipeline |
+| GitHub PR comments without hosting | [Optional comments](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.0/comment-skill-checks.yml) | [Setup for pinned and stable scans](https://docs.nvidia.com/skills/skillevaluator/github-actions#enable-pr-comments) |
+| GitHub hosted reports and PR comments | [Optional publisher](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.0/publish-skill-reports.yml) | Second workflow; complete [publisher setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.0/README.md#one-time-publisher-setup) |
 
 Pick one optional feedback workflow. These run Tier 1 checks without a model
 key; [all-tier CI setup](https://docs.nvidia.com/skills/skillevaluator/advanced-ci)
@@ -325,6 +325,14 @@ issue.
 
 See [CHANGELOG.md](CHANGELOG.md) and
 [GitHub Releases](https://github.com/NVIDIA/SkillEvaluator/releases).
+
+## Star history
+
+<a href="https://www.star-history.com/?repos=nvidia%2Fskillevaluator&type=date&releases=&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&theme=dark&legend=bottom-right"/>
+   <img alt="Star history" src="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&legend=bottom-right"/>
+ </picture></a>
 
 ## License
 

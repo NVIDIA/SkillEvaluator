@@ -255,3 +255,27 @@ def test_bundle_catalog_note_counts_a_single_self_pair():
     result.add_success("plugin_catalog_comparison", "Compared", catalog_entries=3, self_matches_excluded=1)
     notes = tier2_scope_views([result])[1].notes
     assert "Compared one target against 2 catalog entries. Skipped 1 self pair." in notes
+
+
+def test_bundle_catalog_target_is_literal_and_sanitized_in_reports():
+    from io import StringIO
+
+    from rich.console import Console
+
+    from skillevaluator.reporting.cli import CLIReporter
+
+    result = ValidationResult(
+        validator_name="Inter-Plugin Deduplication",
+        metadata={"plugin_catalog_target": {"name": "example-bundle", "path": "team/\x1b[31m[bold]<member>"}},
+    )
+    stream = StringIO()
+    console = Console(file=stream, color_system=None, legacy_windows=False, width=120)
+    CLIReporter(console=console).print_all([result])
+    terminal = stream.getvalue()
+    assert "example-bundle (team/[bold]<member>)" in terminal
+    assert "\x1b" not in terminal
+
+    html = HTMLReporter(include_timestamp=False, content_label="Plugin").render_all([result])
+    section = html.split('id="tier2-across"', 1)[1].split("</section>", 1)[0]
+    assert "example-bundle (team/[bold]&lt;member&gt;)" in section
+    assert "\x1b" not in section

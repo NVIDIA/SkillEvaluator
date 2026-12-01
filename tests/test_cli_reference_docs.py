@@ -17,6 +17,7 @@ from pathlib import Path
 import click
 
 from skillevaluator.cli import cli
+from skillevaluator.cli_plugin_evaluation import BUNDLE_RUN_OPTION_NAMES
 
 REFERENCE = Path(__file__).resolve().parents[1] / "docs" / "cli-reference.mdx"
 TIER_GROUPS = {"tier1", "tier2", "tier3"}
@@ -131,3 +132,44 @@ def test_guard_ignores_hidden_commands_and_options() -> None:
     assert missing_options(root, "`shown` `team sync` --known --flip --no-flip --short-and-long --force-all") == [
         "team sync --force"
     ]
+
+
+def _section(page: str, heading: str) -> str:
+    """The text of one level-two section: from its heading to the next level-two heading."""
+    start = page.find(f"\n## {heading}\n")
+    assert start != -1, f"docs/cli-reference.mdx has no '## {heading}' section"
+    end = page.find("\n## ", start + 1)
+    return page[start:] if end == -1 else page[start:end]
+
+
+def _flag_cells(section: str) -> list[str]:
+    """The first cell of each table row, where the page names a flag (``\\|`` in a cell is not a separator)."""
+    return [re.split(r"(?<!\\)\|", line)[1] for line in section.splitlines() if line.startswith("| `")]
+
+
+def _undocumented_bundle_run_options(command: click.Command, section: str) -> list[str]:
+    cells = _flag_cells(section)
+    parameters = {parameter.name: parameter for parameter in command.params}
+    options = [
+        option
+        for name in BUNDLE_RUN_OPTION_NAMES
+        for option in (*parameters[name].opts, *parameters[name].secondary_opts)
+    ]
+    return [option for option in options if not any(_mentioned(cell, option) for cell in cells)]
+
+
+def test_validate_section_documents_the_bundle_run_options() -> None:
+    section = _section(REFERENCE.read_text(encoding="utf-8"), "validate")
+
+    missing = _undocumented_bundle_run_options(cli.commands["validate"], section)
+
+    assert not missing, f"The validate section has no flag row for: {missing}"
+
+
+def test_evaluate_plugin_section_documents_the_bundle_run_options() -> None:
+    # The whole-page check is met by any row, so the command's own section is checked too: --trial-retries is new.
+    section = _section(REFERENCE.read_text(encoding="utf-8"), "tier3 evaluate-plugin")
+
+    missing = _undocumented_bundle_run_options(cli.commands["tier3"].commands["evaluate-plugin"], section)
+
+    assert not missing, f"The tier3 evaluate-plugin section has no flag row for: {missing}"

@@ -92,16 +92,19 @@ def _authored(bundle: Path, load: str) -> None:
 # The option ---------------------------------------------------------------------------------------
 
 
-def test_the_option_is_offered_by_the_new_command_only():
-    command = cli.commands["tier3"].commands["evaluate-plugin"]
-    (option,) = (param for param in command.params if "--plugin-load" in param.opts)
+def test_the_option_is_offered_by_the_bundle_commands_and_not_by_tier3_evaluate():
+    # ``validate`` offers it too, from the same definition: a bundle's Tier 3 takes the options of its own command.
+    for command in (cli.commands["tier3"].commands["evaluate-plugin"], cli.commands["validate"]):
+        (option,) = (param for param in command.params if "--plugin-load" in param.opts)
 
-    # The command keeps its own copy of the choices to stay cheap to load: it must match the ones the engine resolves.
-    assert isinstance(option.type, click.Choice)
-    assert tuple(option.type.choices) == plugin_native.PLUGIN_LOAD_CHOICES == ("wrapper", "native", "auto")
-    assert option.default is None
+        # The command keeps its own copy of the choices to stay cheap to load: it must match the ones the engine
+        # resolves.
+        assert isinstance(option.type, click.Choice)
+        assert tuple(option.type.choices) == plugin_native.PLUGIN_LOAD_CHOICES == ("wrapper", "native", "auto")
+        assert option.default is None
     help_text = CliRunner().invoke(cli, ["tier3", "evaluate-plugin", "--help"]).output
     assert "--plugin-load" in help_text and "[wrapper|native|auto]" in help_text
+    assert "--plugin-load" in CliRunner().invoke(cli, ["validate", "--help"]).output
     assert "--plugin-load" not in CliRunner().invoke(cli, ["tier3", "evaluate", "--help"]).output
 
 
@@ -304,12 +307,17 @@ def test_a_loading_reason_never_prints_terminal_controls():
 # The existing static advice names a real option -----------------------------------------------------
 
 
-def test_every_option_the_static_mcp_finding_advises_is_accepted_by_the_command():
+@pytest.mark.parametrize(
+    "command_path", [("tier3", "evaluate-plugin"), ("validate",)], ids=["evaluate-plugin", "validate"]
+)
+def test_every_option_the_static_mcp_finding_advises_is_accepted_by_the_command(command_path):
     findings = validate_mcp_server_declaration(
         "server", {"command": "python", "env": {"LOG_LEVEL": "debug"}}, ".mcp.json"
     )
     (advice,) = (finding.suggestion for finding in findings if finding.check_name == "mcp_field_ignored")
-    command = cli.commands["tier3"].commands["evaluate-plugin"]
+    command = cli
+    for name in command_path:
+        command = command.commands[name]
     options = {name: param for param in command.params for name in param.opts}
 
     advised = re.findall(r"(--[a-z][a-z-]*)(?: ([a-z]+))?", advice)

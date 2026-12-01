@@ -1753,7 +1753,7 @@ def test_an_inconclusive_verdict_names_the_bundle_in_the_compact_summary():
         ]
 
     with bundle_run_wording():
-        assert verdict_rows() == ["INCONCLUSIVE: bundle never activated"]
+        assert verdict_rows() == ["Bundle activation unverified"]
     assert verdict_rows() == ["INCONCLUSIVE: skill never activated"]
 
 

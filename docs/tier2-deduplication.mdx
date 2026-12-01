@@ -11,9 +11,9 @@ scope, run the check, and open the findings. No Docker or evaluation dataset nee
 
 ### Connect your provider
 
-[Install SkillEvaluator](/skills/skillevaluator/installation#all-tiers) with the
-**all-tier option**, then choose one provider below. Replace the example key
-and keep the exports in the terminal where you run the checks.
+[Install SkillEvaluator with the Tier 2 extra](/skills/skillevaluator/installation#add-tier-2-dependencies),
+then choose one provider below. Replace the example key and run the exports
+in the terminal where you run the checks.
 
 <Tabs>
   <Tab title="NVIDIA Build">
@@ -21,9 +21,15 @@ and keep the exports in the terminal where you run the checks.
 Get a key from [NVIDIA Build](https://build.nvidia.com/).
 
 ```bash
+unset SKILL_EVAL_LLM_MODEL
 export SKILL_EVAL_LLM_PROVIDER=nv_build
+export SKILL_EVAL_EMBEDDING_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
+export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 ```
+
+Set this model explicitly on SkillEvaluator 1.2.1 because the hosted endpoint
+for that release's NVIDIA Build embedding default has retired.
 
   </Tab>
   <Tab title="OpenAI">
@@ -31,16 +37,22 @@ export NVIDIA_API_KEY='nvapi-...'
 Use an [OpenAI API key](https://platform.openai.com/api-keys).
 
 ```bash
+unset SKILL_EVAL_LLM_MODEL SKILL_EVAL_EMBEDDING_MODEL
+unset SKILL_EVAL_LLM_BASE_URL SKILL_EVAL_EMBEDDING_BASE_URL OPENAI_BASE_URL
 export SKILL_EVAL_LLM_PROVIDER=openai
+export SKILL_EVAL_EMBEDDING_PROVIDER=openai
 export OPENAI_API_KEY='sk-...'
 ```
+
+This clears inherited model and endpoint overrides so the key goes to OpenAI's
+public endpoint and embeddings use `text-embedding-3-small`.
 
   </Tab>
 </Tabs>
 
-These providers use the same key for embeddings and chat. Collection and
-catalog comparisons use embeddings only; checking repeated content inside a
-skill also uses chat. See [other providers and local models](/skills/skillevaluator/configuration).
+These providers use the same key for embeddings and chat. Skill collection and
+skill catalog comparisons use embeddings only. Checking repeated content inside
+a skill also uses chat. See [other providers and local models](/skills/skillevaluator/configuration).
 Hosted checks send the selected skill text to your provider and can incur charges.
 
 ### Choose your check
@@ -66,29 +78,35 @@ Open `reports/tier2-one/skillevaluator-tier2.html`.
   </Tab>
   <Tab title="Skill collection">
 
-**Find overlapping skills.** Point at a collection containing at least two
-skills, each with its own `SKILL.md`:
+**Find overlapping skills.** Pass a collection directory containing at least
+two skills, each with its own `SKILL.md`. Use `--type skill` to discover skills
+under a directory with any name.
 
 ```bash title="Compare skills in a collection"
-skillevaluator similarity-check ./skills \
+skillevaluator similarity-check ./skills --type skill \
   -r cli,json,html -o reports/tier2-collection
 ```
 
-This compares skill names and descriptions. The report lists matching pairs
-and their similarity scores; it does not inspect repeated sections inside each skill.
+The report lists pairs with similar names and descriptions and shows their
+similarity scores.
 Open `reports/tier2-collection/skillevaluator-similarity.html`.
 
   </Tab>
   <Tab title="Saved catalog">
 
-**Screen a candidate against an existing collection.** First save the collection:
+**Screen a candidate against an existing collection.** Start by saving a catalog.
 
 ```bash title="Build a reusable catalog"
-skillevaluator similarity-check ./skills --save-catalog ./skill-catalog.json \
+skillevaluator similarity-check ./skills --type skill --save-catalog ./skill-catalog.json \
   -r cli,json,html -o reports/tier2-catalog
 ```
 
-Once `skill-catalog.json` has been saved, compare a candidate against it:
+Check `reports/tier2-catalog/skillevaluator-similarity.json` for `catalog_saved`.
+HIGH or CRITICAL findings can make the build exit `1` after it saves the file.
+[How catalog builds handle findings and limits](/skills/skillevaluator/tier2-reference#use-a-local-catalog)
+
+Once the catalog is saved, pass the candidate skill's directory, which contains
+its root `SKILL.md`.
 
 ```bash title="Screen a candidate"
 skillevaluator similarity-check ./candidate-skill --catalog ./skill-catalog.json \
@@ -113,13 +131,36 @@ above; the JSON file beside it contains machine-readable findings for automation
 | **FAIL** | Follow the reported file locations. Consolidate duplicate instructions, or clarify the scope of overlapping skills. |
 | **INCOMPLETE** | Fix the named credential, input, or limit problem and rerun. Missing coverage is not evidence that the skills are distinct. |
 
-HIGH and CRITICAL findings and blocking analysis errors exit nonzero.
+For skills, HIGH and CRITICAL findings and blocking analysis errors exit nonzero.
 MEDIUM and LOW findings are advisory. The same exit behavior applies with
 terminal, JSON, or HTML output.
 An early setup error can stop before a report is written; fix the terminal error and rerun.
 [Interpret classifications and confidence](/skills/skillevaluator/tier2-reference#verdicts-and-what-to-do-about-them).
 
 </Steps>
+
+## Check plugin overlap
+
+Use the [GitHub source option for Tier 2](/skills/skillevaluator/installation#add-tier-2-dependencies)
+and the provider setup above. Start with the candidate from
+[Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle).
+Place the existing plugin bundles you want to compare in `./plugins`, each
+in its own folder with a supported manifest and a description.
+
+```bash title="Save a catalog of existing bundles"
+skillevaluator tier2 similarity-check ./plugins --type plugin \
+  --save-catalog ./plugin-catalog.json
+```
+
+```bash title="Check a candidate bundle and its bundled skills"
+skillevaluator tier2 dedup-scan ./candidate-plugin --catalog ./plugin-catalog.json \
+  -r cli,json,html -o reports/tier2-plugin
+```
+
+Open `reports/tier2-plugin/skillevaluator-dedup.html` to review repeated
+content within bundled skills and advisory matches against the catalog.
+For a check confined to the candidate bundle, omit `--catalog`.
+[Plugin catalog compatibility, data sent to providers, and limits](/skills/skillevaluator/tier2-reference#plugin-deduplication-and-catalogs)
 
 ## Continue from your result
 

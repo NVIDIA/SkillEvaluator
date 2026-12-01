@@ -711,6 +711,7 @@ def emit_reports(
     requested_tiers: tuple[int, ...] | None = None,
     displayed_tiers: tuple[int, ...] | None = None,
     presentation_context: FinalRenderContext | None = None,
+    html_target_label: str | None = None,
 ) -> bool:
     """Render reports and return whether every result passed.
 
@@ -723,7 +724,9 @@ def emit_reports(
     correct content noun. HTML navigation tabs are derived from the tiers
     present in *results*, matching SkillEvaluator's combined report.
 
-    The JSON report records *target_path* too. *explicit_skill_name* names
+    The JSON report records *target_path* too. The optional *html_target_label*
+    names a target in the HTML heading without recording a path.
+    *explicit_skill_name* names
     the one skill a single-skill run validated, so the JSON ``skills`` list
     names it even when no finding path or quality score does.
 
@@ -748,6 +751,9 @@ def emit_reports(
         for result in results
     )
     plugin_report_options = {"plugin_static": True} if has_static_plugin_evidence else {}
+    # A live bundle run keeps its runtime evidence on the Tier 3 result; the combined report carries it too.
+    if any(isinstance(result.metadata.get("plugin_runtime_report"), dict) for result in results):
+        plugin_report_options["plugin_runtime"] = True
     if "cli" in report_formats:
         # The CLI report previews failed Tier 3 source checks only when a file written below lists them all.
         CLIReporter(console=console, report_formats=report_formats, presentation_context=context).print_all(
@@ -781,6 +787,7 @@ def emit_reports(
                 displayed_tiers=displayed_tiers,
                 expected_skill_name=expected_skill_name,
                 explicit_skill_name=explicit_skill_name,
+                target_label=html_target_label,
             )
         elif fmt == "sarif":
             reporter = reporter_cls(workspace_root=repository_root, scan_root=scan_root)

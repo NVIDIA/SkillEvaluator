@@ -3,11 +3,12 @@ title: "GitLab CI/CD"
 description: "Add quality and security checks to GitLab with no model key required."
 ---
 
-Bring quality and security checks to your repository. No model key required.
-Optional LLM checks are available. Point the reusable GitLab CI job at your skills
-and choose a quality threshold; merge requests evaluate changed skills
-without installing scanners or adding evaluation code to your repository.
+Point the keyless GitLab CI job at your skills and choose a quality threshold.
+Merge requests evaluate changed skills without installing scanners or adding
+evaluation code to your repository.
 The shared container includes SkillSpector security scanning.
+For optional LLM security checks, use the protected Tier 1 job in the
+[all-tier CI setup](/skills/skillevaluator/advanced-ci).
 
 ## Get started
 
@@ -15,8 +16,8 @@ The shared image applies one default validation policy to public and private
 repositories. No `internal`/`external` variable is needed. Older image reports
 label the same policy `external`; repository access still controls scan artifacts.
 
-Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/gitlab-skill-checks.yml)
-from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.2.1).
+Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.1/gitlab-skill-checks.yml)
+from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.3.1).
 It includes the pinned shared configuration and scanner image. You do not need
 a GitLab mirror or a local onboarding CLI.
 

@@ -5,7 +5,8 @@ description: "Start with the lightweight SkillEvaluator CLI, then add all-tier d
 ---
 
 Start with the **lightweight CLI** for quality scoring and basic static checks.
-Choose your package manager below. Need all three tiers? [Add the all-tier dependencies](#all-tiers).
+Choose your package manager below, or skip to [Tier 2 dependencies](#add-tier-2-dependencies)
+or [all-tier dependencies](#all-tiers).
 
 <div id="install">
 <div id="install-the-cli">
@@ -87,7 +88,7 @@ Harness Check, JUnit reports, and the NeMo Gym adapter are included in
 SkillEvaluator **1.0.1**. Check the [published PyPI versions](https://pypi.org/project/skillevaluator/#history);
 if 1.0.1 is not yet available, use the GitHub source option above.
 See [release differences](/skills/skillevaluator/installation-options#release-and-source-differences).
-Use the [all-tier option](#all-tiers) below when you need model-backed checks or live evaluation.
+Choose [extras](/skills/skillevaluator/installation-options#choosing-extras) for the checks you plan to run.
 
 <div id="get-uv">
 
@@ -131,16 +132,16 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
   `pip install skillevaluator` or `uv tool install skillevaluator` installs
   the lightweight CLI for quality scoring and basic static checks.
 
-  On PyPI 0.9.0, the base install does not include model clients for rubric
-  reviews or Tier 2, the Tier 3 agent runtime, Bandit, or pip-audit. Full static
+  The base package includes Harness Check, Bandit, and uv. Full static
   validation can report **INCOMPLETE** until scanner requirements are met.
-  `[all]` includes the `tier2`, `tier3`, and `security` extras; provider keys,
-  Docker, and the optional dashboard still have separate setup.
+  Model clients, the Tier 3 runtime, and pip-audit require extras. `[all]`
+  includes the `tier2`, `tier3`, and `security` extras. Provider keys,
+  Docker, and the optional dashboard have separate setup.
 
   Add [all evaluation dependencies](#all-tiers) later, or
   choose [individual extras](/skills/skillevaluator/installation-options#choosing-extras).
-  In 1.0.1, the base package also includes Harness Check, Bandit, and uv.
-  Model clients, the Tier 3 runtime, and pip-audit still require their extras.
+  See [release differences](/skills/skillevaluator/installation-options#release-and-source-differences)
+  for features and scanner versions that vary by release.
 </Accordion>
 
 ## Verify your install
@@ -152,6 +153,46 @@ skillevaluator --version
 You should see a version number. With pip, keep your virtual environment
 activated. With uv, run `uv tool update-shell` and open a new terminal if the
 command is not found.
+
+## Add Tier 2 dependencies
+
+Use `skillevaluator[tier2]` for similarity and deduplication. These commands
+install the CLI with Tier 2 or add it to an existing installation. When
+reinstalling, use the same method and include any other extras you want to keep.
+
+<Tabs>
+  <Tab title="pip (PyPI)">
+
+In your activated Python environment:
+
+```bash title="Install Tier 2 with pip"
+python -m pip install --upgrade "skillevaluator[tier2]"
+```
+
+  </Tab>
+  <Tab title="uv tool (PyPI)">
+
+```bash title="Install Tier 2 with uv"
+uv tool install --python 3.13 --reinstall "skillevaluator[tier2]"
+```
+
+  </Tab>
+  <Tab title="GitHub source">
+
+With uv:
+
+```bash title="Install Tier 2 from GitHub with uv"
+uv tool install --python 3.13 --reinstall "skillevaluator[tier2] @ git+https://github.com/NVIDIA/SkillEvaluator.git"
+```
+
+Or, in your activated Python environment:
+
+```bash title="Install Tier 2 from GitHub with pip"
+python -m pip install --upgrade --force-reinstall "skillevaluator[tier2] @ git+https://github.com/NVIDIA/SkillEvaluator.git"
+```
+
+  </Tab>
+</Tabs>
 
 <div id="all-tiers">
 
@@ -208,7 +249,7 @@ For just one capability, [choose individual extras](/skills/skillevaluator/insta
 | --- | --- |
 | [Tier 1: Validation](/skills/skillevaluator/tier1-validation) | A skill folder and [scanner setup](/skills/skillevaluator/installation-options#system-tools) for full validation. No API key for static checks. |
 | [Tier 1: Harness Check](/skills/skillevaluator/harness-check) | SkillEvaluator 1.0.1 and a skill folder. No API key or agent run. |
-| [Tier 2: Deduplication](/skills/skillevaluator/tier2-deduplication) | The [all-tier option](#all-tiers) and a provider for embeddings and model analysis. |
+| [Tier 2: Deduplication](/skills/skillevaluator/tier2-deduplication) | The [Tier 2 extra](#add-tier-2-dependencies) and an embeddings provider. Checking repeated content within a skill also uses a chat model. |
 | [Tier 3: Live Agent Evaluation](/skills/skillevaluator/tier3-live-evaluation) | The [all-tier option](#all-tiers), a [reviewed dataset](/skills/skillevaluator/prepare-dataset), a model API key, and Docker. |
 
 Need an example skill? Start with the [quickstart](/skills/skillevaluator/quickstart).

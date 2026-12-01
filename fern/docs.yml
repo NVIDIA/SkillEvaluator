@@ -152,6 +152,9 @@ navigation:
           - page: Interaction and Activation
             path: ../docs/tier3-experiments.mdx
             slug: tier3-experiments
+          - page: Evaluate a Bundle
+            path: ../docs/bundle-evaluation.mdx
+            slug: bundle-evaluation
       - page: CLI Reference
         path: ../docs/cli-reference.mdx
         slug: cli-reference

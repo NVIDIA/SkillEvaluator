@@ -87,11 +87,10 @@ Folders [1]: 1,2
 </Frame>
 
 The score threshold does not override required security or schema checks.
-The wizard sets up quality and security checks without a model key;
-deduplication and live agent evaluation require separate setup. Optional
-model-backed checks use the
-[separate manual workflow](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/skill-checks-llm.yml)
-and a provider key.
+The wizard sets up quality and security checks without a model key.
+Deduplication and live agent evaluation require separate setup. For optional
+model-backed checks, copy `skill-checks-llm.yml` from the [released CI bundle](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/README.md).
+Follow the [provider and secret setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/README.md#optional-llm-checks).
 
 <Note>
   Already have `.github/workflows/skill-checks.yml`? The CLI recognizes a

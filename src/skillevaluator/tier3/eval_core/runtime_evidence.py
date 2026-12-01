@@ -13,6 +13,7 @@ import json
 import os
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -184,8 +185,15 @@ def read_hook_census(trial_root: Path | None) -> dict[str, Any]:
     return parse_hook_census(raw.decode("utf-8", errors="replace"))
 
 
-def summarize_hook_census(blocks: Sequence[Mapping[str, Any] | None]) -> dict[str, Any]:
-    """Per-arm hook census summary over every trial's census block."""
+def summarize_hook_census(blocks: Sequence[Mapping[str, Any] | None], *, staged: Iterable[str] = ()) -> dict[str, Any]:
+    """Per-arm hook census summary over every trial's census block.
+
+    ``staged`` names the hook ids the run wrapped for the arm. A staged hook that no trial recorded
+    gets a row with zero runs and no event, so a hook that was staged but never ran is listed rather
+    than left out. The summary then carries ``n_staged_hooks`` and ``n_staged_hooks_ran``, which
+    count only staged hooks: a record for any other id still has its row, but is not counted as a
+    staged hook that ran.
+    """
     rows: dict[tuple[str, str], dict[str, Any]] = {}
     n_trials = 0
     with_census = 0
@@ -216,7 +224,17 @@ def summarize_hook_census(blocks: Sequence[Mapping[str, Any] | None]) -> dict[st
                 row[counter] = min(_MAX_JSON_SAFE_INTEGER, row[counter] + max(0, _int(hook.get(counter)) or 0))
             if _int(hook.get("runs")):
                 row["trials"] += 1
-    return {
+    staged_labels = dict.fromkeys(
+        _census_label(hook_id, MAX_HOOK_ID_CHARS)
+        for hook_id in islice(staged, MAX_HOOK_CENSUS_HOOKS * 4)
+        if isinstance(hook_id, str) and hook_id.strip()
+    )
+    recorded = {row["hook_id"] for row in rows.values()}
+    ran = {row["hook_id"] for row in rows.values() if row["runs"]}
+    for label in staged_labels:
+        if label not in recorded and _census_row(rows, (label, ""), trials=0) is None:
+            truncated = True
+    summary = {
         "n_trials": n_trials,
         "n_trials_with_census": with_census,
         "n_trials_unreadable": unreadable,
@@ -225,6 +243,10 @@ def summarize_hook_census(blocks: Sequence[Mapping[str, Any] | None]) -> dict[st
         "invalid_lines": invalid,
         "truncated": truncated,
     }
+    if staged_labels:
+        summary["n_staged_hooks"] = len(staged_labels)
+        summary["n_staged_hooks_ran"] = sum(label in ran for label in staged_labels)
+    return summary
 
 
 # =============================================================================

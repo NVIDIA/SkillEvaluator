@@ -1,0 +1,482 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Diff two JSON reports by stable finding and occurrence IDs."""
+
+from __future__ import annotations
+
+import copy
+import json
+from io import StringIO
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from rich.console import Console
+
+from skillevaluator.cli import cli
+from skillevaluator.models.result import Finding, Severity, ValidationResult
+from skillevaluator.reporting import JSONReporter
+from skillevaluator.reporting.report_diff import (
+    ReportDiffError,
+    diff_reports,
+    load_report,
+    reaches_threshold,
+    render_json,
+    render_text,
+)
+
+_SKILL = "skills/my-skill/SKILL.md"
+
+
+def _finding(
+    check: str,
+    message: str,
+    *,
+    category: str = "schema",
+    severity: Severity = Severity.HIGH,
+    path: str = _SKILL,
+    line: int = 2,
+) -> Finding:
+    return Finding(
+        category=category,
+        severity=severity,
+        check_name=check,
+        message=message,
+        file_path=path,
+        line_number=line,
+    )
+
+
+def _stable() -> Finding:
+    return _finding("name_consistency", "Directory name 'x' doesn't match the skill name")
+
+
+def _other(*, line: int = 4) -> Finding:
+    return _finding(
+        "description_length",
+        "Description is shorter than 20 characters",
+        severity=Severity.LOW,
+        line=line,
+    )
+
+
+def _extra() -> Finding:
+    return _finding(
+        "license_missing",
+        "No license file",
+        category="license",
+        severity=Severity.MEDIUM,
+        path="skills/my-skill/LICENSE",
+        line=1,
+    )
+
+
+def _spread() -> Finding:
+    return _finding(
+        "name_consistency",
+        "Directory name 'x' doesn't match the skill name",
+        path="skills/my-skill/references/guide.md",
+        line=3,
+    )
+
+
+def _findings(variant: str) -> list[Finding]:
+    if variant == "remove":
+        return [_stable()]
+    rows = [_stable(), _other(line=9 if variant == "move" else 4)]
+    if variant == "add":
+        rows.append(_extra())
+    if variant == "spread":
+        rows.append(_spread())
+    return rows
+
+
+def _document(
+    findings: list[Finding], *, score: float = 78, other_score: float = 90, version: str | None = None
+) -> dict:
+    """One report from two validator results, the shape ``-r json`` writes."""
+    schema = ValidationResult(validator_name="Schema")
+    quality = ValidationResult(validator_name="QUALITY")
+    if findings:
+        schema.add_finding(findings[0])
+    for finding in findings[1:]:
+        quality.add_finding(finding)
+    quality.metadata["quality_scores"] = {
+        "overall_score": score,
+        "grade": "C",
+        "skill_name": "my-skill",
+        "skill_type": "instruction",
+        "dimensions": {},
+    }
+    schema.metadata["quality_scores"] = {
+        "overall_score": other_score,
+        "grade": "A",
+        "skill_name": "other-skill",
+        "skill_type": "instruction",
+        "dimensions": {},
+    }
+    document = json.loads(JSONReporter(include_timestamp=False).render_all([schema, quality]))
+    if version is not None:
+        document["version"] = version
+    return document
+
+
+def _text(diff) -> str:
+    buffer = StringIO()
+    render_text(diff, Console(file=buffer, highlight=False, emoji=False, force_terminal=False, width=200))
+    return buffer.getvalue()
+
+
+def _write(path: Path, document: dict) -> None:
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("variant", "score", "new_count", "fixed_count", "unchanged_count"),
+    [
+        ("same", 78, 0, 0, 2),
+        ("add", 78, 1, 0, 2),
+        ("remove", 78, 0, 1, 1),
+        ("move", 78, 1, 1, 1),
+        ("spread", 78, 1, 0, 2),
+        ("score", 84, 0, 0, 2),
+    ],
+)
+def test_new_fixed_and_unchanged_locations(
+    variant: str, score: float, new_count: int, fixed_count: int, unchanged_count: int
+) -> None:
+    diff = diff_reports(_document(_findings("same")), _document(_findings(variant), score=score))
+
+    assert len(diff.new) == new_count
+    assert len(diff.fixed) == fixed_count
+    assert diff.unchanged_count == unchanged_count
+    rendered = _text(diff)
+    assert f"Findings: {new_count} new, {fixed_count} fixed, {unchanged_count} unchanged" in rendered
+    assert f"Quality: my-skill 78 -> {score:g} ({score - 78:+g})" in rendered
+    assert "Quality: other-skill 90 -> 90 (+0)" in rendered
+    if variant == "move":
+        assert diff.new[0].line_number == 9
+        assert diff.fixed[0].line_number == 4
+        assert diff.new[0].finding_id == diff.fixed[0].finding_id
+    if variant == "spread":
+        assert [(item.check_name, item.file_path, item.line_number) for item in diff.new] == [
+            ("name_consistency", "skills/my-skill/references/guide.md", 3)
+        ]
+    if variant == "add":
+        assert diff.new[0].severity == "medium"
+        assert "license/license_missing" in rendered
+        assert "No license file" in rendered
+
+
+def test_one_sided_skill_score_is_null_and_omitted_from_the_text() -> None:
+    base = _document(_findings("same"))
+    new = _document(_findings("same"), score=84)
+    for row in new["results"]:
+        if isinstance(row.get("quality"), dict) and row["quality"].get("skill_name") == "other-skill":
+            row.pop("quality")
+    new["quality_summary"] = [item for item in new["quality_summary"] if item.get("skill_name") != "other-skill"]
+
+    diff = diff_reports(base, new)
+    payload = json.loads(render_json(diff))
+    by_name = {item["name"]: item for item in payload["skills"]}
+
+    assert by_name["my-skill"] == {"name": "my-skill", "base_score": 78, "new_score": 84}
+    assert by_name["other-skill"]["base_score"] == 90
+    assert by_name["other-skill"]["new_score"] is None
+    assert "other-skill" not in _text(diff)
+    assert "Quality: my-skill 78 -> 84 (+6)" in _text(diff)
+
+
+def _catalog_document(alpha: float, beta: float) -> dict:
+    """A folder catalog in the shape ``JSONReporter`` writes for ``-r json``.
+
+    The collection average has no ``skill_name``. The reporter copies
+    ``metadata["quality_scores_all"]`` onto the result, which is the per-skill
+    list a saved catalog report actually contains.
+    """
+    quality = ValidationResult(validator_name="QUALITY")
+    quality.metadata["quality_scores"] = {
+        "overall_score": round((alpha + beta) / 2, 1),
+        "grade": "C",
+        "skill_count": 2,
+        "dimensions": {},
+    }
+    quality.metadata["quality_scores_all"] = [
+        {"skill_name": "alpha", "overall_score": alpha, "grade": "C"},
+        {"skill_name": "beta", "overall_score": beta, "grade": "B"},
+    ]
+    document = json.loads(JSONReporter(include_timestamp=False).render_all([quality]))
+    row = document["results"][0]
+    assert "metadata" not in row
+    assert "skill_name" not in row["quality"]
+    assert [item["skill_name"] for item in row["quality_scores_all"]] == ["alpha", "beta"]
+    return document
+
+
+def test_catalog_scores_pair_by_skill_name() -> None:
+    diff = diff_reports(_catalog_document(70, 80.5), _catalog_document(74, 80.5))
+    rendered = _text(diff)
+    payload = json.loads(render_json(diff))
+
+    assert [line for line in rendered.splitlines() if line.startswith("Quality:")] == [
+        "Quality: alpha 70 -> 74 (+4)",
+        "Quality: beta 80.5 -> 80.5 (+0)",
+    ]
+    assert payload["skills"] == [
+        {"name": "alpha", "base_score": 70, "new_score": 74},
+        {"name": "beta", "base_score": 80.5, "new_score": 80.5},
+    ]
+
+
+def test_duplicate_ids_count_once_and_keep_the_higher_severity() -> None:
+    plain = _document(_findings("same"))
+    duplicated = copy.deepcopy(plain)
+    duplicated["finding_groups"].append(copy.deepcopy(duplicated["finding_groups"][0]))
+    assert diff_reports(duplicated, duplicated).unchanged_count == diff_reports(plain, plain).unchanged_count
+
+    base = _document(_findings("remove"))
+    new = _document(_findings("add"))
+    for group in new["finding_groups"]:
+        if group["check_name"] == "license_missing":
+            clone = copy.deepcopy(group)
+            clone["severity"] = "critical"
+            new["finding_groups"].append(clone)
+            break
+    added = [item for item in diff_reports(base, new).new if item.check_name == "license_missing"]
+
+    assert len(added) == 1
+    assert added[0].severity == "critical"
+    assert reaches_threshold("weird", "critical") is True
+
+
+def test_version_mismatch_warns_and_still_compares() -> None:
+    base = _document(_findings("same"), version="1.2.0")
+    new = _document(_findings("add"), version="1.3.0")
+    diff = diff_reports(base, new)
+
+    assert diff.version_warning is not None
+    assert "1.2.0" in diff.version_warning
+    assert "1.3.0" in diff.version_warning
+    assert len(diff.new) == 1
+    assert diff_reports(base, _document(_findings("same"), version="1.2.0")).version_warning is None
+    assert diff.version_warning in _text(diff)
+
+
+def test_locationless_group_still_diffs() -> None:
+    base = {"version": "1", "finding_groups": []}
+    new = {
+        "version": "1",
+        "finding_groups": [
+            {
+                "finding_id": "SEF-abc",
+                "severity": "high",
+                "category": "schema",
+                "check_name": "name_consistency",
+                "message": "missing location",
+                "occurrences": [],
+            }
+        ],
+    }
+
+    diff = diff_reports(base, new)
+
+    assert len(diff.new) == 1
+    assert diff.new[0].occurrence_id == "SEF-abc"
+    assert diff.unchanged_count == 0
+
+
+def test_malformed_group_is_rejected() -> None:
+    report = _document(_findings("same"))
+    report["finding_groups"].append({"severity": "high"})
+
+    with pytest.raises(ReportDiffError, match="finding_id"):
+        diff_reports(report, report)
+
+
+@pytest.mark.parametrize(
+    ("payload", "needle"),
+    [
+        ("{", "cannot read report"),
+        ('{"version": "1"}', "not a SkillEvaluator JSON report"),
+        ("[]", "not a SkillEvaluator JSON report"),
+        ('{"finding_groups": []}', "not a SkillEvaluator JSON report"),
+    ],
+)
+def test_malformed_input_exits_2_with_one_line(tmp_path: Path, payload: str, needle: str) -> None:
+    bad = tmp_path / "bad.json"
+    good = tmp_path / "good.json"
+    bad.write_text(payload, encoding="utf-8")
+    _write(good, {"version": "1", "finding_groups": []})
+
+    result = CliRunner().invoke(cli, ["report-diff", str(bad), str(good)])
+    message = result.output.strip()
+
+    assert result.exit_code == 2
+    assert message
+    assert "\n" not in message
+    assert needle in message
+
+
+def test_missing_and_non_file_input_exits_2(tmp_path: Path) -> None:
+    good = tmp_path / "good.json"
+    _write(good, {"version": "1", "finding_groups": []})
+
+    missing = CliRunner().invoke(cli, ["report-diff", str(tmp_path / "missing.json"), str(good)])
+    directory = CliRunner().invoke(cli, ["report-diff", str(tmp_path), str(good)])
+
+    assert missing.exit_code == 2
+    assert "\n" not in missing.output.strip()
+    assert "cannot read report" in missing.output
+    assert directory.exit_code == 2
+    assert "\n" not in directory.output.strip()
+    assert "not a regular file" in directory.output
+
+
+def test_oversized_report_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "big.json"
+    path.write_text('{"version": "1", "finding_groups": []}', encoding="utf-8")
+    monkeypatch.setattr("skillevaluator.reporting.report_diff._MAX_REPORT_BYTES", 8)
+
+    with pytest.raises(ReportDiffError, match="larger than 8 bytes"):
+        load_report(path)
+
+
+def test_read_stops_at_the_cap_when_stat_under_reports_the_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that grows after ``stat`` is still limited to the byte cap."""
+    path = tmp_path / "grown.json"
+    raw = b'{"version": "1", "finding_groups": []}' + b" " * 64
+    path.write_bytes(raw)
+    monkeypatch.setattr("skillevaluator.reporting.report_diff._MAX_REPORT_BYTES", 8)
+    real_stat = Path.stat
+    real_open = Path.open
+    requested: list[int] = []
+
+    class _Small:
+        def __init__(self, mode: int) -> None:
+            self.st_mode = mode
+            self.st_size = 1
+
+    class _Limited:
+        def read(self, size: int = -1) -> bytes:
+            requested.append(size)
+            if size is None or size < 0:
+                return raw
+            return raw[:size]
+
+        def __enter__(self) -> _Limited:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+    def tiny_stat(self: Path, *args: object, **kwargs: object):
+        info = real_stat(self, *args, **kwargs)
+        return _Small(info.st_mode) if self == path else info
+
+    def open_spy(self: Path, *args: object, **kwargs: object):
+        return _Limited() if self == path else real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", tiny_stat)
+    monkeypatch.setattr(Path, "open", open_spy)
+
+    with pytest.raises(ReportDiffError, match="larger than 8 bytes"):
+        load_report(path)
+
+    assert requested == [9]
+
+
+def test_report_string_longer_than_the_manifest_scalar_cap_still_loads(tmp_path: Path) -> None:
+    """A Tier 3 report can carry a string past the 64 KiB manifest scalar cap."""
+    path = tmp_path / "long.json"
+    note = "x" * 70_000
+    path.write_text(json.dumps({"version": "1.3.1", "finding_groups": [], "note": note}), encoding="utf-8")
+
+    assert load_report(path)["note"] == note
+
+
+def test_duplicate_json_keys_are_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "dup.json"
+    path.write_text('{"version": "1", "version": "2", "finding_groups": []}', encoding="utf-8")
+
+    with pytest.raises(ReportDiffError, match="cannot read report"):
+        load_report(path)
+
+
+@pytest.mark.parametrize(
+    ("threshold", "severity", "exit_code"),
+    [
+        ("high", Severity.LOW, 0),
+        ("high", Severity.HIGH, 1),
+        ("high", Severity.CRITICAL, 1),
+        (None, Severity.INFO, 0),
+        (None, Severity.LOW, 1),
+        ("info", Severity.INFO, 1),
+        ("medium", Severity.MEDIUM, 1),
+    ],
+)
+def test_fail_on_new_threshold(tmp_path: Path, threshold: str | None, severity: Severity, exit_code: int) -> None:
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    _write(base, _document([_stable()]))
+    _write(new, _document([_stable(), _finding("added_check", "Added after the baseline", severity=severity, line=8)]))
+    args = ["report-diff", str(base), str(new), "--fail-on-new" if threshold is None else f"--fail-on-new={threshold}"]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == exit_code, result.output
+    assert "Findings: 1 new, 0 fixed, 1 unchanged" in result.output
+
+
+def test_json_cleanup_failure_reports_the_temp_file_and_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    destination = tmp_path / "diff.json"
+    temporary = destination.with_name(f".{destination.name}.tmp")
+    _write(base, {"version": "1", "finding_groups": []})
+    _write(new, {"version": "1", "finding_groups": []})
+    original_replace = Path.replace
+    original_unlink = Path.unlink
+
+    def refuse_replace(self: Path, target: Path) -> Path:
+        if self == temporary:
+            raise OSError(13, "Permission denied")
+        return original_replace(self, target)
+
+    def refuse_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self == temporary:
+            raise OSError(13, "Resource busy")
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "replace", refuse_replace)
+    monkeypatch.setattr(Path, "unlink", refuse_unlink)
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+    error_lines = [line for line in result.output.splitlines() if "cannot write diff" in line]
+
+    assert result.exit_code == 2, result.output
+    assert "Traceback" not in result.output
+    expected = (
+        f"Error: cannot write diff {destination}: Permission denied; leftover temporary file {temporary}: Resource busy"
+    )
+    assert error_lines == [expected]
+    assert temporary.is_file()
+    assert not destination.exists()
+
+
+def test_fixed_findings_do_not_fail_the_gate(tmp_path: Path) -> None:
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    _write(base, _document([_stable(), _other()]))
+    _write(new, _document([_stable()]))
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--fail-on-new", "high"])
+
+    assert result.exit_code == 0, result.output
+    assert "Findings: 0 new, 1 fixed, 1 unchanged" in result.output
+    assert "Fixed" in result.output
+    assert "New" not in result.output

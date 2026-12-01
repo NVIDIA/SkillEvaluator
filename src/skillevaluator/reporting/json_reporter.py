@@ -469,6 +469,14 @@ class JSONReporter(ReporterBase):
         if qs:
             data["quality"] = qs
 
+        # A catalog's ``quality`` is the collection average; the per-skill
+        # scores, each with its ``skill_name``, are kept beside it.
+        qs_all = result.metadata.get("quality_scores_all")
+        if isinstance(qs_all, list):
+            per_skill = [item for item in qs_all if isinstance(item, dict)]
+            if per_skill:
+                data["quality_scores_all"] = per_skill
+
         # Whether an explicitly requested SkillSpector baseline was applied, so
         # CI can tell an inert baseline from one that matched nothing.
         skillspector_baseline = result.metadata.get("skillspector_baseline")

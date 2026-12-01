@@ -535,6 +535,61 @@ class TestJSONReporter:
         assert data["total_validators"] == 2
         assert len(data["results"]) == 2
 
+    def test_catalog_quality_writes_per_skill_scores(self) -> None:
+        """A catalog keeps each skill's score beside the collection average."""
+        result = ValidationResult(validator_name="QUALITY", validator_description="quality")
+        result.metadata["quality_scores"] = {"overall_score": 75.0, "grade": "C", "skill_count": 2}
+        result.metadata["quality_scores_all"] = [
+            {"skill_name": "alpha", "overall_score": 70.0, "grade": "C"},
+            "not a score",
+            {"skill_name": "beta", "overall_score": 80.0, "grade": "B"},
+        ]
+
+        row = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
+
+        assert row["quality"] == {"overall_score": 75.0, "grade": "C", "skill_count": 2}
+        assert [item["skill_name"] for item in row["quality_scores_all"]] == ["alpha", "beta"]
+        keys = list(row)
+        assert keys.index("quality_scores_all") == keys.index("quality") + 1
+
+    def test_catalog_per_skill_scores_survive_a_reload(self, tmp_path: Path) -> None:
+        """A saved catalog report rewritten from JSON keeps the scores report-diff reads."""
+        from skillevaluator.reporting.report_diff import diff_reports
+        from skillevaluator.reporting.retained import RetainedReportError, retained_results
+        from skillevaluator.validators.quality_score import QualityScoreValidator
+
+        for name in ("alpha", "beta"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Process {name} files. Use when you need {name}.\n---\n\n# {name}\n",
+                encoding="utf-8",
+            )
+        result = QualityScoreValidator().validate(tmp_path)
+        reporter = JSONReporter(include_timestamp=False)
+        first = json.loads(reporter.render_all([result]))
+        assert "skill_name" not in first["results"][0]["quality"]
+
+        restored = retained_results(first)
+        second = json.loads(reporter.render_all(restored))
+
+        assert restored[0].metadata["quality_scores_all"] == first["results"][0]["quality_scores_all"]
+        assert second["results"][0]["quality_scores_all"] == first["results"][0]["quality_scores_all"]
+        skills = diff_reports(first, second).skills
+        assert [skill.name for skill in skills] == ["alpha", "beta"]
+        assert all(skill.base_score is not None and skill.base_score == skill.new_score for skill in skills)
+
+        first["results"][0]["quality_scores_all"] = {"skill_name": "alpha"}
+        with pytest.raises(RetainedReportError, match="quality_scores_all"):
+            retained_results(first)
+
+    def test_single_skill_quality_has_no_per_skill_list(self) -> None:
+        result = ValidationResult(validator_name="QUALITY", validator_description="quality")
+        result.metadata["quality_scores"] = {"skill_name": "alpha", "overall_score": 70.0, "grade": "C"}
+
+        row = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
+
+        assert "quality_scores_all" not in row
+
     @staticmethod
     def _clean_schema_result() -> ValidationResult:
         """A single-skill schema result with no finding, as a clean skill gives."""

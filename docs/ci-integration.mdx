@@ -321,6 +321,30 @@ You do not have to turn on the strictest gate on day one. A path that works well
 Keep provider and agent keys as masked CI secrets in the job environment — never in the repo or in `evals/config.yml`. SkillEvaluator enforces this: a `harbor.runtime_env` entry that names or `${VAR}`-references an operator-owned credential (such as `OPENAI_API_KEY` or `NVIDIA_API_KEY`) fails the Tier 3 run with a hard error.
 </Note>
 
+## Gate on new findings
+
+A catalog can turn on Tier 1 before every historical finding is fixed. Keep the last JSON report as an artifact from the default branch, or restore it with `actions/cache`, and fail the job only when a pull request introduces findings.
+
+The first run has no `previous.json`. `report-diff` exits 2 for a missing file, which fails the job. On that run, store the report this command just wrote as the baseline and skip the diff. A cache or artifact restore that leaves `previous.json` absent is the same first run: write the baseline from this report, upload or cache that file from the default branch, and let the next run compare against it.
+
+```bash title="Fail when the new report adds findings"
+skillevaluator quality-check ./my-skill -r json -o reports || true
+report=reports/skillevaluator-quality.json
+if [ ! -f previous.json ]; then
+  cp "$report" previous.json
+  echo "First run: stored ${report} as previous.json and skipped report-diff."
+else
+  skillevaluator report-diff previous.json "$report" --fail-on-new
+  status=$?
+  if [ "$status" -eq 0 ]; then
+    cp "$report" previous.json
+  fi
+  exit "$status"
+fi
+```
+
+`quality-check` exits 1 when the skill is below the minimum score, after it has written the JSON report. `|| true` keeps a shell running under `bash -e` going, so the first run still stores `previous.json` and later runs still reach `report-diff`. `--fail-on-new` with no severity exits 1 for a new finding at `low` or above. `--fail-on-new=high` leaves new info, low, and medium findings green. Exit 2 means an input is missing or is not a SkillEvaluator JSON report. The `if` above covers a missing `previous.json` by saving `reports/skillevaluator-quality.json` and skipping the diff. Replace the stored report after the diff exits 0, so accepted findings stay baselined until a later run drops them. `--json diff.json` writes the same new, fixed, unchanged, and per-skill score data for the job log.
+
 ## Custom policy in CI
 
 If the bundled `default` policy is too loose or too strict for your repository, commit a policy overlay next to your skills and pin it in the gate. Severity decisions then get reviewed like code:

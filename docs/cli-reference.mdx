@@ -50,6 +50,7 @@ commands referenced below.
 | [tier3 history](#tier3-history) | Inspect retained Skill Lift over skill revisions, grouped by compatible configuration | Retained Tier 3 summaries |
 | [tier3 feedback](#tier3-feedback) | Chat about one completed live-evaluation run and possible skill changes | A completed `tier3 evaluate` run, LLM provider key |
 | [dashboard](#dashboard) | Filter quantitative tables and paired usage differences | Saved JSON reports or retained runs; dashboard extra |
+| [report-diff](#report-diff) | Compare two JSON reports and list new and fixed findings | Two JSON reports written with `-r json` |
 | [harbor-view](#harbor-view) | Browse retained Harbor job artifacts | A run made with `--harbor-keep-jobs` |
 | [doctor](#doctor) | Live-evaluation readiness check, or Tier 1 scanners and Tier 2 providers with `--tier` | Nothing |
 | [health-check](#health-check) | Quick CLI + backend readiness check, or another tier with `--tier` | Nothing |
@@ -1143,6 +1144,29 @@ skillevaluator dashboard --no-browser --port 8502
 The server listens on `127.0.0.1`; Ctrl+C stops it. See the
 [dashboard guide](/skills/skillevaluator/performance-dashboard) for measurements and
 comparison eligibility.
+
+## report-diff
+
+Compare two JSON reports from `-r json`. Findings match on stable `finding_id`
+and per-location `occurrence_id`, so a check that spreads to another file is
+listed as new at that location and unchanged where it already was. Quality
+lines show each skill scored in both reports, including each skill in a
+multi-skill catalog. A catalog report stores those scores on
+`results[].quality_scores_all`; the `quality` object on that result stays the
+collection average and has no skill name.
+
+```bash
+skillevaluator report-diff before.json after.json
+skillevaluator report-diff before.json after.json --fail-on-new
+skillevaluator report-diff before.json after.json --fail-on-new=high --json diff.json
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--fail-on-new [info\|low\|medium\|high\|critical]` | off | Exit 1 when a new finding is at or above this severity. With no value, the threshold is `low`, so `info` does not fail. Put the option after the report paths, or pass `--fail-on-new=high`. |
+| `--json PATH` | none | Write `{"new", "fixed", "unchanged_count", "skills"}`. `skills` entries have `name`, `base_score`, and `new_score` (`null` when that report has no score for the skill). |
+
+Exit 0 when no new finding meets the threshold. Exit 2 when an input is unreadable or not a SkillEvaluator JSON report, or when `--json` cannot be written. Reports from different SkillEvaluator versions warn and still compare. See [Compare two reports](/skills/skillevaluator/reports#compare-two-reports).
 
 ## harbor-view
 

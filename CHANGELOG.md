@@ -63,6 +63,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 verifies literal, single-line `${CLAUDE_PLUGIN_ROOT}` Markdown
+  links in bundled skills when a complete static or confirmed LLM root scan
+  accounts for the exact target. Unresolved caveats still keep the scan incomplete.
 - SARIF rule descriptors no longer carry one finding's message as the rule
   `fullDescription`. GitHub Code Scanning showed the last finding's text next
   to every result for that rule, including results from other skills in a

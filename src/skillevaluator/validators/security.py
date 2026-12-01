@@ -478,6 +478,16 @@ def _skillspector_llm_stderr_failed(stderr: str) -> bool:
     return any(marker in normalized for marker in _SKILLSPECTOR_LLM_FAILURE_MARKERS)
 
 
+def _skillspector_report_confirms_llm(data: dict) -> bool:
+    """Check that a SkillSpector report confirms the requested LLM stage."""
+    metadata = data.get("metadata")
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("llm_requested") is True
+        and metadata.get("llm_available") is True
+    )
+
+
 def _skillspector_report_llm_provenance(report: object) -> dict | None:
     """Return the validated ``metadata.llm_provenance`` of a SkillSpector JSON report, if any."""
     if not isinstance(report, Mapping):
@@ -3985,8 +3995,7 @@ class SecurityValidator(ValidatorBase):
             result.mark_scan_incomplete(stage_name)
             return result
 
-        metadata = data.get("metadata") or {}
-        if use_llm and not (metadata.get("llm_requested") is True and metadata.get("llm_available") is True):
+        if use_llm and not _skillspector_report_confirms_llm(data):
             result.add_error(
                 "skillspector-llm did not confirm available LLM analysis; provider or model diagnostics were redacted"
             )

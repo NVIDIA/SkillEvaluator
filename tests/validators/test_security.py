@@ -12360,6 +12360,9 @@ class TestSkillspectorCompleteWithCaveats:
     ("case", "child_incomplete"),
     [
         ("complete", False),
+        ("llm-owner-proof", False),
+        ("llm-owner-unavailable", True),
+        ("llm-owner-missing-analyzer", True),
         ("unsafe-root-finding", False),
         ("missing-target-inspection", True),
         ("contradictory-owner-reference", True),
@@ -12401,14 +12404,20 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
         },
     )
 
+    llm_enabled = case.startswith("llm-")
+    provenance = json.loads(_SKILLSPECTOR_2_12_LLM_PROVENANCE.read_text(encoding="utf-8"))
+    runs: list[tuple[bool, bool]] = []
+
     def scanner(args, **_kwargs):
         view = Path(args[1])
         child = view.name == "notes"
+        enrichment = "--no-llm" not in args
+        runs.append((child, enrichment))
         payload = _reference_report("2.13.6")
         payload["metadata"].update(skillspector_version="2.13.7", has_executable_scripts=not child)
         payload["skill"]["source"] = str(view)
         paths = ["SKILL.md"] if child else [".claude-plugin/plugin.json", target]
-        if not child and case == "missing-target-inspection":
+        if not child and (case == "missing-target-inspection" or (llm_enabled and not enrichment)):
             paths.remove(target)
             payload["metadata"]["has_executable_scripts"] = False
         payload["components"] = [
@@ -12424,6 +12433,22 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
             for path in paths
         ]
         ledger = payload["analysis_completeness"]
+        if enrichment:
+            payload["metadata"].update(
+                llm_requested=True,
+                llm_available=child or case != "llm-owner-unavailable",
+                llm_provenance=provenance,
+            )
+            for row in ledger["analyzer_statuses"]:
+                if row["status"] == "disabled":
+                    row.update(status="completed", planned_work=1, completed=1)
+                    row.pop("reason_code", None)
+                    row.pop("message", None)
+            if not child and case == "llm-owner-missing-analyzer":
+                ledger["analyzer_statuses"] = [
+                    row for row in ledger["analyzer_statuses"]
+                    if row["analyzer_id"] != "semantic_security_discovery"
+                ]
         for field in ("total_components", "scanned_components", "fully_inspected_files"):
             ledger[field] = len(paths)
         _set_universal_analyzer_work(payload)
@@ -12464,15 +12489,32 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
     mock_tools.skillspector.version = "2.13.7"
     mock_tools.skillspector.run.side_effect = scanner
 
-    results = run_public_plugin_validation(root, checks="security")
+    results = run_public_plugin_validation(root, checks="security", use_llm=llm_enabled)
     child = next(result for result in results if result.metadata.get("plugin_member") == "skills/notes")
+    owner = next(result for result in results if result.metadata.get("plugin_scan_scope") == "root_owned")
 
+    if case == "llm-owner-proof":
+        assert owner.passed, owner.errors
+        assert owner.metadata["skillspector_llm_provenance"] == provenance
+        assert runs == [(False, False), (False, True), (True, False), (True, True)]
+        assert child.metadata["skillspector_llm_provenance"] == provenance
+        assert "skillspector_llm_applicability" in child.metadata
+        report = json.loads(JSONReporter(include_timestamp=False).render_all([owner, child]))
+        assert [row["skillspector_llm_provenance"] for row in report["results"]] == [provenance, provenance]
+    elif llm_enabled:
+        assert owner.incomplete_scans == ["skillspector-llm"]
+        reason = (
+            "did not confirm available LLM analysis"
+            if case == "llm-owner-unavailable"
+            else "is missing required analyzer evidence"
+        )
+        assert any(reason in error for error in owner.errors)
+        assert runs == [(False, False), (False, True), (True, False)]
     assert child.is_incomplete is child_incomplete, child.errors
     if not child_incomplete:
         assert child.passed
         assert any(f"inspected plugin-root file {target}" in warning for warning in child.warnings)
     if case == "unsafe-root-finding":
-        owner = next(result for result in results if result.metadata.get("plugin_scan_scope") == "root_owned")
         assert not owner.passed
         assert owner.metadata["skillspector_score"] == 80
         assert owner.metadata["skillspector_applicability"]["applicable_risk_score"] == 80

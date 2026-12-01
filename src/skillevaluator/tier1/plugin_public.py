@@ -256,7 +256,12 @@ def run_public_plugin_validation(
 
     def tree_factory(source_root, snapshot, views, staged_sources):
         nonlocal loaded_waivers
-        from skillevaluator.validators.security import _SKILLSPECTOR_BASELINE_MAX_BYTES, _rewrite_path_prefix
+        from skillevaluator.validators.security import (
+            _SKILLSPECTOR_BASELINE_MAX_BYTES,
+            _rewrite_path_prefix,
+            _skillspector_report_confirms_llm,
+            _skillspector_report_path_key,
+        )
 
         if unknown_units := scoped_baselines.keys() - views.keys():
             names = ", ".join(repr(unit) for unit in sorted(unknown_units))
@@ -294,8 +299,6 @@ def run_public_plugin_validation(
                 reference_root=None,
                 **kwargs,
             ):
-                from skillevaluator.validators.security import _skillspector_report_path_key
-
                 # Root-unit omissions, including nested skills and pruned files,
                 # stay visible to the existing standalone caveat checks.
                 root_scan = scanned_root is not None and scanned_root == root_view
@@ -321,10 +324,10 @@ def run_public_plugin_validation(
                 )
                 if (
                     root_scan
-                    and not use_llm
                     and accepted
                     and not result.is_incomplete
                     and _report_is_from_unit(data, view)
+                    and (not use_llm or _skillspector_report_confirms_llm(data))
                 ):
                     completeness = data.get("analysis_completeness") or {}
                     references = completeness.get("references")

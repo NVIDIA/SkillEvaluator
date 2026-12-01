@@ -1335,11 +1335,20 @@ def test_host_judge_falls_back_only_for_model_specific_errors(monkeypatch, provi
 
     from skillevaluator.inference.client import LLMClient
 
+    sdk_http = httpx
+    model_ids = {"primary": "primary", "backup": "backup"}
+    if provider == "anthropic":
+        import anthropic
+
+        model_ids = {"primary": "claude-opus-5-5", "backup": "claude-opus-4-8"}
+        if not issubclass(anthropic.DefaultHttpxClient, httpx.Client):
+            import httpx2 as sdk_http
+
     monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
-    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", "backup")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", model_ids["backup"])
     monkeypatch.setenv("LLM_JUDGE_FALLBACK_POLICY", "replace")
     monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "1")
     monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_BASE_DELAY", "0")
@@ -1349,13 +1358,13 @@ def test_host_judge_falls_back_only_for_model_specific_errors(monkeypatch, provi
     def respond(request):
         model = json.loads(request.content)["model"]
         requested.append(model)
-        if model == "primary":
-            return httpx.Response(status, json={"error": error})
+        if model == model_ids["primary"]:
+            return sdk_http.Response(status, json={"error": error})
         if provider == "anthropic":
-            return httpx.Response(
+            return sdk_http.Response(
                 200, json={"content": [{"type": "text", "text": "result"}], "stop_reason": "end_turn"}
             )
-        return httpx.Response(200, json={"choices": choices})
+        return sdk_http.Response(200, json={"choices": choices})
 
     if provider == "bedrock":
         monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -1371,10 +1380,10 @@ def test_host_judge_falls_back_only_for_model_specific_errors(monkeypatch, provi
             return litellm.ModelResponse(choices=choices)
 
         monkeypatch.setattr(litellm, "completion", bedrock_completion)
-    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+    with sdk_http.Client(transport=sdk_http.MockTransport(respond)) as transport:
         monkeypatch.setattr("skillevaluator.inference.client.LLMClient", partial(LLMClient, http_client=transport))
-        content, detail = llm_judge.call_public_llm("prompt", model="primary")
-    assert requested == expected_models
+        content, detail = llm_judge.call_public_llm("prompt", model=model_ids["primary"])
+    assert requested == [model_ids[name] for name in expected_models]
     if expected_models[-1] == "backup":
         assert (content, detail) == ("result", None)
     else:

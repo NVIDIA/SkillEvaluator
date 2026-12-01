@@ -10,6 +10,8 @@ All notable changes to SkillEvaluator are documented in this file.
   and rejected jobs as failed members in the catalog summary. Completed
   members keep their reports, and the command still fails the validation gate.
 
+## 1.3.1 - 2026-11-30
+
 - Stable PR comments can verify scans routed through an approved shared component.
 
 ## 1.3.0 - 2026-11-29

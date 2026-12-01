@@ -1506,7 +1506,8 @@ def test_verbose_mode_prints_the_run_facts_and_the_bundle_wording(tmp_path, monk
     # The combined reports name the arms and the lift after the bundle, where a skill run says "skill". The console
     # wraps at the terminal's width, so its table is read from the markdown report and its sentence unwrapped.
     assert _flat("Verdict: PASS (Lift over baseline = +0.00)") in _flat(output)
-    markdown = next((tmp_path / "out").glob("*.md")).read_text(encoding="utf-8")
+    [combined] = [path for path in (tmp_path / "out").glob("*.md") if path.name != "BENCHMARK.md"]
+    markdown = combined.read_text(encoding="utf-8")
     assert "| Evaluator | With Bundle | Baseline | Lift |" in markdown
     text = _text(outcome) + markdown
     assert "Skill Lift" not in text and "With Skill" not in text and "without skill" not in text

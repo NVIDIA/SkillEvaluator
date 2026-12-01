@@ -946,7 +946,9 @@
             {"name": "repo_root", "opts": ["--repo-root"], "param_type": "option", "type": "directory"},
             {"default": "False", "is_flag": true, "name": "block_on_incomplete", "opts": ["--block-on-incomplete"], "param_type": "option", "type": "boolean"},
             {"choices": ["wrapper", "native", "auto"], "name": "plugin_load", "opts": ["--plugin-load"], "param_type": "option"},
-            {"choices": ["effectiveness", "integration", "both", "ladder"], "name": "lift_mode", "opts": ["--lift-mode"], "param_type": "option"}
+            {"choices": ["effectiveness", "integration", "both", "ladder"], "name": "lift_mode", "opts": ["--lift-mode"], "param_type": "option"},
+            {"is_flag": true, "name": "probe_mcp", "opts": ["--probe-mcp"], "param_type": "option", "secondary_opts": ["--no-probe-mcp"], "type": "boolean"},
+            {"multiple": true, "name": "probe_mcp_env", "opts": ["--probe-mcp-env"], "param_type": "option", "type": "text"}
           ]
         },
         "feedback": {

@@ -85,13 +85,12 @@ def test_cwsandbox_cannot_forward_operator_environment_into_task_compose(env_mod
     ("env_mode", "environment_kwargs", "encoded"),
     [
         ("daytona", {"dockerd_wait_sec": 120}, "dockerd_wait_sec=120"),
-        ("e2b", {"sandbox_timeout_secs": 900}, "sandbox_timeout_secs=900"),
         ("runta", {"connection_pool_maxsize": 16}, "connection_pool_maxsize=16"),
         ("cwsandbox", {"dind_image": "docker:28.3.3-dind"}, 'dind_image="docker:28.3.3-dind"'),
         ("wandb", {"dind_image": "docker:28.3.3-dind"}, 'dind_image="docker:28.3.3-dind"'),
     ],
 )
-def test_harbor_025_backend_options_reach_the_constructor(
+def test_harbor_backend_options_reach_the_constructor(
     env_mode: str, environment_kwargs: dict[str, object], encoded: str
 ) -> None:
     command = build_harbor_run_command(
@@ -105,8 +104,52 @@ def test_harbor_025_backend_options_reach_the_constructor(
     assert encoded in _environment_kwargs(command)
 
 
+@pytest.mark.parametrize(
+    "options,timeout", [({}, 86400), ({"sandbox_timeout_secs": 60}, 60), ({"sandbox_timeout_sec": 60}, 60)]
+)
+def test_e2b_preserves_fixed_lease(options: dict[str, int], timeout: int) -> None:
+    from harbor.environments.e2b import E2BOptions
+
+    command = build_harbor_run_command(
+        dataset_path="/tmp/dataset",
+        agent="opencode",
+        job_name="e2b-lease",
+        env_mode="e2b",
+        environment_kwargs=options,
+    )
+    encoded = dict(entry.split("=", 1) for entry in _environment_kwargs(command))
+    settings = E2BOptions.model_validate({name: json.loads(value) for name, value in encoded.items()})
+    assert "sandbox_timeout_secs" not in encoded
+    assert settings.sandbox_timeout_sec == timeout
+    assert settings.renew_interval_sec == 0
+
+
+def test_e2b_rejects_two_spellings_of_the_timeout() -> None:
+    assert runner._environment_kwarg_prerequisite_errors(
+        "e2b", {"sandbox_timeout_sec": 60, "sandbox_timeout_secs": 90}
+    ) == ["Use only one of sandbox_timeout_sec and sandbox_timeout_secs for Harbor environment 'e2b'."]
+
+
+@pytest.mark.parametrize(
+    ("mode", "options"),
+    [
+        ("daytona", {"ttl_minutes": 0}),
+        ("e2b", {"prebuilt_template_id": "other-image"}),
+        ("e2b", {"image_user": "root"}),
+        ("e2b", {"renew_interval_sec": 120}),
+        ("e2b", {"renew_interval": 120}),
+        ("runta", {"auto_delete_after_secs": 0}),
+        ("tensorlake", {"cas": True}),
+    ],
+)
+def test_new_backend_options_cannot_change_runtime_policy(mode: str, options: dict[str, object]) -> None:
+    assert runner._environment_kwarg_prerequisite_errors(mode, options) == [
+        f"Environment kwarg(s) reserved for Harbor runtime policy: {next(iter(options))}"
+    ]
+
+
 def test_backend_kwargs_track_the_pinned_harbor_release() -> None:
-    with pytest.raises(ValueError, match=r"Harbor 0\.25\.0 environment 'modal'.*modal_sandbox_v2"):
+    with pytest.raises(ValueError, match=r"Harbor 0\.27\.0 environment 'modal'.*modal_sandbox_v2"):
         build_harbor_run_command(
             dataset_path="/tmp/dataset",
             agent="opencode",
@@ -490,7 +533,7 @@ def test_harbor_backends_without_task_projection_stay_unexposed(env_mode: str) -
 
 def test_cwsandbox_prerequisites_require_sdk_and_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner.importlib.util, "find_spec", lambda name: None if name == "cwsandbox" else object())
-    assert "harbor[cwsandbox]==0.25.0" in runner._cwsandbox_prerequisite_errors("cwsandbox")[0]
+    assert "harbor[cwsandbox]==0.27.0" in runner._cwsandbox_prerequisite_errors("cwsandbox")[0]
 
     monkeypatch.setattr(runner.importlib.util, "find_spec", lambda _name: object())
     monkeypatch.delenv("CWSANDBOX_API_KEY", raising=False)
@@ -519,14 +562,26 @@ def test_wandb_preflight_uses_the_cwsandbox_environment_type(monkeypatch: pytest
     from harbor.environments.factory import EnvironmentFactory
     from harbor.models.environment_type import EnvironmentType
 
-    preflights: list[object] = []
+    preflights: list[tuple[object, object]] = []
     monkeypatch.setattr(runner, "_cwsandbox_prerequisite_errors", lambda _env_mode: [])
     monkeypatch.setattr(
-        EnvironmentFactory, "run_preflight", lambda environment_type, **_kwargs: preflights.append(environment_type)
+        EnvironmentFactory,
+        "run_preflight",
+        lambda environment_type, *, kwargs=None: preflights.append((environment_type, kwargs)),
     )
 
     assert runner._check_prerequisites(env_mode="wandb", agents=["opencode"]) == []
-    assert preflights == [EnvironmentType.CWSANDBOX]
+    assert preflights == [(EnvironmentType.CWSANDBOX, {"auth": "wandb"})]
+
+
+def test_ec2_preflight_receives_required_region(monkeypatch: pytest.MonkeyPatch) -> None:
+    from harbor.environments import ec2
+
+    monkeypatch.setattr(ec2.shutil, "which", lambda _name: "/test/ssh")
+    assert (
+        runner._check_prerequisites(env_mode="ec2", environment_kwargs={"region": "us-west-2", "ami_id": "ami-example"})
+        == []
+    )
 
 
 def test_pinned_harbor_loads_env_local_from_its_working_directory() -> None:

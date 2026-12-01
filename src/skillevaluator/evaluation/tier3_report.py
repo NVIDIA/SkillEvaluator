@@ -52,6 +52,7 @@ from skillevaluator.evaluation.tier3_findings import (
 from skillevaluator.evidence import evidence_ref_identity
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.source_identity import resolve_evaluated_source
+from skillevaluator.subject_wording import for_bundle_runs
 from skillevaluator.tier3.declarative_coverage import (
     COMPACT_CHECK_ROWS_PER_ARM,
     agent_declarative_checks,
@@ -692,6 +693,7 @@ def _validation_result_from_payload(payload: dict[str, Any] | None) -> Validatio
     return result
 
 
+@for_bundle_runs
 def render_agent_eval_html_report(
     skill_path: Path,
     run_dir: Path,
@@ -753,11 +755,10 @@ def render_agent_eval_html_report(
     target = output_path.expanduser().resolve() if output_path is not None else run_dir / "report.html"
     from skillevaluator.publication_identity import publication_target_name
 
+    plugin_evidence = any(key in result.metadata for key in ("plugin_runtime_report", "plugin_static_report"))
     reporter = HTMLReporter(
         target_path=str(skill_path),
-        content_label="Plugin"
-        if result.metadata.get("plugin") or result.metadata.get("plugin_runtime_report")
-        else "Skill",
+        content_label="Plugin" if result.metadata.get("plugin") or plugin_evidence else "Skill",
         report_scope="tier3",
         tabs=[{"id": "tier3", "label": "Tier 3: Live Agent Evaluation"}],
         # The run records the filesystem entry name, which a lexical alias
@@ -768,7 +769,7 @@ def render_agent_eval_html_report(
     # A run that kept runtime evidence shows it in the run's own report and card. A skill run keeps
     # the single-format save, so its documents are unchanged.
     def write(document_reporter: Any, destination: Path) -> None:
-        if "plugin_runtime_report" not in result.metadata:
+        if not plugin_evidence:
             document_reporter.save([result], destination)
             return
         from skillevaluator.reporting.base import _write_report_atomically

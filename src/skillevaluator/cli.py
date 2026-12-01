@@ -2268,6 +2268,8 @@ def _finish_pipeline_view(
         advisory_failed = any(block.status == "fail" and block.number in {2, 3} for block in view.blocks)
         if advisory_failed:
             details += ("advisory tier reported findings (see report)",)
+        if any(block.status == "incomplete" and block.number in {2, 3} for block in view.blocks):
+            details += ("advisory tier did not complete (see report)",)
         lift = summary.get("overall_lift")
         if agent_eval and isinstance(lift, int | float) and not isinstance(lift, bool) and math.isfinite(lift):
             details += (f"skill lift {lift:+.2f}",)
@@ -3190,15 +3192,22 @@ def validate(
         if not quiet:
             _print_tier_banner(_TIER_BANNERS["tier2"])
         view.tier_start(tier2_index)
-        view.tier_progress(tier2_index, [stage_hint_row("stages", "chunk · embed · cluster · llm-judge")])
+        stages = "bundle dependencies · bundled skill context" if plugin_scan else "chunk · embed · cluster · llm-judge"
+        view.tier_progress(tier2_index, [stage_hint_row("stages", stages)])
         tier2_results = _run_dedup_or_skip(scan_source, **tier2_options)
         results.extend(tier2_results)
         tier2_gate_results.extend(tier2_results)
         if quiet:
             apply_policy(tier2_results, policy)
-        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results)
+        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results, bundle=plugin_scan)
         if tier2_ran:
-            view.tier_done(tier2_index, failed=not tier2_ok, rows=tier2_rows)
+            incomplete = False
+            if plugin_scan and not tier2_ok:
+                from skillevaluator.reporting.run_status import Status, result_status
+
+                statuses = {result_status(result) for result in tier2_results}
+                incomplete = Status.INCOMPLETE in statuses and Status.FAILED not in statuses
+            view.tier_done(tier2_index, failed=not tier2_ok, incomplete=incomplete, rows=tier2_rows)
         else:
             view.tier_skip(tier2_index, tier2_skip)
     elif dedup:
@@ -3481,7 +3490,7 @@ validate.help_group_descriptions = {
 
 
 @cli.command("harness-check")
-@_target_argument
+@click.argument("target_path", type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--harness",
     default="all",
@@ -3544,7 +3553,8 @@ def harness_check(
 ) -> None:
     """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
     from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.report import run_harness_check
+    from skillevaluator.harness.plugin import ROOT_MANIFESTS, plugin_root_for
+    from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3562,45 +3572,30 @@ def harness_check(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",
                 param_hint="--harness-version",
             )
+        skill_manifest = None
+        # Resolve skill-file aliases without losing the lexical owner of a linked plugin manifest.
+        if target_path.name.casefold() not in ROOT_MANIFESTS and target_path.is_file():
+            resolved = target_path.resolve()
+            if resolved.name.casefold() == "skill.md":
+                skill_manifest = resolved
+        target = (
+            skill_manifest.parent if skill_manifest is not None else plugin_root_for(target_path, resolve_path=True)
+        )
         block = run_harness_check(
-            target_path, harness, harness_profiles, console=make_view_console(), verbose=verbose, config=config
+            target,
+            harness,
+            harness_profiles,
+            console=make_view_console(),
+            verbose=verbose,
+            config=config,
+            skill_manifest=skill_manifest,
         )
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
-        raise click.ClickException(f"No skills found in {target_path}")
-    from skillevaluator.validators.schema import SchemaValidator
-
-    requested_file = target_path if target_path.is_file() else None
-    for skill in block:
-        skill_path = Path(skill)
-        names = [p.name for p in skill_path.iterdir()] if skill_path.is_dir() else []
-        # Case-insensitive filesystems answer exists() for Skill.md too, so
-        # the check compares exact names. An explicit file argument keeps its
-        # identity: the tier 1 diagnostics follow the selected manifest, not
-        # the canonical sibling.
-        selected = (
-            requested_file
-            if requested_file is not None
-            and requested_file.name.casefold() == "skill.md"
-            and requested_file.parent.resolve() == skill_path.resolve()
-            else None
-        )
-        if "SKILL.md" not in names and any(n.casefold() == "skill.md" for n in names):
-            click.echo(
-                f"Tier 1 schema also fails for {skill_path.name}: no canonical SKILL.md "
-                "(pi additionally loads Skill.md and skill.md at some depths). "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
-            if selected is None:
-                continue
-        schema = SchemaValidator().validate(selected.parent if selected else skill_path, manifest=selected)
-        if not schema.passed and schema.errors:
-            name = selected.name if selected else Path(skill).name
-            click.echo(
-                f"Tier 1 schema also fails for {name}: {schema.errors[0].split(' in /', 1)[0]}. "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
+        raise click.ClickException(f"No skills found in {target_path.resolve()}")
+    for hint in schema_hints(block, target, skill_manifest):
+        click.echo(hint)
     if json_path is not None:
         json_path.write_text(json.dumps({"harness_compatibility": block}, indent=2), encoding="utf-8")
 
@@ -3868,7 +3863,7 @@ def similarity_check(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=similarity_basename,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("similarity check failed")
@@ -3915,7 +3910,7 @@ def context_optimization_check(
         output_dir=output_dir,
         basename=report_basename("context"),
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("context optimization check failed")
@@ -3986,7 +3981,7 @@ def dedup_scan(
         output_dir=output_dir,
         basename=dedup_basename,
         explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
-        **({"content_label": "Plugin"} if plugin_scan else {}),
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
         **_report_roots(report_target),
     ):
         raise click.ClickException("dedup scan failed")
@@ -4516,7 +4511,7 @@ def evaluate(
                 console.print(
                     Panel(
                         Text(
-                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.25.0 single-pod "
+                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.27.0 single-pod "
                             "GKE execution shares the pod service account and metadata server with evaluated skill commands.",
                             style="yellow",
                         ),

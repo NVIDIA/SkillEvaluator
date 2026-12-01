@@ -9,6 +9,8 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from skillevaluator.subject_wording import reword
+
 DEFAULT_AGENT_LABEL = "(default)"
 # The chart is computed from the full display payload, not the bounded HTML
 # preview, so it covers every agent and condition. Its embedded data grows with
@@ -87,7 +89,10 @@ def steps_by_case_chart(
     for name, agent_trials in with_skill.items():
         raw_agent = agent_map.get(name)
         baseline_trials = _trial_list(raw_agent.get("trials_baseline")) if isinstance(raw_agent, Mapping) else []
-        for condition, condition_trials in ((with_label, agent_trials), (without_label, baseline_trials)):
+        for condition, condition_trials in (
+            (reword(with_label), agent_trials),
+            (reword(without_label), baseline_trials),
+        ):
             values = _steps_by_case(condition_trials)
             if any(value is not None for value in values.values()):
                 series.append((f"{name} · {condition}", condition_trials, values))

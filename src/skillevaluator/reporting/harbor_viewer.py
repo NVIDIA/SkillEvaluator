@@ -8,6 +8,8 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from skillevaluator.subject_wording import reword
+
 
 def normalize_harbor_viewer_for_display(agent_eval: dict[str, Any]) -> dict[str, Any]:
     """Return display-safe Harbor links from a canonical Tier 3 payload."""
@@ -144,7 +146,7 @@ def harbor_job_display_links(agent_eval: dict[str, Any]) -> list[dict[str, str]]
         url = safe_url(viewer.get("job_url")) if isinstance(viewer, dict) else None
         if url:
             associated = labels.setdefault(url, [])
-            label = f"{name} · {condition}"
+            label = f"{name} · {reword(condition)}"
             if label not in associated:
                 associated.append(label)
 

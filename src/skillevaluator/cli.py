@@ -2489,6 +2489,15 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     help=_SKILLSPECTOR_BASELINE_HELP,
 )
 @click.option(
+    "--skillspector-baseline-for",
+    type=(str, click.Path(exists=True, dir_okay=False, readable=True, path_type=Path)),
+    metavar="UNIT FILE",
+    multiple=True,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Apply a reviewed SkillSpector baseline to one bundle unit. Repeat for '.' or exact member paths.",
+)
+@click.option(
     "--hook-waivers",
     type=HOOK_WAIVERS_PATH,
     cls=GroupedOption,
@@ -2849,6 +2858,7 @@ def validate(
     llm: bool,
     llm_verify: bool,
     skillspector_baseline: Path | None,
+    skillspector_baseline_for: tuple[tuple[str, Path], ...],
     hook_waivers: Path | None,
     min_score: int,
     quality_config: Path | None,
@@ -2987,6 +2997,16 @@ def validate(
             resolved_type = detect_content_type(target_path)
 
     plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
+    scoped_baselines = dict(skillspector_baseline_for)
+    if scoped_baselines:
+        if not plugin_scan:
+            raise click.UsageError("--skillspector-baseline-for requires a plugin target.")
+        if len(scoped_baselines) != len(skillspector_baseline_for):
+            raise click.UsageError("--skillspector-baseline-for names a scan unit more than once.")
+        if skillspector_baseline is not None or hook_waivers is not None:
+            raise click.UsageError(
+                "--skillspector-baseline-for cannot be combined with --skillspector-baseline or --hook-waivers."
+            )
     if hook_waivers is not None:
         review_target = requested_path
         if plugin_scan and not requested_path.is_dir():
@@ -3035,6 +3055,8 @@ def validate(
             "resolve_endpoints": resolve_endpoints,
             "claude_validate": claude_validate,
         }
+        if scoped_baselines:
+            static_options["skillspector_baselines"] = scoped_baselines
         tier2_options = {
             "content_type": CONTENT_TYPE_PLUGIN,
             "max_chunks": max_chunks,

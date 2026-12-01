@@ -473,8 +473,9 @@ probe has already sent its requests.
 ## Read the evidence
 
 The run directory holds the usual Tier 3 files (`result.json`, `run_config.json`,
-`what_to_fix.json` and one folder per agent) and two bundle-specific records,
-`plugin_runtime_report.json` and `plugin_runtime_evidence.json`. A run that
+`what_to_fix.json` and one folder per agent) and the bundle records
+`plugin_static_report.json`, `plugin_runtime_report.json` and
+`plugin_runtime_evidence.json`. A run that
 launched the member-skills or loose-parts arm also writes
 `private_comparisons.json`, the record of those comparisons.
 
@@ -501,8 +502,10 @@ qualifies. The runtime sections cover:
 
 A section with nothing recorded says `No retained observations for this section`.
 
-The report also carries a summary of the bundle's static inventory, under the
-`Plugin static evidence` heading.
+The HTML report opens on the live evaluation. Select **Static preflight** to
+see the manifest and component inventory recorded before the trials. Its
+status reflects the preflight checks. `tier3 view` includes the saved static
+and runtime evidence when it rebuilds a missing HTML report.
 
 To export a saved run without the bundle, a provider or any execution, replay
 its snapshot:

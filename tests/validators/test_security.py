@@ -12374,6 +12374,8 @@ class TestSkillspectorCompleteWithCaveats:
         ("destination-traversal", True),
         ("fenced-destination", True),
         ("code-span-decoy", True),
+        ("invalid-component-row", True),
+        ("invalid-reference-status", True),
     ],
 )
 @patch("skillevaluator.validators.security.Tools")
@@ -12464,6 +12466,10 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
                 line = markdown.splitlines().index(text) + 1
                 ledger["references"].append(dict(reference, line=line, reference_kind=kind, column=column, evidence=text))
                 ledger["ledger_exceptions"].append(dict(caveat, start_line=line, end_line=line))
+            if case == "invalid-component-row":
+                payload["components"].insert(0, None)
+            if case == "invalid-reference-status":
+                ledger["references"][0]["status"] = []
         else:
             ledger["status"] = "complete"
             if case == "contradictory-owner-reference":
@@ -12511,6 +12517,12 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
         assert any(reason in error for error in owner.errors)
         assert runs == [(False, False), (False, True), (True, False)]
     assert child.is_incomplete is child_incomplete, child.errors
+    if case == "invalid-component-row":
+        assert child.incomplete_scans == ["skillspector"]
+        assert any("'components' entries must be objects" in error for error in child.errors)
+    if case == "invalid-reference-status":
+        assert child.incomplete_scans == ["skillspector"]
+        assert any("reference_missing" in error for error in child.errors)
     if not child_incomplete:
         assert child.passed
         assert any(f"inspected plugin-root file {target}" in warning for warning in child.warnings)

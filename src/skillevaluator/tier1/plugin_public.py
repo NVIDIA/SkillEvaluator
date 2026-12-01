@@ -61,10 +61,12 @@ def _verified_root_reference_notes(data: dict, view: Path, root_components: set[
     if source_path not in {"SKILL.md", "skill.md"}:
         return None
     components = data.get("components")
-    source = _skillspector_bundled_file_bytes(source_path, components, view)
-    if source is None:
+    if not isinstance(components, list) or any(not isinstance(row, dict) for row in components):
         return None
-    component = next(row for row in components if row.get("path") == source_path)
+    component = next((row for row in components if row.get("path") == source_path), None)
+    source = _skillspector_bundled_file_bytes(source_path, components, view)
+    if component is None or source is None:
+        return None
     size = component.get("size_bytes")
     if (
         type(size) is not int

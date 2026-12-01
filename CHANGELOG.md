@@ -23,6 +23,8 @@ All notable changes to SkillEvaluator are documented in this file.
 - `validate --skillspector-baseline-for UNIT FILE` selects a reviewed
   SkillSpector baseline for one bundle scan unit. Use `.` for the bundle root
   or the exact bundle-relative skill directory for a member.
+- The reusable Tier 1 workflow can opt in to uploading complete full-scan
+  SARIF results to GitHub Code Scanning with a caller-selected category.
 - `validate` takes the bundle run options of `tier3 evaluate-plugin`:
   `--plugin-load`, `--lift-mode`, `--probe-mcp` (with `--no-probe-mcp`),
   `--probe-mcp-env` and `--trial-retries`. Both commands declare them once, and
@@ -61,6 +63,19 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- SARIF rule descriptors no longer carry one finding's message as the rule
+  `fullDescription`. GitHub Code Scanning showed the last finding's text next
+  to every result for that rule, including results from other skills in a
+  merged upload. The reusable Tier 1 workflow also drops that field from
+  reports produced by earlier images before merging them.
+- SARIF results for findings about the skill as a whole, such as dependency
+  CVE findings without a file or findings that name the skill directory, are
+  reported at line 1 of the skill manifest with a note in the message. GitHub
+  Code Scanning does not display a result that has no location and annotates
+  or fingerprints one only at a file and line, so those findings were accepted
+  by the upload and then absent or untracked. The reusable Tier 1 workflow
+  applies the same anchor to reports from earlier images and rejects a
+  supplied location that names no file.
 - The `harness-check` plugin panel distinguishes broken Claude Code manifests
   from missing manifests, checks plugin names, and recognizes declared
   components in manifests with a UTF-8 byte order mark. If the panel cannot

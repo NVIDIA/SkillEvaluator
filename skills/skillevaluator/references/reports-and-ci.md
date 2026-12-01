@@ -47,6 +47,14 @@ The format prints to stdout and does not write a file. GitHub shows at most
 10 error and 10 warning annotations per step; remaining findings are counted
 on the closing notice.
 
+Add `badge` to `-r` to write a shields.io endpoint file,
+`<basename>.badge.json` (`skillevaluator-quality.badge.json` from
+`quality-check`, `skillevaluator-tier1.badge.json` from `tier1`). Publish that
+file and point a README at `https://img.shields.io/endpoint?url=...`. The
+message is `<score>/100 <grade>` (the lowest score, followed by `(N skills)`, when
+several skills were scored), or `passed` / `failed` / `incomplete` when the run
+has no quality score. A failed run is red and an incomplete scan is light grey.
+
 Adopt progressively: run with `|| true` (advisory), then gate on Tier 1,
 raise `--min-score`, add `--llm --tiers 1,2` with a masked provider secret,
 and finally an advisory Tier 3 job (`--block-on-agent-eval` when ready).

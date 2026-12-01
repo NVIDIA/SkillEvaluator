@@ -41,6 +41,7 @@ from skillevaluator.publication_identity import (
     publication_target_from_path,
 )
 from skillevaluator.reporting import (
+    BadgeReporter,
     CLIReporter,
     GitHubReporter,
     HTMLReporter,
@@ -162,6 +163,7 @@ REPORTERS = {
     "sarif": SARIFReporter,
     "junit": JUnitReporter,
     "github": GitHubReporter,
+    "badge": BadgeReporter,
 }
 
 
@@ -802,6 +804,8 @@ def emit_reports(
                 scan_root=scan_root,
                 target_identity=junit_target_identity(scan_root, repository_root, catalog_root),
             )
+        elif fmt == "badge":
+            reporter = reporter_cls()
         elif fmt == "json":
             reporter = reporter_cls(
                 expected_skill_name=expected_skill_name,

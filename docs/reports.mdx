@@ -87,6 +87,7 @@ no-color, redirected, and string-rendered output retains readable paths.
 | `sarif` | SARIF 2.1.0 JSON | GitHub Code Scanning or other SARIF consumers need inline annotations |
 | `junit` | JUnit XML | CI systems that show native test reports need a JUnit artifact |
 | `github` | GitHub Actions workflow commands | A workflow that runs the CLI itself needs inline annotations without uploading SARIF |
+| `badge` | shields.io endpoint JSON | A README should show the latest score |
 
 HTML reports use a shared NVIDIA presentation across all three tiers, with
 numbered Insights cards, expandable findings, and tables alongside charts.
@@ -98,6 +99,28 @@ Reports, including charts, work without a network connection.
 
 ```bash title="One run, five report files"
 skillevaluator validate ./my-skill -r json,html,markdown,sarif,junit -o reports
+```
+
+### Badge
+
+`-r badge` writes `<basename>.badge.json`, a [shields.io endpoint](https://shields.io/badges/endpoint-badge)
+for the run. Publish the file (Pages, a gist, or a branch) and embed it:
+
+```markdown
+[![skill quality](https://img.shields.io/endpoint?url=https://OWNER.github.io/REPO/skillevaluator-quality.badge.json)](https://OWNER.github.io/REPO/skillevaluator-quality.badge.json)
+```
+
+A recorded quality score uses the label `skill quality` and the message
+`<score>/100 <grade>`. Several skills show the lowest score followed by `(N skills)`.
+Color is bright green from 90, green from 80, yellow from 70, orange from 50,
+and red below 50. A failed run is always red and an incomplete scan is light
+grey, so the badge never shows a passing color for a run that did not pass.
+With no quality score, the label is `skillevaluator` and the message is the
+headline `passed`, `failed`, or `incomplete`. The file sets `cacheSeconds` to
+3600 and embeds no logo.
+
+```bash
+skillevaluator quality-check ./my-skill -r badge -o reports
 ```
 
 For gating a pipeline on the JSON output, see [Gate Your CI](/skills/skillevaluator/ci-integration).
@@ -436,7 +459,7 @@ Report filenames follow two patterns, both under the output directory:
 | `context-optimization-check` | `skillevaluator-context` | Yes |
 | `dedup-scan` | `skillevaluator-dedup` | Yes |
 
-The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`).
+The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`, `.badge.json`).
 The `cli` and `github` formats write to the terminal. The `github` format
 has no catalog-collision check because it has no report path.
 

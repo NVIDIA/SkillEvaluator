@@ -2856,5 +2856,6 @@ class ReporterBase(ABC):
             "markdown": ".md",
             "sarif": ".sarif.json",
             "junit": ".junit.xml",
+            "badge": ".badge.json",
         }
         return extensions.get(self.name, ".txt")

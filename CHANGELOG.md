@@ -4,6 +4,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Add a shields.io badge report with `-r badge`. The run writes
+  `<basename>.badge.json` with the quality score and grade, or `passed` /
+  `failed` / `incomplete` when the run has no score. A failed run is red and
+  an incomplete scan is light grey.
+  [Reports](docs/reports.mdx#badge)
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

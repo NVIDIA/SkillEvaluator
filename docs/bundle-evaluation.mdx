@@ -706,12 +706,13 @@ arms before the first trial.
   ```
 
   The exit status is 0, or 1 with `--block-on-agent-eval`. Tier 3 does not wait for
-  Tier 1, as for a skill. When Tier 1 has a blocking finding in the bundle's components
-  or manifest, the workflow checks the same policy and refuses with
-  `plugin policy blocks runtime evaluation: <check>`; Tier 1 itself exits 1. A
-  finding of another Tier 1 check (PII, hidden text, secrets, code risk) does not stop
-  the run, so the paid trials still start, and `--fail-fast` skips Tier 2 but not Tier 3.
-  Run `--tiers 1` first to read Tier 1 before paying for Tier 3.
+  Tier 1, as for a skill. The workflow checks the bundle's manifest and component
+  inventory (the manifest schema, hooks, MCP servers and references) against the same
+  policy and refuses with `plugin policy blocks runtime evaluation: <check>` when that
+  check rates a finding blocking; Tier 1 itself exits 1. Any other Tier 1 finding leaves
+  the run going, so the paid trials still start: a member skill's own `SKILL.md`
+  findings, tree coverage, PII, hidden text, secrets and code risk. `--fail-fast` skips
+  Tier 2 but not Tier 3. Run `--tiers 1` first to read Tier 1 before paying for Tier 3.
 - **A failed run.** A run that fails after some agents scored keeps their scores and
   lists each error once. One that fails with nothing scored is a skipped Tier 3
   result (`Tier 3 live evaluation did not complete: <reason>`) that still carries

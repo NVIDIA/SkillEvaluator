@@ -172,9 +172,10 @@ class ViewProgressReporter:
         self._plan = plan
         self.poll_cases()
         if self._poller is None:
-            # A retry of the run closes the reporter after each attempt and starts it again for the next.
-            self._stop.clear()
-            self._poller = threading.Thread(target=self._poll_loop, name="tier3-case-poller", daemon=True)
+            # A retry of the run closes the reporter after each attempt and starts it again for the next. Each
+            # poller has its own stop flag, so one that outlived close() never wakes up when the next starts.
+            self._stop = stop = threading.Event()
+            self._poller = threading.Thread(target=self._poll_loop, args=(stop,), name="tier3-case-poller", daemon=True)
             self._poller.start()
 
     def poll_cases(self) -> None:
@@ -207,8 +208,8 @@ class ViewProgressReporter:
             self._last_case_rows = rows
             self._on_cases(rows)
 
-    def _poll_loop(self) -> None:
-        while not self._stop.wait(self._poll_seconds):
+    def _poll_loop(self, stop: threading.Event) -> None:
+        while not stop.wait(self._poll_seconds):
             try:
                 self.poll_cases()
             except Exception:  # a display refresh must never break the run

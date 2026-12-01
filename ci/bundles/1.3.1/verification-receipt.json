@@ -1,0 +1,87 @@
+{
+  "all_verified": true,
+  "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:8dc128ce8c6b1159115ad11ff6144253ab538227ce4f904c54a00c4bce15dc13",
+  "source_revision": "108fab86c5c0a8e1548289c036f0977a8c934bf3",
+  "platform": {
+    "os": "linux",
+    "architecture": "amd64"
+  },
+  "public_manifest_matches_smoke_tested_image": true,
+  "anonymous_pull_verified": true,
+  "official_build_run": "https://github.com/NVIDIA/SkillEvaluator/actions/runs/46594582720",
+  "public_manifest_digest": "sha256:8dc128ce8c6b1159115ad11ff6144253ab538227ce4f904c54a00c4bce15dc13",
+  "smoke_runtime_id": "sha256:a6e5c5b6a7609fad01cb0c9de0d07db980bb5a05dd4661ba82cc1a302e4c6b26",
+  "image_smoke_cases": [
+    {
+      "case": "all-pass",
+      "verified": true,
+      "exit_code": 0,
+      "overall_status": "passed",
+      "total": 2,
+      "passed": 2,
+      "failed": 0,
+      "incomplete": 0,
+      "summary_bytes": 405,
+      "summary_json_sha256": "dc2f8bb473aaa7f6b0f2af6c6ab103d489cc009d06c79f2c3e4d5feb86b7d34f",
+      "base_sha": "fbf3ce1c45b37af0f292e62e9b8f1080629fb7e5",
+      "head_sha": "fbf3ce1c45b37af0f292e62e9b8f1080629fb7e5"
+    },
+    {
+      "case": "invalid-name",
+      "verified": true,
+      "exit_code": 1,
+      "overall_status": "failed",
+      "total": 2,
+      "passed": 1,
+      "failed": 1,
+      "incomplete": 0,
+      "summary_bytes": 718,
+      "summary_json_sha256": "6a71a2445361d492c6406235ff9825b69f43eed12489e2d3e10d285d5a57733f",
+      "base_sha": "fbf3ce1c45b37af0f292e62e9b8f1080629fb7e5",
+      "head_sha": "9d8b7227f02b7a36196943c7fd5586ccc1fbff8b"
+    },
+    {
+      "case": "changed-one",
+      "verified": true,
+      "exit_code": 0,
+      "overall_status": "passed",
+      "total": 1,
+      "passed": 1,
+      "failed": 0,
+      "incomplete": 0,
+      "summary_bytes": 405,
+      "summary_json_sha256": "942394746004d8382352fd28ac71464337da91f66e4562e9e38e988d7868251f",
+      "base_sha": "fbf3ce1c45b37af0f292e62e9b8f1080629fb7e5",
+      "head_sha": "541ef477275f6fe07b67bfb0161e74a96be47cb9"
+    },
+    {
+      "case": "no-change",
+      "verified": true,
+      "exit_code": 0,
+      "overall_status": "skipped",
+      "total": 0,
+      "passed": 0,
+      "failed": 0,
+      "incomplete": 0,
+      "summary_bytes": 365,
+      "summary_json_sha256": "68763424fb7da6a467f4cd46f73e9615d1d899bfdbc8c17b0484c0f17e27d7d3",
+      "base_sha": "fbf3ce1c45b37af0f292e62e9b8f1080629fb7e5",
+      "head_sha": "2593a2431ece82ba6f2723977f3e0d75dd6164f8"
+    },
+    {
+      "case": "missing-llm-key",
+      "verified": true,
+      "exit_code": 1,
+      "overall_status": "error",
+      "total": 0,
+      "passed": 0,
+      "failed": 0,
+      "incomplete": 0,
+      "summary_bytes": 464,
+      "summary_json_sha256": "afcffd1d9412296445cfa782fdf5bf0a3adeeed9518e9db32f7ee8d8e3f02ceb",
+      "base_sha": "fbf3ce1c45b37af0f292e62e9b8f1080629fb7e5",
+      "head_sha": "fbf3ce1c45b37af0f292e62e9b8f1080629fb7e5"
+    }
+  ],
+  "runtime_observation_sha256": "dd4a6db80f5625816cc32ee8793957ca973b1fe36c4a3a686802163ac3e963a0"
+}

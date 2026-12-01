@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
 
@@ -339,6 +339,7 @@ def run_validation(
     harness: str | None = None,
     harness_profiles: Path | None = None,
     skillspector_baseline: Path | None = None,
+    skillspector_baselines: Mapping[str, Path] | None = None,
     hook_waivers: Path | None = None,
     skip: str | None = None,
     repo_root: Path | None = None,
@@ -378,6 +379,7 @@ def run_validation(
     *pii_waivers* is an optional PII waiver file applied by the ``pii`` check.
     *skillspector_baseline* is an audited SkillSpector suppression baseline
     applied to the ``security`` check; it is never discovered from the target.
+    *skillspector_baselines* maps exact bundle scan units to approved files.
     *hook_waivers* names an explicitly selected file of reviewed command hook
     waivers for the ``security`` check.
     Plugin checks use *repo_root* for dependency resolution. *resolve_endpoints*
@@ -406,12 +408,15 @@ def run_validation(
             continue_on_failure=continue_on_failure,
             on_check=on_check,
             skillspector_baseline=skillspector_baseline,
+            skillspector_baselines=skillspector_baselines,
             hook_waivers=hook_waivers,
             repo_root=repo_root,
             resolve_endpoints=resolve_endpoints,
             claude_validate=claude_validate,
             target_root=target_root,
         )
+    if skillspector_baselines:
+        raise ValueError("Scoped SkillSpector baselines require a plugin target.")
     enabled = _enabled_checks(checks)
     skipped = skipped_checks(skip)
     results: list[ValidationResult] = []
@@ -711,6 +716,7 @@ def emit_reports(
     requested_tiers: tuple[int, ...] | None = None,
     displayed_tiers: tuple[int, ...] | None = None,
     presentation_context: FinalRenderContext | None = None,
+    html_target_label: str | None = None,
 ) -> bool:
     """Render reports and return whether every result passed.
 
@@ -723,7 +729,9 @@ def emit_reports(
     correct content noun. HTML navigation tabs are derived from the tiers
     present in *results*, matching SkillEvaluator's combined report.
 
-    The JSON report records *target_path* too. *explicit_skill_name* names
+    The JSON report records *target_path* too. The optional *html_target_label*
+    names a target in the HTML heading without recording a path.
+    *explicit_skill_name* names
     the one skill a single-skill run validated, so the JSON ``skills`` list
     names it even when no finding path or quality score does.
 
@@ -748,6 +756,9 @@ def emit_reports(
         for result in results
     )
     plugin_report_options = {"plugin_static": True} if has_static_plugin_evidence else {}
+    # A live bundle run keeps its runtime evidence on the Tier 3 result; the combined report carries it too.
+    if any(isinstance(result.metadata.get("plugin_runtime_report"), dict) for result in results):
+        plugin_report_options["plugin_runtime"] = True
     if "cli" in report_formats:
         # The CLI report previews failed Tier 3 source checks only when a file written below lists them all.
         CLIReporter(console=console, report_formats=report_formats, presentation_context=context).print_all(
@@ -781,6 +792,7 @@ def emit_reports(
                 displayed_tiers=displayed_tiers,
                 expected_skill_name=expected_skill_name,
                 explicit_skill_name=explicit_skill_name,
+                target_label=html_target_label,
             )
         elif fmt == "sarif":
             reporter = reporter_cls(workspace_root=repository_root, scan_root=scan_root)

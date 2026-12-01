@@ -12,7 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from skillevaluator.cli import cli
-from skillevaluator.constants import PLUGIN_CONFIG_MAX_BYTES
+from skillevaluator.constants import PLUGIN_COMPONENT_MAX_ITEMS, PLUGIN_CONFIG_MAX_BYTES
 from skillevaluator.harness import evaluate_plugin, is_plugin_root, load_profiles, plugin_facts
 
 AGENT_V1 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
@@ -1699,6 +1699,27 @@ def test_claude_mcp_manifest_merges_with_any_default_shape(tmp_path: Path, defau
     finding = next((f for f in _component_rows(root)["claude-code"] if f["id"] == "CC-PLUGIN-MCP"), None)
     assert finding is not None
     assert finding["message"].startswith(f"{expected} mcp:")
+
+
+@pytest.mark.parametrize("limit", ["bytes", "entries"])
+def test_claude_mcp_count_reports_inspection_limits(tmp_path: Path, limit: str):
+    root = _bare_manifest(tmp_path / "p")
+    if limit == "bytes":
+        default = '{"demo": {"command": "demo"}}'.ljust(PLUGIN_CONFIG_MAX_BYTES + 1)
+        expected_count = 0
+    else:
+        default = json.dumps({f"demo-{index}": {"command": "demo"} for index in range(PLUGIN_COMPONENT_MAX_ITEMS + 1)})
+        expected_count = PLUGIN_COMPONENT_MAX_ITEMS
+    (root / ".mcp.json").write_text(default, encoding="utf-8")
+
+    findings = {finding["id"]: finding for finding in _component_rows(root)["claude-code"]}
+    assert findings["CC-PLUGIN-MCP-LIMITS"]["effect"] == "advisory"
+    if expected_count:
+        message = findings["CC-PLUGIN-MCP"]["message"]
+        assert message.startswith(f"{expected_count} mcp:")
+        assert "inspected" in message
+    else:
+        assert "CC-PLUGIN-MCP" not in findings
 
 
 @pytest.mark.parametrize(

@@ -72,6 +72,8 @@ All notable changes to SkillEvaluator are documented in this file.
   manifest declaration. Empty lists and maps preserve default MCP discovery.
   The count merges usable endpoints from either layout of a bundled default
   `.mcp.json`, including in-bundle aliases, with the declared endpoints.
+  If a configuration exceeds inspection limits, the panel marks discovery
+  incomplete and labels any count as partial.
 - SARIF rule descriptors no longer carry one finding's message as the rule
   `fullDescription`. GitHub Code Scanning showed the last finding's text next
   to every result for that rule, including results from other skills in a

@@ -669,15 +669,19 @@ def plugin_facts(root: Path) -> dict[str, Any]:
         validate_servers=False,
         compatibility_counts=True,
     )
+    blocking_mcp_findings = mcp.blocking_source_findings
     # A missing field is optional, while the Claude manifest schema refuses an explicit null.
     rejects_manifest = (claude_manifest or {}).get("mcpServers", {}) is None or any(
         finding.check_name in MCP_MANIFEST_REJECTION_CHECKS
         and finding.file_path == mcp_reader.display(manifest_rel)
         # A referenced config may itself point to the manifest. Its invalid wrapper is a file error.
         and (finding.check_name != "mcp_servers_not_object" or "plugin_component_ref" not in finding.metadata)
-        for finding in mcp.blocking_source_findings
+        for finding in blocking_mcp_findings
     )
     facts["mcp_claude_manifest_invalid"] = rejects_manifest
+    facts["mcp_claude_limited"] = any(
+        finding.check_name == "mcp_config_file_too_large" for finding in blocking_mcp_findings
+    )
     facts["mcp_claude"] = (
         0 if rejects_manifest else sum(has_mcp_endpoint(declaration.config) for declaration in mcp.effective)
     )
@@ -739,11 +743,14 @@ def evaluate_plugin(
             effect = OUTCOME_EFFECT[outcome]
             if not n or effect is None or any(f["id"].endswith(f"-{kind.upper()}") for f in findings):
                 continue
+            message = OUTCOME_TEXT[outcome].format(n=n, kind=kind)
+            if kind == "mcp" and profile["harness"] == "claude-code" and facts.get("mcp_claude_limited"):
+                message += " This is a partial count of inspected entries."
             finding = {
                 "id": f"{prefix}-PLUGIN-{kind.upper()}",
                 "effect": effect,
                 "outcome": outcome.replace("_", " "),
-                "message": OUTCOME_TEXT[outcome].format(n=n, kind=kind),
+                "message": message,
             }
             if outcome in OUTCOME_FIX:
                 finding["fix"] = OUTCOME_FIX[outcome]

@@ -2104,18 +2104,17 @@ def test_catalog_child_argv_forwards_every_validate_option() -> None:
     import inspect
 
     from skillevaluator.cli import _catalog_child_argv_from_ctx, validate
+    from skillevaluator.cli_plugin_evaluation import BUNDLE_RUN_OPTION_NAMES
 
+    # Component resolution, endpoint and manifest checks, context limits and the bundle run options apply to a bundle.
+    bundle_only = ("repo_root", "resolve_endpoints", "claude_validate", "max_chunks", "max_scalar_comparisons")
     not_forwarded = {
         "catalog_root": "each child is given the folder it was found in, not the parent's own value",
         "target_path": "the child is given one skill directory, not the catalog root",
         "content_type": "each child is given the skill type selected by catalog discovery",
         "workers": "forwarding it would make each child fan out again",
         "output_dir": "each child is given its own per-skill output directory",
-        "repo_root": "component resolution applies to a bundle target",
-        "resolve_endpoints": "endpoint checks apply to a bundle target",
-        "claude_validate": "manifest parity checks apply to a bundle target",
-        "max_chunks": "bundle context limits apply to a bundle target",
-        "max_scalar_comparisons": "bundle context limits apply to a bundle target",
+        **dict.fromkeys((*bundle_only, *BUNDLE_RUN_OPTION_NAMES), "applies to a bundle target; every child is a skill"),
     }
     source = inspect.getsource(_catalog_child_argv_from_ctx)
 

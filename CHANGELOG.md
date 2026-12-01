@@ -20,17 +20,36 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- `validate` runs prepared bundle evaluation when Tier 3 is selected with a
-  bundle root or supported manifest. It keeps the returned run's evidence in
-  the combined reports and writes a bundle `BENCHMARK.md`. Tier 3 remains
-  advisory by default. Loading, lift, and host probes can be set from the
-  command line.
+- `validate` takes the bundle run options of `tier3 evaluate-plugin`:
+  `--plugin-load`, `--lift-mode`, `--probe-mcp` (with `--no-probe-mcp`),
+  `--probe-mcp-env` and `--trial-retries`. Both commands declare them once, and
+  `validate` forwards `--repo-root` to a bundle's Tier 3 run. A bundle that does
+  not run Tier 3 ignores them, and any other target refuses them with exit status
+  2. See [Use it in the combined gate](docs/bundle-evaluation.mdx#use-it-in-the-combined-gate).
+- `tier3 evaluate-plugin --trial-retries 0..5` runs the evaluation again, up to
+  that many times, when every trial of every arm failed only because an agent's
+  setup could not reach the network. Any other failure is never retried. The
+  option overrides `harbor.trial_retries` in `evals/config.yml`, which was the
+  only way to set it.
 
 ### Changed
 
-- Live bundle validation requires an authored bundle or member dataset. Use
-  `validate --tier3` or `validate --tiers 1,2,3` to request it. An explicit
-  `--autopilot` is a usage error when Tier 3 is enabled for a bundle.
+- `validate` on a bundle now runs the live bundle workflow of
+  `tier3 evaluate-plugin` when Tier 3 is requested (`--tiers 1,3`, `--tier3` or
+  `--full`), in place of an advisory skip or a run shaped for a skill. This is a
+  paid run. Tier 3 stays advisory unless `--block-on-agent-eval` is set, and a
+  refused run or an incomplete package fails the gate only then. The combined
+  JSON, HTML, Markdown, SARIF and terminal reports label the run as a bundle's and
+  carry its retained runtime evidence. When Tier 3 runs, `validate` also writes a
+  `BENCHMARK.md` card for the bundle to the report directory, and the run
+  directory keeps `tier3-benchmark.md`. `--autopilot`,
+  `--include-skills` and `--copy-repo` are refused for a bundle when Tier 3 is
+  requested. A bundle's run, from `validate` or from `tier3 evaluate-plugin`, now
+  prints a loading mode other than `wrapper` and any setup retries with the arms,
+  just before the first agent starts, each with its source (the option or
+  `evals/config.yml`), so the settings a bundle's own config chooses show in a CI
+  log. Skills, runs of Tier 1 and Tier 2 only, and rules and workflows are
+  unchanged.
 
 ### Fixed
 
@@ -342,6 +361,7 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Report an advisory paired case-bootstrap interval and contributing case counts for Tier 3 skill interactions, without changing their scores or verdicts.
 - Add a locked Tier 2 CI container with credential-free build verification and
   opt-in digest-pinned GitHub and GitLab jobs. Document how to run Tier 1 and
   Tier 2 together from the Repository Integration guide.

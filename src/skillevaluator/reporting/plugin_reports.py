@@ -42,11 +42,12 @@ def _snapshot_records_incomplete_package(payload: dict) -> bool:
     )
 
 
-def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine_result: dict | None) -> None:
+def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path | None, engine_result: dict | None) -> None:
     """Attach passive evidence without changing the canonical score payload.
 
     The result is also marked incomplete when the prepared plugin package was
-    incomplete, as recorded by the live run or by its saved snapshot.
+    incomplete, as recorded by the live run or by its saved snapshot. Without a
+    run directory the live run's own snapshot is the only evidence.
     """
     from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME, load_plugin_runtime_report
 
@@ -56,9 +57,13 @@ def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine
     runtime = None
     try:
         try:
+            if run_dir is None:
+                raise FileNotFoundError
             (run_dir / RUNTIME_REPORT_FILENAME).lstat()
         except FileNotFoundError:
-            report = runtime_report_from_payload(live, expected_run_id=run_dir.name) if live is not None else None
+            # Without a run directory (a run that failed before one was kept) the live snapshot has no run to match.
+            expected = run_dir.name if run_dir is not None else None
+            report = runtime_report_from_payload(live, expected_run_id=expected) if live is not None else None
         else:
             report = load_plugin_runtime_report(run_dir, expected_run_id=run_dir.name)
         if report is not None:
@@ -75,7 +80,7 @@ def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine
         static = None
         if live_static is not None and is_bundle_result(engine_result):
             static = static_report_from_payload(live_static)
-        elif runtime is not None:
+        elif runtime is not None and run_dir is not None:
             static = load_plugin_static_report(run_dir, runtime)
         if static is not None:
             result.metadata["plugin_static_report"] = static.payload()

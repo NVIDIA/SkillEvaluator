@@ -292,7 +292,7 @@ skillevaluator validate ./candidate-plugin --tiers 1 --checks schema \
   allowlists exclude cloud metadata endpoints.
 
 These settings apply to static validation. `mcp.allowed_private_hosts` also
-decides which private hosts `tier3 evaluate-plugin --probe-mcp` contacts (see
+decides which private hosts `tier3 evaluate-plugin --probe-mcp` (or `validate --probe-mcp` with Tier 3 on) contacts (see
 [Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers)).
 For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
 

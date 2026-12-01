@@ -2818,7 +2818,8 @@ class ReporterBase(ABC):
             results: List of ValidationResults to render
             output_path: Path to save the output file
             plugin_static: Include the bounded plugin static evidence projection.
-            plugin_runtime: Include both static and runtime evidence when available.
+            plugin_runtime: Include the retained runtime evidence of a live bundle run, with the static
+                projection when the results carry one.
 
         The default implementation renders all results and atomically writes a
         regular file without following symlink or reparse-point output paths.

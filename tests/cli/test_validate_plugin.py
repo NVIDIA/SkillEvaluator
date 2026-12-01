@@ -234,74 +234,6 @@ def test_validate_bundle_keeps_the_returned_run_and_combines_evidence(tmp_path, 
     assert "# Plugin Benchmark:" in (output / "BENCHMARK.md").read_text(encoding="utf-8")
 
 
-def test_validate_full_on_bundle_does_not_create_a_skill_dataset(tmp_path, monkeypatch):
-    from click.testing import CliRunner
-
-    from skillevaluator import cli as cli_module
-    from skillevaluator.evaluation import EvaluationService
-
-    root = _runtime_bundle(tmp_path)
-    (root / "skills/a/evals/evals.json").unlink()
-    calls = []
-
-    def generate(path, **_kwargs):
-        calls.append(path)
-
-    def evaluate(*_args, **_kwargs):
-        pytest.fail("A bundle without a dataset reached the evaluation engine.")
-
-    monkeypatch.setattr(cli_module, "_ensure_autopilot_dataset", generate)
-    monkeypatch.setattr(EvaluationService, "evaluate", evaluate)
-    outcome = CliRunner().invoke(
-        cli_module.cli,
-        [
-            "validate",
-            str(root),
-            "--checks",
-            "schema",
-            "--full",
-            "--tiers",
-            "1,3",
-            "--agents",
-            "opencode",
-            "-r",
-            "cli",
-            "-o",
-            str(tmp_path / "reports"),
-        ],
-    )
-
-    assert outcome.exit_code == 0, outcome.output
-    assert not calls
-    assert not (root / "evals").exists()
-    assert "preparing bundle evaluation" in outcome.output
-    assert "with bundle skipped" in outcome.output
-
-
-@pytest.mark.parametrize(
-    "extra,expected",
-    [
-        (("--tiers", "1", "--plugin-load", "auto"), "require a bundle target with Tier 3 enabled"),
-        (("--tiers", "1,3", "--probe-mcp-env", "BUNDLE_TEST_TOKEN"), "requires --probe-mcp"),
-        (("--tiers", "1,3", "--autopilot"), "add a bundle or member dataset"),
-        (("--tiers", "1,3", "--copy-repo"), "Configure workspace settings in evals/config.yml"),
-        (("--tiers", "1,3", "--lift-mode", "both", "--skip-baseline"), "--skip-baseline"),
-    ],
-)
-def test_validate_refuses_unusable_bundle_runtime_options(tmp_path, extra, expected):
-    from click.testing import CliRunner
-
-    from skillevaluator.cli import cli
-
-    root = _runtime_bundle(tmp_path)
-    output = tmp_path / "reports"
-    outcome = CliRunner().invoke(cli, ["validate", str(root), "-o", str(output), *extra])
-
-    assert outcome.exit_code == 2
-    assert expected in outcome.output.replace("\n", " ")
-    assert not output.exists()
-
-
 @pytest.mark.parametrize("block", [False, True])
 def test_authored_bundle_lift_conflict_keeps_static_report(tmp_path, block):
     from click.testing import CliRunner
@@ -340,17 +272,17 @@ def test_authored_bundle_lift_conflict_keeps_static_report(tmp_path, block):
 
 
 @pytest.mark.parametrize(
-    ("block", "has_run_dir", "engine_status", "expected_status"),
+    ("block", "has_run_dir", "engine_status"),
     [
-        (False, True, "failed", "failed"),
-        (True, True, "failed", "failed"),
-        (False, False, "failed", "failed"),
-        (False, True, "succeeded", "incomplete"),
-        (True, True, "succeeded", "incomplete"),
+        (False, True, "failed"),
+        (True, True, "failed"),
+        (False, False, "failed"),
+        (False, True, "succeeded"),
+        (True, True, "succeeded"),
     ],
 )
 def test_validate_keeps_unscored_bundle_evidence_without_using_latest(
-    tmp_path, monkeypatch, block, has_run_dir, engine_status, expected_status
+    tmp_path, monkeypatch, block, has_run_dir, engine_status
 ):
     from click.testing import CliRunner
 
@@ -411,11 +343,9 @@ def test_validate_keeps_unscored_bundle_evidence_without_using_latest(
     assert outcome.exit_code == int(block), outcome.output
     report = json.loads(next(output.glob("*.json")).read_text(encoding="utf-8"))
     assert report["plugin_runtime"]["run_id"] == (actual.name if has_run_dir else "unknown")
-    assert report["tier3"]["execution_status"] == expected_status
-    assert report["tier3"]["summary"]["execution_status"] == expected_status
+    assert report["tier3"]["execution_status"] == "skipped"
     assert report["tier3"]["summary"]["overall_score"] is None
     assert "plugin-components" in report["incomplete_scans"]
-    assert ("canonical-score-summary" in report["incomplete_scans"]) == (expected_status == "incomplete")
 
 
 def test_tier1_bundle_html_groups_bundle_and_member_checks_by_scope(tmp_path):

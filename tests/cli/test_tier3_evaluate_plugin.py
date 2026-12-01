@@ -66,7 +66,7 @@ SHARED = (
     "--progress-interval",
     "--verbose",
 )
-ADDED = ("--policy", "--profile", "--repo-root", "--block-on-incomplete")
+ADDED = ("--policy", "--profile", "--repo-root", "--block-on-incomplete", "--trial-retries")
 
 
 @pytest.fixture(autouse=True)
@@ -153,7 +153,7 @@ def test_the_skill_commands_are_unchanged(tmp_path):
     assert skill_help.exit_code == 0
     names = _option_names(skill_help.output)
     assert set(NOT_OFFERED) <= names
-    assert not names & {"--policy", "--profile", "--repo-root", "--block-on-incomplete"}
+    assert not names & {"--policy", "--profile", "--repo-root", "--block-on-incomplete", "--trial-retries"}
     # A path still goes to the skill workflow.
     skill = tmp_path / "skill"
     skill.mkdir()

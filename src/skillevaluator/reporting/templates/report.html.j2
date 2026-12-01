@@ -27,9 +27,9 @@
                         {% set sev_class = 'severity-pass' if sev in ('pass','ok') else ('severity-fail' if sev in ('fail','critical','high') else 'severity-warn') %}
                         {% set sev_pill = 'ok' if sev in ('pass','ok') else ('critical' if sev in ('fail','critical','high') else 'warning') %}
                         {% set source = (conclusion.source or 'deterministic') %}
-                        {% set activation_notice = source == 'deterministic' and conclusion.title == 'Inconclusive: skill never activated' %}
-                        {% set title = (conclusion.title | reword) if activation_notice else conclusion.title %}
-                        {% set message = (conclusion.message | reword) if activation_notice else conclusion.message %}
+                        {%- set activation_notice = source == 'deterministic' and conclusion.title == 'Inconclusive: skill never activated' %}
+                        {%- set title = (conclusion.title | reword) if activation_notice else conclusion.title %}
+                        {%- set message = (conclusion.message | reword) if activation_notice else conclusion.message %}
                         <div class="t3-sug-card {{ sev_class }}">
                             <span class="t3-sug-num">{{ loop.index }}</span>
                             <div>
@@ -1773,7 +1773,7 @@
             </div>
             {# Tiles retain populated tier summaries; presentation scope also exposes absent tiers truthfully. #}
             {% set initial_tab = 'tier3' if report_scope == 'tier3' and has_tier3 else (tabs[0].id if tabs else 'tier1') %}
-            {% set passive_preflight = report_scope == 'tier3' and (tabs | selectattr('id', 'equalto', 'tier1') | selectattr('empty') | list) %}
+            {%- set passive_preflight = report_scope == 'tier3' and (tabs | selectattr('id', 'equalto', 'tier1') | selectattr('empty') | list) %}
             {#- With one tier, the executive summary below carries the numbers. -#}
             {% set single_tier = tabs | length < 2 and presentation.tiers.values() | selectattr('displayed') | list | length < 2 %}
 {% macro absent_tier_tile(number, tier) %}
@@ -2679,7 +2679,10 @@
 
         {% set t3_coverage_messages = (tier3.coverage_notices or []) | selectattr('message', 'string') | map(attribute='message') | select | list %}
         {# ---------- Overview ---------- #}
-        <section class="t3-page active" id="tier3-page-overview" role="tabpanel" aria-labelledby="tier3-tab-overview" tabindex="0">
+        <section class="t3-page active" id="tier3-page-overview" role="tabpanel" aria-labelledby="tier3-tab-overview" tabindex="0">{% if plugin_report_notices %}
+            <aside class="t3-truncation-notice" id="tier3-retained-evidence-notices" aria-label="Saved evidence notices">
+                <ul>{% for notice in plugin_report_notices %}<li>{{ notice }}</li>{% endfor %}</ul>
+            </aside>{% endif %}
             {{ render_native_warnings(native_evidence) }}
             {% set t3_effect = (insights_view.conclusions or []) | selectattr('title', 'equalto', 'Skill effect') | first %}
             {# Set when the lead itself says that other failures need attention. #}

@@ -270,7 +270,7 @@ def test_static_sidecar_cannot_change_a_saved_skill_into_a_bundle(tmp_path, monk
     assert outcome.exit_code == 0, outcome.output
     skill = tmp_path / "skill"
     skill.mkdir()
-    (skill / "SKILL.md").write_text("---\nname: skill\ndescription: Fixture.\n---\n# Skill\n")
+    (skill / "SKILL.md").write_text("---\nname: skill\ndescription: Fixture.\n---\n# Skill\n", encoding="utf-8")
     skill_run = _scored_run(results / skill.name / bundle_run.name)
     retained = bundle_run / "plugin_static_report.json"
     copied = skill_run / retained.name
@@ -296,7 +296,7 @@ def test_view_ignores_a_static_snapshot_from_another_bundle_run(tmp_path, monkey
     left = _plugin(tmp_path / "left" / "bundle")
     right = left if other_identity == "run" else _plugin(tmp_path / "right" / "bundle")
     if other_identity == "source":
-        (right / "skills/a/SKILL.md").write_text("---\nname: a\ndescription: Right.\n---\nBody.\n")
+        (right / "skills/a/SKILL.md").write_text("---\nname: a\ndescription: Right.\n---\nBody.\n", encoding="utf-8")
     results_a = tmp_path / "results-a"
     results_b = tmp_path / "results-b"
     run_a = results_a / left.name / "20261110_010001"
@@ -318,6 +318,7 @@ def test_view_ignores_a_static_snapshot_from_another_bundle_run(tmp_path, monkey
     assert recorded["plugin_runtime"]["run_id"] == run_b.name
     assert ">Plugin evaluation<" in document
     assert ">Lift over baseline<" in document
+    assert "<li>Saved plugin static evidence is unavailable</li>" in document
 
 
 @pytest.mark.parametrize("artifact", ["malformed", "oversized", "symlink"])
@@ -345,9 +346,11 @@ def test_invalid_static_snapshot_keeps_runtime_evidence_on_replay(tmp_path, monk
 
     outcome = CliRunner().invoke(cli, ["tier3", "view", str(bundle), "--results-dir", str(results)])
     assert outcome.exit_code == 0, outcome.output
-    rebuilt = _report_snapshot(report.read_text(encoding="utf-8"))
+    document = report.read_text(encoding="utf-8")
+    rebuilt = _report_snapshot(document)
     assert "plugin_static" not in rebuilt
     assert rebuilt["plugin_runtime"] == original["plugin_runtime"]
+    assert "<li>Saved plugin static evidence is unavailable</li>" in document
 
 
 def test_replay_sanitizes_static_cells_before_export_and_html(tmp_path, monkeypatch):
@@ -375,6 +378,66 @@ def test_replay_sanitizes_static_cells_before_export_and_html(tmp_path, monkeypa
     assert "&lt;img src=x onerror=alert(1)&gt;" in document
     assert credential not in document
     assert "\\u001b" not in json.dumps(_report_snapshot(document)["plugin_static"])
+
+
+def test_policy_demoted_hook_credential_never_reaches_live_or_rebuilt_reports(tmp_path, monkeypatch):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    run_dir = results / bundle.name / "20261110_010001"
+    seen = _fake_engine(monkeypatch, run_dir)
+    monkeypatch.setattr("webbrowser.open", lambda _uri: None)
+    credential = "Aa0" * 8
+    command = f"/opt/x/hook.sh --key {credential}"
+    hooks = bundle / "hooks" / "hooks.json"
+    hooks.parent.mkdir()
+    hooks.write_text(
+        json.dumps(
+            {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]}}
+        ),
+        encoding="utf-8",
+    )
+    blocked = _invoke(str(bundle), "--results-dir", str(results))
+    assert blocked.exit_code == 1 and "plugin_hook_inline_secret" in blocked.output and not seen
+
+    policy = _policy(tmp_path, {"severity_overrides": {"PLUGIN_SCHEMA.plugin_hook_inline_secret": "medium"}})
+    outcome = _invoke(str(bundle), "--results-dir", str(results), "--policy", str(policy))
+    assert outcome.exit_code == 0, outcome.output
+    assert len(seen) == 1
+    report = run_dir / "report.html"
+    live = report.read_text(encoding="utf-8")
+    saved = (run_dir / "plugin_static_report.json").read_text(encoding="utf-8")
+    section = next(item for item in json.loads(saved)["snapshot"]["sections"] if item["key"] == "hooks")
+    assert "inline_secret" in section["rows"][0][section["columns"].index("Flags")]
+    assert credential not in live
+    assert credential not in saved
+    report.unlink()
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(bundle), "--results-dir", str(results)])
+    assert outcome.exit_code == 0, outcome.output
+    rebuilt = report.read_text(encoding="utf-8")
+    assert 'id="plugin-static-hooks"' in rebuilt
+    assert credential not in rebuilt
+
+
+def test_live_bundle_report_keeps_static_preflight_when_runtime_projection_fails(tmp_path, monkeypatch):
+    bundle = _plugin(tmp_path / "bundle")
+    results = tmp_path / "results"
+    run_dir = results / bundle.name / "20261110_010001"
+    _fake_engine(monkeypatch, run_dir)
+
+    def missing_runtime(*args, **kwargs):
+        raise ValueError("Fixture has no passive runtime observations")
+
+    monkeypatch.setattr("skillevaluator.reporting.plugin_runtime.project_plugin_runtime", missing_runtime)
+    outcome = _invoke(str(bundle), "--results-dir", str(results))
+
+    assert outcome.exit_code == 0, outcome.output
+    document = (run_dir / "report.html").read_text(encoding="utf-8")
+    retained = _report_snapshot(document)
+    assert retained["plugin_static"]["status"] == "passed"
+    assert "plugin_runtime" not in retained
+    assert 'id="tab-tier3" class="tab-content active"' in document
+    assert 'id="plugin-static-inventory"' in document
 
 
 def test_bundle_report_opens_on_the_live_result_and_labels_passive_preflight(tmp_path, monkeypatch):

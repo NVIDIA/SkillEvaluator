@@ -3931,6 +3931,14 @@ class HTMLReporter(ReporterBase):
         active_tabs.sort(key=lambda tab: tab["id"])
         template = self._env.get_template("report.html.j2")
         cl = self.content_label
+        plugin_report_notices = tuple(
+            dict.fromkeys(
+                notice
+                for result in results
+                for key in ("plugin_runtime_report_error", "plugin_static_report_error")
+                if isinstance(notice := result.metadata.get(key), str) and notice
+            )
+        )
         tier3_status_reason = publication.tier3.reason
         if publication.tier3.status == "inconclusive" and tier3_status_reason:
             tier3_status_reason = reword(tier3_status_reason)
@@ -4007,6 +4015,7 @@ class HTMLReporter(ReporterBase):
             remaining_insight_steps=remaining_insight_steps,
             insights_case_fix_count=insights_case_fix_count,
             plugin_evidence=plugin_evidence,
+            plugin_report_notices=plugin_report_notices,
             tier3_display_dimensions=_tier3_html_dimensions(tier3_data),
             tier3_metric_comparison_rows=tier3_metric_comparison["rows"],
             tier3_metric_comparison_omitted=tier3_metric_comparison["omitted"],

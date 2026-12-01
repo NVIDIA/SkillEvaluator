@@ -6,7 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Keep the bundle's static preflight evidence when `tier3 view` rebuilds a
   missing HTML report. Open on the live evaluation, show static preflight
-  status separately, and label unavailable bundle-arm scores correctly.
+  status separately, and use bundle labels for unavailable arm scores.
+  Redact credential-bearing hook targets. Rebuilt scored reports reject
+  runtime evidence from another run and explain when saved evidence is
+  unavailable.
+- Explain unverified activation in completed Tier 3 reports. The CLI shows
+  that evaluation completed when it has an inconclusive activation result.
 
 ## 1.3.0 - 2026-11-29
 

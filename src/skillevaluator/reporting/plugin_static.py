@@ -49,6 +49,14 @@ def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
 
 
+def _hook_target(row: dict) -> object:
+    """Trust preflight's credential detection before carrying a hook target into a report."""
+    flags = row.get("risk_flags")
+    if isinstance(flags, (list, tuple)) and (len(flags) > MAX_LIST_ROWS or "inline_secret" in flags):
+        return "[redacted hook target]"
+    return row.get("target")
+
+
 def _path(value: object) -> str:
     if not isinstance(value, str) or len(value) > 4096:
         return ""
@@ -530,7 +538,7 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
                     row.get("id"),
                     row.get("matcher") or "all",
                     row.get("handler_type"),
-                    row.get("target"),
+                    _hook_target(row),
                     projection.names(row.get("risk_flags")),
                 ]
                 for row in rows

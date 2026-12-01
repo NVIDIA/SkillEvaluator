@@ -123,9 +123,28 @@ def test_runtime_snapshot_cannot_relabel_a_different_scored_run(tmp_path):
     assert ">Skill evaluation<" in html
     assert ">Skill Lift<" in html
     assert "Component loading" not in html
+    assert "<li>Saved plugin runtime evidence is unavailable</li>" in html
     assert "# Skill Benchmark: skill" in (recipient / "tier3-benchmark.md").read_text(encoding="utf-8")
     # Standalone snapshot replay still accepts an explicitly selected, relocated artifact.
     assert load_plugin_runtime_report(recipient).payload()["run_id"] == donor.name
+
+
+def test_rendering_through_latest_keeps_bundle_arm_and_lift_wording(tmp_path):
+    bundle = _skill(tmp_path / "bundle")
+    run_dir = _completed_run(tmp_path / "results" / "bundle" / "20261110_010001", retained_evidence=True)
+    latest = run_dir.with_name("latest")
+    try:
+        latest.symlink_to(run_dir.name, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+
+    report = render_agent_eval_html_report(bundle, latest, use_llm_judge=False)
+
+    assert report == run_dir / "report.html"
+    html = report.read_text(encoding="utf-8")
+    assert ">Plugin evaluation<" in html
+    assert ">Lift over baseline<" in html
+    assert ">Skill Lift<" not in html
 
 
 def test_a_rejected_card_destination_leaves_no_half_written_pair(tmp_path):

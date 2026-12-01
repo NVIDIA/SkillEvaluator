@@ -117,7 +117,7 @@ def for_bundle_runs(render: Callable[..., Any]) -> Callable[..., Any]:
     def scoped(skill_path: Path, run_dir: Path, **kwargs: Any) -> Any:
         from skillevaluator.reporting.plugin_runtime_io import RUNTIME_REPORT_FILENAME, load_plugin_runtime_report
 
-        root = Path(run_dir).expanduser()
+        root = Path(run_dir).expanduser().resolve()
         bundle = is_bundle_result(kwargs.get("engine_result"))
         if not bundle:
             try:
@@ -128,6 +128,6 @@ def for_bundle_runs(render: Callable[..., Any]) -> Callable[..., Any]:
             else:
                 bundle = True
         with bundle_run_wording(bundle):
-            return render(skill_path, run_dir, **kwargs)
+            return render(skill_path, root, **kwargs)
 
     return scoped

@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import io
 import json
-import re
 
 import pytest
+from report_markup_assertions import without_scripts
 from rich.console import Console
 
 from skillevaluator.evaluation.tier3_report import (
@@ -107,8 +107,7 @@ def test_completed_inconclusive_bundle_reports_unverified_activation_instead_of_
     assert "did not complete" not in table
     assert any("Bundle activation unverified" in text for row in rows for text, _ in row.segments)
     assert "<strong>Bundle activation unverified.</strong>" in html
-    markup = re.sub(r"<script\b[^>]*>.*?</script>", "", html, flags=re.DOTALL)
-    assert "skill never activated" not in markup.casefold()
+    assert "skill never activated" not in without_scripts(html).casefold()
     assert payload["verdict"] == "inconclusive"
 
 

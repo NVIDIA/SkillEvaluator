@@ -82,7 +82,9 @@ def attach_saved_plugin_evidence(result: ValidationResult, run_dir: Path, engine
         elif isinstance(inventory := engine_result.get("plugin_inventory"), dict):
             result.metadata["plugin"] = inventory
     except (OSError, ValueError):
-        result.add_warning("Saved plugin static evidence is unavailable")
+        message = "Saved plugin static evidence is unavailable"
+        result.metadata["plugin_static_report_error"] = message
+        result.add_warning(message)
 
 
 def runtime_report_for_results(results: list[ValidationResult]) -> RuntimePluginReport | None:

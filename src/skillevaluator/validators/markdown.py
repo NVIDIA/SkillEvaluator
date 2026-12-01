@@ -291,8 +291,12 @@ def markdown_link_targets(content: str, *, include_images: bool = False) -> list
         if isinstance(frontmatter_data, dict):
             markdown_content = frontmatter.group(2)
 
+    return _link_targets(_MARKDOWN_PARSER.parse(markdown_content), include_images=include_images)
+
+
+def _link_targets(tokens: Iterable[Token], *, include_images: bool = False) -> list[str]:
     html_parts: list[str] = []
-    for token in _walk_tokens(_MARKDOWN_PARSER.parse(markdown_content)):
+    for token in _walk_tokens(tokens):
         if token.type == "link_open":
             href = token.attrGet("href")
             if isinstance(href, str):
@@ -308,3 +312,18 @@ def markdown_link_targets(content: str, *, include_images: bool = False) -> list
     html_parser.feed("".join(html_parts))
     html_parser.close()
     return html_parser.targets
+
+
+def markdown_single_line_link_targets(content: str) -> dict[int, list[str]]:
+    """Return the destinations of links in single-line Markdown blocks."""
+    first_line = 1
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    if frontmatter := FRONTMATTER_PATTERN.match(content):
+        first_line += content.count("\n", 0, frontmatter.start(2))
+        content = frontmatter.group(2)
+
+    return {
+        first_line + token.map[0]: _link_targets([token])
+        for token in _MARKDOWN_PARSER.parse(content)
+        if token.type == "inline" and token.map and token.map[1] == token.map[0] + 1
+    }

@@ -63,6 +63,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 verifies literal, single-line `${CLAUDE_PLUGIN_ROOT}` Markdown
+  links in bundled skills when a complete static or confirmed LLM root scan
+  accounts for the exact target. Unresolved caveats still keep the scan incomplete.
 - `harness-check` shows the plugin "adds nothing" note
   (`…-PLUGIN-NO-COMPONENTS`) only for a folder that holds nothing but a
   descriptive manifest. A `.mcp.json` without the `mcpServers` wrapper counts

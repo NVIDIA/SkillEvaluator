@@ -202,7 +202,7 @@ class HygieneValidator(ValidatorBase):
         result = ValidationResult()
 
         try:
-            lines = req_file.read_text(encoding="utf-8").strip().split("\n")
+            lines = req_file.read_text(encoding="utf-8-sig").splitlines()
         except Exception as e:
             result.add_warning(f"Could not read {req_file}: {e}")
             return result
@@ -211,8 +211,8 @@ class HygieneValidator(ValidatorBase):
             check_name="dependency_audit",
             message=f"Auditing {req_file.name}",
         )
-        pkg_pattern = re.compile(r"^([a-zA-Z0-9_-]+)")
-        banned_lower = {p.lower() for p in BANNED_PACKAGES}
+        pkg_pattern = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9._-]*)")
+        banned_normalized = {re.sub(r"[-_.]+", "-", p.lower()) for p in BANNED_PACKAGES}
 
         for line_num, line in enumerate(lines, 1):
             line = line.strip()
@@ -224,6 +224,7 @@ class HygieneValidator(ValidatorBase):
                 continue
 
             pkg_name = match.group(1).lower()
+            pkg_normalized = re.sub(r"[-_.]+", "-", pkg_name)
             # Pip strips inline comments introduced by whitespace before it
             # parses a requirement. Remove them here as well so an "@" in a
             # comment cannot be mistaken for a direct-reference separator;
@@ -238,7 +239,7 @@ class HygieneValidator(ValidatorBase):
             _, direct_reference_separator, direct_reference_target = requirement_part.partition("@")
             is_direct_reference = bool(direct_reference_separator and direct_reference_target.strip())
 
-            if pkg_name in banned_lower:
+            if pkg_normalized in banned_normalized:
                 result.add_error(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
             elif not is_direct_reference and not re.search(r"[=<>!]", requirement_part):
                 result.add_warning(f"{req_file.name}:{line_num} - Unpinned: {pkg_name}")

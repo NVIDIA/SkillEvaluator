@@ -318,29 +318,20 @@ def _openclaw(root: Path):
     return evaluate_plugin(profile, plugin_facts(root))
 
 
-def test_codex_format_mcp_is_a_note_not_a_degraded_row_on_openclaw(tmp_path: Path):
-    result = _openclaw(_plugin(tmp_path / "p", ".codex-plugin/plugin.json", components=("skills", "mcp")))
-    mcp = [f for f in result.findings if "MCP" in f["id"]]
+@pytest.mark.parametrize("components", [("skills", "mcp"), ("mcp",)], ids=["with-skills", "mcp-only"])
+def test_openclaw_preserves_the_codex_mcp_probe_result(tmp_path: Path, components: tuple[str, ...]):
+    result = _openclaw(_plugin(tmp_path / "p", ".codex-plugin/plugin.json", components=components))
+    assert result.status == "degraded"
+    assert [(finding["id"], finding["effect"]) for finding in result.findings] == [
+        ("OW-PLUGIN-CODEX-MCP", "degraded"),
+    ]
+    assert result.findings[0]["confidence"] == "high"
+
+
+def test_openclaw_keeps_the_deferred_mcp_advisory_for_a_claude_bundle(tmp_path: Path):
+    result = _openclaw(_plugin(tmp_path / "p", ".claude-plugin/plugin.json", components=("skills", "mcp")))
     assert result.status == "loads"
-    assert [(f["id"], f["effect"]) for f in mcp] == [("OW-PLUGIN-MCP", "advisory")]
-    assert "never reached the model" not in mcp[0]["message"]
-    # OpenClaw documents MCP tools for every bundle format, so there is no advice to add a Claude manifest.
-    assert "fix" not in mcp[0]
-
-
-def test_openclaw_reports_mcp_the_same_for_codex_and_claude_format(tmp_path: Path):
-    codex = _openclaw(_plugin(tmp_path / "codex", ".codex-plugin/plugin.json", components=("skills", "mcp")))
-    claude = _openclaw(_plugin(tmp_path / "claude", ".claude-plugin/plugin.json", components=("skills", "mcp")))
-    assert codex.status == claude.status == "loads"
-    assert codex.findings == claude.findings
-
-
-def test_mcp_only_codex_bundle_loads_on_openclaw(tmp_path: Path):
-    root = _plugin(tmp_path / "p", ".codex-plugin/plugin.json", components=("mcp",))
-    result = _openclaw(root)
-    assert plugin_facts(root)["components"]["mcp"] == 2
-    assert result.status == "loads"
-    assert [f["id"] for f in result.findings if "MCP" in f["id"]] == ["OW-PLUGIN-MCP"]
+    assert [(finding["id"], finding["effect"]) for finding in result.findings] == [("OW-PLUGIN-MCP", "advisory")]
 
 
 BROKEN = '{"name": "demo", "version": '
@@ -351,26 +342,6 @@ def _manifest(root: Path, rel: str, text: str) -> Path:
     (root / rel).parent.mkdir(parents=True, exist_ok=True)
     (root / rel).write_text(text, encoding="utf-8")
     return root
-
-
-@pytest.mark.parametrize(
-    ("rel", "fact"),
-    [
-        (".claude-plugin/plugin.json", "invalid_claude"),
-        (".codex-plugin/plugin.json", "invalid_codex"),
-        (".cursor-plugin/plugin.json", "invalid_cursor"),
-        (".github/plugin/plugin.json", "invalid_copilot"),
-        (".plugin/plugin.json", "invalid_copilot"),
-        ("plugin.json", "invalid_root_json"),
-    ],
-)
-def test_manifest_that_is_not_valid_json_sets_only_its_own_invalid_fact(tmp_path: Path, rel: str, fact: str):
-    broken = plugin_facts(_manifest(tmp_path / "broken", rel, BROKEN))
-    valid = plugin_facts(_manifest(tmp_path / "valid", rel, VALID))
-    names = {"invalid_claude", "invalid_codex", "invalid_cursor", "invalid_copilot", "invalid_root_json"}
-    assert {key for key in broken if key.startswith("invalid_")} == names
-    assert {key for key in names if broken[key]} == {fact} and broken["manifest_invalid"]
-    assert not any(valid[key] for key in names) and not valid["manifest_invalid"]
 
 
 @pytest.mark.parametrize(
@@ -537,7 +508,43 @@ def test_openclaw_accepts_json5_in_the_selected_manifest(tmp_path: Path, content
     root = _manifest(_plugin(tmp_path / "p", None), ".claude-plugin/plugin.json", BROKEN)
     _manifest(root, ".codex-plugin/plugin.json", content)
     assert _status(root)["openclaw"] == ("loads", [])
-    assert plugin_facts(root)["invalid_codex"]
+    assert not plugin_facts(root)["fmt_codex"]
+
+
+@pytest.mark.parametrize("link", ["hard", "symlink", "directory-symlink", "escaping-symlink"])
+def test_openclaw_rejects_a_linked_preferred_manifest(tmp_path: Path, link: str):
+    root = _plugin(tmp_path / "p", ".claude-plugin/plugin.json").resolve()
+    manifest = root / ".codex-plugin/plugin.json"
+    target = root / "dist/plugin.json" if link != "escaping-symlink" else tmp_path / "outside.json"
+    _manifest(target.parent, target.name, '{"name": "linked-manifest"}')
+    try:
+        if link == "directory-symlink":
+            manifest.parent.symlink_to(target.parent, target_is_directory=True)
+        else:
+            manifest.parent.mkdir()
+            if link == "hard":
+                manifest.hardlink_to(target)
+            else:
+                manifest.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Filesystem links unavailable ({exc})")
+
+    assert _status(root)["openclaw"] == ("not_loaded", ["OW-PLUGIN-MANIFEST-INVALID"])
+    if link == "escaping-symlink":
+        assert plugin_facts(root)["plugin_name"] == "demo"
+
+
+@pytest.mark.parametrize("key", [r"\u0030", r"na\u006de"])
+def test_openclaw_leaves_escaped_bare_json5_keys_unchecked(tmp_path: Path, key: str):
+    root = _manifest(_plugin(tmp_path / "p", None), ".codex-plugin/plugin.json", f"{{{key}: 'demo'}}")
+    assert _status(root)["openclaw"] == ("degraded", ["OW-PLUGIN-MANIFEST-UNCHECKED"])
+
+
+def test_openclaw_checks_json5_with_escapes_in_quoted_keys_and_comments(tmp_path: Path):
+    content = r"""/* \u0030 */ {"\u0030": "demo", name: 'demo',}"""
+
+    root = _manifest(_plugin(tmp_path / "p", None), ".codex-plugin/plugin.json", content)
+    assert _status(root)["openclaw"] == ("loads", [])
 
 
 def test_openclaw_selected_manifest_respects_the_loader_byte_limit(tmp_path: Path):
@@ -546,6 +553,7 @@ def test_openclaw_selected_manifest_respects_the_loader_byte_limit(tmp_path: Pat
     assert _status(root)["openclaw"] == ("loads", [])
     _manifest(root, relative_path, VALID.ljust(PLUGIN_CONFIG_MAX_BYTES + 1))
     assert _status(root)["openclaw"] == ("not_loaded", ["OW-PLUGIN-MANIFEST-INVALID"])
+    assert _status(root)["codex"][0] == "loads"
 
 
 def test_openclaw_reports_a_selected_nonregular_manifest(tmp_path: Path):
@@ -582,6 +590,27 @@ def test_openclaw_portable_manifest_over_the_byte_limit_leaves_default_discovery
     _manifest(root, "plugin.json", portable.ljust(PLUGIN_CONFIG_MAX_BYTES + 1))
     assert _status(root)["openclaw"] == ("loads", [])
     assert plugin_facts(root)["fmt_agent_v1"]
+
+
+@pytest.mark.parametrize("link", ["hard", "symlink"])
+def test_openclaw_applies_link_policy_to_a_portable_manifest(tmp_path: Path, link: str):
+    root = _plugin(tmp_path / "p", None)
+    target = tmp_path / "portable.json"
+    target.write_text(json.dumps({"$schema": AGENT_V1, "name": "portable"}), encoding="utf-8")
+    manifest = root / "plugin.json"
+    try:
+        if link == "hard":
+            manifest.hardlink_to(target)
+        else:
+            manifest.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Filesystem links unavailable ({exc})")
+
+    if link == "hard":
+        assert _status(root)["openclaw"] == ("not_loaded", ["OW-PLUGIN-MANIFEST-INVALID"])
+    else:
+        assert not plugin_facts(root)["openclaw_agent_manifest"]
+        assert _status(root)["openclaw"] == ("loads", [])
 
 
 def test_openclaw_portable_manifest_needs_strict_json(tmp_path: Path):
@@ -759,6 +788,15 @@ def test_openclaw_selected_agent_manifest_needs_a_name_even_with_default_markers
     assert _status(root)["openclaw"] == ("loads", [])
 
 
+def test_openclaw_considers_native_entry_after_a_nameless_portable_manifest(tmp_path: Path):
+    root = _plugin(tmp_path / "p", "plugin.json", {"$schema": AGENT_V1})
+    _manifest(root, "index.js", "module.exports = {};")
+    assert _status(root)["openclaw"] == (
+        "not_loaded",
+        ["OW-PLUGIN-MANIFEST-FALLBACK", "OW-PLUGIN-NATIVE-MANIFEST-MISSING"],
+    )
+
+
 def test_claude_lenient_manifest_keeps_its_declared_components(tmp_path: Path):
     root = _manifest(tmp_path / "mixed", "plugin.yaml", "name: demo\n")
     _manifest(root, "custom/commands/hello.md", "# Hello\n")
@@ -822,3 +860,263 @@ def test_harness_check_skips_paths_beneath_unsearchable_directories(tmp_path: Pa
         assert {row["harness"]: row["status"] for row in rows} == {"claude-code": "loads", "openclaw": "loads"}
     finally:
         folder.chmod(original_mode)
+
+
+MANIFEST_LOCATIONS = (
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+    ".github/plugin/plugin.json",
+    ".plugin/plugin.json",
+    "plugin.json",
+    "plugin.yaml",
+)
+
+
+def _report(target: Path, out: Path) -> tuple[str, dict]:
+    """The plugin panel and schema hints as printed, and the JSON block, of ``harness-check <target>``."""
+    result = CliRunner().invoke(cli, ["harness-check", str(target), "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    panel = result.output.split("Harness compatibility")[0] + "\n".join(_schema_hints(result.output))
+    return panel, json.loads(out.read_text(encoding="utf-8"))["harness_compatibility"]
+
+
+@pytest.mark.parametrize("manifest", MANIFEST_LOCATIONS)
+def test_manifest_path_reports_the_same_as_the_plugin_folder(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "demo-plugin", manifest, components=("skills", "commands", "mcp")).resolve()
+    panel, block = _report(root, tmp_path / "out.json")
+    assert "Plugin compatibility · demo" in panel
+    assert list(block) == [f"{root} (plugin)", str(root / "skills" / "demo")]
+    assert _report(root / manifest, tmp_path / "out.json") == (panel, block)
+    assert _report((root / manifest).parent, tmp_path / "out.json") == (panel, block)
+
+
+@pytest.mark.parametrize("manifest", [".claude-plugin/plugin.json", ".github/plugin/plugin.json"])
+def test_case_aliases_of_manifest_paths_use_the_same_plugin_report(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "demo-plugin", manifest).resolve()
+    alias = root / manifest.upper()
+    if not alias.exists():
+        pytest.skip("requires a case-insensitive filesystem")
+
+    out = tmp_path / "out.json"
+    expected = _report(root, out)
+    assert _report(alias.parent, out) == expected
+    assert _report(alias, out) == expected
+
+
+def test_distinct_case_variant_folder_does_not_promote_its_parent(tmp_path: Path):
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json").resolve()
+    other = root / ".CLAUDE-PLUGIN"
+    if other.exists():
+        pytest.skip("requires a case-sensitive filesystem")
+    other.mkdir()
+    marketplace = other / "marketplace.json"
+    marketplace.write_text('{"name": "separate", "plugins": []}', encoding="utf-8")
+
+    for target in (other, marketplace):
+        result = CliRunner().invoke(cli, ["harness-check", str(target)])
+        assert result.exit_code != 0 and "No skills found" in result.output
+
+
+def test_explicit_manifest_uses_its_owner_even_when_its_folder_is_a_plugin(tmp_path: Path):
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json").resolve()
+    nested = root / ".claude-plugin"
+    (nested / "plugin.yaml").write_text("name: nested\n", encoding="utf-8")
+
+    out = tmp_path / "out.json"
+    owner_report = _report(root, out)
+    assert list(_report(nested, out)[1]) == [f"{nested} (plugin)"]
+    assert _report(nested / "plugin.json", out) == owner_report
+
+
+@pytest.mark.parametrize("manifest", [rel for rel in MANIFEST_LOCATIONS if "/" in rel])
+def test_manifest_folder_is_not_a_plugin_root(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "demo-plugin", manifest)
+    assert is_plugin_root(root) and not is_plugin_root((root / manifest).parent)
+
+
+def test_plugin_called_plugin_or_under_dot_github_is_checked_as_itself(tmp_path: Path):
+    plugins = [
+        (tmp_path / "a" / "plugin", "plugin.json"),
+        (tmp_path / "b" / "plugin", ".claude-plugin/plugin.json"),
+        (tmp_path / "c" / ".github" / "plugins" / "demo", ".claude-plugin/plugin.json"),
+        (tmp_path / "d" / ".github" / "plugin", ".claude-plugin/plugin.json"),
+    ]
+    for folder, manifest in plugins:
+        root = _plugin(folder, manifest).resolve()
+        assert is_plugin_root(root)
+        assert f"{root} (plugin)" in _report(root, tmp_path / "out.json")[1]
+        assert f"{root} (plugin)" in _report(root / manifest, tmp_path / "out.json")[1]
+
+
+def test_other_files_and_skill_paths_are_read_as_before(tmp_path: Path):
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json").resolve()
+    (root / "README.md").write_text("# demo\n", encoding="utf-8")
+    expected = _report(root, tmp_path / "out.json")
+    assert _report(root / "README.md", tmp_path / "out.json") == expected
+    for skill in (root / "skills" / "demo", root / "skills" / "demo" / "SKILL.md"):
+        assert list(_report(skill, tmp_path / "out.json")[1]) == [str(root / "skills" / "demo")]
+
+
+def test_another_file_in_the_manifest_folder_stands_for_the_plugin(tmp_path: Path):
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json").resolve()
+    marketplace = root / ".claude-plugin" / "marketplace.json"
+    marketplace.write_text('{"name": "m", "plugins": []}', encoding="utf-8")
+    assert _report(marketplace, tmp_path / "out.json") == _report(root, tmp_path / "out.json")
+
+
+@pytest.mark.parametrize("with_codex_manifest", [False, True])
+def test_manifest_folder_without_a_plugin_manifest_is_not_read_as_its_parent(tmp_path: Path, with_codex_manifest: bool):
+    repo = tmp_path / "repo"
+    (repo / ".claude-plugin").mkdir(parents=True)
+    marketplace = repo / ".claude-plugin" / "marketplace.json"
+    marketplace.write_text('{"name": "m", "plugins": []}', encoding="utf-8")
+    if with_codex_manifest:
+        (repo / ".codex-plugin").mkdir()
+        (repo / ".codex-plugin/plugin.json").write_text('{"name": "codex-demo"}', encoding="utf-8")
+    (repo / "skills" / "demo").mkdir(parents=True)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\ndescription: Use when testing.\n---\nBody\n")
+    for target in (marketplace.parent, marketplace):
+        result = CliRunner().invoke(cli, ["harness-check", str(target)])
+        assert result.exit_code != 0 and "No skills found" in result.output
+
+
+@pytest.mark.parametrize(
+    "manifest", [".claude-plugin/plugin.json", "plugin.json", "plugin.yaml", "openclaw.plugin.json"]
+)
+def test_symlinked_manifest_is_checked_from_its_plugin_root(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "demo-plugin", manifest)
+    link = root / manifest
+    contents = tmp_path / "shared-manifest"
+    link.rename(contents)
+    try:
+        link.symlink_to(contents)
+    except OSError as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+
+    assert _report(link, tmp_path / "out.json") == _report(root, tmp_path / "out.json")
+
+
+@pytest.mark.parametrize("alias_folder", ["", ".claude-plugin"])
+def test_other_symlinked_file_still_checks_its_destination_directory(tmp_path: Path, alias_folder: str):
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json")
+    readme = root / "README.md"
+    readme.write_text("# Demo", encoding="utf-8")
+    other = _plugin(tmp_path / "other-plugin", ".claude-plugin/plugin.json")
+    alias = other / alias_folder / "shared-readme.md"
+    try:
+        alias.symlink_to(readme)
+    except OSError as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+
+    assert _report(alias, tmp_path / "out.json") == _report(root, tmp_path / "out.json")
+
+
+def test_plugin_root_for_keeps_relative_paths_and_agrees_with_validate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from skillevaluator.cli_core import resolve_plugin_path
+    from skillevaluator.harness.plugin import plugin_root_for
+
+    root = _plugin(tmp_path / "demo-plugin", ".claude-plugin/plugin.json")
+    manifest = root / ".claude-plugin" / "plugin.json"
+    assert plugin_root_for(manifest) == resolve_plugin_path(manifest) == root
+    monkeypatch.chdir(tmp_path)
+    assert plugin_root_for(Path("demo-plugin/.claude-plugin")) == Path("demo-plugin")
+    monkeypatch.chdir(root)
+    assert plugin_root_for(Path(".claude-plugin/plugin.json")) == Path()
+    assert is_plugin_root(Path()) and not is_plugin_root(Path(".claude-plugin"))
+
+
+_CLEAN_SKILL = "---\nname: demo\ndescription: Use when testing.\n---\n# Demo\n\nBody\n"
+
+
+def _schema_hints(output: str) -> list[str]:
+    return [line for line in output.splitlines() if line.startswith("Tier 1 schema also fails for ")]
+
+
+def test_harness_check_prints_no_schema_hint_for_the_plugin_entry(tmp_path: Path):
+    root = _plugin(tmp_path / "p", ".claude-plugin/plugin.json")
+    (root / "skills/demo/SKILL.md").write_text(_CLEAN_SKILL, encoding="utf-8")
+    out = tmp_path / "h.json"
+    result = CliRunner().invoke(cli, ["harness-check", str(root), "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "Plugin compatibility" in result.output and _schema_hints(result.output) == []
+    block = json.loads(out.read_text(encoding="utf-8"))["harness_compatibility"]
+    assert [key.endswith(" (plugin)") for key in block] == [True, False]  # the plugin rows stay in the JSON
+
+
+@pytest.mark.parametrize("manifest", [".claude-plugin/plugin.json", ".github/plugin/plugin.json"])
+def test_manifest_file_under_a_directory_alias_uses_the_plugin_report(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "demo-bundle", manifest).resolve()
+    alias = tmp_path / "manifest-folder"
+    try:
+        alias.symlink_to((root / manifest).parent, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+
+    # Place a sibling at the synthetic report label to catch filesystem-based filtering.
+    root.with_name(f"{root.name} (plugin)").mkdir()
+    out = tmp_path / "out.json"
+    expected = _report(root, out)
+    panel, block = expected
+    assert list(block) == [f"{root} (plugin)", str(root / "skills" / "demo")]
+    assert panel.count("Tier 1 schema also fails for ") == 1
+    assert "Tier 1 schema also fails for demo: " in panel
+    assert _report(alias, out) == expected
+    assert _report(alias / "plugin.json", out) == expected
+
+
+def test_harness_check_prints_no_schema_hint_for_a_plugin_without_skills(tmp_path: Path):
+    root = _plugin(tmp_path / "p", ".codex-plugin/plugin.json", components=("commands",))
+    result = CliRunner().invoke(cli, ["harness-check", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "Plugin compatibility" in result.output and _schema_hints(result.output) == []
+
+
+def test_harness_check_keeps_the_schema_hint_for_a_plugin_member_skill(tmp_path: Path):
+    root = _plugin(tmp_path / "p", ".claude-plugin/plugin.json")  # its skill has no top-level heading
+    result = CliRunner().invoke(cli, ["harness-check", str(root)])
+    assert result.exit_code == 0, result.output
+    assert _schema_hints(result.output) == [
+        "Tier 1 schema also fails for demo: [SCHEMA-HIGH] Missing top-level heading (# Title) in SKILL.md body. "
+        "Run `skillevaluator validate --tiers 1` for details."
+    ]
+
+
+def test_skill_folder_named_like_a_plugin_entry_keeps_its_schema_hint(tmp_path: Path):
+    _plugin(tmp_path / "demo", ".claude-plugin/plugin.json", components=())
+    skill = tmp_path / "demo (plugin)"  # the same text as the key of the plugin entry for ./demo
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(_CLEAN_SKILL, encoding="utf-8")
+    for target in (skill, tmp_path):
+        result = CliRunner().invoke(cli, ["harness-check", str(target)])
+        assert result.exit_code == 0, result.output
+        hints = _schema_hints(result.output)
+        assert len(hints) == 1 and hints[0].startswith(
+            "Tier 1 schema also fails for demo (plugin): [SCHEMA-HIGH] Folder 'demo (plugin)' must be kebab-case"
+        )
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs file permissions")
+@pytest.mark.parametrize("target", [".claude-plugin/plugin.json", ".claude-plugin", "."])
+def test_folder_that_cannot_be_examined_does_not_stop_the_check(tmp_path: Path, target: str):
+    root = _plugin(tmp_path / "p", ".claude-plugin/plugin.json")
+    (root / ".github").mkdir()
+    (root / ".github").chmod(0)
+    try:
+        result = CliRunner().invoke(cli, ["harness-check", str(root / target), "--harness", "claude-code"])
+    finally:
+        (root / ".github").chmod(0o755)
+    assert result.exit_code == 0 and "Plugin compatibility" in result.output, result.output
+
+
+def test_relative_manifest_from_its_folder_uses_the_plugin_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = _plugin(tmp_path / "p", ".claude-plugin/plugin.json", components=())
+    direct_report = tmp_path / "direct.json"
+    relative_report = tmp_path / "relative.json"
+    direct = CliRunner().invoke(cli, ["harness-check", str(root), "--json", str(direct_report)])
+    assert direct.exit_code == 0, direct.output
+    monkeypatch.chdir(root / ".claude-plugin")
+    relative = CliRunner().invoke(cli, ["harness-check", "plugin.json", "--json", str(relative_report)])
+    assert relative.exit_code == 0, relative.output
+    assert "Tier 1 schema also fails" not in relative.output
+    assert relative_report.read_bytes() == direct_report.read_bytes()

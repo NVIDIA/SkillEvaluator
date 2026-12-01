@@ -16,13 +16,6 @@ From `skillevaluator-output-<timestamp>.json` (or `skillevaluator-tier1.json`):
 `overall_passed` can be true while an advisory tier did not run; require
 `publication_status == "pass"` before claiming a skill is publishable.
 
-Example gate on a stricter score:
-
-```bash
-report=$(ls -t <report-dir>/skillevaluator-output-*.json | head -1)
-jq -e '([.quality_summary[]?.overall_score] | min // 100) >= 80' "$report"
-```
-
 `validate` on a skill also writes `BENCHMARK.md`: verdict first, the three
 tier states, and `Baseline -> Skill Uplift` columns.
 
@@ -38,6 +31,9 @@ Recommended keyless gate:
 skillevaluator validate <skills-dir> --profile default --tiers 1 -c \
   -r json,markdown,sarif -o reports --min-score 70
 ```
+
+Set `--min-score 80` for a stricter gate on every skill. If a downstream job
+reads saved JSON, use the [recursive quality gate](https://docs.nvidia.com/skills/skillevaluator/ci-integration#parse-the-json).
 
 Add `junit` to `-r` when the CI system shows native test reports (GitLab
 `artifacts:reports:junit`, Jenkins, Azure Pipelines). `tier1` writes

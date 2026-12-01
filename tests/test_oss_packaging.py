@@ -128,6 +128,15 @@ def test_public_package_has_no_private_package_indexes() -> None:
     assert "extra-index-url" not in project.get("tool", {}).get("uv", {})
 
 
+def test_registry_driver_is_opt_in() -> None:
+    project = _project()["project"]
+    extras = project["optional-dependencies"]
+    for group in (project["dependencies"], extras["llm"], extras["tier2"], extras["all"]):
+        assert all(canonicalize_name(Requirement(value).name) != "psycopg" for value in group)
+    registry = [Requirement(value) for value in extras["registry"]]
+    assert any(requirement.name == "psycopg" and requirement.extras == {"binary"} for requirement in registry)
+
+
 def test_public_extras_use_public_dependency_sources() -> None:
     project = _project()
     extras = project["project"]["optional-dependencies"]
@@ -159,7 +168,7 @@ def test_harbor_dependency_contract_keeps_base_install_isolated() -> None:
     assert aws_sdk.specifier == SpecifierSet(">=1.44.0")
     assert len(harbor_requirements) == 1
     assert harbor_requirements[0].extras == {"gke"}
-    assert HARBOR_VERSION == "0.25.0"
+    assert HARBOR_VERSION == "0.27.0"
     assert str(harbor_requirements[0].specifier) == f"=={HARBOR_VERSION}"
     assert len(litellm_requirements) == 1
     litellm_specifier = litellm_requirements[0].specifier
@@ -219,67 +228,33 @@ def _harbor_environment_kwargs_from_installed_source() -> dict[str, frozenset[st
     source_trees: dict[Path, ast.Module] = {
         path: ast.parse(path.read_text(encoding="utf-8")) for path in environments_root.rglob("*.py")
     }
-    class_index: dict[str, tuple[ast.ClassDef, ast.Module]] = {}
-    for tree in source_trees.values():
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef):
-                class_index[node.name] = (node, tree)
+    class_index = {
+        node.name: node for tree in source_trees.values() for node in tree.body if isinstance(node, ast.ClassDef)
+    }
 
-    def literal_kwarg_accesses(node: ast.AST, *, name: str | None = None, attribute: str | None = None) -> set[str]:
-        keys: set[str] = set()
-        for candidate in ast.walk(node):
-            source: ast.AST | None = None
-            if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Attribute):
-                if candidate.func.attr in {"get", "pop"} and candidate.args:
-                    source = candidate.func.value
-                    key_node = candidate.args[0]
-                else:
-                    continue
-            elif isinstance(candidate, ast.Subscript):
-                source = candidate.value
-                key_node = candidate.slice
-            else:
-                continue
-            source_matches = (name is not None and isinstance(source, ast.Name) and source.id == name) or (
-                attribute is not None and isinstance(source, ast.Attribute) and source.attr == attribute
-            )
-            if source_matches and isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
-                keys.add(key_node.value)
-        return keys
+    def options_model(class_name: str) -> str:
+        class_node = class_index[class_name]
+        for node in class_node.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "options_model" for target in node.targets
+            ):
+                assert isinstance(node.value, ast.Name)
+                return node.value.id
+        (base,) = class_node.bases
+        assert isinstance(base, ast.Name)
+        return options_model(base.id)
 
-    resolved_classes: dict[str, frozenset[str]] = {}
-
-    def class_kwargs(class_name: str) -> frozenset[str]:
-        if class_name in resolved_classes:
-            return resolved_classes[class_name]
-        class_node, module_tree = class_index[class_name]
-        names: set[str] = set()
-        for base in class_node.bases:
-            base_name = (
-                base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else None
-            )
-            if base_name in class_index:
-                names.update(class_kwargs(base_name))
-        initializer = next(
-            (node for node in class_node.body if isinstance(node, ast.FunctionDef) and node.name == "__init__"),
-            None,
-        )
-        if initializer is not None:
-            names.update(
-                argument.arg
-                for argument in (
-                    *initializer.args.posonlyargs,
-                    *initializer.args.args,
-                    *initializer.args.kwonlyargs,
-                )
-                if argument.arg != "self"
-            )
-            if initializer.args.kwarg is not None:
-                names.update(literal_kwarg_accesses(initializer, name=initializer.args.kwarg.arg))
-        names.update(literal_kwarg_accesses(module_tree, attribute="_kwargs"))
-        resolved = frozenset(names)
-        resolved_classes[class_name] = resolved
-        return resolved
+    def option_fields(model_name: str) -> frozenset[str]:
+        model = class_index[model_name]
+        fields = {
+            node.target.id
+            for node in model.body
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+        }
+        for base in model.bases:
+            if isinstance(base, ast.Name) and base.id in class_index:
+                fields.update(option_fields(base.id))
+        return frozenset(fields)
 
     factory_tree = source_trees[environments_root / "factory.py"]
     registry = next(
@@ -299,7 +274,7 @@ def _harbor_environment_kwargs_from_installed_source() -> dict[str, frozenset[st
         assert isinstance(value, ast.Call)
         class_name_node = value.args[1]
         assert isinstance(class_name_node, ast.Constant) and isinstance(class_name_node.value, str)
-        contract[EnvironmentType[key.attr].value] = class_kwargs(class_name_node.value)
+        contract[EnvironmentType[key.attr].value] = option_fields(options_model(class_name_node.value))
     return contract
 
 
@@ -444,6 +419,7 @@ def test_third_party_notices_list_each_group_with_its_direct_dependencies() -> N
         "Tier 3": extras["tier3"],
         "Security": extras["security"],
         "Dashboard": extras["dashboard"],
+        "Registry overlap": extras["registry"],
     }
     notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     rows = dict(re.findall(r"^\| ([^|]+?) \| ([^|]+?) \|$", notices, flags=re.MULTILINE))
@@ -535,7 +511,7 @@ def test_release_lock_enforces_nspect_remediation_floors_without_removed_telemet
     for package in _lock()["package"]:
         all_lock_versions.setdefault(package["name"], []).append(Version(package["version"]))
 
-    assert "mcp>=1.30.0,<2" in tier3
+    assert "mcp>=2.3.0,<3" in tier3
     assert "pyjwt[crypto]>=2.13.0" in tier3
     assert "oauthlib>=4.0.1" in tier3
     assert {"aiohttp>=3.14.4,<4", "fsspec>=2026.6.0", "urllib3>=2.8.0,<3"} <= set(extras["llm"])
@@ -549,7 +525,7 @@ def test_release_lock_enforces_nspect_remediation_floors_without_removed_telemet
     assert all(
         "opentelemetry" not in requirement.lower() for requirements in extras.values() for requirement in requirements
     )
-    assert all(version >= Version("1.30.0") for version in all_lock_versions["mcp"])
+    assert all(version >= Version("2.3.0") for version in all_lock_versions["mcp"])
     assert all(version >= Version("2.13.0") for version in all_lock_versions["pyjwt"])
     assert all(version >= Version("2026.10.19") for version in all_lock_versions["certifi"])
     assert all(version >= Version("4.2.1") for version in all_lock_versions["filelock"])
@@ -568,7 +544,8 @@ def test_release_lock_enforces_nspect_remediation_floors_without_removed_telemet
     assert all(version >= Version("1.61") for version in all_lock_versions["streamlit"])
     assert not any("streamlit" in dependency for dependency in project["project"]["dependencies"])
     assert all(version >= Version("4.0.1") for version in all_lock_versions["oauthlib"])
-    assert not any(name.startswith("opentelemetry") for name in all_lock_versions)
+    # Harbor's MCP stack uses the API without installing the SDK or exporters.
+    assert {name for name in all_lock_versions if name.startswith("opentelemetry")} == {"opentelemetry-api"}
 
 
 def test_public_docs_declare_support_and_security_sections() -> None:
@@ -943,11 +920,14 @@ def test_tier3_docs_name_the_supported_harbor_backend_version() -> None:
     tier3 = (REPO_ROOT / "docs" / "tier3-runtime.mdx").read_text(encoding="utf-8")
     normalized = " ".join(tier3.split())
 
-    assert f"The `tier3` extra installs Harbor {HARBOR_VERSION}" in normalized
+    assert (
+        f"The `tier3` extra installs Harbor {HARBOR_VERSION} when you install SkillEvaluator from GitHub main."
+        in normalized
+    )
     assert "The exact Harbor pin is deliberate" in normalized
-    assert f"stable Harbor {HARBOR_VERSION} rather than unreleased `main`" in normalized
+    assert f"stable Harbor {HARBOR_VERSION} release" in normalized
     assert "litellm>=1.110.2,<1.111.0.dev0" in normalized
-    assert "static Tier 1 installs do not pull it in" in normalized
+    assert "keeps Harbor out of static Tier 1 installs" in normalized
     assert "0.13.2" not in normalized
     assert "0.22.0" not in normalized
 

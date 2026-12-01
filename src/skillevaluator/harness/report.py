@@ -242,6 +242,40 @@ def write_json_block(json_report: Path, block: Block) -> None:
         json_report.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def plugin_key(root: Path) -> str:
+    """Block key of a plugin's own rows. It is a label, not a path: no folder has this name under the plugin."""
+    return f"{root} (plugin)"
+
+
+def schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Iterable[str]:
+    """Report Tier 1 schema issues for the skills in a harness compatibility block."""
+    from skillevaluator.validators.schema import SchemaValidator
+
+    plugin_entry = plugin_key(target)
+    for skill in block:
+        if skill == plugin_entry:
+            continue
+        skill_path = Path(skill)
+        names = [p.name for p in skill_path.iterdir()] if skill_path.is_dir() else []
+        # The selected file keeps its identity when a differently cased sibling exists.
+        selected = skill_manifest if skill_path == target else None
+        if "SKILL.md" not in names and any(n.casefold() == "skill.md" for n in names):
+            yield (
+                f"Tier 1 schema also fails for {skill_path.name}: no canonical SKILL.md "
+                "(pi additionally loads Skill.md and skill.md at some depths). "
+                "Run `skillevaluator validate --tiers 1` for details."
+            )
+            if selected is None:
+                continue
+        schema = SchemaValidator().validate(skill_path, manifest=selected)
+        if not schema.passed and schema.errors:
+            name = selected.name if selected else skill_path.name
+            yield (
+                f"Tier 1 schema also fails for {name}: {schema.errors[0].split(' in /', 1)[0]}. "
+                "Run `skillevaluator validate --tiers 1` for details."
+            )
+
+
 def run_harness_check(
     target: Path,
     harness: str,
@@ -250,18 +284,20 @@ def run_harness_check(
     console: Console,
     verbose: bool = False,
     config: dict[str, Any] | None = None,
+    skill_manifest: Path | None = None,
 ) -> Block:
-    """Evaluate each skill harness by harness, updating a live panel as each finishes."""
-    requested = target
-    target = target.parent if target.is_file() else target
+    """Evaluate a normalized target directory and any explicitly selected skill manifest."""
     profiles = load_profiles(harness, profiles_dir)
     finder = HarnessValidator()
     # pi 1.6.0 also loads a mixed-case Skill.md; an explicit manifest argument
     # whose name casefolds to skill.md stands for its folder even though the
     # canonical variants are absent.
-    explicit_manifest = requested.is_file() and requested.name.casefold() == "skill.md"
-    skills = [target] if explicit_manifest or finder._is_skill_directory(target) else finder._find_all_skills(target)
-    manifests = {target: requested} if explicit_manifest else None
+    skills = (
+        [target]
+        if skill_manifest is not None or finder._is_skill_directory(target)
+        else finder._find_all_skills(target)
+    )
+    manifests = {target: skill_manifest} if skill_manifest is not None else None
     width = max(60, min(WIDTH, console.width))
     block: Block = {}
     if is_plugin_root(target):
@@ -276,7 +312,7 @@ def run_harness_check(
             )
         )
         console.print()
-        block[f"{target} (plugin)"] = rows
+        block[plugin_key(target)] = rows
     all_facts = facts_for(skills, profiles, manifests)
     for skill in skills:
         rows: list[dict[str, Any]] = [{"harness": p["harness"], "status": "pending"} for p in profiles]

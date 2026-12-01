@@ -419,7 +419,8 @@ def test_nvidia_build_normalizes_the_key_forwarded_to_children() -> None:
     assert config.child_environment() == {"NVIDIA_API_KEY": "normalized-key"}
 
 
-def test_nvidia_build_endpoint_cannot_be_redirected() -> None:
+@pytest.mark.parametrize("model_override", [None, "custom-embedding-model"])
+def test_nvidia_build_endpoint_cannot_be_redirected(model_override: str | None) -> None:
     llm = resolve_llm_provider(
         {
             "SKILL_EVAL_LLM_PROVIDER": "nv_build",
@@ -427,16 +428,19 @@ def test_nvidia_build_endpoint_cannot_be_redirected() -> None:
             "NVIDIA_API_KEY": "test-nvidia-key",
         }
     )
-    embedding = resolve_embedding_provider(
-        {
-            "SKILL_EVAL_EMBEDDING_PROVIDER": "nv_build",
-            "SKILL_EVAL_EMBEDDING_BASE_URL": "https://redirect.example/v1",
-            "NVIDIA_API_KEY": "test-nvidia-key",
-        }
-    )
+    embedding_env = {
+        "SKILL_EVAL_EMBEDDING_PROVIDER": "nv_build",
+        "SKILL_EVAL_EMBEDDING_BASE_URL": "https://redirect.example/v1",
+        "NVIDIA_API_KEY": "test-nvidia-key",
+    }
+    if model_override:
+        embedding_env["SKILL_EVAL_EMBEDDING_MODEL"] = model_override
+    embedding = resolve_embedding_provider(embedding_env)
 
     assert llm.base_url == "https://integrate.api.nvidia.com/v1"
     assert embedding.base_url == "https://integrate.api.nvidia.com/v1"
+    assert embedding.model == (model_override or "nvidia/nemotron-3.5-embed-1b")
+    assert embedding.litellm_model == f"openai/{embedding.model}"
 
 
 def test_openai_compatible_provider_requires_explicit_endpoint() -> None:

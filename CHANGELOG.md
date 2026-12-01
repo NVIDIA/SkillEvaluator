@@ -10,6 +10,8 @@ All notable changes to SkillEvaluator are documented in this file.
   file and continues checking the remaining scripts, preserving their findings
   instead of aborting the entire lint result.
 
+## 1.3.1 - 2026-11-30
+
 - Stable PR comments can verify scans routed through an approved shared component.
 
 ## 1.3.0 - 2026-11-29

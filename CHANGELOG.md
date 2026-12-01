@@ -4,6 +4,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+- Stable PR comments can verify scans routed through an approved shared component.
+
 ## 1.3.0 - 2026-11-29
 
 - Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.

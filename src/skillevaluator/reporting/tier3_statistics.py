@@ -21,6 +21,7 @@ from rich.table import Table
 from rich.text import Text
 
 from skillevaluator.constants import LIFT_BOOTSTRAP_CONFIDENCE
+from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.harbor.metrics import finite_number
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ def _reliability_rows(name: str, agent: Mapping[str, Any]) -> list[StatisticsRow
         k = _count(summary.get("k"))
         if not k or k < 2 or _number(summary.get("pass_hat_k"), 0.0, 1.0) is None:
             continue
-        cells = (label, _percent(summary.get("pass_at_k")), _percent(summary.get("pass_hat_k")), str(k))
+        cells = (reword(label), _percent(summary.get("pass_at_k")), _percent(summary.get("pass_hat_k")), str(k))
         rows.append(StatisticsRow(name, cells))
     return rows
 
@@ -178,7 +179,7 @@ def render_statistics_tables(console: Console, agents: object, *, text: Callable
         for row in statistics.rows:
             if row.note:
                 console.print(Text(f"  {text(row.agent)}: {row.note}", style="dim"))
-    console.print(Text(f"  {STATISTICS_NOTE}", style="dim"))
+    console.print(Text(f"  {reword(STATISTICS_NOTE)}", style="dim"))
     return True
 
 
@@ -195,7 +196,7 @@ def statistics_markdown_lines(
     tables = statistics_tables(agents)
     if not tables:
         return []
-    out = [heading, "", STATISTICS_NOTE, ""]
+    out = [heading, "", reword(STATISTICS_NOTE), ""]
     for table in tables:
         rule = (
             "|" + "|".join("---" if index < table.left_columns else "---:" for index in range(len(table.headers))) + "|"
@@ -216,4 +217,4 @@ def _row(cells: tuple[str, ...]) -> str:
 def statistics_section(agents: object) -> dict[str, Any] | None:
     """Return the HTML report's statistics tables and note, or ``None`` without anything to show."""
     tables = statistics_tables(agents)
-    return {"tables": tables, "note": STATISTICS_NOTE} if tables else None
+    return {"tables": tables, "note": reword(STATISTICS_NOTE)} if tables else None

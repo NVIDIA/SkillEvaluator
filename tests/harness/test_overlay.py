@@ -693,12 +693,12 @@ def test_pi_hidden_matches_pis_boolean_semantics(tmp_path: Path, value: str, hid
 
 def test_pi_hidden_matches_pis_semantics_for_quoted_keys_and_anchors(tmp_path: Path):
     """A quoted key and an anchored/aliased scalar map the same as the plain spelling."""
-    for extra in (
-        '"disable-model-invocation": true\n',
-        "disable-model-invocation: &flag true\n",
-        "flag: &flag true\ndisable-model-invocation: *flag\n",
+    for case, extra in (
+        ("quoted-key", '"disable-model-invocation": true\n'),
+        ("anchor", "disable-model-invocation: &flag true\n"),
+        ("alias", "flag: &flag true\ndisable-model-invocation: *flag\n"),
     ):
-        skill = _skill(tmp_path / f"q{abs(hash(extra)) % 1000}", extra=extra)
+        skill = _skill(tmp_path / case, extra=extra)
         rows = _rows(skill)
 
         assert "PI-HIDDEN" in _ids(rows, "pi"), extra

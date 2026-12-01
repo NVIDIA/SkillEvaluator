@@ -4,6 +4,20 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+- Group Tier 1 bundle reports by bundle checks and effective member skills.
+  Tier 2 reports identify catalog targets and distinguish completed context
+  checks from unavailable, skipped, and incomplete comparisons. A missing,
+  malformed, or incompatible requested plugin catalog now makes `dedup-scan` exit 1.
+
+- Keep the bundle's static preflight evidence when `tier3 view` rebuilds a
+  missing HTML report. Open on the live evaluation, show static preflight
+  status separately, and use bundle labels for unavailable arm scores.
+  Redact credential-bearing hook targets. Rebuilt scored reports reject
+  runtime evidence from another run and explain when saved evidence is
+  unavailable.
+- Explain unverified activation in completed Tier 3 reports. The CLI shows
+  that evaluation completed when it has an inconclusive activation result.
+
 ### Fixed
 
 - Native bundle evaluation accepts packages containing only hooks, LSP servers,
@@ -11,7 +25,8 @@ All notable changes to SkillEvaluator are documented in this file.
   agent's native plan must support a present component; unsupported plans are
   refused in native mode or fall back in auto mode with the reason recorded.
   Packages with no runnable plan stop before any trial, naming their components
-  and the selected agents' loading modes.
+  and the selected agents' loading modes. Native refusal messages also retain
+  the reasons that a package is incomplete.
 
 ## 1.3.1 - 2026-11-30
 
@@ -172,6 +187,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
 - Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
   Keep the existing environment modes and agent pins. E2B keeps its
   fixed sandbox lease and accepts both timeout option spellings. Incomplete

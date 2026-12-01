@@ -464,15 +464,16 @@ def evaluate_prepared_plugin(
     )
     if not package.runnable:
         present = ", ".join(sorted(package.native_source.present_types())) or "none"
+        reasons = "; ".join(package.incomplete_reasons)
+        detail = f"present: {present}" + (f"; {reasons}" if reasons else "")
         for agent, decision in decisions.items():
             adapter = HARNESS_ADAPTERS.get(agent)
             if decision.native and (adapter is None or not native_component_types(adapter, package.native_source)):
                 decisions[agent] = refuse_or_fall_back(
-                    load, agent, f"plugin has no runnable component for this native adapter (present: {present})"
+                    load, agent, f"plugin has no runnable component for this native adapter ({detail})"
                 )
         if not any(decision.native for decision in decisions.values()):
             modes = ", ".join(f"{agent}={decision.mode}" for agent, decision in decisions.items()) or "none"
-            reasons = "; ".join(package.incomplete_reasons)
             raise PluginLoadError(
                 "plugin has no runnable component for the selected loading mode and agents "
                 f"(present: {present}; load: {load}; agents: {modes})" + (f"; {reasons}" if reasons else "")

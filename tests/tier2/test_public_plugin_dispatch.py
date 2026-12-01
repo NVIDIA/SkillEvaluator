@@ -2,6 +2,7 @@
 """Public plugin dispatch preserves catalog compatibility and provider bounds."""
 
 import json
+import re
 import shutil
 from types import SimpleNamespace
 
@@ -375,10 +376,15 @@ def test_standalone_scan_preserves_the_selected_manifest_and_reports_on_the_bund
 
     assert invocation.exit_code == 0, invocation.output
     report_text = (output / f"{basename}.json").read_text(encoding="utf-8")
-    results = json.loads(report_text)["results"]
+    data = json.loads(report_text)
+    assert data["target_path"] is None
+    results = data["results"]
     assert {result["publication_target"]["skill_name"] for result in results} == {"bundle"}
     assert str(root) not in report_text
-    assert "Plugin evaluation" in (output / f"{basename}.html").read_text(encoding="utf-8")
+    html = (output / f"{basename}.html").read_text(encoding="utf-8")
+    assert "Plugin evaluation" in html
+    assert 'id="report-title">bundle</h1>' in html
+    assert str(root) not in html
     if command == "similarity-check":
         assert {result["plugin_catalog_target"]["name"] for result in results[1:]} == {"codex-demo"}
         assert embedding.requests == [["codex-member: Codex task", "codex-demo: Codex workflow"]]
@@ -425,17 +431,123 @@ def test_dedup_without_catalog_reports_comparisons_as_skipped(tmp_path, monkeypa
         assert row["success_details"] == []
 
 
-def test_dedup_with_unavailable_catalog_keeps_comparisons_required(tmp_path, monkeypatch):
-    from skillevaluator.reporting.run_status import result_status
+@pytest.mark.parametrize("malformed", [False, True])
+def test_requested_unavailable_catalog_makes_dedup_incomplete(tmp_path, malformed):
+    root = make_plugin(tmp_path / "bundle")
+    catalog = tmp_path / "requested.json"
+    if malformed:
+        catalog.write_text("{malformed", encoding="utf-8")
+    reports = tmp_path / "reports"
 
-    monkeypatch.setattr(
-        "skillevaluator.deduplication.plugin.commands.EmbeddingClient", lambda **_kwargs: FakeEmbedding()
+    outcome = CliRunner().invoke(
+        cli, ["tier2", "dedup-scan", str(root), "--catalog", str(catalog), "-r", "cli,json", "-o", str(reports)]
     )
-    results = commands.run_dedup_scan(make_plugin(tmp_path / "plugin"), catalog=tmp_path / "missing.json")
 
-    assert all(result.metadata.get("optional_skip") is False for result in results[-2:])
-    assert all(result_status(result).value == "skipped" for result in results[-2:])
-    assert all("Local catalog comparison unavailable" in result.warnings[0] for result in results[-2:])
+    assert outcome.exit_code == 1, outcome.output
+    assert "Local catalog comparison unavailable" in outcome.output
+    assert "Passed required checks" not in outcome.output
+    data = json.loads((reports / "skillevaluator-dedup.json").read_text(encoding="utf-8"))
+    assert [row["status"] for row in data["results"][-2:]] == ["incomplete", "incomplete"]
+    assert all(row.get("optional_skip") is not True for row in data["results"][-2:])
+
+
+def test_dedup_preserves_completed_catalog_check_when_the_next_comparison_is_incomplete(
+    tmp_path, embedding, monkeypatch
+):
+    source = make_plugin(tmp_path / "source", "source")
+    target = make_plugin(tmp_path / "target", "target")
+    catalog = tmp_path / "catalog.json"
+    commands.run_similarity_check(source, save_catalog=catalog)
+    monkeypatch.setattr("skillevaluator.deduplication.plugin.commands.EmbeddingClient", lambda **_kwargs: embedding)
+
+    def unavailable(*_args, **_kwargs):
+        raise ValueError("Fixture comparison limit")
+
+    monkeypatch.setattr("skillevaluator.deduplication.plugin.commands.check_catalog_plugins", unavailable)
+    results = commands.run_dedup_scan(target, catalog=catalog)
+
+    comparisons = [result for result in results if result.validator_name.startswith("Inter-")]
+    assert [result.validator_name for result in comparisons] == [
+        "Inter-Skill Deduplication",
+        "Inter-Plugin Deduplication",
+    ]
+    completed, incomplete = comparisons
+    assert completed.passed and completed.metadata["advisory_tier2"] is True
+    assert incomplete.is_incomplete and "Fixture comparison limit" in incomplete.errors[0]
+    assert not incomplete.metadata.get("advisory_tier2")
+
+
+def test_combined_bundle_without_skills_does_not_report_clean_context(tmp_path, monkeypatch):
+    root = make_plugin(tmp_path / "bundle")
+    shutil.rmtree(root / "skills")
+    monkeypatch.setattr("skillevaluator.provider_config.resolve_embedding_provider", lambda: None)
+
+    outcome = CliRunner().invoke(cli, ["validate", str(root), "--tiers", "1,2", "--checks", "schema", "-r", "cli"])
+
+    assert outcome.exit_code == 0, outcome.output
+    compact = outcome.output.split("SkillEvaluator Validation Results", 1)[0]
+    assert "no duplicate guidance" not in compact
+    assert "Not applicable: no effective" in compact
+    assert "No local catalog supplied" in compact
+    assert re.search(r"references\s+checks completed", compact)
+
+
+def test_combined_bundle_reports_context_budget_exhaustion_as_incomplete(tmp_path, monkeypatch):
+    root = make_plugin(tmp_path / "bundle")
+    member = root / "skills/demo-member/SKILL.md"
+    member.write_text(
+        "---\nname: demo-member\ndescription: Use when checking a fixture.\n---\n"
+        "# Fixture\n\n## Instructions\n" + "Useful content " * 30 + "\n\n## Examples\n" + "More content " * 30,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("skillevaluator.provider_config.resolve_embedding_provider", lambda: None)
+
+    outcome = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(root),
+            "--tiers",
+            "1,2",
+            "--checks",
+            "schema",
+            "--plugin-context-max-chunks",
+            "1",
+            "-r",
+            "cli",
+        ],
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    assert "Tier 2: incomplete" in outcome.output
+    assert "! incomplete" in outcome.output
+    assert re.search(r"scan\s+incomplete", outcome.output)
+    assert "Aggregate bundle content limit exceeded" in outcome.output
+    assert "1 incomplete" in outcome.output
+
+
+def test_plugin_catalog_reports_identify_each_target_and_scope(tmp_path, embedding):
+    root = tmp_path / "plugin-collection"
+    make_plugin(root / "one-dir", "one-bundle")
+    make_plugin(root / "two-dir", "two-bundle")
+    reports = tmp_path / "reports"
+
+    outcome = CliRunner().invoke(
+        cli,
+        ["tier2", "similarity-check", str(root), "--type", "plugin", "-r", "cli,html", "-o", str(reports)],
+        terminal_width=120,
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    summary = outcome.output.split("Non-blocking Findings", 1)[0]
+    assert "one-bundle (one-dir)" in summary and "two-bundle (two-dir)" in summary
+    html = (reports / "skillevaluator-similarity.html").read_text(encoding="utf-8")
+    assert 'id="report-title">plugin-collection</h1>' in html
+    assert "Plugins:" not in html.split('class="agent-hero"', 1)[1].split("</section>", 1)[0]
+    assert ">Within bundled skills</h2>" in html
+    assert ">Across bundles and catalog skills</h2>" in html
+    section = html.split('id="tier2-across"', 1)[1].split("</section>", 1)[0]
+    assert "one-bundle (one-dir)" in section and "two-bundle (two-dir)" in section
 
 
 def test_dedup_budget_stop_is_incomplete_in_public_json(tmp_path):

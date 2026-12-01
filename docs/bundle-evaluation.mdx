@@ -209,12 +209,17 @@ Where each adapter puts the bundle, inside the task container:
   finding does not make the adapter stage it: `native` refuses, and `auto` falls
   back. An agent that would not stage that type (Codex never stages hooks) is
   not affected.
+- A package with no portable runnable component when a selected agent cannot
+  stage any of its component types natively, for example only hooks with Codex.
+  `native` refuses the run if any selected agent cannot load a present type.
+  `auto` records a wrapper fallback for that agent and refuses the run if no
+  selected agent can load the package natively.
 
-A refusal or fallback is decided before any trial starts. A component the adapter
-cannot stage is a different case: it fails while the run stages its tasks, for
-example an MCP server that references a host environment variable the operator
-has not approved. That also stops the run before any trial, and `auto` does not
-fall back for it.
+A refusal or fallback is decided before any trial starts. An otherwise supported
+component can still fail while the run stages its tasks, for example an MCP
+server that references a host environment variable the operator has not approved.
+That also stops the run before any trial, and `auto` does not fall back for that
+staging error.
 
 ## Measure what the bundle adds
 
@@ -473,8 +478,9 @@ probe has already sent its requests.
 ## Read the evidence
 
 The run directory holds the usual Tier 3 files (`result.json`, `run_config.json`,
-`what_to_fix.json` and one folder per agent) and two bundle-specific records,
-`plugin_runtime_report.json` and `plugin_runtime_evidence.json`. A run that
+`what_to_fix.json` and one folder per agent) and the bundle records
+`plugin_static_report.json`, `plugin_runtime_report.json` and
+`plugin_runtime_evidence.json`. A run that
 launched the member-skills or loose-parts arm also writes
 `private_comparisons.json`, the record of those comparisons.
 
@@ -501,8 +507,10 @@ qualifies. The runtime sections cover:
 
 A section with nothing recorded says `No retained observations for this section`.
 
-The report also carries a summary of the bundle's static inventory, under the
-`Plugin static evidence` heading.
+The HTML report opens on the live evaluation. Select **Static preflight** to
+see the manifest and component inventory recorded before the trials. Its
+status reflects the preflight checks. `tier3 view` includes the saved static
+and runtime evidence when it rebuilds a missing HTML report.
 
 To export a saved run without the bundle, a provider or any execution, replay
 its snapshot:
@@ -632,8 +640,11 @@ Pass --block-on-incomplete to fail a run in this state.
 
 The exit status is unaffected by default, because an incomplete package can still
 give useful scores. Add `--block-on-incomplete` to exit with status 1 when the
-package is incomplete. A package with **nothing** to run, meaning no skill, rule,
-MCP server or text component, is refused before any trial.
+package is incomplete. A package with **nothing** to run is refused before any
+trial: no skill, rule, MCP server or text component, and no hook, LSP server or
+supported setting that a selected agent loads natively (`--plugin-load native`
+or `auto`; with `wrapper`, the default, hooks, LSP servers and settings never
+count).
 
 ## Before any trial
 

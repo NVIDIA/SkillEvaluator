@@ -4,8 +4,18 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+## 1.3.1 - 2026-11-30
+
+- Stable PR comments can verify scans routed through an approved shared component.
+
+## 1.3.0 - 2026-11-29
+
+- Publish the verified v1.3.0 CI bundle with matching scanner, workflow, and CLI pins.
+
 ### Added
 
+- Bundle runs name their arms and baseline lift after the bundle in the console,
+  HTML report and benchmark card; see [What the scores call the bundle](docs/bundle-evaluation.mdx#what-the-scores-call-the-bundle).
 - All-tier CI accepts an optional digest-pinned Tier 3 runtime for Docker mode
   on Linux x86-64. GitHub uses `tier3-image` and GitLab uses
   `SKILL_EVAL_TIER3_IMAGE`. Tier 3 findings and incomplete runs stay advisory.
@@ -153,6 +163,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
+- Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
+  Keep the existing environment modes and agent pins. E2B keeps its
+  fixed sandbox lease and accepts both timeout option spellings. Incomplete
+  multi-step runs report the failed step and retain verified sibling scores.
+  GKE validates Harbor's typed options before probing the cluster.
 - Bump the bundled `skillevaluator` skill to 1.0.1 for NVSkills signing and
   move guided Tier 3 dataset generation into a directly linked reference.
   Retain the evaluated source digest and Tier 3 run identity in its benchmark,
@@ -179,6 +197,17 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Local Tier 3 shell commands map virtual paths once, preserving existing host
+  paths when a run or installed runtime is under `/workspace` or contains
+  another virtual root. Artifact directory checks and collection retain the
+  intended host locations, including quoted paths and paths attached to short
+  options such as `-I`, `-C`, and `-o`.
+- `harness-check` checks a plugin's manifest file or manifest folder (for
+  example `.claude-plugin/plugin.json`) as the plugin folder it belongs to. In
+  `--json` output the plugin entry for such a target is now keyed by the plugin
+  folder. A plugin run no longer prints a false "Tier 1 schema also fails ...
+  No skills found" line for the plugin entry. Plugin detection continues if a
+  potential manifest cannot be inspected because its parent directory is inaccessible.
 - On Windows, a `Harbor process-tree cleanup could not be confirmed` error
   now reports `taskkill`'s exit code and bounded output, whether its deadline
   elapsed, or whether a second interrupt cancelled the wait.

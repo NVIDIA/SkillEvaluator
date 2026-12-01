@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.subject_wording import reword
+
 
 class BudgetConfigurationError(ValueError):
     """Raised when a run budget or price file is invalid."""
@@ -494,7 +496,7 @@ def budget_incomplete_reason(metadata: object) -> str | None:
     return (
         f"run budget left {len(metadata['not_run'])} of "
         f"{_budget_number(metadata.get('planned_attempts'), missing='unknown')} planned attempts not run; "
-        "scores and Skill Lift cover only admitted attempts"
+        f"scores and {reword('Skill Lift')} cover only admitted attempts"
     )
 
 

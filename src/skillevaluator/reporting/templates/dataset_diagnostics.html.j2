@@ -7,7 +7,7 @@
     {% for attempt in diagnostic.attempts %}
     {% set attempt_index = loop.index0 %}
     <details class="t3-details">
-        <summary>{{ attempt.agent }} · {{ 'With skill' if attempt.condition == 'with_skill' else 'Without skill' }} · {{ attempt.trial_id or 'No matched trial' }}</summary>
+        <summary>{{ attempt.agent }} · {{ ('With ' if attempt.condition == 'with_skill' else 'Without ') ~ (subject_word() if subject_word is defined else 'skill') }} · {{ attempt.trial_id or 'No matched trial' }}</summary>
         <div class="t3-details-body">
             {% set shared = namespace(present=false) %}
             {% for error in attempt.errors %}

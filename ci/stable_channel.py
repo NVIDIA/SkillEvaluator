@@ -29,6 +29,15 @@ RELEASE_HEADER = "# SkillEvaluator release: "
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 OFFICIAL_IMAGE = re.compile(r"ghcr\.io/nvidia/skillevaluator-tier1@sha256:[a-f0-9]{64}")
 
+# Local verification of the immutable bundle that predates nested stable
+# comments. Promotion verifies the selected release's own templates.
+ARCHIVED_COMMENTERS = {
+    "1.3.0": (
+        "bbd32be11fc77243fe342e65031ecf6b54101fbf4c0b96b42a06bc9b9304dbe4",
+        "b824b7a3e91c776f603dbd245658c54aa35991ab2e2c5e93d495ddfcd7e16c94",
+    ),
+}
+
 
 def render(
     bundle: Path, *, templates: Path = TEMPLATES, include_gitlab: bool = True, include_comments: bool = True
@@ -189,13 +198,29 @@ def main() -> None:
                 include_gitlab=include_gitlab,
                 include_comments=include_comments,
             )
+        archived = ARCHIVED_COMMENTERS.get(args.bundle.name)
+        archived_commenter = None
+        if (
+            args.check
+            and not historical
+            and args.templates.resolve() == TEMPLATES
+            and archived is not None
+            and hashlib.sha256((args.bundle / "release.json").read_bytes()).hexdigest() == archived[0]
+        ):
+            archived_commenter = archived[1]
         for name, content in workflows.items():
             target = gitlab_output if name == GITLAB_INCLUDE else args.output / name
-            if args.check:
-                if target.read_bytes() != content.encode("utf-8"):
-                    raise ValueError(f"{name} differs from the verified release bundle.")
+            expected = content.encode("utf-8")
+            if not args.check:
+                target.write_bytes(expected)
+                continue
+            actual = target.read_bytes()
+            if name == COMMENTS_WORKFLOW and archived_commenter is not None:
+                matches = hashlib.sha256(actual).hexdigest() == archived_commenter
             else:
-                target.write_bytes(content.encode("utf-8"))
+                matches = actual == expected
+            if not matches:
+                raise ValueError(f"{name} differs from the verified release bundle.")
     except (OSError, ValueError, BadZipFile, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")
 

@@ -1,0 +1,33 @@
+{
+  "bandit": {
+    "command": "bandit --version",
+    "version": "1.9.4"
+  },
+  "pip-audit": {
+    "command": "pip-audit --version",
+    "version": "2.10.1"
+  },
+  "skillspector": {
+    "command": "skillspector --version",
+    "version": "2.13.7"
+  },
+  "skillevaluator": {
+    "command": "skillevaluator --version",
+    "version": "1.3.0"
+  },
+  "semgrep": {
+    "command": "semgrep --version",
+    "version": "1.182.0"
+  },
+  "gitleaks": {
+    "command": "gitleaks version",
+    "version": "8.30.0"
+  },
+  "verification": {
+    "method": "Version commands executed in the anonymously pulled image used in all five smoke cases.",
+    "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:5a6a5a2825e2d097f624669c53bbb6bae76b82ea1825d41df4ac08ea0ab2d833",
+    "source_revision": "ab8cba09229e6ebbfa1589659a23a49dabf4f028",
+    "build_run": "https://github.com/NVIDIA/SkillEvaluator/actions/runs/46493570385",
+    "runtime_observation_sha256": "0daa8734ee953ed057b04e722aa9c49ac59b96b1828c2ee4d4adef7beb6ad9e8"
+  }
+}

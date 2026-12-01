@@ -26,6 +26,7 @@ from rich.text import Text
 from skillevaluator.evaluation.insights_judge import _weakens_requirements
 from skillevaluator.reporting.summary_copy import pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER
+from skillevaluator.subject_wording import reword, subject_word
 from skillevaluator.tier3.attempt_verdict import attempt_verdict, scored_goal_accuracy
 from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
 from skillevaluator.tier3.harbor.metrics import trusted_observed_activation
@@ -536,7 +537,7 @@ def _effect_diagnostics(
     without_case: Mapping[str, Any] | None,
     safe: Callable[[object], str],
 ) -> Text:
-    for label, case in (("with skill", with_case), ("without skill", without_case)):
+    for label, case in ((reword("with skill"), with_case), (reword("without skill"), without_case)):
         diagnostics = _case_diagnostics(case, safe).plain
         for diagnostic in diagnostics.splitlines():
             if diagnostic:
@@ -620,7 +621,7 @@ def _condition_grid(
     [agent] = agents.values()
     comparable = _comparable(agent)
     with_skill_skipped = _with_skill_skipped(agent)
-    table = _table(title, "with skill", "without skill", "effect")
+    table = _table(title, reword("with skill"), reword("without skill"), "effect")
     for case_id in case_ids:
         with_case, without_case = _cases(agent, "with_skill").get(case_id), _cases(agent, "without_skill").get(case_id)
         effect = (
@@ -692,7 +693,7 @@ def _agent_cell(
     else:
         delta = 100.0 * (wp / wn - op / on)
         cell.append_text(_change(f"{delta:+.0f}" if delta else "·", delta))
-    for label, case in (("No skill", without_case), ("With skill", with_case)):
+    for label, case in ((reword("No skill"), without_case), (reword("With skill"), with_case)):
         diagnostics = _case_diagnostics(case, safe)
         if diagnostics.plain:
             cell.append(f"\n{label}: ", style="dim")
@@ -713,7 +714,9 @@ def _agent_grid(
     agents: Mapping[str, Any], case_ids: list[str], dims: list[str], title: str, safe: Callable[[object], str]
 ) -> Table:
     """Several agents: a row per case, a column per agent, each cell without skill → with skill."""
-    table = _table(title, *(Text.assemble(f"{safe(name)}\n", ("(without → with skill)", "dim")) for name in agents))
+    table = _table(
+        title, *(Text.assemble(f"{safe(name)}\n", (reword("(without → with skill)"), "dim")) for name in agents)
+    )
     for case_id in case_ids:
         table.add_row(
             Text(safe(case_id)),
@@ -802,7 +805,8 @@ def render_case_summary(
         label, detail = "incomplete", reason
     if label:
         style = "bold green" if label == "skill helps" else "bold red" if label == "skill hurts" else "bold yellow"
-        line = Text(f"{'✔' if label == 'skill helps' else '✖' if label == 'skill hurts' else '•'} {label}", style=style)
+        mark = "✔" if label == "skill helps" else "✖" if label == "skill hurts" else "•"
+        line = Text(f"{mark} {label.replace('skill', subject_word())}", style=style)
         line.append(f"   {safe(detail)}", style="dim")
         console.print(line)
 

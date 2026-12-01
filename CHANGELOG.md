@@ -40,8 +40,9 @@ All notable changes to SkillEvaluator are documented in this file.
   paid run. Tier 3 stays advisory unless `--block-on-agent-eval` is set, and a
   refused run or an incomplete package fails the gate only then. The combined
   JSON, HTML, Markdown, SARIF and terminal reports label the run as a bundle's and
-  carry its retained runtime evidence. `validate` writes no `BENCHMARK.md` for a
-  bundle: the run directory keeps `tier3-benchmark.md`. `--autopilot`,
+  carry its retained runtime evidence. When Tier 3 runs, `validate` also writes a
+  `BENCHMARK.md` card for the bundle to the report directory, and the run
+  directory keeps `tier3-benchmark.md`. `--autopilot`,
   `--include-skills` and `--copy-repo` are refused for a bundle when Tier 3 is
   requested. A bundle's run, from `validate` or from `tier3 evaluate-plugin`, now
   prints a loading mode other than `wrapper` and any setup retries with the arms,
@@ -49,6 +50,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `evals/config.yml`), so the settings a bundle's own config chooses show in a CI
   log. Skills, runs of Tier 1 and Tier 2 only, and rules and workflows are
   unchanged.
+
+### Fixed
+
+- Tier 3 view, compare, history, and Python report discovery find retained
+  bundle runs from a root or manifest input, including the default results
+  folder and the historical layout.
 
 ## 1.3.1 - 2026-11-30
 

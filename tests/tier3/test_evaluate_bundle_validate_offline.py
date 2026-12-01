@@ -109,14 +109,15 @@ def test_validate_runs_the_bundle_workflow_for_tier_3_and_reports_the_exact_run(
     html = next(out.glob("*.html")).read_text(encoding="utf-8")
     assert "Component loading" in html and "With bundle" in html
     assert "With skill" not in html and "Skill Lift" not in html
-    markdown = next(out.glob("*.md")).read_text(encoding="utf-8")
+    [combined] = [path for path in out.glob("*.md") if path.name != "BENCHMARK.md"]
+    markdown = combined.read_text(encoding="utf-8")
     assert "Lift over baseline" in markdown and "Skill Lift" not in markdown
     assert "## Plugin runtime evidence" in markdown and "### Component loading" in markdown
     [sarif_path] = out.glob("*.sarif.json")
     sarif = json.loads(sarif_path.read_text(encoding="utf-8"))
     assert sarif["runs"][0]["properties"]["pluginRuntime"] == snapshot
-    # The run directory's tier3-benchmark.md already carries the card: validate adds no BENCHMARK.md of its own.
-    assert not (out / "BENCHMARK.md").exists()
+    # validate adds its combined BENCHMARK.md card next to the run directory's own tier3-benchmark.md.
+    assert (out / "BENCHMARK.md").is_file()
     # Tier 1 and Tier 2 are on the screen before the Tier 3 run starts.
     text = outcome.output
     assert (

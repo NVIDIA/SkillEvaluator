@@ -3093,13 +3093,14 @@ def validate(
         catalog_skill_dirs = find_skills_in_directory(target_path, problems=discovery_problems)
     is_catalog = bool(catalog_skill_dirs)
     # Quiet (default) swaps the implicit CLI reporter for HTML+JSON, while an
-    # explicit -r cli is a no-file contract. Skills and catalogs additionally
-    # require storage for their compulsory BENCHMARK.md output.
+    # explicit -r cli normally writes no report files. Skill, catalog, and
+    # three-tier bundle validation also write a publication card.
     quiet = not verbose and not logging.getLogger().isEnabledFor(logging.DEBUG)
     file_report_required = any(report_format in _FILE_REPORT_EXTENSIONS for report_format in report_formats) or (
         quiet and not _report_formats_explicit()
     )
-    report_output_required = resolved_type == CONTENT_TYPE_SKILL or is_catalog or file_report_required
+    write_card = resolved_type == CONTENT_TYPE_SKILL or (plugin_scan and agent_eval)
+    report_output_required = write_card or is_catalog or file_report_required
     if report_output_required:
         output_dir = _resolve_report_output_location(target_path, output_dir)
         _reject_copy_repo_root_output(
@@ -3503,10 +3504,8 @@ def validate(
     if harness_rows and "json" in effective_formats:
         write_json_block(output_dir / f"{report_basename_value}.json", harness_rows)
 
-    # BENCHMARK.md is generated compulsorily for skills (matches SkillEvaluator), even on
-    # failure, so the publication card always reflects the latest evaluation --
-    # now including Tier 3 results when --agent-eval ran.
-    if resolved_type == CONTENT_TYPE_SKILL:
+    # Write the card even on failure so it reflects this invocation.
+    if write_card:
         from skillevaluator.reporting import BenchmarkReporter
         from skillevaluator.reporting.naming import BENCHMARK_FILENAME
         from skillevaluator.source_identity import EvaluatedSourceConflict
@@ -3518,7 +3517,7 @@ def validate(
         # carriers it is handed, and a producer can record one after the fact.
         try:
             BenchmarkReporter(skill_name=publication_name, evaluator_version=__version__).save(
-                results, output_dir / BENCHMARK_FILENAME
+                results, output_dir / BENCHMARK_FILENAME, **({"plugin_runtime": True} if plugin_scan else {})
             )
         except EvaluatedSourceConflict as exc:
             # Publication fails closed on a contradictory identity, so report which
@@ -5175,7 +5174,7 @@ def tier3_history(
                 raise click.UsageError("--output must end in .json, .csv or .md")
             if any(
                 output.resolve().is_relative_to(root.resolve())
-                for root in iter_candidate_results_roots(skill_path, results_dir)
+                for root in iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
             ):
                 raise click.UsageError("--output must be outside the results roots (history is read-only)")
         history = collect_history(skill_path, results_dir, agent)

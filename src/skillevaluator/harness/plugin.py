@@ -200,17 +200,18 @@ def _hermes_yaml_is_unambiguous(source: str) -> bool:
             continue
         if not isinstance(event, (ScalarEvent, AliasEvent, CollectionStartEvent)):
             continue
+        tagged_string = isinstance(event, ScalarEvent) and event.tag == "tag:yaml.org,2002:str"
         if isinstance(event, AliasEvent):
             if event.anchor not in anchors:
                 raise StructuredDataSyntaxError("A native Hermes manifest refers to an undefined YAML anchor")
         else:
-            if event.tag is not None:
+            if event.tag is not None and not tagged_string:
                 unambiguous = False
             if event.anchor is not None:
                 if event.anchor in anchors:
                     unambiguous = False
                 anchors.add(event.anchor)
-        if not key_positions and isinstance(event, ScalarEvent) and event.style is None:
+        if not key_positions and isinstance(event, ScalarEvent) and event.style is None and not tagged_string:
             scalar = event.value
             if (
                 scalar not in ("", "~")
@@ -223,6 +224,7 @@ def _hermes_yaml_is_unambiguous(source: str) -> bool:
                 not isinstance(event, ScalarEvent)
                 or (
                     event.style is None
+                    and not tagged_string
                     and (not _HERMES_PLAIN_KEY.fullmatch(event.value) or event.value.casefold() in _HERMES_TYPED_KEYS)
                 )
             ):

@@ -1084,3 +1084,134 @@ def test_report_discovery_returns_none_when_absent(tmp_path: Path) -> None:
     service = EvaluationService()
     assert service.discover_latest_results(skill, results_dir=tmp_path / "nope") is None
     assert service.discover_latest_report(skill, results_dir=tmp_path / "nope") is None
+
+
+def test_saved_bundle_readers_accept_root_and_manifest_at_default_location(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3 import commands
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin, _scored_run
+
+    monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    bundle = _plugin(tmp_path.resolve() / "bundle")
+    manifest = bundle / ".claude-plugin/plugin.json"
+    results = bundle / "results"
+    run = _scored_run(results / bundle.name / "20261110_010001")
+    report = run / "report.html"
+    report.write_text("<html></html>", encoding="utf-8")
+    opened = []
+    monkeypatch.setattr(commands.webbrowser, "open", opened.append)
+
+    service = EvaluationService()
+    for target in (bundle, manifest):
+        assert service.discover_latest_report(target) == report
+        assert service.discover_latest_report(target, results) == report
+        for command in ("view", "compare", "history"):
+            flags = ["--json"] if command == "history" else []
+            outcome = CliRunner().invoke(cli, ["tier3", command, str(target), *flags])
+            assert outcome.exit_code == 0, outcome.output
+            if command == "history":
+                payload = json.loads(outcome.output)
+                assert payload["results_root"] == str(run.parent)
+            elif command == "compare":
+                assert "Bundle Evaluation - bundle" in outcome.output
+    assert opened == [report.as_uri(), report.as_uri()]
+
+
+def test_missing_bundle_report_suggests_runnable_evaluation(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.cli_plugin_evaluation import quote_argument
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin
+
+    monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    bundle = _plugin(tmp_path.resolve() / "example bundle")
+    manifest = bundle / ".claude-plugin/plugin.json"
+    results = tmp_path.resolve() / "selected results"
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(manifest), "--results-dir", str(results)])
+
+    assert outcome.exit_code == 1
+    assert (
+        f"skillevaluator tier3 evaluate-plugin {quote_argument(manifest)} --results-dir {quote_argument(results)}"
+        in outcome.output
+    )
+
+
+def test_bundle_history_cannot_write_inside_default_results_root(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin
+
+    monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    bundle = _plugin(tmp_path.resolve() / "bundle")
+    manifest = bundle / ".claude-plugin/plugin.json"
+    output = bundle / "results/bundle/history.json"
+    output.parent.mkdir(parents=True)
+    outcome = CliRunner().invoke(cli, ["tier3", "history", str(manifest), "--output", str(output)])
+
+    assert outcome.exit_code == 2
+    assert "--output must be outside the results roots" in outcome.output
+    assert not output.exists()
+
+
+def test_bundle_result_discovery_prefers_explicit_then_configured_then_current_and_legacy(tmp_path, monkeypatch):
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin, _scored_run
+
+    root = tmp_path.resolve()
+    bundle = _plugin(root / "bundle")
+    manifest = bundle / ".claude-plugin/plugin.json"
+    explicit = root / "explicit"
+    configured = root / "configured"
+    monkeypatch.setenv(ENV_RESULTS_DIR, str(configured))
+    legacy_run = _scored_run(bundle / "evals/results/20261110_010030")
+
+    service = EvaluationService()
+    assert service.discover_latest_results(manifest, explicit) == legacy_run
+    default_run = _scored_run(bundle / "results/bundle/20261110_010020")
+    assert service.discover_latest_results(manifest, explicit) == default_run
+    configured_run = _scored_run(configured / "bundle/20261110_010010")
+    assert service.discover_latest_results(manifest, explicit) == configured_run
+    explicit_run = _scored_run(explicit / "bundle/20261110_010001")
+    assert service.discover_latest_results(manifest, explicit) == explicit_run
+
+
+@pytest.mark.parametrize("link_name", ["results", "bundle"])
+def test_bundle_result_discovery_refuses_implicit_linked_roots(tmp_path, monkeypatch, link_name):
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3 import commands
+    from skillevaluator.tier3.results_location import ENV_RESULTS_DIR
+    from tier3.test_public_plugin_workflow import _plugin, _scored_run
+
+    monkeypatch.delenv(ENV_RESULTS_DIR, raising=False)
+    root = tmp_path.resolve()
+    bundle = _plugin(root / "bundle")
+    external = root / "external"
+    run = _scored_run(external / "bundle/20261110_010001")
+    report = run / "report.html"
+    report.write_text("<html></html>", encoding="utf-8")
+    (run.parent / "latest").symlink_to(run.name)
+    results = bundle / "results"
+    if link_name == "results":
+        results.symlink_to(external, target_is_directory=True)
+    else:
+        results.mkdir()
+        (results / "bundle").symlink_to(external / "bundle", target_is_directory=True)
+    opened = []
+    monkeypatch.setattr(commands.webbrowser, "open", opened.append)
+
+    outcome = CliRunner().invoke(cli, ["tier3", "view", str(bundle)])
+
+    assert outcome.exit_code == 1
+    assert not opened
+    service = EvaluationService()
+    assert service.discover_latest_report(bundle) is None
+    assert service.discover_latest_report(bundle, external) == report

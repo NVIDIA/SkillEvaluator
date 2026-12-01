@@ -867,7 +867,7 @@ def _render_agent_scores(
     content: Table | Group = table
     if never_activated:
         content = Group(
-            Text("INCONCLUSIVE: skill never activated", style="bold yellow"),
+            Text(reword("INCONCLUSIVE: skill never activated"), style="bold yellow"),
             Text("Scores are diagnostic only; no lift verdict was computed.", style="dim"),
             Text(""),
             table,

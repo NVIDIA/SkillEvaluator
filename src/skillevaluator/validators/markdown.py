@@ -65,34 +65,48 @@ _MARKDOWN_PARSER.inline.ruler.at("html_inline", _guarded_html_inline)
 
 
 def normalized_local_path(href: str, *, allow_directory: bool = False, reject_anchors: bool = False) -> str | None:
-    """Normalize a local destination, optionally rejecting anchors acquired in normalization.
+    """Normalize a local destination, optionally rejecting anchors acquired in normalization."""
+    path, _ = normalized_local_destination(href, allow_directory=allow_directory, reject_anchors=reject_anchors)
+    return path
+
+
+def normalized_local_destination(
+    href: str, *, allow_directory: bool = False, reject_anchors: bool = False, root_prefix: str | None = None
+) -> tuple[str | None, bool]:
+    """Return a normalized local path and whether it starts at the named root.
 
     Explicit URL schemes and URLs whose raw path begins with ``/`` remain
     outside local checks. Unparseable URLs also return ``None``.
     With ``reject_anchors``, a relative URL that gains an absolute or
     drive-relative path raises ``ValueError`` instead of being skipped.
+    Remove a matching first path component before normalization, so a
+    parent traversal cannot cancel the prefix or manufacture a root match.
     """
     href = _URL_EDGE_C0_OR_SPACE_RE.sub("", href)
     try:
         parsed = urlsplit(href)
     except ValueError:
-        return None
+        return None, False
     if parsed.scheme or parsed.netloc:
-        return None
+        return None, False
 
     # Preserve invalid UTF-8 bytes instead of aliasing distinct destinations to
     # the replacement character. Scheme classification belongs to the raw URL.
     path = unquote(parsed.path, errors="surrogateescape").replace("\\", "/")
     if parsed.path.startswith("/"):
-        return None
+        return None, False
+    head, separator, suffix = path.partition("/")
+    rooted = root_prefix is not None and head == root_prefix
+    if rooted:
+        path = suffix if separator else ""
     normalized = posixpath.normpath(path)
     if PureWindowsPath(normalized).anchor:
         if reject_anchors:
             raise ValueError("absolute or drive-relative path")
-        return None
+        return None, False
     if not allow_directory and path.endswith(("/", "/.", "/..")):
-        return None
-    return normalized
+        return None, False
+    return normalized, rooted
 
 
 def _find_script_end(content: str, start: int) -> int | None:

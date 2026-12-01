@@ -24,6 +24,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Report an advisory paired case-bootstrap interval and contributing case counts
   for Tier 3 skill interactions. Scores and verdicts retain their existing definitions.
+- `validate --skillspector-baseline-for UNIT FILE` selects a reviewed
+  SkillSpector baseline for one bundle scan unit. Use `.` for the bundle root
+  or the exact bundle-relative skill directory for a member.
 - The reusable Tier 1 workflow can opt in to uploading complete full-scan
   SARIF results to GitHub Code Scanning with a caller-selected category.
 - `validate` takes the bundle run options of `tier3 evaluate-plugin`:
@@ -43,6 +46,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retained-run history avoids quadratic directory membership scans when
   combining completed runs and incomplete reservations. Existing chronological
   ordering and directory eligibility checks are preserved.
+- Bundle Code Integrity & Hygiene resolves `${CLAUDE_PLUGIN_ROOT}` Markdown
+  links against the staged package and reports missing or unsafe local links
+  as blocking findings with package-relative paths.
+- The GitLab CI guide explains how to run Tier 1 on the packaged plugin from
+  a build job. The reusable skill job selects individual skills.
 - `validate` on a bundle now runs the live bundle workflow of
   `tier3 evaluate-plugin` when Tier 3 is requested (`--tiers 1,3`, `--tier3` or
   `--full`), in place of an advisory skip or a run shaped for a skill. This is a
@@ -89,6 +97,22 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 view, compare, history, and Python report discovery find retained
   bundle runs from a root or manifest input, including the default results
   folder and the historical layout.
+- `harness-check` reports plugin component kinds that were never tested on a
+  harness as a note (`outcome: untested`) instead of a degraded status. This
+  affects `OW-PLUGIN-COMMANDS` for Claude-format bundles, the Codex and Copilot
+  CLI LSP findings, and Hermes component findings for native plugins. New rules
+  say what was tested: `CX-PLUGIN-COMMANDS`, `CP-PLUGIN-LSP`,
+  `HM-PLUGIN-COMMANDS`, `HM-PLUGIN-AGENTS`, `HM-PLUGIN-HOOKS`, `HM-PLUGIN-MCP`.
+  The Hermes row selects `plugin.yaml` before `plugin.yml` and checks a portable
+  manifest only when both native filenames are absent. It rejects invalid
+  native YAML and reports compatibility as unchecked when it cannot read the
+  manifest safely or verify how Hermes interprets its YAML. Falsey non-mappings
+  that Hermes runtime discovery treats as empty get an installation rejection
+  finding. Portable bundles that previously degraded only because of MCP now
+  report `loads` with a `disputed` note. The confidence for `CX-PLUGIN-NAMESPACE`,
+  `CP-PLUGIN-MCP-NAMES` and `HM-PLUGIN-DISABLED` is now medium.
+  Custom plugin profiles report a clear error for an unsupported component
+  outcome or a missing top-level fact read during rule evaluation.
 
 ## 1.3.1 - 2026-11-30
 

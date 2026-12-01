@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import tempfile
 import time
 from collections.abc import Mapping
@@ -12,7 +14,18 @@ from pathlib import Path
 import click
 
 from skillevaluator.models.result import ValidationResult
-from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.secure_fs import SecureFile, SecurePathError, SecureRoot, stat_is_link_or_reparse
+
+
+def _baseline_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns)
+
+
+def _baseline_usage_error(unit: str, path: Path, exc: Exception) -> click.UsageError:
+    detail = exc.code.replace("_", " ") if isinstance(exc, SecurePathError) else type(exc).__name__
+    return click.UsageError(
+        f"Could not pin scoped SkillSpector baseline {path.name!r} for scan unit {unit!r} ({detail})."
+    )
 
 
 class _SourceWaivers:
@@ -101,6 +114,7 @@ def run_public_plugin_validation(
         return [result]
     active = enabled - skipped
     scoped_baselines = skillspector_baselines or {}
+    baseline_sources: dict[str, SecureFile] = {}
     if scoped_baselines:
         if "security" not in active:
             raise click.UsageError("--skillspector-baseline-for requires the security check.")
@@ -108,6 +122,17 @@ def run_public_plugin_validation(
             raise click.UsageError(
                 "Scoped baselines cannot be combined with --skillspector-baseline or --hook-waivers."
             )
+        for unit, path in scoped_baselines.items():
+            try:
+                requested = path.expanduser()
+                parent = requested.parent.resolve(strict=True)
+                absolute = parent / requested.name
+                metadata = absolute.lstat()
+                if stat_is_link_or_reparse(metadata) or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                    raise SecurePathError("unsafe_path", "select a regular, unlinked baseline file")
+                baseline_sources[unit] = SecureFile(parent, absolute, Path(requested.name), metadata)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise _baseline_usage_error(unit, path, exc) from exc
     selected = active - {"dependency", "harness"}
     if "code-integrity" in active:
         selected |= {"hygiene", "secrets"} - skipped
@@ -115,7 +140,7 @@ def run_public_plugin_validation(
     initial_target = public.publication_target_from_path(root)
     loaded_waivers = None
 
-    def tree_factory(source_root, snapshot, views):
+    def tree_factory(source_root, snapshot, views, staged_sources):
         nonlocal loaded_waivers
         from skillevaluator.validators.security import _SKILLSPECTOR_BASELINE_MAX_BYTES, _rewrite_path_prefix
 
@@ -180,30 +205,36 @@ def run_public_plugin_validation(
             # task-owned staging area. Neither scanner nor reports need the
             # original path after the bounded reads finish.
             policies = Path(tempfile.mkdtemp(prefix="approved-baselines-", dir=snapshot.parent))
-            copies: dict[Path, Path] = {}
-            for unit, path in scoped_baselines.items():
+            # The staging inventory keeps the recorded spelling and verified
+            # identity, so aliases resolve without walking the package again.
+            staged_by_identity = {_baseline_identity(file.metadata): file for file in staged_sources}
+            copies: dict[tuple[int, int, int, int, int], Path] = {}
+            for unit, policy_source in baseline_sources.items():
                 try:
-                    requested = path.expanduser()
-                    absolute = requested.parent.resolve(strict=True) / requested.name
-                    if absolute not in copies:
-                        source = absolute
-                        if placement := staged_option(absolute):
+                    identity = _baseline_identity(policy_source.metadata)
+                    if identity not in copies:
+                        source = policy_source.path
+                        expected = policy_source.metadata
+                        if staged := staged_by_identity.get(identity):
+                            placement = staged_option(plugin_root / staged.relative_path)
+                            if placement is None:
+                                raise SecurePathError("unsafe_path", "selected baseline is absent from its scan view")
                             view, candidate = placement
                             policy_files_by_view.setdefault(view, []).append(candidate)
-                            source = snapshot / absolute.relative_to(plugin_root)
+                            source = snapshot / staged.relative_path
+                            expected = None
                         with SecureRoot(source.parent) as reader:
-                            content, _ = reader.read_bytes(Path(source.name), _SKILLSPECTOR_BASELINE_MAX_BYTES)
-                        destination = policies / str(len(copies)) / absolute.name
+                            content, _ = reader.read_bytes(
+                                Path(source.name), _SKILLSPECTOR_BASELINE_MAX_BYTES, expected=expected
+                            )
+                        destination = policies / str(len(copies)) / source.name
                         destination.parent.mkdir()
                         destination.write_bytes(content)
                         destination.chmod(0o400)
-                        copies[absolute] = destination
-                    pinned_baselines[unit] = copies[absolute]
+                        copies[identity] = destination
+                    pinned_baselines[unit] = copies[identity]
                 except (OSError, RuntimeError, ValueError) as exc:
-                    detail = exc.code.replace("_", " ") if isinstance(exc, SecurePathError) else type(exc).__name__
-                    raise click.UsageError(
-                        f"Could not pin scoped SkillSpector baseline {path.name!r} for scan unit {unit!r} ({detail})."
-                    ) from exc
+                    raise _baseline_usage_error(unit, policy_source.path, exc) from exc
 
         reviewed = hook_waivers is not None
         security_validator = public.SecurityValidator if reviewed else SnapshotSecurityValidator

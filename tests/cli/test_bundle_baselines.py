@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from skillevaluator import cli as cli_module
 from skillevaluator.models.result import ValidationResult
+from skillevaluator.tier1 import plugin_checks
 from skillevaluator.tier1.commands import run_validation
 from skillevaluator.validators.security import SecurityValidator, _inspect_skillspector_baseline
 
@@ -172,10 +173,14 @@ def test_scoped_baseline_bytes_are_pinned_before_any_scan(bundle, tmp_path, monk
     } == {".": receipt["digest"], "skills/a": receipt["digest"]}
 
 
-def test_scoped_baseline_cannot_follow_a_policy_symlink(bundle, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_scoped_baseline_rejects_a_linked_policy(bundle, tmp_path, monkeypatch, kind):
     original = _baseline(tmp_path / "reviewed.yaml", "Reviewed")
     linked = tmp_path / "linked.yaml"
-    linked.symlink_to(original)
+    if kind == "symlink":
+        linked.symlink_to(original)
+    else:
+        linked.hardlink_to(original)
 
     def scanner(*_args):
         pytest.fail("The security scanner started despite an unsafe baseline")
@@ -186,6 +191,53 @@ def test_scoped_baseline_cannot_follow_a_policy_symlink(bundle, tmp_path, monkey
     assert invocation.exit_code == 2, invocation.output
     assert "could not pin scoped skillspector baseline" in invocation.output.lower()
     assert linked.name in invocation.output
+
+
+@pytest.mark.parametrize(
+    ("alias", "reuse"),
+    [("SKILLS/a/reviewed.yaml", False), ("skills/a/REVIEWED.YAML", True)],
+)
+def test_scoped_baseline_case_alias_uses_one_staged_policy(bundle, monkeypatch, alias, reuse):
+    original = _baseline(bundle / "skills/a/reviewed.yaml", "Reviewed")
+    reviewed = original.read_bytes()
+    alternate = bundle / alias
+    if not alternate.is_file() or not alternate.samefile(original):
+        pytest.skip("This filesystem does not resolve case aliases")
+    baselines = {"skills/a": alternate}
+    if reuse:
+        baselines["."] = original
+    scans = {}
+    snapshot = plugin_checks._snapshot
+
+    def snapshot_before_source_change(*args, **kwargs):
+        staged = snapshot(*args, **kwargs)
+        _baseline(original, "Changed after staging")
+        return staged
+
+    def scanner(validator, view):
+        policy = validator.skillspector_baseline
+        scans[view.name] = ((view / original.name).exists(), policy)
+        if policy is not None:
+            assert policy.read_bytes() == reviewed
+        return ValidationResult()
+
+    monkeypatch.setattr(plugin_checks, "_snapshot", snapshot_before_source_change)
+    monkeypatch.setattr(SecurityValidator, "_run_skillspector", scanner)
+    results = run_validation(
+        bundle,
+        checks="security",
+        content_type="plugin",
+        skillspector_baselines=baselines,
+        on_check=lambda _check: None,
+    )
+
+    assert all(result.passed and not result.is_incomplete for result in results)
+    member_saw_policy, member_baseline = scans["a"]
+    assert not member_saw_policy
+    assert original.read_bytes() != reviewed
+    assert member_baseline is not None and member_baseline.name == original.name
+    if reuse:
+        assert scans["bundle"][1] == member_baseline
 
 
 @pytest.mark.parametrize(

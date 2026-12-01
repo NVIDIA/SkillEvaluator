@@ -41,6 +41,7 @@ def _validate_bundle_document(tmp_path: Path, content: str) -> ValidationResult:
     root_document = bundle / "docs with spaces" / "present.md"
     root_document.parent.mkdir()
     root_document.write_text("# Present", encoding="utf-8")
+    (bundle / "~overview.md").write_text("# Overview", encoding="utf-8")
     (tmp_path / "escape.md").write_text("Outside the bundle", encoding="utf-8")
     results = run_validation(bundle, checks="code-integrity", skip="secrets", content_type="plugin")
     return next(result for result in results if result.validator_name == HygieneValidator().name)
@@ -51,6 +52,7 @@ def test_bundle_hygiene_resolves_plugin_root_links_in_member_markdown(tmp_path: 
         tmp_path,
         "[root](${CLAUDE_PLUGIN_ROOT}/docs%20with%20spaces/present.md#present)\n"
         '<a href="%24%7BCLAUDE_PLUGIN_ROOT%7D%2Fdocs%20with%20spaces/present.md?q=1">root</a>\n'
+        "[tilde](${CLAUDE_PLUGIN_ROOT}/~overview.md)\n"
         "[relative](escape.md)",
     )
     assert result.passed

@@ -157,7 +157,8 @@ class HygieneValidator(ValidatorBase):
                 seen_targets.add((local_path, rooted))
                 try:
                     if rooted and root_reader is not None:
-                        target = normalize_declared_path(local_path, ())
+                        # The marker already anchors the path. Preserve literal names such as ~overview.md.
+                        target = normalize_declared_path(f"./{local_path}", ())
                         if target.rel is None:
                             self._record_link_error(
                                 result,

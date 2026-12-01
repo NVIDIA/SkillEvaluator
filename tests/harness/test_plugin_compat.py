@@ -370,16 +370,45 @@ def test_claude_mcp_manifest_merges_with_any_default_shape(tmp_path: Path, defau
     assert finding["message"].startswith(f"{expected} mcp:")
 
 
-@pytest.mark.parametrize("declaration", [[], {}], ids=["empty-list", "empty-map"])
+@pytest.mark.parametrize(
+    ("manifest_mcp", "expected"),
+    [
+        ({}, 1),
+        ({"mcpServers": []}, 1),
+        ({"mcpServers": {}}, 1),
+        ({"mcpServers": {"search": {"command": "demo"}}}, 2),
+        ({"mcpServers": ["./.mcp.json", {"search": {"command": "demo"}}]}, 2),
+    ],
+    ids=["absent", "empty-list", "empty-map", "distinct-inline", "explicit-default"],
+)
 @pytest.mark.parametrize("wrapped", [False, True], ids=["flat", "wrapped"])
-def test_claude_empty_mcp_declaration_keeps_bundled_default(tmp_path: Path, declaration: object, wrapped: bool):
-    root = _bare_manifest(tmp_path / "p", data={"name": "demo", "mcpServers": declaration})
+def test_claude_mcp_keeps_bundled_default_alias(tmp_path: Path, manifest_mcp: dict, expected: int, wrapped: bool):
+    root = _bare_manifest(tmp_path / "p", data={"name": "demo", **manifest_mcp})
     servers = {"demo": {"command": "demo"}}
-    (root / "servers.json").write_text(json.dumps({"mcpServers": servers} if wrapped else servers))
+    (root / "servers.json").write_text(json.dumps({"mcpServers": servers} if wrapped else servers), encoding="utf-8")
     (root / ".mcp.json").symlink_to("servers.json")
 
     [finding] = _component_rows(root)["claude-code"]
     assert (finding["id"], finding["outcome"]) == ("CC-PLUGIN-MCP", "deferred")
+    assert finding["message"].startswith(f"{expected} mcp:")
+
+
+@pytest.mark.parametrize("name", [".mcp.json", "mcp.json"])
+def test_mcp_discovery_ignores_aliases_leaving_the_bundle(tmp_path: Path, name: str):
+    root = _bare_manifest(tmp_path / "p")
+    (tmp_path / "outside.json").write_text('{"mcpServers": {"demo": {"command": "demo"}}}', encoding="utf-8")
+    (root / name).symlink_to("../outside.json")
+
+    assert not any("MCP" in finding["id"] for findings in _component_rows(root).values() for finding in findings)
+
+
+def test_claude_default_mcp_alias_parse_error_does_not_reject_manifest(tmp_path: Path):
+    root = _bare_manifest(tmp_path / "p", data={"name": "demo", "mcpServers": "./servers.json"})
+    (root / "servers.json").write_text('{"demo": {"command": "demo"}}', encoding="utf-8")
+    (root / ".mcp.json").symlink_to(".claude-plugin/plugin.json")
+
+    [finding] = _component_rows(root)["claude-code"]
+    assert finding["id"] == "CC-PLUGIN-MCP"
     assert finding["message"].startswith("1 mcp:")
 
 

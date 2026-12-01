@@ -181,6 +181,21 @@ def flat_mcp_endpoints(data: dict[str, Any]) -> dict[str, Any]:
     return {name: entry for name, entry in data.items() if name != "$schema" and has_mcp_endpoint(entry)}
 
 
+def bundled_mcp_config_path(reader: PluginRootReader, rel: PurePosixPath) -> PurePosixPath | None:
+    """Resolve a bundled config alias for a subsequent root-bounded read."""
+    kind = reader.kind(rel)
+    if kind == "file":
+        return rel
+    if kind != "link":
+        return None
+    try:
+        target = (reader.root / rel).resolve(strict=True).relative_to(reader.root)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    resolved = PurePosixPath(target.as_posix())
+    return resolved if reader.kind(resolved) == "file" else None
+
+
 def mcp_pinning_summary(declarations: Iterable[McpDeclaration]) -> dict[str, Any]:
     """C1 ``mcp.pinning`` / C2 ``mcp_pinning`` of ``declarations`` (see :func:`summarize_pinning`)."""
     return summarize_pinning(declaration.pinning() for declaration in declarations)
@@ -216,7 +231,7 @@ def collect_mcp_declarations(
     allowed_private_hosts: Iterable[str] = (),
     validate_servers: bool = True,
     profile: FormatProfile = CLAUDE_PROFILE,
-    allow_partial_flat: bool = False,
+    compatibility_counts: bool = False,
 ) -> McpCollection:
     """Collect every MCP server a plugin declares, in Claude Code load order.
 
@@ -236,9 +251,8 @@ def collect_mcp_declarations(
     Findings cover config-source problems (escapes, absolute paths, symlinks,
     missing/oversize/invalid files, duplicate names) and, when
     ``validate_servers`` is set, the per-server static checks.
-    Compatibility counts can set ``allow_partial_flat`` to retain
-    recognizable endpoints from a flat config file that also contains metadata
-    or invalid entries.
+    Compatibility counts can retain recognizable endpoints from partially usable
+    flat configs and follow bundled default config aliases within the root.
     """
     collection = McpCollection()
     manifest = manifest if isinstance(manifest, dict) else None
@@ -259,7 +273,7 @@ def collect_mcp_declarations(
             profile,
             declared=declared,
             contained=contained,
-            allow_partial_flat=allow_partial_flat,
+            compatibility_counts=compatibility_counts,
         )
 
     # 2. Declared shapes in order.
@@ -274,7 +288,7 @@ def collect_mcp_declarations(
                 manifest_rel,
                 profile,
                 contained=contained,
-                allow_partial_flat=allow_partial_flat,
+                compatibility_counts=compatibility_counts,
             )
         else:
             collection.findings.append(
@@ -391,7 +405,7 @@ def _collect_default_files(
     *,
     declared: Any,
     contained: bool,
-    allow_partial_flat: bool,
+    compatibility_counts: bool,
 ) -> None:
     """The format's default MCP files at the root, unless a declared path names one (then it loads as declared).
 
@@ -410,14 +424,18 @@ def _collect_default_files(
         if default_rel in explicit_files:
             continue
         kind = reader.kind(default_rel)
-        if kind == "file":
+        config_rel = default_rel if kind == "file" else None
+        if kind == "link" and compatibility_counts:
+            config_rel = bundled_mcp_config_path(reader, default_rel)
+        if config_rel is not None:
             _load_mcp_file(
                 reader,
                 collection,
                 default_rel,
                 "mcp_json",
                 default_rel.as_posix(),
-                allow_partial_flat=allow_partial_flat,
+                allow_partial_flat=compatibility_counts,
+                read_rel=config_rel,
             )
             if contained and declared is not None and "mcpServers" in profile.merged_default_fields:
                 collection.findings.append(_merged_default_mcp_note(reader, default_rel, profile))
@@ -814,7 +832,7 @@ def _collect_path_ref(
     profile: FormatProfile = CLAUDE_PROFILE,
     *,
     contained: bool = True,
-    allow_partial_flat: bool = False,
+    compatibility_counts: bool = False,
 ) -> None:
     """Collect one ``mcpServers`` string: a remote bundle URL, a ``.json`` config file, or a bundle file.
 
@@ -880,6 +898,11 @@ def _collect_path_ref(
         )
         return
     kind = reader.kind(rel)
+    read_rel = None
+    if kind == "link" and compatibility_counts and path in profile.default_mcp_files:
+        read_rel = bundled_mcp_config_path(reader, rel)
+        if read_rel is not None:
+            kind = "file"
     if kind == "missing":
         fail(_path_problem_finding(reader, "mcpServers", reported, manifest_rel, "missing"), "missing")
         return
@@ -909,7 +932,8 @@ def _collect_path_ref(
         rel,
         "path_ref",
         shown,
-        allow_partial_flat=allow_partial_flat,
+        allow_partial_flat=compatibility_counts,
+        read_rel=read_rel,
     )
 
 
@@ -970,10 +994,12 @@ def _load_mcp_file(
     raw: str,
     *,
     allow_partial_flat: bool = False,
+    read_rel: PurePosixPath | None = None,
 ) -> None:
     """Collect the servers of one MCP config file; a file that cannot be used is a broken source.
 
     Its finding names the declared ref (``plugin_component_ref``), so the broken source's inventory row counts it.
+    When reading a bundled alias, ``read_rel`` supplies its secured target and ``rel`` remains its diagnostic path.
     """
     display = reader.display(rel)
     path = rel.as_posix()
@@ -993,7 +1019,7 @@ def _load_mcp_file(
         collection.add_broken_source(finding, raw, path, problem)
 
     try:
-        text = reader.read_text(rel, PLUGIN_CONFIG_MAX_BYTES, config=True)
+        text = reader.read_text(read_rel or rel, PLUGIN_CONFIG_MAX_BYTES, config=True)
     except SecurePathError as exc:
         if exc.code in {"file_size_limit", "total_size_limit"}:
             detail = (

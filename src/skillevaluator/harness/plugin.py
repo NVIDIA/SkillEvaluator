@@ -15,12 +15,20 @@ import errno
 import json
 import os
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+from skillevaluator.constants import PLUGIN_CONFIG_MAX_BYTES
 from skillevaluator.harness.overlay import _EFFECT_RANK, HarnessResult, _fill, _Rule, version_finding
-from skillevaluator.plugin_mcp import collect_mcp_declarations, flat_mcp_endpoints, has_mcp_endpoint
+from skillevaluator.plugin_mcp import (
+    bundled_mcp_config_path,
+    collect_mcp_declarations,
+    flat_mcp_endpoints,
+    has_mcp_endpoint,
+)
 from skillevaluator.plugin_paths import PluginRootReader
+from skillevaluator.utils.secure_fs import SecurePathError
+from skillevaluator.utils.structured_data import StructuredDataError, StructuredDataLimitError, load_bounded_json
 
 MANIFESTS = {
     "claude": ".claude-plugin/plugin.json",
@@ -37,7 +45,6 @@ COMPONENTS = {
     "commands": lambda r: len(list((r / "commands").rglob("*.md"))) if (r / "commands").is_dir() else 0,
     "agents": lambda r: len(list((r / "agents").rglob("*.md"))) if (r / "agents").is_dir() else 0,
     "hooks": lambda r: _json_keys(r / "hooks" / "hooks.json", "hooks") or _json_keys(r / "hooks.json", "hooks"),
-    "mcp": lambda r: _json_keys(r / ".mcp.json", "mcpServers") or _json_keys(r / "mcp.json", "mcpServers"),
     "lsp": lambda r: _json_keys(r / ".lsp.json"),
 }
 # Folders a harness can pick up without any manifest (Claude Code inline plugins).
@@ -110,22 +117,21 @@ def _json_keys(path: Path, key: str | None = None) -> int:
     return len(section) if isinstance(section, (dict, list)) else 1
 
 
-def _default_mcp_counts(root: Path) -> tuple[int, int]:
-    """Count usable endpoints in the flat layout and in either layout of Claude's default file."""
-    path = root / ".mcp.json"
+def _mcp_file_counts(reader: PluginRootReader, filename: str) -> tuple[int, int]:
+    """Count entries in the generic wrapped format and usable endpoints in the flat format."""
+    path = bundled_mcp_config_path(reader, PurePosixPath(filename))
+    if path is None:
+        return 0, 0
     try:
-        if not path.is_file():  # only a regular file is ever opened: a named pipe with no writer would block
-            return 0, 0
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        data = load_bounded_json(reader.read_text(path, PLUGIN_CONFIG_MAX_BYTES, config=True))
+    except (SecurePathError, StructuredDataLimitError):
         return 0, 0
-    if not isinstance(data, dict):
-        return 0, 0
-    if "mcpServers" in data:
-        servers = data["mcpServers"]
-        return 0, sum(has_mcp_endpoint(config) for config in servers.values()) if isinstance(servers, dict) else 0
-    count = len(flat_mcp_endpoints(data))
-    return count, count
+    except StructuredDataError:
+        return 1, 0  # Preserve the generic indication that an unreadable JSON config is present.
+    if isinstance(data, dict) and "mcpServers" not in data:
+        return 0, len(flat_mcp_endpoints(data))
+    servers = data["mcpServers"] if isinstance(data, dict) else data
+    return (len(servers) if isinstance(servers, (dict, list)) else 1), 0
 
 
 def _is_doc(name: str) -> bool:
@@ -207,30 +213,28 @@ def plugin_facts(root: Path) -> dict[str, Any]:
     facts["any_manifest"] = any(v for k, v in facts.items() if k.startswith("fmt_"))
     facts["default_dirs"] = any((root / d).is_dir() for d in DEFAULT_DIRS)
     facts["components"] = {kind: count(root) for kind, count in COMPONENTS.items()}
-    facts["mcp_flat"], facts["mcp_claude"] = _default_mcp_counts(root)
-    facts["mcp_claude_manifest_invalid"] = False
-    # Empty collections contribute no servers and leave default discovery unchanged.
-    if claude_manifest and claude_manifest.get("mcpServers", {}) not in ({}, []):
-        # Claude Code merges declared configurations with its default .mcp.json by server name.
-        reader = PluginRootReader(root)
-        manifest_rel = MANIFESTS["claude"]
-        mcp = collect_mcp_declarations(
-            reader,
-            claude_manifest,
-            contained=True,
-            manifest_rel=manifest_rel,
-            validate_servers=False,
-            allow_partial_flat=True,
-        )
-        # A missing field is optional, while the Claude manifest schema refuses an explicit null.
-        rejects_manifest = claude_manifest["mcpServers"] is None or any(
-            finding.check_name in MCP_MANIFEST_REJECTION_CHECKS and finding.file_path == reader.display(manifest_rel)
-            for finding in mcp.blocking_source_findings
-        )
-        facts["mcp_claude_manifest_invalid"] = rejects_manifest
-        facts["mcp_claude"] = (
-            0 if rejects_manifest else sum(has_mcp_endpoint(declaration.config) for declaration in mcp.effective)
-        )
+    reader = PluginRootReader(root.resolve())
+    wrapped_count, facts["mcp_flat"] = _mcp_file_counts(reader, ".mcp.json")
+    facts["components"]["mcp"] = wrapped_count or _mcp_file_counts(reader, "mcp.json")[0]
+    manifest_rel = MANIFESTS["claude"]
+    # Claude Code merges declared configurations with its default .mcp.json by server name.
+    mcp = collect_mcp_declarations(
+        PluginRootReader(reader.root),
+        claude_manifest,
+        contained=True,
+        manifest_rel=manifest_rel,
+        validate_servers=False,
+        compatibility_counts=True,
+    )
+    # A missing field is optional, while the Claude manifest schema refuses an explicit null.
+    rejects_manifest = (claude_manifest or {}).get("mcpServers", {}) is None or any(
+        finding.check_name in MCP_MANIFEST_REJECTION_CHECKS and finding.file_path == reader.display(manifest_rel)
+        for finding in mcp.blocking_source_findings
+    )
+    facts["mcp_claude_manifest_invalid"] = rejects_manifest
+    facts["mcp_claude"] = (
+        0 if rejects_manifest else sum(has_mcp_endpoint(declaration.config) for declaration in mcp.effective)
+    )
     facts["other_files"] = _has_other_files(root)
     facts["max_skill_bytes"] = max(_skill_sizes(root).values(), default=0)
     return facts

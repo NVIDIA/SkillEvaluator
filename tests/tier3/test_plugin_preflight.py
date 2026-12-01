@@ -20,6 +20,7 @@ from skillevaluator.tier3.plugin_preflight import (
     choose_lift_mode,
     plan_arms,
     require_baseline_for_lift,
+    setting_lines,
 )
 from skillevaluator.tier3.plugin_prepare import (
     DatasetCase,
@@ -263,3 +264,42 @@ def test_the_plan_text_states_trials_and_the_multiplier():
     ]
     effectiveness = plan_arms("effectiveness", ["codex"], baseline=True, has_member_skills=True)
     assert effectiveness.lines(n_cases=3, n_attempts=1)[1] == "  codex: full bundle, baseline (2 arms, 6 trials)"
+
+
+# The loading mode and the retries ---------------------------------------------------------------------
+
+
+def test_the_setting_lines_say_a_non_default_loading_mode_and_retries_with_their_source():
+    assert setting_lines(load="native", load_given=False, retries=5, retries_given=False) == [
+        "Loading mode: native (evals/config.yml).",
+        "Setup retries: up to 5 (evals/config.yml); each retry repeats every arm.",
+    ]
+    assert setting_lines(load="auto", load_given=True, retries=1, retries_given=True) == [
+        "Loading mode: auto (--plugin-load).",
+        "Setup retries: up to 1 (--trial-retries); each retry repeats every arm.",
+    ]
+    # Each setting has its own source.
+    assert setting_lines(load="native", load_given=True, retries=2, retries_given=False) == [
+        "Loading mode: native (--plugin-load).",
+        "Setup retries: up to 2 (evals/config.yml); each retry repeats every arm.",
+    ]
+
+
+@pytest.mark.parametrize("given", [False, True])
+def test_the_defaults_have_no_setting_lines_whatever_their_source(given):
+    assert setting_lines(load="wrapper", load_given=given, retries=0, retries_given=given) == []
+
+
+@pytest.mark.parametrize(
+    ("load", "retries"),
+    [(None, None), (7, "5"), (["native"], 5.0), (None, True), (None, -1), (b"native", None)],
+    ids=["unset", "wrong-types", "list-and-float", "bool", "negative", "bytes"],
+)
+def test_a_setting_of_an_unexpected_type_is_never_formatted(load, retries):
+    assert setting_lines(load=load, load_given=False, retries=retries, retries_given=False) == []
+
+
+def test_the_loading_mode_is_printed_without_terminal_controls():
+    [line] = setting_lines(load="na\x1b[31mtive\x07", load_given=True, retries=0, retries_given=False)
+
+    assert line == "Loading mode: native (--plugin-load)."

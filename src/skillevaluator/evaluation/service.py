@@ -111,7 +111,7 @@ class EvaluationService:
         return generate_one_case(skill_path, use_llm=use_llm, fallback_reason=fallback_reason)
 
     def discover_latest_results(self, skill_path: Path, results_dir: Path | None = None) -> Path | None:
-        """Return the latest results directory for a skill, or None if absent.
+        """Return the latest results directory for a skill or bundle, if present.
 
         Handles timestamped result directories and the ``latest`` symlink via the
         shared results-location resolver, so API report discovery does not depend
@@ -119,13 +119,13 @@ class EvaluationService:
         """
         from skillevaluator.tier3.results_location import resolve_latest_results
 
-        latest = resolve_latest_results(skill_path, results_dir)
+        latest = resolve_latest_results(skill_path, results_dir, bundle_aware=True)
         if not latest.exists():
             return None
         return latest.resolve() if latest.is_symlink() else latest
 
     def discover_latest_report(self, skill_path: Path, results_dir: Path | None = None) -> Path | None:
-        """Return the latest HTML report path for a skill, or None if absent.
+        """Return the latest HTML report path for a skill or bundle, if present.
 
         Looks for ``report.html`` in the latest results directory, then falls
         back to a glob for any timestamped ``report*.html``.

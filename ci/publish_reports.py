@@ -536,14 +536,6 @@ def _caller_blob(api, repository: str, sha: str, *, delegate="") -> str:
 
 
 def _validate_delegated_caller(caller: dict, delegate: str) -> None:
-    """Prove the only root workflow job calls the explicitly trusted delegate.
-
-    The run API lists referenced workflows without parent/child edges. Requiring
-    this root plus exactly two references proves the leaf is downstream without
-    needing a token that can read the private wrapper repository.
-    """
-    import yaml
-
     content = caller.get("content")
     if caller.get("encoding") != "base64" or not isinstance(content, str) or len(content) > 350_000:
         raise PublicationError("Delegation requires the historical caller workflow contents.")
@@ -554,6 +546,15 @@ def _validate_delegated_caller(caller: dict, delegate: str) -> None:
         blob = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
         if blob != caller["sha"]:
             raise ValueError
+    except (ValueError, binascii.Error) as exc:
+        raise PublicationError("The delegated caller contents are invalid or ambiguous.") from exc
+    _validate_single_workflow_job(raw, delegate)
+
+
+def _validate_single_workflow_job(raw: bytes, delegate: str) -> None:
+    import yaml
+
+    try:
         source = raw.decode("utf-8")
         # Reject YAML aliases and ambiguous mappings instead of allowing parser
         # differences to change which job the approved caller invokes.
@@ -574,7 +575,7 @@ def _validate_delegated_caller(caller: dict, delegate: str) -> None:
                 return mapping
 
         document = yaml.load(source, Loader=UniqueLoader)
-    except (ValueError, UnicodeError, binascii.Error, yaml.YAMLError, RecursionError) as exc:
+    except (ValueError, UnicodeError, yaml.YAMLError, RecursionError) as exc:
         raise PublicationError("The delegated caller contents are invalid or ambiguous.") from exc
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if not isinstance(jobs, dict) or len(jobs) != 1:
@@ -613,6 +614,17 @@ def _trusted_wrappers() -> set[str]:
     for value in values:
         _workflow_reference(value)
     return set(values)
+
+
+def _read_public_stable_scan(sha: str) -> bytes:
+    # The signed producer metadata supplies a validated full commit SHA. Read
+    # GitHub's public file without forwarding the consumer's scoped token.
+    url = f"https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/{sha}/.github/workflows/skill-checks-stable.yml"
+    try:
+        with urllib.request.urlopen(url, timeout=github_api.TIMEOUT_SECONDS) as response:
+            return github_api.bounded_read(response, 256 * 1024, PublicationError)
+    except (OSError, urllib.error.URLError) as exc:
+        raise PublicationError("Could not read the historical stable scan workflow.") from exc
 
 
 def _validate_workflow_provenance(api, repository: str, run: dict) -> dict:
@@ -658,8 +670,22 @@ def _validate_workflow_provenance(api, repository: str, run: dict) -> dict:
             raise PublicationError("The scan references an unapproved evaluator or wrapper workflow.")
     if evaluator_sha is None:
         raise PublicationError("The selected run did not use an approved immutable evaluator workflow.")
-    if delegate and (len(references) != 2 or wrappers != {delegate}):
-        raise PublicationError("Delegation requires exactly the approved root wrapper and one evaluator leaf.")
+    if delegate and wrappers != {delegate}:
+        stable_path = ".github/workflows/skill-checks-stable.yml"
+        stable = f"{evaluator_repository}/{stable_path}@stable"
+        if evaluator_repository != "NVIDIA/SkillEvaluator" or wrappers != {delegate, stable}:
+            raise PublicationError(
+                "Delegation requires the approved root, optionally the stable scan wrapper, and one evaluator leaf."
+            )
+        # Run metadata lists workflows without parent/child edges. Verify the
+        # public stable wrapper's pin at the commit that ran, without reading
+        # the private root component or the current value of the stable tag.
+        stable_sha = next(ref["sha"] for ref in resolved_wrappers if ref["path"] == stable)
+        stable_workflow = _read_public_stable_scan(stable_sha)
+        try:
+            _validate_single_workflow_job(stable_workflow, f"{workflow}@{evaluator_sha}")
+        except PublicationError as exc:
+            raise PublicationError("The historical stable scan wrapper does not pin the selected evaluator.") from exc
     # The receipt is a separate artifact made by the trusted reusable workflow.
     # PR associations and current merge refs are mutable, so they never identify
     # which caller configuration produced a historical report.

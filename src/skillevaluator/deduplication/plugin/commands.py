@@ -27,6 +27,7 @@ from .catalog_checks import (
     advisory_severity,
     check_catalog_plugins,
     check_catalog_skills,
+    record_similarity,
     skipped_result,
 )
 from .context_budget import ContextWorkBudget, validate_plugin_context_limits
@@ -288,6 +289,7 @@ def run_plugin_dedup_scan(
     if catalog is None:
         results.extend(_catalog_skips("No local catalog supplied", optional=True))
         return results
+    catalog_start = len(results)
     try:
         # C-intra can take minutes. Use the current declarations and contents.
         profile = load_plugin_profile(plugin_root)
@@ -301,7 +303,19 @@ def run_plugin_dedup_scan(
     except SecurePathError as exc:
         results.append(_security_result(exc, stage="catalog"))
         results.extend(_catalog_skips("Unsafe bundle source; catalog comparisons did not run"))
-    except (ValueError, SimilarityConfigError) as exc:
-        reason = llm_failure_diagnostic(exc) if isinstance(exc, SimilarityConfigError) else str(exc)
-        results.extend(_catalog_skips(f"Local catalog comparison unavailable: {reason}"))
+    except SimilarityConfigError as exc:
+        reason = f"Local catalog comparison unavailable: {llm_failure_diagnostic(exc)}"
+        results.extend(_catalog_skips(reason)[len(results) - catalog_start :])
+    except ValueError as exc:
+        missing_checks = (
+            (INTER_SKILL_NAME, INTER_SKILL_DESCRIPTION, INTER_SKILL_KEY),
+            (INTER_PLUGIN_NAME, INTER_PLUGIN_DESCRIPTION, INTER_PLUGIN_KEY),
+        )[len(results) - catalog_start :]
+        message = f"Local catalog comparison unavailable: {exc}"
+        for name, description, key in missing_checks:
+            result = ValidationResult(validator_name=name, validator_description=description)
+            record_similarity(result, key, status="incomplete", catalog_entries=None, matches=[], reason=message)
+            result.mark_scan_incomplete("local-catalog")
+            result.add_error(message)
+            results.append(result)
     return results

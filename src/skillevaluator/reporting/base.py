@@ -2804,13 +2804,22 @@ class ReporterBase(ABC):
         """
         ...
 
-    def save(self, results: list[ValidationResult], output_path: Path, *, plugin_static: bool = False) -> None:
+    def save(
+        self,
+        results: list[ValidationResult],
+        output_path: Path,
+        *,
+        plugin_static: bool = False,
+        plugin_runtime: bool = False,
+    ) -> None:
         """Save rendered output to file.
 
         Args:
             results: List of ValidationResults to render
             output_path: Path to save the output file
             plugin_static: Include the bounded plugin static evidence projection.
+            plugin_runtime: Include the retained runtime evidence of a live bundle run, with the static
+                projection when the results carry one.
 
         The default implementation renders all results and atomically writes a
         regular file without following symlink or reparse-point output paths.
@@ -2819,7 +2828,11 @@ class ReporterBase(ABC):
         Raises:
             UnsafeReportPathError: If the destination cannot be written safely.
         """
-        if plugin_static:
+        if plugin_runtime:
+            from skillevaluator.reporting.plugin_reports import render_plugin_report
+
+            document = render_plugin_report(self, results)
+        elif plugin_static:
             from skillevaluator.reporting.plugin_static_render import render_plugin_static_reports
 
             document = render_plugin_static_reports(results, reporters=(self,))[self.name]

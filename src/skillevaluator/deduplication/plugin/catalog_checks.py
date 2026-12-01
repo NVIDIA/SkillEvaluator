@@ -36,7 +36,8 @@ def record_similarity(result, key, *, status, catalog_entries, matches, reason=N
         "matches": matches,
         "reason": reason,
     }
-    result.metadata["advisory_tier2"] = True
+    if status != "incomplete":
+        result.metadata["advisory_tier2"] = True
     if status == "skipped":
         reason = reason or "Comparison did not run"
         result.metadata.update(scan_status="skipped", skipped=True, skip_reason=reason, optional_skip=optional_skip)

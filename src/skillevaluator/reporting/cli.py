@@ -58,6 +58,8 @@ from skillevaluator.reporting.presentation import FinalRenderContext, build_fina
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, grade_style, lift_style
+from skillevaluator.reporting.tier2_views import tier2_target_label
+from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
@@ -107,6 +109,19 @@ def _rich_line(text: str) -> str:
 def _rich_skip_reason(result: ValidationResult) -> str:
     """Return one bounded, single-line skip reason inert to Rich markup."""
     return _rich_line(get_skip_reason(result))
+
+
+def _rich_incomplete_detail(result: ValidationResult) -> str:
+    if result.incomplete_scans:
+        return f"{escape_markup(', '.join(result.incomplete_scans))} did not complete"
+    agent_eval = result.metadata.get("agent_eval")
+    if (
+        isinstance(agent_eval, dict)
+        and agent_eval.get("execution_status") == "succeeded"
+        and agent_eval.get("verdict") == "inconclusive"
+    ):
+        return reword("Evaluation completed. Skill never activated")
+    return "Evidence incomplete"
 
 
 def _coverage_notice_messages(agent_eval: object) -> list[str]:
@@ -178,10 +193,18 @@ class CLIReporter(ReporterBase):
         """Print single result directly to console."""
         self.render_result(result, self.console)
 
-    def print_all(self, results: list[ValidationResult], *, plugin_static: bool = False) -> None:
+    def print_all(
+        self, results: list[ValidationResult], *, plugin_static: bool = False, plugin_runtime: bool = False
+    ) -> None:
         """Print all results directly to console."""
         self._render_all_results(results, self.console)
-        if plugin_static:
+        if plugin_runtime:
+            from skillevaluator.reporting.plugin_reports import augment_plugin_report
+
+            # The same fragment ``tier3 report-plugin`` prints: it holds the static evidence too, when present.
+            fragment = augment_plugin_report(self, "", results)
+            self.console.print(fragment, markup=False, highlight=False, soft_wrap=True, end="")
+        elif plugin_static:
             from skillevaluator.reporting.plugin_static import project_plugin_static
             from skillevaluator.reporting.plugin_static_render import _cli
 
@@ -312,8 +335,7 @@ class CLIReporter(ReporterBase):
             console.print(f"[yellow][SKIP] {label}[/yellow]\n")
             self._print_summary_stats(result, console)
         elif result_status(result) == Status.INCOMPLETE:
-            tools = ", ".join(result.incomplete_scans)
-            console.print(f"[yellow][INCOMPLETE] {escape_markup(tools)} did not complete[/yellow]\n")
+            console.print(f"[yellow][INCOMPLETE] {_rich_incomplete_detail(result)}[/yellow]\n")
             self._print_reference_summary(result, console)
             self._print_summary_stats(result, console)
             self._print_findings(result, console)
@@ -485,7 +507,7 @@ class CLIReporter(ReporterBase):
             from skillevaluator.tier3.harbor.run_budget import budget_line
 
             console.print(escape_markup(budget_line(budget)))
-        lift_label = (
+        lift_label = reword(
             "Skill Lift (for reference)" if verdict == "fail" and scored_lift and composite > 0 else "Skill Lift"
         )
         console.print(
@@ -493,7 +515,7 @@ class CLIReporter(ReporterBase):
             f"({lift_label} = [{composite_style}]{composite_text}[/{composite_style}])"
         )
         if scored_lift:
-            console.print(Text(SKILL_LIFT_DEFINITION, style="dim"), soft_wrap=True)
+            console.print(Text(reword(SKILL_LIFT_DEFINITION), style="dim"), soft_wrap=True)
         if pass_summary := pass_at_k_summary(agent_eval.get("pass_at_k"), agent_eval.get("attempt_policy")):
             console.print(f"  [dim]{pass_summary}[/dim]")
         for label, count_data, numerator in (
@@ -538,9 +560,8 @@ class CLIReporter(ReporterBase):
         if provenance_line:
             console.print(Text(f"  {provenance_line}", style="yellow" if provenance_is_template else "dim"))
         if verdict == "inconclusive":
-            console.print(
-                "  [yellow]Skill never activated. Scores are diagnostic only; no lift verdict was computed.[/yellow]"
-            )
+            explanation = reword("Skill never activated. Scores are diagnostic only; no lift verdict was computed.")
+            console.print(f"  [yellow]{explanation}[/yellow]")
         if runtime:
             console.print(f"  [dim]Runtime: {runtime:.1f}s[/dim]")
         evidence_line = format_evidence_volume(agent_eval.get("evidence_volume"))
@@ -566,7 +587,7 @@ class CLIReporter(ReporterBase):
             case_summaries = without_skill_pass.get("cases") if isinstance(without_skill_pass, dict) else None
             case_arm_label = "without skill"
         if isinstance(case_summaries, dict) and case_summaries:
-            title = "Tier 3 Cases" if case_arm_label == "with skill" else "Tier 3 Cases (without skill)"
+            title = reword("Tier 3 Cases" if case_arm_label == "with skill" else "Tier 3 Cases (without skill)")
             table = Table(title=title, border_style=FAINT, show_header=True)
             table.add_column("Case", style="bold")
             table.add_column("Score", justify="right")
@@ -611,12 +632,12 @@ class CLIReporter(ReporterBase):
         evaluators = agent_eval.get("evaluators", {})
         if evaluators:
             table = Table(
-                title="Evaluator Scores (Skill Lift)",
+                title=reword("Evaluator Scores (Skill Lift)"),
                 border_style=FAINT,
                 show_header=True,
             )
             table.add_column("Evaluator", style="bold")
-            table.add_column("With Skill", justify="right")
+            table.add_column(reword("With Skill"), justify="right")
             table.add_column("Baseline", justify="right")
             table.add_column("Lift", justify="right")
 
@@ -887,8 +908,7 @@ class CLIReporter(ReporterBase):
                 # Keep the recorded reason; "N/A │ 1 checks passed" contradicts itself.
                 details = _rich_line(result.success_details[0].message) if result.success_details else "Not applicable"
             elif outcome == "incomplete":
-                scanners = escape_markup(", ".join(result.incomplete_scans))
-                details = f"[bold yellow]{scanners} did not complete[/bold yellow]"
+                details = f"[bold yellow]{_rich_incomplete_detail(result)}[/bold yellow]"
                 counts = []
                 if s.errors:
                     counts.append(f"{s.errors} errors")
@@ -949,8 +969,11 @@ class CLIReporter(ReporterBase):
                     ):
                         details += f"; lift [{lift_style(lift)}]{lift:+.2f}[/]"
                     elif agent.get("verdict") == "inconclusive":
-                        details += "; inconclusive (skill never activated)"
-            table.add_row(escape_markup(str(result.validator_name)), status, details)
+                        details += reword("; inconclusive (skill never activated)")
+            name = escape_markup(str(result.validator_name))
+            if target := tier2_target_label(result):
+                name += f"\n[dim]{_rich_line(target)}[/dim]"
+            table.add_row(name, status, details)
 
         console.print(table)
 

@@ -4,10 +4,13 @@
 """Tier 1 dispatch tests for the plugin content type (run_validation)."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from skillevaluator.cli import cli
 from skillevaluator.constants import CONTENT_TYPE_PLUGIN
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.reporting.console_ui import final_check_ticker_row
@@ -413,3 +416,117 @@ def test_validate_keeps_unscored_bundle_evidence_without_using_latest(
     assert report["tier3"]["summary"]["overall_score"] is None
     assert "plugin-components" in report["incomplete_scans"]
     assert ("canonical-score-summary" in report["incomplete_scans"]) == (expected_status == "incomplete")
+
+
+def test_tier1_bundle_html_groups_bundle_and_member_checks_by_scope(tmp_path):
+    root = tmp_path / "checkout-name"
+    manifest = root / ".claude-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"name": "manifest-bundle"}', encoding="utf-8")
+    member = root / "skills" / "member" / "SKILL.md"
+    member.parent.mkdir(parents=True)
+    member.write_text(
+        "---\nname: member\ndescription: Use when checking a fixture.\n---\n"
+        "# Member\n\n## Instructions\n\nRead the project.\n",
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+
+    outcome = CliRunner().invoke(
+        cli, ["validate", str(manifest), "--tiers", "1", "--checks", "schema", "-r", "html", "-o", str(reports)]
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    [report] = reports.glob("*.html")
+    html = report.read_text(encoding="utf-8")
+    assert 'id="report-title">manifest-bundle</h1>' in html
+    assert "Plugins:" not in html.split('class="agent-hero"', 1)[1].split("</section>", 1)[0]
+    assert ">Bundle checks<" in html or re.search(r">\s*Bundle checks\s*<", html)
+    assert 'data-skill-name="skills/member"' in html
+    assert 'data-skill-name="plugin_schema"' not in html
+
+
+def _embedded_report(html):
+    match = re.search(r'<script id="report-data" type="application/json">(.*?)</script>', html, re.DOTALL)
+    assert match is not None
+    return json.loads(match[1])
+
+
+def _write_claude_manifest(root, payload):
+    manifest = root / ".claude-plugin/plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    return manifest
+
+
+def test_bundle_routes_authors_and_quality_to_exact_member_paths(tmp_path):
+    root = tmp_path / "bundle"
+    manifest = _write_claude_manifest(root, {"name": "bundle", "skills": ["./first/shared", "./second/shared"]})
+    for prefix, author in (("first", "Example One <one@example.test>"), ("second", "Example Two <two@example.test>")):
+        member = root / prefix / "shared" / "SKILL.md"
+        member.parent.mkdir(parents=True)
+        member.write_text(
+            "---\nname: shared\ndescription: Use when checking an example project.\n"
+            f"metadata:\n  author: {author}\n---\n"
+            "# Example project\n\n## Instructions\n\nCheck the input.\n\n## Examples\n\nRead the file.\n",
+            encoding="utf-8",
+        )
+    reports = tmp_path / "reports"
+
+    outcome = CliRunner().invoke(
+        cli,
+        ["validate", str(manifest), "--tiers", "1", "--checks", "schema,quality", "-r", "html", "-o", str(reports)],
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    [report] = reports.glob("*.html")
+    html = report.read_text(encoding="utf-8")
+    data = _embedded_report(html)
+    assert set(re.findall(r'data-quality-skill-name="([^"]+)"', html)) == {"first/shared", "second/shared"}
+    assert {item["author"]: [scope["name"] for scope in item["items"]] for item in data["contributors"]} == {
+        "Example One <one@example.test>": ["first/shared"],
+        "Example Two <two@example.test>": ["second/shared"],
+    }
+
+
+def test_bundle_scope_label_does_not_hide_a_member_with_that_path(tmp_path):
+    root = tmp_path / "bundle"
+    manifest = _write_claude_manifest(root, {"name": "bundle", "skills": "./Bundle checks"})
+    member = root / "Bundle checks" / "SKILL.md"
+    member.parent.mkdir()
+    member.write_text(
+        "---\nname: example-member\ndescription: Use when checking a fixture.\n---\n# Member\n",
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+
+    outcome = CliRunner().invoke(
+        cli, ["validate", str(manifest), "--tiers", "1", "--checks", "unicode", "-r", "html", "-o", str(reports)]
+    )
+
+    assert outcome.exit_code == 0, outcome.output
+    [report] = reports.glob("*.html")
+    html = report.read_text(encoding="utf-8")
+    data = _embedded_report(html)
+    assert "Plugin Schema & Component Checks" in data["bundle_checks"]["validators"]
+    assert "Bundle checks" in data["skills"]
+    assert "Plugin Schema & Component Checks" not in data["skills"]["Bundle checks"]["validators"]
+
+
+def test_bundle_title_sanitizes_directional_controls_in_rejected_manifest(tmp_path):
+    root = tmp_path / "bundle"
+    name = "demo-" + chr(0x202E) + "abc"
+    manifest = _write_claude_manifest(root, {"name": name})
+    reports = tmp_path / "reports"
+
+    outcome = CliRunner().invoke(
+        cli, ["validate", str(manifest), "--tiers", "1", "--checks", "schema", "-r", "html", "-o", str(reports)]
+    )
+
+    assert outcome.exit_code == 1, outcome.output
+    [report] = reports.glob("*.html")
+    html = report.read_text(encoding="utf-8")
+    title = re.search(r'id="report-title">(.*?)</h1>', html)
+    assert title is not None
+    assert chr(0x202E) not in title[1]
+    assert "demo-" in title[1] or title[1] == "bundle"

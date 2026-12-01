@@ -4,6 +4,20 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+- Group Tier 1 bundle reports by bundle checks and effective member skills.
+  Tier 2 reports identify catalog targets and distinguish completed context
+  checks from unavailable, skipped, and incomplete comparisons. A missing,
+  malformed, or incompatible requested plugin catalog now makes `dedup-scan` exit 1.
+
+- Keep the bundle's static preflight evidence when `tier3 view` rebuilds a
+  missing HTML report. Open on the live evaluation, show static preflight
+  status separately, and use bundle labels for unavailable arm scores.
+  Redact credential-bearing hook targets. Rebuilt scored reports reject
+  runtime evidence from another run and explain when saved evidence is
+  unavailable.
+- Explain unverified activation in completed Tier 3 reports. The CLI shows
+  that evaluation completed when it has an inconclusive activation result.
+
 ### Added
 
 - `validate` runs prepared bundle evaluation when Tier 3 is selected with a

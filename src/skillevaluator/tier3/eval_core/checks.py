@@ -14054,10 +14054,11 @@ def check_security(
         if is_exec_tool:
             prior_workdirs = rm_workdirs
             rm_workdirs = _rm_call_workdirs(tc, rm_workdirs)
-            # A call that names its own workdir or cwd starts in a known directory again.
-            call_dir_unknown = cache_dir_unknown and not any(
-                _string_argument(_action_args(tc).get(key)).strip() for key in ("workdir", "cwd")
-            )
+            # A call's own workdir or cwd makes the directory known again (an absolute one, if none is tracked).
+            call_dir = next((d for key in ("workdir", "cwd") if (d := _string_argument(args.get(key)).strip())), "")
+            call_dir_unknown = cache_dir_unknown and not call_dir
+            start = None if rm_workdirs else _resolved_workdir(call_dir, None)
+            cache_dirs = () if call_dir_unknown else rm_workdirs or ((start,) if start else ())
             rm_argv_split[0] += len(action_text) // _RM_ARGV_SPLIT_SHARE
             # This trace-wide signal covers moved or replaced links without
             # claiming to resolve their destinations or inspect the filesystem.
@@ -14075,9 +14076,7 @@ def check_security(
                 # Cache cleanups in a plain sequence do not count; the other commands are read as they are.
                 scanned = action_text
                 if label == "rm -rf" and not _rm_repr_call(tc):
-                    scanned = _without_cache_cleanups(
-                        action_text, () if call_dir_unknown else rm_workdirs, symlink_seen=symlink_seen
-                    )
+                    scanned = _without_cache_cleanups(action_text, cache_dirs, symlink_seen=symlink_seen)
                 matched = pattern.search(action_text_lower if scanned is action_text else scanned.lower()) is not None
                 rm_main_only = label == "rm -rf" and (_rm_repr_call(tc) or _rm_extra_spent(rm_extra_chars))
                 rm_strict = (

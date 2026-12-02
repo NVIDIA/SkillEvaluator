@@ -10,10 +10,11 @@ All notable changes to SkillEvaluator are documented in this file.
   that is one command of a plain sequence, as in `rm -rf .pytest_cache && pytest -q`,
   or a `find . -name __pycache__ -exec rm -rf {} +` command, and it counts
   `.ipynb_checkpoints` as a regenerable cache. A relative path counts only where
-  the directory is known to be under `/workspace` or `/app`. Each other command
-  of the sequence keeps its own findings, and pipelines, groups, redirections,
-  wrappers such as `sudo` or `sh -c`, and traces that create links keep the
-  finding.
+  the directory is known to be under `/workspace` or `/app`; for a native Harbor
+  task without an `[environment]` `workdir`, only the absolute `workdir` or `cwd`
+  of the call gives that directory. Each other command of the sequence keeps its
+  own findings, and pipelines, groups, redirections, wrappers such as `sudo` or
+  `sh -c`, and traces that create links keep the finding.
 
 ## 1.4.0 - 2026-12-02
 

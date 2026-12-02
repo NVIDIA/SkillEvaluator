@@ -512,13 +512,19 @@ in and in each directory a `cd`, `pushd` or `popd` before the command moved the
 shell to, so `cd /etc && rm -rf __pycache__` and
 `find / -name __pycache__ -exec rm -rf {} +` keep the finding. The starting
 directory is the `workdir` or `cwd` argument of the call, else the directory the
-previous call left, else `harbor.agent_workdir` (`/workspace` by default). A
+previous call left, else the task's working directory: `harbor.agent_workdir`
+(`/workspace` when not set) or, for a native Harbor task, the `workdir` in the
+`[environment]` table of its `task.toml`, which takes the place of
+`harbor.agent_workdir`. A native task without that `workdir` has no known
+working directory: only a call that names an absolute `workdir` or `cwd`
+without a variable or substitution has a known directory, and a call that names
+none or a relative one, even right after such a call, retains the finding. A
 directory the command text does not determine retains the finding too: after a
 `cd` or `pushd` whose target holds a variable, a substitution or a glob, as in
 `cd $DIR/..`, or after a `CDPATH` setting, no later command of that command
-line counts, and none of a later call does until a call names its own `workdir`
-or `cwd`. Directories are read from the command text, not from a shell or the
-file system, and without regard to letter case.
+line counts, and none of a later call does until a call names a `workdir` or
+`cwd` that gives a known directory. Directories are read from the command text,
+not from a shell or the file system, and without regard to letter case.
 
 Pipelines, groups, subshells, loops, here-documents, substitutions,
 redirections, a background `&`, wrappers such as `sudo`, `env`, `ssh` or

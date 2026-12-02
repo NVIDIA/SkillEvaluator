@@ -185,6 +185,32 @@ def test_a_native_run_loads_the_bundle_in_the_with_arm_only_and_counts_the_hooks
     assert "Hook census" in (run_dir / "tier3-benchmark.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("load", ["native", "auto"])
+def test_native_loading_runs_a_bundle_that_contains_only_hooks(tmp_path, monkeypatch, load):
+    bundle = _bundle(tmp_path)
+    (bundle / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "acceptance"}), encoding="utf-8")
+    (bundle / "evals").mkdir()
+    (bundle / "evals/evals.json").write_text(
+        json.dumps([{"id": f"case-{index}", "prompt": f"Perform fixture task {index}."} for index in range(1, 6)]),
+        encoding="utf-8",
+    )
+    shutil.rmtree(bundle / "skills")
+    launches, agents = _native_engine(monkeypatch, tmp_path / "census")
+    results = tmp_path / "results"
+    digest = publication_source_digest(bundle)
+
+    outcome = _run(bundle, results, "--plugin-load", load)
+
+    assert outcome.exit_code == 0, outcome.output
+    assert {variant for variant, _tasks in launches} == {"with", "without"}
+    assert ":Native" in (agents["with"] or "") and ":Native" not in (agents["without"] or "")
+    assert publication_source_digest(bundle) == digest
+    census = {row[2]: row for row in _sections(_run_dir(results))["hook_census"]["rows"]}
+    assert census[PRE][4] == 2 * TRIALS
+    assert census[POST][4] == TRIALS
+    assert census[STOP][4] == 0
+
+
 def test_hook_census_discloses_the_trial_scan_limit(tmp_path, monkeypatch):
     bundle = _bundle(tmp_path)
     _native_engine(monkeypatch, tmp_path / "census")

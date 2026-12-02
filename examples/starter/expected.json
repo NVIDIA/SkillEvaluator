@@ -21,7 +21,8 @@
     "1.2.0": {"quality": {"score": 88.8}, "regressed": {"score": 72.8}},
     "1.2.1": {"quality": {"score": 88.8}, "regressed": {"score": 72.8}},
     "1.3.0": {"quality": {"score": 88.8}, "regressed": {"score": 72.8}},
-    "1.3.1": {"quality": {"score": 88.8}, "regressed": {"score": 72.8}}
+    "1.3.1": {"quality": {"score": 88.8}, "regressed": {"score": 72.8}},
+    "1.4.0": {"quality": {"score": 88.8}, "regressed": {"score": 72.8}}
   },
   "checkout": {"quality": {"score": 88.8}, "regressed": {"score": 72.8}}
 }

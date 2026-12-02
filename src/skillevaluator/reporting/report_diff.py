@@ -15,7 +15,9 @@ from where ``SKILL.md`` sits in each report, and paths stay as written when
 neither establishes it. A catalog member label such as ``[alpha] `` is kept
 and only the path after it is rewritten.
 Severity on a new location comes from the report that contains it (the newer
-report, for anything still present).
+report, for anything still present). Findings whose validators did not run (or
+were cleanly skipped) in the other report are excluded from ``new`` and
+``fixed`` with a coverage warning.
 """
 
 from __future__ import annotations
@@ -81,6 +83,7 @@ class ReportDiff:
     skills: tuple[SkillScoreDelta, ...]
     version_warning: str | None
     score_warning: str | None = None
+    coverage_warning: str | None = None
 
 
 def load_report(path: Path | str) -> dict[str, Any]:
@@ -140,14 +143,22 @@ def _list(value: object) -> list[Any]:
 
 def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     """Return locations added or removed, and quality scores paired by skill name."""
-    base_locations = _index_occurrences(base, "base")
-    new_locations = _index_occurrences(new, "new")
+    base_locations, base_validators = _index_occurrences(base, "base")
+    new_locations, new_validators = _index_occurrences(new, "new")
+    base_coverage = _covered_validators(base)
+    new_coverage = _covered_validators(new)
     exact = base_locations.keys() & new_locations.keys()
     added, removed, moved = _pair_by_file(
         [base_locations[key] for key in base_locations.keys() - exact],
         [new_locations[key] for key in new_locations.keys() - exact],
         _checkout_rewrite(base, new, list(base_locations.values()), list(new_locations.values())),
     )
+    added = [
+        item for item in added if _is_covered(new_validators[(item.finding_id, item.occurrence_id)], base_coverage)
+    ]
+    removed = [
+        item for item in removed if _is_covered(base_validators[(item.finding_id, item.occurrence_id)], new_coverage)
+    ]
     base_scores, base_ambiguous = _skill_scores(base)
     new_scores, new_ambiguous = _skill_scores(new)
     ambiguous = base_ambiguous | new_ambiguous
@@ -166,6 +177,7 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
         skills=skills,
         version_warning=_version_warning(base, new),
         score_warning=score_warning,
+        coverage_warning=_coverage_warning(base_coverage, new_coverage),
     )
 
 
@@ -313,7 +325,7 @@ def reaches_threshold(severity: str, threshold: str) -> bool:
 
 def render_text(diff: ReportDiff, console: Console) -> None:
     """Print the human summary. Empty new and fixed sections are omitted."""
-    for warning in (diff.version_warning, diff.score_warning):
+    for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning):
         if warning:
             _print_line(console, warning, style="yellow")
     _print_line(console, f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged")
@@ -336,7 +348,9 @@ def render_json(diff: ReportDiff) -> str:
         "new": [_occurrence_dict(item) for item in diff.new],
         "fixed": [_occurrence_dict(item) for item in diff.fixed],
         "unchanged_count": diff.unchanged_count,
-        "warnings": [warning for warning in (diff.version_warning, diff.score_warning) if warning],
+        "warnings": [
+            warning for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning) if warning
+        ],
         "skills": [
             {"name": skill.name, "base_score": skill.base_score, "new_score": skill.new_score} for skill in diff.skills
         ],
@@ -382,10 +396,13 @@ def _occurrence_dict(item: DiffOccurrence) -> dict[str, Any]:
     }
 
 
-def _index_occurrences(report: dict[str, Any], label: str) -> dict[tuple[str, str], DiffOccurrence]:
+def _index_occurrences(
+    report: dict[str, Any], label: str
+) -> tuple[dict[tuple[str, str], DiffOccurrence], dict[tuple[str, str], frozenset[str]]]:
     if not isinstance(report, dict) or "version" not in report or not isinstance(report.get("finding_groups"), list):
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
+    validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
     for group in report["finding_groups"]:
         if not isinstance(group, dict):
             raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}: finding group must be an object")
@@ -395,6 +412,9 @@ def _index_occurrences(report: dict[str, Any], label: str) -> dict[tuple[str, st
         occurrences = group.get("occurrences") or []
         if not isinstance(occurrences, list):
             raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}: finding occurrences must be a list")
+        group_validators = {
+            name.strip() for name in _list(group.get("validators")) if isinstance(name, str) and name.strip()
+        }
         rows = occurrences or [{"occurrence_id": finding_id}]
         for raw in rows:
             if not isinstance(raw, dict):
@@ -411,7 +431,59 @@ def _index_occurrences(report: dict[str, Any], label: str) -> dict[tuple[str, st
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
                 indexed[key] = item
-    return indexed
+            row_validators = set(group_validators)
+            raw_validator = raw.get("validator")
+            if isinstance(raw_validator, str) and raw_validator.strip():
+                row_validators.add(raw_validator.strip())
+            validators_by_key[key] = validators_by_key.get(key, frozenset()) | frozenset(row_validators)
+    return indexed, validators_by_key
+
+
+def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
+    """Validators that ran in ``report``, or ``None`` when ``results`` is absent.
+
+    A cleanly skipped result does not count as coverage.
+    """
+    rows = report.get("results")
+    if not isinstance(rows, list):
+        return None
+    covered: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if row.get("skipped") or row.get("status") in {"skipped", "not_run"}:
+            continue
+        validator = row.get("validator")
+        if isinstance(validator, str) and validator.strip():
+            covered.add(validator.strip())
+    return frozenset(covered)
+
+
+def _is_covered(validators: frozenset[str], coverage: frozenset[str] | None) -> bool:
+    if coverage is None or not validators:
+        return True
+    return validators <= coverage
+
+
+def _coverage_warning(
+    base_coverage: frozenset[str] | None,
+    new_coverage: frozenset[str] | None,
+) -> str | None:
+    if base_coverage is None or new_coverage is None:
+        return None
+    missing_in_base = sorted(new_coverage - base_coverage)
+    missing_in_new = sorted(base_coverage - new_coverage)
+    parts: list[str] = []
+    if missing_in_base:
+        names = ", ".join(_one_line(name) for name in missing_in_base)
+        parts.append(f"base report did not run {names}")
+    if missing_in_new:
+        names = ", ".join(_one_line(name) for name in missing_in_new)
+        parts.append(f"new report did not run {names}")
+    if not parts:
+        return None
+    detail = "; ".join(parts)
+    return f"warning: validator coverage differs ({detail}); findings from uncovered validators are excluded"
 
 
 def _occurrence(group: dict[str, Any], finding_id: str, raw: dict[str, Any], occurrence_id: str) -> DiffOccurrence:

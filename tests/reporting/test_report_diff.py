@@ -794,3 +794,124 @@ def test_json_output_escapes_a_surrogate_file_name(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     payload = json.loads(destination.read_text(encoding="utf-8"))
     assert payload["new"][0]["file_path"] == "skills/bad\udcff.md"
+
+
+def _run_validate_json(runner: CliRunner, skill: Path, checks: str, out_dir: Path) -> Path:
+    scan = runner.invoke(
+        cli, ["validate", str(skill), "--tiers", "1", "--checks", checks, "-r", "json", "-o", str(out_dir)]
+    )
+    assert scan.exit_code == 0, scan.output
+    reports = sorted(out_dir.glob("*.json"))
+    assert len(reports) == 1, reports
+    return reports[0]
+
+
+def test_mismatched_checks_exclude_uncovered_findings_and_warn(tmp_path: Path) -> None:
+    """Different --checks selections on the same unchanged skill report no new or fixed findings."""
+    skill = Path(__file__).parents[1] / "fixtures/skills/simple"
+    runner = CliRunner()
+    both_report = _run_validate_json(runner, skill, "schema,quality", tmp_path / "both")
+    schema_report = _run_validate_json(runner, skill, "schema", tmp_path / "schema")
+    quality_report = _run_validate_json(runner, skill, "quality", tmp_path / "quality")
+
+    both_data = json.loads(both_report.read_text(encoding="utf-8"))
+    schema_data = json.loads(schema_report.read_text(encoding="utf-8"))
+    quality_data = json.loads(quality_report.read_text(encoding="utf-8"))
+    schema_occurrences = sum(len(group["occurrences"]) for group in schema_data["finding_groups"])
+    quality_occurrences = sum(len(group["occurrences"]) for group in quality_data["finding_groups"])
+    assert schema_occurrences > 0
+    assert quality_occurrences > 0
+    assert sum(len(group["occurrences"]) for group in both_data["finding_groups"]) == (
+        schema_occurrences + quality_occurrences
+    )
+
+    # schema,quality -> schema: quality findings must not appear as fixed.
+    drop_quality_json = tmp_path / "drop-quality.json"
+    drop_quality = runner.invoke(
+        cli, ["report-diff", str(both_report), str(schema_report), "--fail-on-new", "--json", str(drop_quality_json)]
+    )
+    assert drop_quality.exit_code == 0, drop_quality.output
+    drop_payload = json.loads(drop_quality_json.read_text(encoding="utf-8"))
+    assert drop_payload["new"] == []
+    assert drop_payload["fixed"] == []
+    assert drop_payload["unchanged_count"] == schema_occurrences
+    assert len(drop_payload["warnings"]) == 1
+    assert "new report did not run QUALITY" in drop_payload["warnings"][0]
+    assert drop_payload["warnings"][0] in drop_quality.output
+    assert "Fixed" not in drop_quality.output
+
+    # schema -> schema,quality: quality findings must not appear as new or fail --fail-on-new.
+    add_quality_json = tmp_path / "add-quality.json"
+    add_quality = runner.invoke(
+        cli, ["report-diff", str(schema_report), str(both_report), "--fail-on-new", "--json", str(add_quality_json)]
+    )
+    assert add_quality.exit_code == 0, add_quality.output
+    add_payload = json.loads(add_quality_json.read_text(encoding="utf-8"))
+    assert add_payload["new"] == []
+    assert add_payload["fixed"] == []
+    assert add_payload["unchanged_count"] == schema_occurrences
+    assert len(add_payload["warnings"]) == 1
+    assert "base report did not run QUALITY" in add_payload["warnings"][0]
+    assert add_payload["warnings"][0] in add_quality.output
+    assert "New" not in add_quality.output
+
+    # quality -> schema: neither quality findings (fixed) nor schema findings (new) are reported.
+    disjoint_json = tmp_path / "disjoint.json"
+    disjoint = runner.invoke(
+        cli, ["report-diff", str(quality_report), str(schema_report), "--fail-on-new", "--json", str(disjoint_json)]
+    )
+    assert disjoint.exit_code == 0, disjoint.output
+    disjoint_payload = json.loads(disjoint_json.read_text(encoding="utf-8"))
+    assert disjoint_payload["new"] == []
+    assert disjoint_payload["fixed"] == []
+    assert disjoint_payload["unchanged_count"] == 0
+    assert len(disjoint_payload["warnings"]) == 1
+    assert "base report did not run Schema & Repository Governance" in disjoint_payload["warnings"][0]
+    assert "new report did not run QUALITY" in disjoint_payload["warnings"][0]
+    assert disjoint_payload["warnings"][0] in disjoint.output
+
+
+def test_cleanly_skipped_validator_does_not_count_as_coverage_while_covered_findings_diff() -> None:
+    def report(*, schema_findings: list[Finding], quality_findings: list[Finding], skip_quality: bool) -> dict:
+        schema = ValidationResult(validator_name="Schema")
+        for finding in schema_findings:
+            schema.add_finding(finding)
+        quality = ValidationResult(validator_name="QUALITY")
+        if skip_quality:
+            quality.metadata["skipped"] = True
+            quality.metadata["skip_reason"] = "skipped with --skip"
+        else:
+            for finding in quality_findings:
+                quality.add_finding(finding)
+            quality.metadata["quality_scores"] = {
+                "overall_score": 80,
+                "grade": "B",
+                "skill_name": "my-skill",
+                "skill_type": "instruction",
+                "dimensions": {},
+            }
+        return json.loads(JSONReporter(include_timestamp=False).render_all([schema, quality]))
+
+    added_schema = _finding("added_schema", "Added schema issue", severity=Severity.HIGH, line=12)
+    base = report(schema_findings=[_stable(), _other(line=4)], quality_findings=[_extra()], skip_quality=False)
+    new = report(schema_findings=[_stable(), added_schema], quality_findings=[], skip_quality=True)
+
+    diff = diff_reports(base, new)
+    payload = json.loads(render_json(diff))
+    rendered = _text(diff)
+
+    assert [item.check_name for item in diff.new] == ["added_schema"]
+    assert [item.check_name for item in diff.fixed] == ["description_length"]
+    assert diff.unchanged_count == 1
+    assert diff.coverage_warning is not None
+    assert "new report did not run QUALITY" in diff.coverage_warning
+    assert "Schema" not in diff.coverage_warning
+    assert diff.coverage_warning in rendered
+    assert payload["warnings"] == [diff.coverage_warning]
+
+    reverse = diff_reports(new, base)
+    assert [item.check_name for item in reverse.new] == ["description_length"]
+    assert [item.check_name for item in reverse.fixed] == ["added_schema"]
+    assert reverse.unchanged_count == 1
+    assert reverse.coverage_warning is not None
+    assert "base report did not run QUALITY" in reverse.coverage_warning

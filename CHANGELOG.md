@@ -12,7 +12,9 @@ All notable changes to SkillEvaluator are documented in this file.
   when the flag is bare). `--json PATH` writes the diff. Unreadable,
   non-report, or incomplete input exits 2. A version mismatch warns and still
   compares. A finding whose line moved, or a scan from another checkout
-  directory, stays unchanged.
+  directory, stays unchanged. Findings from validators that only one report ran
+  (or that the other report cleanly skipped) are excluded from `new` and `fixed`
+  with a warning.
 - `quality-check` marks a skill whose frontmatter is too large to score as an
   incomplete scan, so the report status is `incomplete` rather than `failed`.
 - JSON reports for a multi-skill catalog add `results[].quality_scores_all`,

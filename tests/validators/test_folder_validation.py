@@ -3,6 +3,10 @@
 
 """Tests for folder-level validation functionality."""
 
+import shutil
+
+import pytest
+
 from skillevaluator.validators.hygiene import HygieneValidator
 from skillevaluator.validators.schema import SchemaValidator
 from skillevaluator.validators.security import SecurityValidator
@@ -567,6 +571,60 @@ Example.
         result = validator.validate(skill_dir)
 
         assert result.passed
+
+    @pytest.mark.parametrize(
+        ("relative", "checkout", "expected"),
+        [
+            # A checkout of a repository named "skills" that keeps skills/<name>/
+            ("skills/skills/sample-skill", None, "Valid general skill structure: skills/sample-skill/"),
+            (
+                "skills/repo/team-skills/example-team/sample-skill",
+                None,
+                "Valid team skill structure: team-skills/example-team/.../sample-skill/",
+            ),
+            ("skills/skills/category/sample-skill", None, "Unexpected nesting depth for general skill"),
+            # A skill or team named like a layout folder
+            ("skills/team-skills", None, "Valid general skill structure: skills/team-skills/"),
+            (
+                "team-skills/team-skills/sample-skill",
+                None,
+                "Valid team skill structure: team-skills/team-skills/.../sample-skill/",
+            ),
+            # A checkout named team-skills that keeps team-skills/<team>/<name>/
+            (
+                "team-skills/team-skills/platform/sample-skill",
+                "team-skills",
+                "Valid team skill structure: team-skills/platform/.../sample-skill/",
+            ),
+            # A team-skills/ folder inside skills/ is the nearest marker
+            ("skills/team-skills/sample-skill", None, "Invalid team-skills structure"),
+            # A standalone checkout of the skill kept in a team-skills/ or skills/ folder
+            (
+                "skills/team-skills/sample-skill",
+                "skills/team-skills/sample-skill",
+                "Skill not in standard location (skills/ or team-skills/)",
+            ),
+            ("skills/sample-skill", "skills/sample-skill", "Valid general skill structure: skills/sample-skill/"),
+            # A checkout inside a team-skills/ folder keeps its nearer skills/ layout
+            (
+                "team-skills/archive/checkout/skills/category/sample-skill",
+                None,
+                "Unexpected nesting depth for general skill",
+            ),
+        ],
+    )
+    def test_folder_hierarchy_reads_the_layout_around_the_skill(
+        self, sample_skill_dir, tmp_path, relative, checkout, expected
+    ):
+        skill_dir = shutil.copytree(sample_skill_dir, tmp_path / "workspace" / relative)
+        if checkout:
+            (tmp_path / "workspace" / checkout / ".git").mkdir()
+
+        result = SchemaValidator().validate(skill_dir)
+
+        messages = [finding.message for finding in result.findings if finding.check_name == "folder_hierarchy"]
+        messages += [detail.message for detail in result.success_details if detail.check_name == "folder_hierarchy"]
+        assert messages == [expected]
 
 
 class TestBaseFindAllSkills:

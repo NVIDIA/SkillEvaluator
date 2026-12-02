@@ -36,6 +36,12 @@ All notable changes to SkillEvaluator are documented in this file.
   setup could not reach the network. Any other failure is never retried. The
   option overrides `harbor.trial_retries` in `evals/config.yml`, which was the
   only way to set it.
+- `skillevaluator.reporting` exports `load_plugin_runtime_report`, which reads
+  the runtime evidence a saved bundle run keeps;
+  `render_plugin_runtime_reports`, which renders the standard reports with a
+  bundle run's static and runtime evidence; and `render_plugin_static_reports`,
+  which renders them with a bundle's static evidence only. Importing the package
+  still needs only the base install.
 
 ### Changed
 
@@ -80,6 +86,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `.mcp.json`, including in-bundle aliases, with the declared endpoints.
   If a configuration exceeds inspection limits, the panel marks discovery
   incomplete and labels any count as partial.
+- The host-side Tier 3 report judge honors the configured judge model and tries
+  listed fallback models in order when the provider rejects a missing or
+  inaccessible model. With `LLM_JUDGE_FALLBACK_POLICY=replace`, the host omits
+  Claude's automatic refusal fallback.
 - SARIF rule descriptors no longer carry one finding's message as the rule
   `fullDescription`. GitHub Code Scanning showed the last finding's text next
   to every result for that rule, including results from other skills in a
@@ -123,6 +133,25 @@ All notable changes to SkillEvaluator are documented in this file.
   `CP-PLUGIN-MCP-NAMES` and `HM-PLUGIN-DISABLED` is now medium.
   Custom plugin profiles report a clear error for an unsupported component
   outcome or a missing top-level fact read during rule evaluation.
+
+### Documentation
+
+- The dataset reference lists the `plugin.load`, `plugin.lift_mode` and
+  `harbor.trial_retries` keys of `evals/config.yml` with their values, defaults
+  and overriding options, and says what a skill run does with them. The Tier 2
+  reference gives the defaults and ranges of the bundle context limits, the
+  commands that take them, how member skills share the budget, and the
+  `plugin_context_budget` fields of the JSON report. The CLI reference gives
+  the limits' defaults, and the dataset reference gives the 256 KiB size limit
+  of a bundle's `evals/config.yml`.
+
+- Native bundle evaluation accepts packages containing only hooks, LSP servers,
+  or supported settings when a selected native adapter can stage them. Each
+  agent's native plan must support a present component; unsupported plans are
+  refused in native mode or fall back in auto mode with the reason recorded.
+  Packages with no runnable plan stop before any trial, naming their components
+  and the selected agents' loading modes. Native refusal messages also retain
+  the reasons that a package is incomplete.
 
 ## 1.3.1 - 2026-11-30
 
@@ -367,6 +396,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
   original line numbers and full dotted package names, and match equivalent
   spellings of banned package names.
+- Tier 1 folder checks read the layout from the nearest `skills/` or
+  `team-skills/` folder (`workflows/` or `team-workflows/` for workflows), so a
+  correctly placed skill is no longer reported as unexpectedly nested when an
+  ancestor folder has the same name, such as a checkout of a repository named
+  `skills`.
 - Finding verification reads only the first 100 context lines from each source
   file instead of loading and splitting the complete file. Large unused tails
   no longer increase preview memory; newline and decoding behavior are unchanged.

@@ -1258,3 +1258,168 @@ def test_application_inference_profile_request_sends_no_temperature() -> None:
     assert _temperature_kwargs("claude-3-5-sonnet-20241022", 0.0) == {"temperature": 0.0}
     # A gateway catalog ID that only contains the same words keeps the requested temperature.
     assert _temperature_kwargs("openai/application-inference-profile/team-model", 0.2) == {"temperature": 0.2}
+
+
+@pytest.mark.parametrize(
+    ("policy", "override"),
+    [("append", "primary"), (" Replace ", "primary"), ("append", " \t ")],
+    ids=["append", "replace", "blank-override"],
+)
+def test_host_judge_tries_only_distinct_configured_models_on_missing_model(monkeypatch, policy, override):
+    import httpx
+    import openai
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_JUDGE_MODEL", override)
+    monkeypatch.setenv("SKILL_EVAL_JUDGE_MODEL", "lower-priority")
+    primary = override.strip() or "lower-priority"
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", f"{primary}, backup, backup, last")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_POLICY", policy)
+    missing = openai.NotFoundError(
+        "model not found",
+        response=httpx.Response(404, request=httpx.Request("POST", "https://example.test/")),
+        body={"code": "model_not_found"},
+    )
+    with patch("openai.OpenAI") as sdk:
+        create = sdk.return_value.chat.completions.create
+        reply = MagicMock()
+        reply.choices = [MagicMock(finish_reason="stop", message=MagicMock(content="result", refusal=None))]
+        create.side_effect = [missing, missing, reply]
+        assert llm_judge.call_public_llm("prompt") == ("result", None)
+        assert [call.kwargs["model"] for call in create.call_args_list] == [primary, "backup", "last"]
+        create.reset_mock()
+        create.side_effect = missing
+        content, error = llm_judge.call_public_llm("prompt", model=" explicit ", allow_model_fallback=False)
+        assert content is None and "model not found" in error
+        assert [call.kwargs["model"] for call in create.call_args_list] == ["explicit"]
+
+
+@pytest.mark.parametrize(
+    ("provider", "status", "error", "expected_models"),
+    [
+        ("openai", 401, {"message": "Invalid API key"}, ["primary"]),
+        ("openai", 429, {"code": "insufficient_quota", "message": "Quota exceeded"}, ["primary", "primary"]),
+        ("anthropic", 404, {"type": "not_found_error", "message": "model: primary"}, ["primary", "backup"]),
+        ("anthropic", 404, {"type": "not_found_error", "message": "Not found"}, ["primary"]),
+        ("openai", 404, {"message": "The model `primary` does not exist."}, ["primary", "backup"]),
+        ("openai", 404, {"message": "Endpoint not found."}, ["primary"]),
+        (
+            "openai",
+            403,
+            {"code": "insufficient_quota", "message": "Not allowed to access model until credits are replenished."},
+            ["primary"],
+        ),
+        (
+            "openai",
+            400,
+            {"code": "invalid_parameter", "param": "temperature", "message": "Invalid model parameter: temperature."},
+            ["primary"],
+        ),
+        ("nv_build", 403, {"code": "key_model_access_denied", "message": "Access denied."}, ["primary", "backup"]),
+        ("bedrock", 400, {"message": "The provided model identifier is invalid."}, ["primary", "backup"]),
+        (
+            "bedrock",
+            403,
+            {"message": "You don't have access to the model with the specified model ID."},
+            ["primary", "backup"],
+        ),
+        ("bedrock", 403, {"message": "The service rejected the credentials."}, ["primary"]),
+    ],
+    ids=[
+        "authentication",
+        "quota",
+        "anthropic-missing-model",
+        "anthropic-generic-404",
+        "compatible-missing-model",
+        "compatible-generic-404",
+        "quota-with-model-access-wording",
+        "invalid-request-parameter",
+        "build-model-access-code",
+        "bedrock-invalid-model",
+        "bedrock-model-access",
+        "bedrock-generic-403",
+    ],
+)
+def test_host_judge_falls_back_only_for_model_specific_errors(monkeypatch, provider, status, error, expected_models):
+    from functools import partial
+
+    import httpx
+
+    from skillevaluator.inference.client import LLMClient
+
+    sdk_http = httpx
+    model_ids = {"primary": "primary", "backup": "backup"}
+    if provider == "anthropic":
+        import anthropic
+
+        model_ids = {"primary": "claude-opus-5-5", "backup": "claude-opus-4-8"}
+        if not issubclass(anthropic.DefaultHttpxClient, httpx.Client):
+            import httpx2 as sdk_http
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", model_ids["backup"])
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_POLICY", "replace")
+    monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "1")
+    monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_BASE_DELAY", "0")
+    requested = []
+    choices = [{"finish_reason": "stop", "message": {"role": "assistant", "content": "result"}}]
+
+    def respond(request):
+        model = json.loads(request.content)["model"]
+        requested.append(model)
+        if model == model_ids["primary"]:
+            return sdk_http.Response(status, json={"error": error})
+        if provider == "anthropic":
+            return sdk_http.Response(
+                200, json={"content": [{"type": "text", "text": "result"}], "stop_reason": "end_turn"}
+            )
+        return sdk_http.Response(200, json={"choices": choices})
+
+    if provider == "bedrock":
+        monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+        import litellm
+
+        def bedrock_completion(*, model, **kwargs):
+            requested.append(model.removeprefix("bedrock/"))
+            if model == "bedrock/primary":
+                failure = litellm.BadRequestError if status == 400 else litellm.PermissionDeniedError
+                response = httpx.Response(status, request=httpx.Request("POST", "https://example.test/"))
+                raise failure(error["message"], model=model, llm_provider="bedrock", response=response)
+            return litellm.ModelResponse(choices=choices)
+
+        monkeypatch.setattr(litellm, "completion", bedrock_completion)
+    with sdk_http.Client(transport=sdk_http.MockTransport(respond)) as transport:
+        monkeypatch.setattr("skillevaluator.inference.client.LLMClient", partial(LLMClient, http_client=transport))
+        content, detail = llm_judge.call_public_llm("prompt", model=model_ids["primary"])
+    assert requested == [model_ids[name] for name in expected_models]
+    if expected_models[-1] == "backup":
+        assert (content, detail) == ("result", None)
+    else:
+        assert content is None and error["message"] in detail
+
+
+@pytest.mark.parametrize(
+    ("policy", "expect_target"), [("", True), ("append", True), (" Replace ", False), ("other", None)]
+)
+def test_host_judge_native_claude_respects_fallback_policy(monkeypatch, policy, expect_target):
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://api.anthropic.com")
+    monkeypatch.setenv("LLM_JUDGE_FALLBACK_POLICY", policy)
+    with patch("anthropic.Anthropic") as sdk:
+        create = sdk.return_value.messages.create
+        if expect_target is None:
+            assert llm_judge.call_public_llm("prompt") == (None, "LLM_JUDGE_FALLBACK_POLICY must be append or replace")
+            sdk.assert_not_called()
+            return
+        create.return_value.content = [MagicMock(type="text", text="result")]
+        create.return_value.stop_reason = "end_turn"
+        assert llm_judge.call_public_llm("prompt", model="claude-opus-5-5") == ("result", None)
+        request = create.call_args.kwargs
+        assert ("fallbacks" in request.get("extra_body", {})) == expect_target
+        assert ("anthropic-beta" in request.get("extra_headers", {})) == expect_target

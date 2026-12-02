@@ -20,7 +20,7 @@ a separate demo repository.
 ## Get a version you can run
 
 **These source templates contain placeholders.** Copy the
-[ready-to-use configurations](../bundles/1.3.1/README.md) instead; their reviewed
+[ready-to-use configurations](../bundles/1.4.0/README.md) instead; their reviewed
 workflow commits and container image digest are already filled in.
 The release bundle includes the comments-only workflow; the archived 0.9.0 bundle
 does not. Default CLI feedback still configures the hosted publisher. For

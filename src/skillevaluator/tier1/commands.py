@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
 
@@ -339,6 +339,7 @@ def run_validation(
     harness: str | None = None,
     harness_profiles: Path | None = None,
     skillspector_baseline: Path | None = None,
+    skillspector_baselines: Mapping[str, Path] | None = None,
     hook_waivers: Path | None = None,
     skip: str | None = None,
     repo_root: Path | None = None,
@@ -378,6 +379,7 @@ def run_validation(
     *pii_waivers* is an optional PII waiver file applied by the ``pii`` check.
     *skillspector_baseline* is an audited SkillSpector suppression baseline
     applied to the ``security`` check; it is never discovered from the target.
+    *skillspector_baselines* maps exact bundle scan units to approved files.
     *hook_waivers* names an explicitly selected file of reviewed command hook
     waivers for the ``security`` check.
     Plugin checks use *repo_root* for dependency resolution. *resolve_endpoints*
@@ -406,12 +408,15 @@ def run_validation(
             continue_on_failure=continue_on_failure,
             on_check=on_check,
             skillspector_baseline=skillspector_baseline,
+            skillspector_baselines=skillspector_baselines,
             hook_waivers=hook_waivers,
             repo_root=repo_root,
             resolve_endpoints=resolve_endpoints,
             claude_validate=claude_validate,
             target_root=target_root,
         )
+    if skillspector_baselines:
+        raise ValueError("Scoped SkillSpector baselines require a plugin target.")
     enabled = _enabled_checks(checks)
     skipped = skipped_checks(skip)
     results: list[ValidationResult] = []

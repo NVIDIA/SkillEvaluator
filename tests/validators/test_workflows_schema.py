@@ -6,6 +6,7 @@
 Based on SkillEvaluator HOW_TO_CONTRIBUTE_WORKFLOW_RULES.md specification.
 """
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -257,6 +258,61 @@ metadata:
         result = validator.validate(valid_workflow_dir)
         assert result.passed
         assert any("workflows" in msg.lower() for msg in result.messages)
+
+    @pytest.mark.parametrize(
+        ("relative", "checkout", "expected"),
+        [
+            ("workflows/workflows/fastapi-setup", None, "Valid general workflow structure: workflows/fastapi-setup/"),
+            (
+                "workflows/repo/team-workflows/example-team/fastapi-setup",
+                None,
+                "Valid team workflow structure: team-workflows/example-team/.../fastapi-setup/",
+            ),
+            # A workflow or team named like a layout folder
+            ("workflows/team-workflows", None, "Valid general workflow structure: workflows/team-workflows/"),
+            (
+                "team-workflows/team-workflows/sample-workflow",
+                None,
+                "Valid team workflow structure: team-workflows/team-workflows/.../sample-workflow/",
+            ),
+            # A checkout named team-workflows that keeps team-workflows/<team>/<name>/
+            (
+                "team-workflows/team-workflows/platform/fastapi-setup",
+                "team-workflows",
+                "Valid team workflow structure: team-workflows/platform/.../fastapi-setup/",
+            ),
+            # A team-workflows/ folder inside workflows/ is the nearest marker
+            (
+                "workflows/team-workflows/fastapi-setup",
+                None,
+                "Invalid team-workflows structure. Expected: team-workflows/<team>/<workflow-name>/",
+            ),
+            # A standalone checkout of the workflow kept in a team-workflows/ folder
+            (
+                "workflows/team-workflows/fastapi-setup",
+                "workflows/team-workflows/fastapi-setup",
+                "Workflow not in standard location (workflows/ or team-workflows/): <workflow>",
+            ),
+            # A checkout inside a team-workflows/ folder keeps its nearer workflows/ layout
+            (
+                "team-workflows/archive/checkout/workflows/category/fastapi-setup",
+                None,
+                "Unexpected nesting depth for general workflow",
+            ),
+        ],
+    )
+    def test_folder_structure_reads_the_layout_around_the_workflow(
+        self, validator, valid_workflow_dir, tmp_path, relative, checkout, expected
+    ):
+        workflow_dir = shutil.copytree(valid_workflow_dir, tmp_path / "workspace" / relative)
+        if checkout:
+            (tmp_path / "workspace" / checkout / ".git").mkdir()
+
+        result = validator.validate(workflow_dir)
+
+        layout = ("workflow structure", "nesting depth", "standard location", "team-workflows structure")
+        lines = [line for line in result.messages + result.warnings + result.errors if any(k in line for k in layout)]
+        assert [line.replace(str(workflow_dir), "<workflow>") for line in lines] == [expected]
 
     def test_validate_naming_conventions(self, validator: WorkflowsSchemaValidator, tmp_path: Path):
         """Test naming convention validation for workflow directory."""

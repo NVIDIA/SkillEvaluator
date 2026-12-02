@@ -9,8 +9,12 @@ All notable changes to SkillEvaluator are documented in this file.
 - `report-diff BASE NEW` compares two JSON reports and lists findings a change
   introduced, findings it fixed, and per-skill quality score movement.
   `--fail-on-new` exits 1 only for new findings at or above a severity (`low`
-  when the flag is bare). `--json PATH` writes the diff. Unreadable or
-  non-report input exits 2. A version mismatch warns and still compares.
+  when the flag is bare). `--json PATH` writes the diff. Unreadable,
+  non-report, or incomplete input exits 2. A version mismatch warns and still
+  compares. A finding whose line moved, or a scan from another checkout
+  directory, stays unchanged.
+- `quality-check` marks a skill whose frontmatter is too large to score as an
+  incomplete scan, so the report status is `incomplete` rather than `failed`.
 - JSON reports for a multi-skill catalog add `results[].quality_scores_all`,
   one quality score per skill beside the collection average in `quality`.
 

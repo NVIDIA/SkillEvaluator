@@ -52,10 +52,11 @@ def build_report_diff_command(
         """Compare two JSON reports and list new and fixed findings.
 
         BASE is the earlier ``-r json`` report and NEW is the report to review.
-        Findings match on stable finding ID and per-location occurrence ID.
+        Findings match on stable finding ID and per-location occurrence ID,
+        then by file in line order, so a moved line stays unchanged.
         Exit 0 unless ``--fail-on-new`` matches. Exit 2 when an input is
-        unreadable or not a SkillEvaluator JSON report. A version mismatch
-        warns and still compares.
+        unreadable, not a SkillEvaluator JSON report, or incomplete. A version
+        mismatch warns and still compares.
         """
         from skillevaluator.reporting.console_ui import make_view_console
         from skillevaluator.reporting.report_diff import (

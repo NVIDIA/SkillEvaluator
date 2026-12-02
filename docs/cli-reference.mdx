@@ -1149,11 +1149,17 @@ comparison eligibility.
 
 Compare two JSON reports from `-r json`. Findings match on stable `finding_id`
 and per-location `occurrence_id`, so a check that spreads to another file is
-listed as new at that location and unchanged where it already was. Quality
-lines show each skill scored in both reports, including each skill in a
-multi-skill catalog. A catalog report stores those scores on
+listed as new at that location and unchanged where it already was. Locations
+left over pair by file within the same finding, in line order, so a finding
+whose line moved stays unchanged and an extra location in that file is new.
+When two reports with absolute paths share no path, as when the same skill is
+scanned from two checkout directories, paths pair after the checkout prefix is
+removed. Quality lines show each skill scored in both reports, including each
+skill in a multi-skill catalog. A catalog report stores those scores on
 `results[].quality_scores_all`; the `quality` object on that result stays the
-collection average and has no skill name.
+collection average and has no skill name. A catalog names each skill by its
+folder, so when two nested skills share a name their scores are not compared
+and a warning says so.
 
 ```bash
 skillevaluator report-diff before.json after.json
@@ -1164,9 +1170,9 @@ skillevaluator report-diff before.json after.json --fail-on-new=high --json diff
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--fail-on-new [info\|low\|medium\|high\|critical]` | off | Exit 1 when a new finding is at or above this severity. With no value, the threshold is `low`, so `info` does not fail. Put the option after the report paths, or pass `--fail-on-new=high`. |
-| `--json PATH` | none | Write `{"new", "fixed", "unchanged_count", "skills"}`. `skills` entries have `name`, `base_score`, and `new_score` (`null` when that report has no score for the skill). |
+| `--json PATH` | none | Write `{"new", "fixed", "unchanged_count", "warnings", "skills"}`. `warnings` holds the version and duplicate skill name warnings. `skills` entries have `name`, `base_score`, and `new_score` (`null` when that report has no score for the skill). |
 
-Exit 0 when no new finding meets the threshold. Exit 2 when an input is unreadable or not a SkillEvaluator JSON report, or when `--json` cannot be written. Reports from different SkillEvaluator versions warn and still compare. See [Compare two reports](/skills/skillevaluator/reports#compare-two-reports).
+Exit 0 when no new finding meets the threshold. Exit 2 when an input is unreadable, is not a SkillEvaluator JSON report, or is incomplete (a scan listed in `incomplete_scans`, or a quality result with no score), or when `--json` cannot be written. Reports from different SkillEvaluator versions warn and still compare. See [Compare two reports](/skills/skillevaluator/reports#compare-two-reports).
 
 ## harbor-view
 

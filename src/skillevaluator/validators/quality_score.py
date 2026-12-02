@@ -460,6 +460,9 @@ class QualityScoreValidator(ValidatorBase):
             result.fail_gate(
                 f"Cannot compute quality score for {manifest}: frontmatter exceeds the YAML complexity limits ({exc})"
             )
+            # No score means the skill was not analyzed; a catalog average or
+            # a report diff must not read its missing findings as fixed.
+            result.mark_scan_incomplete("quality")
             return result
         if frontmatter_data:
             qs.has_frontmatter = True

@@ -28,7 +28,7 @@ from skillevaluator.models.workflows import (
     WorkflowsManifest,
     WorkflowsStructure,
 )
-from skillevaluator.validators.base import ValidationResult, ValidatorBase
+from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import (
     parse_frontmatter,
     validate_pydantic_model,
@@ -233,16 +233,15 @@ class WorkflowsSchemaValidator(ValidatorBase):
         """Verify workflow is in valid folder hierarchy."""
         result = ValidationResult()
         parts = workflow_path.parts
+        idx = find_layout_folder(workflow_path, "workflows", "team-workflows")
 
-        if "workflows" in parts:
-            idx = parts.index("workflows")
+        if idx is not None and parts[idx] == "workflows":
             # workflows/<workflow-name>/
             if idx == len(parts) - 2:
                 result.add_message(f"Valid general workflow structure: workflows/{parts[-1]}/")
             else:
                 result.add_warning("Unexpected nesting depth for general workflow")
-        elif "team-workflows" in parts:
-            idx = parts.index("team-workflows")
+        elif idx is not None:
             depth = len(parts) - idx - 1
             if depth >= 2:
                 team_name = parts[idx + 1]

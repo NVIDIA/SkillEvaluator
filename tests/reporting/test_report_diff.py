@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from io import StringIO
 from pathlib import Path
 
@@ -436,19 +437,27 @@ def test_json_cleanup_failure_reports_the_temp_file_and_exits_2(
     base = tmp_path / "before.json"
     new = tmp_path / "after.json"
     destination = tmp_path / "diff.json"
-    temporary = destination.with_name(f".{destination.name}.tmp")
+    temporary: Path | None = None
     _write(base, {"version": "1", "finding_groups": []})
     _write(new, {"version": "1", "finding_groups": []})
     original_replace = Path.replace
     original_unlink = Path.unlink
 
     def refuse_replace(self: Path, target: Path) -> Path:
-        if self == temporary:
+        nonlocal temporary
+        if (
+            target == destination
+            and self.parent == destination.parent
+            and self.name.startswith(f".{destination.name}.")
+            and self.name.endswith(".tmp")
+            and len(self.name) > len(f".{destination.name}..tmp")
+        ):
+            temporary = self
             raise OSError(13, "Permission denied")
         return original_replace(self, target)
 
     def refuse_unlink(self: Path, *args: object, **kwargs: object) -> None:
-        if self == temporary:
+        if temporary is not None and self == temporary:
             raise OSError(13, "Resource busy")
         return original_unlink(self, *args, **kwargs)
 
@@ -458,6 +467,7 @@ def test_json_cleanup_failure_reports_the_temp_file_and_exits_2(
     result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
     error_lines = [line for line in result.output.splitlines() if "cannot write diff" in line]
 
+    assert temporary is not None
     assert result.exit_code == 2, result.output
     assert "Traceback" not in result.output
     expected = (
@@ -466,6 +476,38 @@ def test_json_cleanup_failure_reports_the_temp_file_and_exits_2(
     assert error_lines == [expected]
     assert temporary.is_file()
     assert not destination.exists()
+
+
+def test_json_output_ignores_planted_temp_symlink(tmp_path: Path) -> None:
+    if not hasattr(os, "symlink"):
+        pytest.skip("os.symlink is unavailable")
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    destination = tmp_path / "diff.json"
+    victim = tmp_path / "victim.txt"
+    planted = tmp_path / ".diff.json.tmp"
+    _write(base, {"version": "1", "finding_groups": []})
+    _write(new, {"version": "1", "finding_groups": []})
+    victim.write_text("keep me\n", encoding="utf-8")
+    try:
+        planted.symlink_to(victim)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+
+    assert result.exit_code == 0, result.output
+    assert victim.read_text(encoding="utf-8") == "keep me\n"
+    assert not destination.is_symlink()
+    assert destination.is_file()
+    assert json.loads(destination.read_text(encoding="utf-8")) == {
+        "new": [],
+        "fixed": [],
+        "unchanged_count": 0,
+        "skills": [],
+    }
+    assert planted.is_symlink()
+    assert planted.readlink() == victim
 
 
 def test_fixed_findings_do_not_fail_the_gate(tmp_path: Path) -> None:

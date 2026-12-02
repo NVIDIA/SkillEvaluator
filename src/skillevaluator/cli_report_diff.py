@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 import click
@@ -78,12 +81,25 @@ def build_report_diff_command(
 
 
 def _write_diff(path: Path, text: str) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
+    descriptor: int | None = None
+    temporary: Path | None = None
     try:
-        temporary.write_text(text, encoding="utf-8", newline="\n")
+        descriptor, temp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+        )
+        temporary = Path(temp_name)
+        handle = os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+        descriptor = None
+        with handle:
+            handle.write(text)
         temporary.replace(path)
     except OSError as exc:
-        leftover = _unlink_temporary(temporary)
+        if descriptor is not None:
+            with suppress(OSError):
+                os.close(descriptor)
+        leftover = _unlink_temporary(temporary) if temporary is not None else ""
         detail = " ".join((exc.strerror or str(exc)).split())
         message = f"cannot write diff {path}: {detail}"
         if leftover:

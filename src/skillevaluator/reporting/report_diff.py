@@ -9,7 +9,11 @@ spreads to another file is new at that location and unchanged where it
 already was. Locations left over after that pair by file within the same
 finding, in line order, so a finding whose line moved stays unchanged and an
 extra location in that file is new. Absolute paths written from two
-different checkout directories pair after the checkout prefix is removed.
+different checkout directories pair after the checkout prefix is removed;
+that prefix comes from the reports' absolute ``target_path`` values, or else
+from where ``SKILL.md`` sits in each report, and paths stay as written when
+neither establishes it. A catalog member label such as ``[alpha] `` is kept
+and only the path after it is rewritten.
 Severity on a new location comes from the report that contains it (the newer
 report, for anything still present).
 """
@@ -142,7 +146,7 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     added, removed, moved = _pair_by_file(
         [base_locations[key] for key in base_locations.keys() - exact],
         [new_locations[key] for key in new_locations.keys() - exact],
-        _checkout_rewrite(list(base_locations.values()), list(new_locations.values())),
+        _checkout_rewrite(base, new, list(base_locations.values()), list(new_locations.values())),
     )
     base_scores, base_ambiguous = _skill_scores(base)
     new_scores, new_ambiguous = _skill_scores(new)
@@ -175,12 +179,13 @@ def _pair_by_file(
     ``rewrite`` maps the base checkout prefix onto the new one. Returns the
     new locations, the fixed locations, and the number paired.
     """
-    base_by_file: dict[tuple[str, str | None], list[DiffOccurrence]] = defaultdict(list)
-    new_by_file: dict[tuple[str, str | None], list[DiffOccurrence]] = defaultdict(list)
+    base_by_file: dict[tuple[str, str, str | None], list[DiffOccurrence]] = defaultdict(list)
+    new_by_file: dict[tuple[str, str, str | None], list[DiffOccurrence]] = defaultdict(list)
     for item in base:
-        base_by_file[(item.finding_id, _rewritten(_slashed(item.file_path), rewrite))].append(item)
+        label, path = _split_label(item.file_path)
+        base_by_file[(item.finding_id, label, _rewritten(path, rewrite))].append(item)
     for item in new:
-        new_by_file[(item.finding_id, _slashed(item.file_path))].append(item)
+        new_by_file[(item.finding_id, *_split_label(item.file_path))].append(item)
     added: list[DiffOccurrence] = []
     removed: list[DiffOccurrence] = []
     paired = 0
@@ -195,28 +200,40 @@ def _pair_by_file(
 
 
 def _checkout_rewrite(
-    base: list[DiffOccurrence], new: list[DiffOccurrence]
+    base_report: dict[str, Any],
+    new_report: dict[str, Any],
+    base: list[DiffOccurrence],
+    new: list[DiffOccurrence],
 ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     """The checkout prefix change between two reports with absolute paths.
 
     ``quality-check`` writes absolute paths, so the same skill scanned from
-    ``/work/base`` and ``/work/new`` shares no path. When the absolute paths
-    of the two reports share none, each pair of paths with the
-    same file name votes for the prefixes left after their common trailing
-    parts. The prefix pair with the most votes wins; a tie means no rewrite.
+    ``/work/base`` and ``/work/new`` shares no path. When both reports record
+    an absolute ``target_path``, those are the two scan roots. Otherwise the
+    change is read from ``SKILL.md`` paths only: ``SKILL.md`` marks a skill
+    root, while any other file can move inside the skill between two scans.
+    When the two reports share no absolute path, each pair of ``SKILL.md``
+    paths votes for the prefixes left after their common trailing parts. The
+    prefix pair with the most votes wins; a tie, or no ``SKILL.md`` path on
+    either side, means no rewrite, so a finding that moved between two other
+    files stays new in one and fixed in the other.
     """
-    base_paths = {path for path in (_slashed(item.file_path) for item in base) if _is_absolute(path)}
-    new_paths = {path for path in (_slashed(item.file_path) for item in new) if _is_absolute(path)}
+    base_root = _text(base_report.get("target_path")).replace("\\", "/")
+    new_root = _text(new_report.get("target_path")).replace("\\", "/")
+    if _is_absolute(base_root) and _is_absolute(new_root):
+        old_root, current_root = PurePosixPath(base_root).parts, PurePosixPath(new_root).parts
+        return None if old_root == current_root else (old_root, current_root)
+    base_paths = {path for path in (_split_label(item.file_path)[1] for item in base) if _is_absolute(path)}
+    new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
     if not base_paths or not new_paths or base_paths & new_paths:
         return None
-    new_by_name: dict[str, list[tuple[str, ...]]] = defaultdict(list)
-    for path in new_paths:
-        parts = PurePosixPath(path).parts
-        new_by_name[parts[-1]].append(parts)
+    new_skill_files = [PurePosixPath(path).parts for path in new_paths if _is_skill_file(path)]
     votes: Counter[tuple[tuple[str, ...], tuple[str, ...]]] = Counter()
     for path in base_paths:
+        if not _is_skill_file(path):
+            continue
         old = PurePosixPath(path).parts
-        for candidate in new_by_name.get(old[-1], []):
+        for candidate in new_skill_files:
             shared = 0
             while shared < min(len(old), len(candidate)) - 1 and old[-1 - shared] == candidate[-1 - shared]:
                 shared += 1
@@ -226,6 +243,28 @@ def _checkout_rewrite(
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return None
     return ranked[0][0]
+
+
+def _is_skill_file(path: str) -> bool:
+    return PurePosixPath(path).name.lower() == "skill.md"
+
+
+def _split_label(path: str | None) -> tuple[str, str | None]:
+    """Split a catalog member label off an absolute path, with ``/`` separators.
+
+    A catalog scan writes ``[alpha] /work/alpha/SKILL.md`` (nested members
+    stack labels). Returns the label text and the path after it, or an empty
+    label and the whole path when no absolute path follows a label.
+    """
+    slashed = _slashed(path)
+    if slashed is None:
+        return "", None
+    rest = slashed
+    while rest.startswith("[") and "] " in rest:
+        rest = rest.split("] ", 1)[1]
+    if rest != slashed and _is_absolute(rest):
+        return slashed[: len(slashed) - len(rest)], rest
+    return "", slashed
 
 
 def _rewritten(path: str | None, rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None) -> str | None:

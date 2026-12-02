@@ -21,6 +21,15 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider. Gateways
   that require a routing header, such as `x-opencode-session`, previously
   rejected every scan request and left the security check incomplete.
+  Header-routed scans run as SkillSpector's `openai_compatible` adapter, so
+  SkillSpector sizes requests from that adapter's model registry: models with
+  no `openai_compatible` entry (for example the `gpt-5`/`gpt-6` family or
+  `gemini-3.5-flash`) fall back to the default context budget and a smaller
+  output cap. Point `SKILLSPECTOR_MODEL_REGISTRY` at a complete custom
+  registry to restore per-model limits. Header forwarding requires
+  SkillSpector `>= 2.13.5` (managed installs and the Tier 1 CI image pin
+  `2.13.7`); an explicit `SKILLEVALUATOR_SKILLSPECTOR_PATH` override to an
+  older build ignores the headers.
 
 ### Added
 

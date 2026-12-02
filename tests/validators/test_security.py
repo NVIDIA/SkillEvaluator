@@ -5419,6 +5419,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         monkeypatch.setenv("OPENAI_API_KEY", "unrelated-openai-key")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "unrelated-anthropic-key")
         monkeypatch.setenv(retired_name, "unrelated-retired-key")
+        monkeypatch.delenv("SKILL_EVAL_LLM_MODEL", raising=False)
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
         tool_result = ToolResult(
             success=True,
@@ -5632,6 +5633,53 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
             assert uuid.UUID(json.loads(child_env["SKILLSPECTOR_COMPAT_HEADERS"])["x-session"])
             assert "OPENAI_API_KEY" not in child_env
 
+    def test_skillspector_header_routed_scan_uses_compat_adapter_for_openai_only_model(
+        self, monkeypatch
+    ) -> None:
+        """Pin P2-A: a model with only an `openai` registry entry still scans via `openai_compatible`."""
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+        monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "compatible-test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://llm.example.test/v1")
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "gpt-6.1-sol")
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"x-session": "{uuid}"}')
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+
+        child_env = _skillspector_child_env()
+
+        assert child_env["SKILLSPECTOR_PROVIDER"] == "openai_compatible"
+        assert child_env["SKILLSPECTOR_MODEL"] == "gpt-6.1-sol"
+        assert uuid.UUID(json.loads(child_env["SKILLSPECTOR_COMPAT_HEADERS"])["x-session"])
+        assert "OPENAI_API_KEY" not in child_env
+
+    def test_skillspector_extra_headers_without_api_key_runs_without_headers(
+        self, monkeypatch, caplog
+    ) -> None:
+        """Headers without a key are dropped with a debug log; the scan runs without them."""
+        from skillevaluator.provider_config import ProviderConfig
+
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "compatible-model")
+        monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+        monkeypatch.delenv("SKILLSPECTOR_MODEL", raising=False)
+        with patch("skillevaluator.validators.security.resolve_llm_provider") as mock_resolve:
+            mock_resolve.return_value = ProviderConfig(
+                provider="openai-compatible",
+                model="compatible-model",
+                api_key=None,
+                base_url="https://llm.example.test/v1",
+                litellm_model="openai/compatible-model",
+                credential_env="SKILL_EVAL_LLM_API_KEY",
+                base_url_env="SKILL_EVAL_LLM_BASE_URL",
+                extra_headers=(("x-session", "abc"),),
+            )
+            with caplog.at_level("DEBUG", logger="skillevaluator.validators.security"):
+                child_env = _skillspector_child_env()
+
+        assert child_env["SKILLSPECTOR_PROVIDER"] == "openai"
+        assert "SKILLSPECTOR_COMPAT_HEADERS" not in child_env
+        assert any("without custom headers" in record.message for record in caplog.records)
+
     def test_skillspector_child_environment_explicit_compatible_config_overrides_ambient_openai(
         self,
         monkeypatch,
@@ -5642,6 +5690,7 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "resolved-compatible-model")
         monkeypatch.setenv("OPENAI_API_KEY", "ambient-openai-key")
         monkeypatch.setenv("OPENAI_BASE_URL", "https://ambient.example.test/v1")
+        monkeypatch.delenv("SKILL_EVAL_LLM_EXTRA_HEADERS", raising=False)
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
 
         child_env = _skillspector_child_env()
@@ -5664,7 +5713,9 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         monkeypatch.setattr("skillevaluator.provider_config._get_google_access_token", lambda **_kw: "mock-adc-token")
         base_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider_name)
+        monkeypatch.delenv("SKILL_EVAL_LLM_EXTRA_HEADERS", raising=False)
         if provider_name == "openai":
+            monkeypatch.delenv("SKILL_EVAL_LLM_BASE_URL", raising=False)
             monkeypatch.setenv("OPENAI_BASE_URL", base_url)
         else:
             monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", base_url)

@@ -453,9 +453,16 @@ def run_bundle_tier3(
         try:
             result = agent_eval_result_from_engine_run(root, engine, env_mode=options.env_mode)
         except Exception as exc:
-            return advisory_skip_result(f"Tier 3 result normalization failed: {exc}", skill_name=bundle.name)
+            result = advisory_skip_result(f"Tier 3 result normalization failed: {exc}", skill_name=bundle.name)
+            attach_saved_plugin_evidence(result, None, engine)
+            return result
         if result is None:
-            return advisory_skip_result("Tier 3 live evaluation produced no parseable results.", skill_name=bundle.name)
+            result = advisory_skip_result(
+                "Tier 3 live evaluation produced no parseable results.", skill_name=bundle.name
+            )
+            # A run that scored nothing still ran: keep its runtime evidence, as a failed run does.
+            attach_saved_plugin_evidence(result, None, engine)
+            return result
 
     provenance = (engine or {}).get("plugin_provenance")
     provenance = provenance if isinstance(provenance, dict) else {}

@@ -7,7 +7,7 @@ requires = ["setuptools >= 77", "wheel"]
 
 [project]
 name = "skillevaluator"
-version = "1.3.1"
+version = "1.4.0"
 description = "Multi-tier framework for evaluating AI agent skills and plugins with quality gates, security scanning, harness compatibility checks, semantic overlap detection, synthetic evaluation dataset generation, and live agent evaluation that measures how skills affect agent behavior. Includes reusable GitHub Actions and GitLab CI templates, with all-tier evaluation available as an opt-in."
 authors = [{ name = "NVIDIA Corporation" }]
 readme = "README.md"
@@ -56,6 +56,7 @@ dependencies = [
     "click>=8.3.3,<9",
     "idna>=3.10,<4",
     "jinja2>=3.1",
+    "json5>=0.17.3,<1",
     "markdown-it-py>=4.2,<5",
     "packaging>=24",
     "pathspec>=0.12,<2",

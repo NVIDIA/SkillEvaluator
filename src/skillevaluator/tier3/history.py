@@ -303,7 +303,7 @@ def _run_rows(run_dir: Path, selected_agent: str | None) -> list[tuple[dict, dic
 
 def collect_history(skill_path: Path, results_dir: Path | None = None, agent: str | None = None) -> dict:
     """Read the first populated results root, with the usual legacy fallback."""
-    candidates = iter_candidate_results_roots(skill_path, results_dir)
+    candidates = iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
     root, directories = candidates[0], []
     for candidate in candidates:
         if found := history_directories(candidate):

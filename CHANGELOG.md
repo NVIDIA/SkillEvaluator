@@ -6,6 +6,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 - The Tier 3 Security check no longer scores `0.0` for regenerable cache cleanup
   that is one command of a plain sequence, as in `rm -rf .pytest_cache && pytest -q`,
   or a `find . -name __pycache__ -exec rm -rf {} +` command, and it counts

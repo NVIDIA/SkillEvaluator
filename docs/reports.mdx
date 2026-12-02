@@ -2074,7 +2074,7 @@ Exit codes and a ready-made JSON gating recipe live in
 skillevaluator report-diff before.json after.json --fail-on-new=high
 ```
 
-Exit 1 when a new finding is at or above the threshold (`low` when `--fail-on-new` has no severity). Exit 2 when an input is unreadable, is not a SkillEvaluator JSON report, or records a scan that did not finish. Different report versions warn and still compare. The [command reference](/skills/skillevaluator/cli-reference#report-diff) has the JSON fields.
+Exit 1 when a new finding is at or above the threshold (`low` when `--fail-on-new` has no severity). Exit 2 when an input is unreadable, is not a SkillEvaluator JSON report, or records a scan that did not finish. Different report versions warn and still compare. Findings from validators that only one report ran (or that the other report cleanly skipped) are excluded from `new` and `fixed` with a warning. The [command reference](/skills/skillevaluator/cli-reference#report-diff) has the JSON fields.
 
 ## Next steps
 

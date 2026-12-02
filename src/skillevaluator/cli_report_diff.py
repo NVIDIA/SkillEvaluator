@@ -53,7 +53,8 @@ def build_report_diff_command(
 
         BASE is the earlier ``-r json`` report and NEW is the report to review.
         Findings match on stable finding ID and per-location occurrence ID,
-        then by file in line order, so a moved line stays unchanged.
+        then by file in line order, so a moved line stays unchanged. Findings
+        from validators that only one report ran are excluded with a warning.
         Exit 0 unless ``--fail-on-new`` matches. Exit 2 when an input is
         unreadable, not a SkillEvaluator JSON report, or incomplete. A version
         mismatch warns and still compares.

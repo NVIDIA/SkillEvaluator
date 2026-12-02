@@ -42,7 +42,7 @@ from skillevaluator.utils.structured_data import (
     StructuredDataSyntaxError,
     load_bounded_yaml,
 )
-from skillevaluator.validators.base import ValidationResult, ValidatorBase
+from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN, format_validation_location
 from skillevaluator.validators.policy import AUTHOR_SHAPE_PATTERN, ValidationPolicy, default_policy
 
@@ -567,9 +567,9 @@ class SchemaValidator(ValidatorBase):
         result = ValidationResult()
         parts = skill_path.parts
         file_path = str(skill_path)
+        idx = find_layout_folder(skill_path, "skills", "team-skills")
 
-        if "skills" in parts:
-            idx = parts.index("skills")
+        if idx is not None and parts[idx] == "skills":
             if idx == len(parts) - 2:
                 result.add_success(
                     check_name="folder_hierarchy",
@@ -587,8 +587,7 @@ class SchemaValidator(ValidatorBase):
                     ),
                     fail_on_medium=False,
                 )
-        elif "team-skills" in parts:
-            idx = parts.index("team-skills")
+        elif idx is not None:
             depth = len(parts) - idx - 1
             if depth >= 2:
                 result.add_success(

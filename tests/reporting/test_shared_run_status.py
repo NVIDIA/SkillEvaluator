@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.reporting.run_status import Status, resolve_run_status
 
@@ -81,6 +83,32 @@ def test_report_surfaces_share_failure_precedence():
     assert html_data["results"][0]["status"] == "failed"
     sarif = json.loads(SARIFReporter().render_all([result]))
     assert sarif["runs"][0]["properties"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("verdict", "heading", "failed", "incomplete"),
+    [("fail", "### ❌ AGENT_EVAL", 1, 0), ("inconclusive", "### ⚠️ INCOMPLETE AGENT_EVAL", 0, 1)],
+)
+def test_markdown_counts_a_completed_tier3_run_by_its_verdict(verdict, heading, failed, incomplete):
+    from skillevaluator.reporting.html import HTMLReporter
+    from skillevaluator.reporting.markdown import MarkdownReporter
+
+    schema = ValidationResult(validator_name="SCHEMA")
+    schema.add_success("schema", "Schema passed")
+    # A completed Tier 3 run is stored as passed whatever its verdict.
+    tier3 = ValidationResult(validator_name="AGENT_EVAL")
+    tier3.add_success("agent_eval", f"Tier 3 evaluation complete: verdict {verdict.upper()}")
+    tier3.metadata["agent_eval"] = {"verdict": verdict, "summary": {"verdict": verdict}}
+
+    markdown = MarkdownReporter().render_all([schema, tier3])
+    html = HTMLReporter().render_all([schema, tier3])
+    embedded = re.search(r'<script id="report-data" type="application/json">(.*?)</script>', html, re.DOTALL)
+    assert embedded is not None
+    assert json.loads(embedded.group(1))["summary"]["passed_count"] == 1
+    assert "| ✅ Passed | 1 |" in markdown
+    assert f"| ❌ Failed | {failed} |" in markdown
+    assert f"| ⚠️ Incomplete | {incomplete} |" in markdown
+    assert heading in markdown.splitlines()
 
 
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():

@@ -570,6 +570,85 @@ def test_checkout_rewrite_is_not_inferred_when_the_reports_share_a_path() -> Non
     assert [item.file_path for item in diff.fixed] == ["/repo/skills/b/SKILL.md"]
 
 
+def test_finding_moved_between_two_files_of_one_checkout_is_new_and_fixed() -> None:
+    base = _document([_stable_at("/repo/my-skill/references/a/guide.md", 3)])
+    new = _document([_stable_at("/repo/my-skill/references/b/guide.md", 3)])
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.new] == ["/repo/my-skill/references/b/guide.md"]
+    assert [item.file_path for item in diff.fixed] == ["/repo/my-skill/references/a/guide.md"]
+    assert diff.unchanged_count == 0
+
+
+def test_target_path_sets_the_checkout_prefix() -> None:
+    def scan(root: str, folder: str) -> dict:
+        document = _document(
+            [_stable_at(f"{root}/my-skill/SKILL.md", 2), _stable_at(f"{root}/my-skill/references/{folder}/guide.md", 3)]
+        )
+        document["target_path"] = f"{root}/my-skill"
+        return document
+
+    diff = diff_reports(scan("/work/base", "a"), scan("/work/new", "b"))
+
+    assert [item.file_path for item in diff.new] == ["/work/new/my-skill/references/b/guide.md"]
+    assert [item.file_path for item in diff.fixed] == ["/work/base/my-skill/references/a/guide.md"]
+    assert diff.unchanged_count == 1
+
+    same_root = diff_reports(scan("/work/base", "a"), scan("/work/base", "b"))
+    assert (len(same_root.new), len(same_root.fixed), same_root.unchanged_count) == (1, 1, 1)
+
+
+def _catalog(root: str, members: dict[str, list[Finding]]) -> dict:
+    """A catalog report: one result per member folded in with ``merge_with_prefix``."""
+    quality = ValidationResult(validator_name="QUALITY")
+    for name, findings in members.items():
+        member = ValidationResult(validator_name="QUALITY")
+        for finding in findings:
+            member.add_finding(finding)
+        quality.merge_with_prefix(member, name)
+    return json.loads(JSONReporter(include_timestamp=False).render_all([quality]))
+
+
+def test_catalog_scanned_from_two_checkout_directories_is_unchanged() -> None:
+    def scan(root: str) -> dict:
+        return _catalog(
+            root,
+            {
+                "alpha": [_stable_at(f"{root}/alpha/SKILL.md", 2), _other_at(f"{root}/alpha/SKILL.md")],
+                "beta": [_stable_at(f"{root}/beta/SKILL.md", 2)],
+            },
+        )
+
+    base = scan("/work/base")
+    assert base["finding_groups"][0]["occurrences"][0]["file_path"].startswith("[")
+
+    diff = diff_reports(base, scan("/work/new"))
+
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 3)
+
+
+def test_catalog_member_label_is_kept_when_pairing() -> None:
+    base = _catalog("/work/base", {"alpha": [_stable_at("/work/base/alpha/SKILL.md", 2)]})
+    new = _catalog(
+        "/work/new",
+        {
+            "alpha": [_stable_at("/work/new/alpha/SKILL.md", 2)],
+            "beta": [_stable_at("/work/new/alpha/SKILL.md", 2)],
+        },
+    )
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.new] == ["[beta] /work/new/alpha/SKILL.md"]
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+
+
+def _other_at(path: str) -> Finding:
+    return _finding("description_length", "Short", severity=Severity.LOW, path=path, line=4)
+
+
 def test_terminal_controls_in_report_text_are_not_printed() -> None:
     base = _document([_stable()], version="1.0\x1b]0;title\x07")
     new = _document([_stable(), _finding("evil", "red \x1b[31malert\x1b[0m\rgone", path="a\x1bc.md")])

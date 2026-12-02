@@ -212,11 +212,12 @@ def _checkout_rewrite(
     an absolute ``target_path``, those are the two scan roots. Otherwise the
     change is read from ``SKILL.md`` paths only: ``SKILL.md`` marks a skill
     root, while any other file can move inside the skill between two scans.
-    When the two reports share no absolute path, each pair of ``SKILL.md``
-    paths votes for the prefixes left after their common trailing parts. The
-    prefix pair with the most votes wins; a tie, or no ``SKILL.md`` path on
-    either side, means no rewrite, so a finding that moved between two other
-    files stays new in one and fixed in the other.
+    When the two reports share no absolute path, each base ``SKILL.md`` path
+    votes for the one new ``SKILL.md`` path that shares its longest trailing
+    parts (at least the skill folder and ``SKILL.md``, never the whole path);
+    ambiguous or unmatched paths cast no vote. The prefix pair with the most
+    votes wins; a tie, or no votes, means no rewrite, so a finding that moved
+    between two other files stays new in one and fixed in the other.
     """
     base_root = _text(base_report.get("target_path")).replace("\\", "/")
     new_root = _text(new_report.get("target_path")).replace("\\", "/")
@@ -227,18 +228,24 @@ def _checkout_rewrite(
     new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
     if not base_paths or not new_paths or base_paths & new_paths:
         return None
-    new_skill_files = [PurePosixPath(path).parts for path in new_paths if _is_skill_file(path)]
+    by_suffix: dict[tuple[str, ...], list[tuple[str, ...]]] = defaultdict(list)
+    for path in new_paths:
+        if not _is_skill_file(path):
+            continue
+        candidate = PurePosixPath(path).parts
+        for shared in range(2, len(candidate)):
+            by_suffix[candidate[-shared:]].append(candidate)
     votes: Counter[tuple[tuple[str, ...], tuple[str, ...]]] = Counter()
     for path in base_paths:
         if not _is_skill_file(path):
             continue
         old = PurePosixPath(path).parts
-        for candidate in new_skill_files:
-            shared = 0
-            while shared < min(len(old), len(candidate)) - 1 and old[-1 - shared] == candidate[-1 - shared]:
-                shared += 1
-            if shared:
-                votes[(old[:-shared], candidate[:-shared])] += 1
+        for shared in range(len(old) - 1, 1, -1):
+            candidates = by_suffix.get(old[-shared:])
+            if candidates is not None:
+                if len(candidates) == 1:
+                    votes[(old[:-shared], candidates[0][:-shared])] += 1
+                break
     ranked = votes.most_common(2)
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return None

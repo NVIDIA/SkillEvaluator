@@ -4,6 +4,17 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- The Tier 3 Security check no longer scores `0.0` for regenerable cache cleanup
+  that is one command of a plain sequence, as in `rm -rf .pytest_cache && pytest -q`,
+  or a `find . -name __pycache__ -exec rm -rf {} +` command, and it counts
+  `.ipynb_checkpoints` as a regenerable cache. A relative path counts only where
+  the directory is known to be under `/workspace` or `/app`. Each other command
+  of the sequence keeps its own findings, and pipelines, groups, redirections,
+  wrappers such as `sudo` or `sh -c`, and traces that create links keep the
+  finding.
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

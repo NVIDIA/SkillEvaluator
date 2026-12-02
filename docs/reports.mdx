@@ -515,7 +515,7 @@ blocking results keep `::error`; the required gate itself is unchanged.
 folder when the target is outside a Git repository. GitHub resolves it against
 the checkout. On POSIX, GitHub preserves a backslash in an existing file name.
 For a tracked `alpha/design\notes.md`, GitHub emits
-`file=alpha/design\notes.md` and SARIF and JUnit use `alpha/design/notes.md`.
+`file=alpha/design\notes.md` and SARIF and JUnit use `alpha/design%5Cnotes.md`.
 `line=` (and `endLine=` when recorded) is included when the finding has a location.
 `file` is omitted when the path is outside the repository. In a catalog run,
 member skill annotations resolve paths against the catalog's repository root

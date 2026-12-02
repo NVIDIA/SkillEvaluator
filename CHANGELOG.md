@@ -77,6 +77,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `.mcp.json`, including in-bundle aliases, with the declared endpoints.
   If a configuration exceeds inspection limits, the panel marks discovery
   incomplete and labels any count as partial.
+- The host-side Tier 3 report judge honors the configured judge model and tries
+  listed fallback models in order when the provider rejects a missing or
+  inaccessible model. With `LLM_JUDGE_FALLBACK_POLICY=replace`, the host omits
+  Claude's automatic refusal fallback.
 - SARIF rule descriptors no longer carry one finding's message as the rule
   `fullDescription`. GitHub Code Scanning showed the last finding's text next
   to every result for that rule, including results from other skills in a

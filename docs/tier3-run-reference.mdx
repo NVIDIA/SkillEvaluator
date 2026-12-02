@@ -204,7 +204,7 @@ eval cases × agents × attempts × arms
 ```
 
 A standard comparison has two arms (with-skill and without-skill). A bundle run
-with `tier3 evaluate-plugin --lift-mode` can run other arms, and every arm repeats
+with `tier3 evaluate-plugin --lift-mode` (or `validate --lift-mode` with Tier 3 on) can run other arms, and every arm repeats
 every case and attempt: `both` runs three arms per agent, so it multiplies the
 trials of a standard comparison by 1.5, and `ladder` runs four arms for native
 Claude Code (twice the trials) and three for any other agent. Those two modes

@@ -313,8 +313,8 @@ A run of `tier3 evaluate-plugin` keeps its runtime evidence in the run directory
 and writes it into that run's own `report.html` and `tier3-benchmark.md`, so
 `tier3 view` shows it too. `tier3 report-plugin RUN_DIR` replays the same
 evidence in any report format without the bundle, a provider or an execution.
-Runs of a skill are unchanged. See
-[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
+`validate` adds it to its combined reports (`plugin_runtime` in the JSON) when it
+runs a bundle's Tier 3. Runs of a skill are unchanged. See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#use-it-in-the-combined-gate).
 
 When a run loaded the bundle natively, the Component loading section notes that
 staged is not loaded and loaded is not behavior verified. When a hook was
@@ -2017,7 +2017,7 @@ For CI and tooling, two JSON entry points matter:
 - **`validate --tier3` runs** — the combined
   `skillevaluator-output-<timestamp>.json` report embeds the Tier 3 payload
   alongside the Tier 1 and Tier 2 results, so one file covers all three
-  tiers. Each built-in Tier 1 or Tier 2 result carries its validated
+  tiers. A bundle's run adds its `plugin_runtime` evidence. Each built-in Tier 1 or Tier 2 result carries its validated
   `publication_evidence` producer marker alongside finalized gating metadata,
   and the top-level
   `benchmark_policy` records whether Tier 2 and Tier 3 evidence is required for

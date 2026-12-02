@@ -478,6 +478,16 @@ def _skillspector_llm_stderr_failed(stderr: str) -> bool:
     return any(marker in normalized for marker in _SKILLSPECTOR_LLM_FAILURE_MARKERS)
 
 
+def _skillspector_report_confirms_llm(data: dict) -> bool:
+    """Check that a SkillSpector report confirms the requested LLM stage."""
+    metadata = data.get("metadata")
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("llm_requested") is True
+        and metadata.get("llm_available") is True
+    )
+
+
 def _skillspector_report_llm_provenance(report: object) -> dict | None:
     """Return the validated ``metadata.llm_provenance`` of a SkillSpector JSON report, if any."""
     if not isinstance(report, Mapping):
@@ -2129,7 +2139,7 @@ def _skillspector_reference_row_is_advisory(
     statuses = {
         reference.get("status")
         for reference in _skillspector_references_on_line(references, row.get("path"), line)
-        if reference.get("status") in {"missing", "ambiguous"}
+        if reference.get("status") in ("missing", "ambiguous")
     }
     return statuses == {"missing"}
 
@@ -2750,7 +2760,7 @@ def _skillspector_missing_reference_warning(rows: list[Mapping[str, object]]) ->
 
 
 def _skillspector_missing_references_have_rows(references: list, rows: list[Mapping[str, object]]) -> bool:
-    """Whether *references* holds only objects, none ``ambiguous``, each ``missing`` one on the line of a row in *rows*.
+    """Whether *references* has string statuses and each missing reference has a ledger row.
 
     Only the line of a row is read for the names it holds
     (:func:`_skillspector_reference_line_avoids`), so a ``missing`` entry on
@@ -2758,9 +2768,12 @@ def _skillspector_missing_references_have_rows(references: list, rows: list[Mapp
     """
     locations = {(row.get("path"), row.get("start_line")) for row in rows}
     for reference in references:
-        if not isinstance(reference, dict) or reference.get("status") == "ambiguous":
+        if not isinstance(reference, dict):
             return False
-        if reference.get("status") == "missing":
+        status = reference.get("status")
+        if not isinstance(status, str) or status == "ambiguous":
+            return False
+        if status == "missing":
             path, line = reference.get("source_path"), reference.get("line")
             if not isinstance(path, str) or type(line) is not int or (path, line) not in locations:
                 return False
@@ -3990,8 +4003,7 @@ class SecurityValidator(ValidatorBase):
             result.mark_scan_incomplete(stage_name)
             return result
 
-        metadata = data.get("metadata") or {}
-        if use_llm and not (metadata.get("llm_requested") is True and metadata.get("llm_available") is True):
+        if use_llm and not _skillspector_report_confirms_llm(data):
             result.add_error(
                 "skillspector-llm did not confirm available LLM analysis; provider or model diagnostics were redacted"
             )
@@ -4093,6 +4105,7 @@ class SecurityValidator(ValidatorBase):
         baseline_requested: bool = False,
         scanned_root: Path | None = None,
         reference_root: Path | None = None,
+        reconcile_references: Callable[[dict], list[str] | None] | None = None,
     ) -> bool:
         """Return whether JSON is a trustworthy SkillSpector findings report.
 
@@ -4673,6 +4686,8 @@ class SecurityValidator(ValidatorBase):
                             # SkillSpector reports any other gap as partial or failed.
                             result.add_error(_skillspector_reference_caveat_error(ledger_exceptions))
                             return False
+                        # A partitioned caller can prove the targets in another
+                        # scan unit after these source and analyzer checks pass.
                         caveat_notes = _skillspector_reference_caveat_notes(
                             ledger_exceptions,
                             analyzer_statuses,
@@ -4683,9 +4698,11 @@ class SecurityValidator(ValidatorBase):
                             scanned_root,
                             references=analysis_completeness.get("references"),
                             skillspector_version=skillspector_version,
-                            reference_root=reference_root,
+                            reference_root=scanned_root if reconcile_references is not None else reference_root,
                             analysis_completeness=analysis_completeness,
                         )
+                        if caveat_notes is not None and reconcile_references is not None:
+                            caveat_notes = reconcile_references(data)
                         if caveat_notes is None:
                             # As for a partial report's gaps, the findings are
                             # still checked and kept.

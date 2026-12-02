@@ -12368,3 +12368,180 @@ class TestSkillspectorCompleteWithCaveats:
         assert result.errors == [_other_caveat_error(labels)]
         assert not result.findings
         assert not result.warnings
+
+
+@pytest.mark.parametrize(
+    ("case", "child_incomplete"),
+    [
+        ("complete", False),
+        ("llm-owner-proof", False),
+        ("llm-owner-unavailable", True),
+        ("llm-owner-missing-analyzer", True),
+        ("unsafe-root-finding", False),
+        ("missing-target-inspection", True),
+        ("contradictory-owner-reference", True),
+        ("mismatched-target-size", True),
+        ("mismatched-source-size", True),
+        ("mixed-runtime-output", True),
+        ("mismatched-column", True),
+        ("dynamic-destination", True),
+        ("destination-traversal", True),
+        ("fenced-destination", True),
+        ("code-span-decoy", True),
+        ("invalid-component-row", True),
+        ("invalid-reference-status", True),
+    ],
+)
+@patch("skillevaluator.validators.security.Tools")
+def test_plugin_cross_unit_only_accepts_verified_root_references(
+    mock_tools, tmp_path: Path, case: str, child_incomplete: bool
+) -> None:
+    from skillevaluator.tier1.plugin_public import run_public_plugin_validation
+
+    target = "bin/$helper" if case == "dynamic-destination" else "bin/summarize.py"
+    href = f"${{CLAUDE_PLUGIN_ROOT}}/{target}"
+    if case == "destination-traversal":
+        href = "${CLAUDE_PLUGIN_ROOT}/../bin/summarize.py"
+    link = f"Read [the included helper]({href}) before running it."
+    if case == "code-span-decoy":
+        encoded = href.replace("{", "%7B").replace("}", "%7D")
+        link = f"`[decoy]({href})` followed by [actual link]({encoded})."
+    output = "Write the summary to `output/notes.md` and keep it short."
+    header = "---\nname: notes\ndescription: Summarize meeting text into notes.\n---\n\n# Notes\n\n"
+    markdown = header + (f"```md\n{link}\n```\n" if case == "fenced-destination" else link + "\n")
+    if case == "mixed-runtime-output":
+        markdown += f"\n{output}\n"
+    root = _write_skill(
+        tmp_path / "plugin",
+        {
+            ".claude-plugin/plugin.json": '{"name":"notes-plugin"}',
+            target: "print('sample')\n",
+            "skills/notes/SKILL.md": markdown,
+        },
+    )
+
+    llm_enabled = case.startswith("llm-")
+    provenance = json.loads(_SKILLSPECTOR_2_12_LLM_PROVENANCE.read_text(encoding="utf-8"))
+    runs: list[tuple[bool, bool]] = []
+
+    def scanner(args, **_kwargs):
+        view = Path(args[1])
+        child = view.name == "notes"
+        enrichment = "--no-llm" not in args
+        runs.append((child, enrichment))
+        payload = _reference_report("2.13.6")
+        payload["metadata"].update(skillspector_version="2.13.7", has_executable_scripts=not child)
+        payload["skill"]["source"] = str(view)
+        paths = ["SKILL.md"] if child else [".claude-plugin/plugin.json", target]
+        if not child and (case == "missing-target-inspection" or (llm_enabled and not enrichment)):
+            paths.remove(target)
+            payload["metadata"]["has_executable_scripts"] = False
+        payload["components"] = [
+            {
+                "path": path,
+                "type": "python" if path == target else "markdown" if child else "json",
+                "executable": path == target,
+                "size_bytes": (view / path).stat().st_size + int(
+                    (child and case == "mismatched-source-size") or (path == target and case == "mismatched-target-size")
+                ),
+                "lines": len((view / path).read_text().splitlines()),
+            }
+            for path in paths
+        ]
+        ledger = payload["analysis_completeness"]
+        if enrichment:
+            payload["metadata"].update(
+                llm_requested=True,
+                llm_available=child or case != "llm-owner-unavailable",
+                llm_provenance=provenance,
+            )
+            for row in ledger["analyzer_statuses"]:
+                if row["status"] == "disabled":
+                    row.update(status="completed", planned_work=1, completed=1)
+                    row.pop("reason_code", None)
+                    row.pop("message", None)
+            if not child and case == "llm-owner-missing-analyzer":
+                ledger["analyzer_statuses"] = [
+                    row for row in ledger["analyzer_statuses"]
+                    if row["analyzer_id"] != "semantic_security_discovery"
+                ]
+        for field in ("total_components", "scanned_components", "fully_inspected_files"):
+            ledger[field] = len(paths)
+        _set_universal_analyzer_work(payload)
+        caveat = ledger["ledger_exceptions"][0]
+        reference = ledger["references"][1]
+        ledger.update(references=[], ledger_exceptions=[])
+        exit_code = 0
+        if child:
+            sources = [(link, "markdown_link", link.index("$") + 1 + (case == "mismatched-column"))]
+            if case == "mixed-runtime-output":
+                sources.append((output, "quoted_or_code", output.index("output") + 1))
+            for text, kind, column in sources:
+                line = markdown.splitlines().index(text) + 1
+                ledger["references"].append(dict(reference, line=line, reference_kind=kind, column=column, evidence=text))
+                ledger["ledger_exceptions"].append(dict(caveat, start_line=line, end_line=line))
+            if case == "invalid-component-row":
+                payload["components"].insert(0, None)
+            if case == "invalid-reference-status":
+                ledger["references"][0]["status"] = []
+        else:
+            ledger["status"] = "complete"
+            if case == "contradictory-owner-reference":
+                ledger["references"].append(dict(reference, status="uninspected", target_path=target))
+            if case == "unsafe-root-finding":
+                payload["issues"].append(
+                    {
+                        "id": "PE3",
+                        "finding_id": "unsafe-root",
+                        "severity": "HIGH",
+                        "pattern": "Credential Access",
+                        "confidence": 1.0,
+                        "finding": "Unsafe access in root helper",
+                        "location": {"file": target, "start_line": 1},
+                    }
+                )
+                payload["risk_assessment"].update(score=80, severity="HIGH", recommendation="DO_NOT_INSTALL")
+                ledger.update(findings_before_filtering=1, findings_after_filtering=1)
+                exit_code = 1
+        return ToolResult(success=exit_code == 0, stdout=json.dumps(payload), stderr="", exit_code=exit_code)
+
+    mock_tools.skillspector.is_available = True
+    mock_tools.skillspector.version = "2.13.7"
+    mock_tools.skillspector.run.side_effect = scanner
+
+    results = run_public_plugin_validation(root, checks="security", use_llm=llm_enabled)
+    child = next(result for result in results if result.metadata.get("plugin_member") == "skills/notes")
+    owner = next(result for result in results if result.metadata.get("plugin_scan_scope") == "root_owned")
+
+    if case == "llm-owner-proof":
+        assert owner.passed, owner.errors
+        assert owner.metadata["skillspector_llm_provenance"] == provenance
+        assert runs == [(False, False), (False, True), (True, False), (True, True)]
+        assert child.metadata["skillspector_llm_provenance"] == provenance
+        assert "skillspector_llm_applicability" in child.metadata
+        report = json.loads(JSONReporter(include_timestamp=False).render_all([owner, child]))
+        assert [row["skillspector_llm_provenance"] for row in report["results"]] == [provenance, provenance]
+    elif llm_enabled:
+        assert owner.incomplete_scans == ["skillspector-llm"]
+        reason = (
+            "did not confirm available LLM analysis"
+            if case == "llm-owner-unavailable"
+            else "is missing required analyzer evidence"
+        )
+        assert any(reason in error for error in owner.errors)
+        assert runs == [(False, False), (False, True), (True, False)]
+    assert child.is_incomplete is child_incomplete, child.errors
+    if case == "invalid-component-row":
+        assert child.incomplete_scans == ["skillspector"]
+        assert any("'components' entries must be objects" in error for error in child.errors)
+    if case == "invalid-reference-status":
+        assert child.incomplete_scans == ["skillspector"]
+        assert any("reference_missing" in error for error in child.errors)
+    if not child_incomplete:
+        assert child.passed
+        assert any(f"inspected plugin-root file {target}" in warning for warning in child.warnings)
+    if case == "unsafe-root-finding":
+        assert not owner.passed
+        assert owner.metadata["skillspector_score"] == 80
+        assert owner.metadata["skillspector_applicability"]["applicable_risk_score"] == 80
+        assert any(finding.file_path == target and finding.severity == Severity.HIGH for finding in owner.findings)

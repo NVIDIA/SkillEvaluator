@@ -127,7 +127,7 @@ without the scheme, port, or path and does not restrict trial egress.
 Agent and evaluator credentials are always blocked from this configuration.
 
 For a bundle (a prepared runtime package), `tier3 evaluate-plugin --probe-mcp`
-can also check from the host that each URL server answers before the trials, and
+(or `validate --probe-mcp` with Tier 3 on) can also check from the host that each URL server answers before the trials, and
 `--probe-mcp-env` can grant the probe a header variable of its own. That grant is
 separate from the approvals above and from `harbor.runtime_env`. See
 [Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers).

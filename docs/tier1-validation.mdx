@@ -113,6 +113,16 @@ each effective skill path. Read the Harness Check panel for Claude Code's
 predicted loading behavior.
 [Supported manifests and policy options](/skills/skillevaluator/tier1-reference#content-types)
 
+Tier 1 can verify a member skill's literal, single-line `${CLAUDE_PLUGIN_ROOT}`
+Markdown links when a complete static scan or confirmed LLM scan of the plugin
+root lists the exact staged destination. Every caveat must have matching source
+and destination evidence for the scan to pass. Findings at the destination
+still count toward the security result.
+
+To run Tier 3 on the bundle in the same command, use `--tiers 1,3` instead of
+`--tiers 1`. That starts a paid live run; see
+[Use it in the combined gate](/skills/skillevaluator/bundle-evaluation#use-it-in-the-combined-gate).
+
 To review repeated instructions and compare this candidate with existing
 bundles, continue to [Tier 2 plugin overlap](/skills/skillevaluator/tier2-deduplication#check-plugin-overlap).
 

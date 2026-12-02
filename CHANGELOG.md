@@ -22,6 +22,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Native bundle evaluation accepts packages containing only hooks, LSP servers,
+  or supported settings when a selected native adapter can stage them. Each
+  agent's native plan must support a present component; unsupported plans are
+  refused in native mode or fall back in auto mode with the reason recorded.
+  Packages with no runnable plan stop before any trial, naming their components
+  and the selected agents' loading modes. Native refusal messages also retain
+  the reasons that a package is incomplete.
 - Report an advisory paired case-bootstrap interval and contributing case counts
   for Tier 3 skill interactions. Scores and verdicts retain their existing definitions.
 - `validate --skillspector-baseline-for UNIT FILE` selects a reviewed
@@ -76,6 +83,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 folder checks read the layout from the nearest `skills/` or
+  `team-skills/` folder (`workflows/` or `team-workflows/` for workflows), so a
+  correctly placed skill is no longer reported as unexpectedly nested when an
+  ancestor folder has the same name, such as a checkout of a repository named
+  `skills`.
 - Tier 1 verifies literal, single-line `${CLAUDE_PLUGIN_ROOT}` Markdown
   links in bundled skills when a complete static or confirmed LLM root scan
   accounts for the exact target. Unresolved caveats still keep the scan incomplete.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -119,6 +120,77 @@ def test_permission_bypass_hook_is_recorded_as_a_native_refusal(tmp_path: Path) 
     source = prepare_runtime_package(_inventory(tmp_path)).native_source
     assert [hook.rel for hook in source.hooks] == ["hooks/hooks.json"]
     assert [kind for kind, _, _ in source.refusals] == ["hook"]
+
+
+@pytest.mark.parametrize(
+    ("component_file", "config", "applied"),
+    [
+        (
+            "hooks/hooks.json",
+            {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo ready"}]}]}},
+            True,
+        ),
+        (".lsp.json", {"python": {"command": "pylsp", "extensionToLanguage": {".py": "python"}}}, True),
+        ("settings.json", {"agent": "reviewer"}, True),
+        ("settings.json", {"env": {"IGNORED": "value"}}, False),
+    ],
+    ids=["hook", "lsp", "settings", "ignored-settings"],
+)
+@pytest.mark.parametrize(
+    ("load", "agent", "env_mode", "native"),
+    [
+        ("native", "claude-code", "docker", True),
+        ("auto", "claude-code", "docker", True),
+        ("wrapper", "claude-code", "docker", False),
+        ("native", "codex", "docker", False),
+        ("auto", "codex", "docker", False),
+        ("native", "claude-code,codex", "docker", False),
+        ("native", "codex,claude-code", "docker", False),
+        ("auto", "claude-code,codex", "docker", True),
+        ("auto", "codex,claude-code", "docker", True),
+        ("auto", "claude-code", "local", False),
+        ("auto", "hermes", "docker", False),
+    ],
+)
+def test_native_only_components_need_a_supporting_load_decision(
+    tmp_path: Path, component_file: str, config: dict, applied: bool, load: str, agent: str, env_mode: str, native: bool
+) -> None:
+    root = _tree(
+        tmp_path / "plugin",
+        {
+            ".claude-plugin/plugin.json": {"name": "demo"},
+            component_file: config,
+            "evals/evals.json": [{"id": "one", "prompt": "do it"}],
+        },
+    )
+    package = prepare_runtime_package(_inventory(root))
+    assert not package.runnable
+    calls = []
+    expected = nullcontext() if native and applied else pytest.raises(PluginLoadError, match="no runnable component")
+    with expected as refused:
+        outcome = evaluate_prepared_plugin(
+            package,
+            EvaluationOptions(skill_path=root, agents=agent, env_mode=env_mode),
+            work_dir=tmp_path,
+            load=load,
+            evals_source=root / "evals/evals.json",
+            evaluate=lambda _: calls.append(True) or {"execution_status": "succeeded"},
+        )
+        assert outcome.status == "succeeded"
+        for selected in agent.split(","):
+            decision = outcome.provenance["load_decisions"][selected]
+            assert decision["mode"] == ("native" if selected == "claude-code" else "wrapper")
+            if selected == "codex":
+                assert "no runnable component" in decision["reason"]
+                assert all(kind in decision["reason"] for kind in package.native_source.present_types())
+    if not (native and applied):
+        assert not calls and not (root / "evals" / "results").exists()
+        message = str(refused.value)
+        rejected_agent = (
+            "claude-code" if not applied and load == "native" and agent.startswith("claude-code") else "codex"
+        )
+        assert load in message and (rejected_agent if "codex" in agent else agent) in message
+        assert all(kind in message for kind in package.native_source.present_types())
 
 
 SAME_SKILL = "github::owner/repo::skills::csv-loader"

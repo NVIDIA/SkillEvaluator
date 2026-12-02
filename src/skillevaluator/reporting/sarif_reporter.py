@@ -6,6 +6,9 @@
 Produces SARIF 2.1.0 output suitable for GitHub Code Scanning and other SARIF
 consumers. Tier 1 findings with file locations are mapped to ``results``;
 validators without structured findings are omitted.
+
+Existing POSIX file names keep literal backslashes; Windows-style separators
+are normalized when no such native file exists, matching GitHub annotations.
 """
 
 from __future__ import annotations
@@ -118,10 +121,31 @@ def _resolve_for_reporting(path: Path) -> Path:
         return Path(os.path.normpath(resolved.joinpath(*reversed(suffix))))
 
 
+def _native_posix_path(file_path: str, scan_root: Path | None) -> Path | None:
+    """Return *file_path* as given when its backslash is part of an existing POSIX file name.
+
+    On POSIX a backslash is an ordinary file name character, so a tracked
+    ``design\\notes.md`` must not be rewritten to ``design/notes.md``.
+    """
+    if os.sep != "/" or "\\" not in file_path:
+        return None
+    path = Path(file_path)
+    if not path.is_absolute():
+        if scan_root is None:
+            return None
+        candidate = scan_root / path
+    else:
+        candidate = path
+    try:
+        exists = os.path.lexists(candidate)
+    except (OSError, ValueError):
+        return None
+    return path if exists else None
+
+
 def _resolve_artifact_path(file_path: str, scan_root: Path | None) -> Path:
     """Resolve a validator file path against the scanned skill directory."""
-    normalized = file_path.replace("\\", "/")
-    path = Path(normalized)
+    path = _native_posix_path(file_path, scan_root) or Path(file_path.replace("\\", "/"))
     if scan_root is not None and not path.is_absolute():
         return _resolve_for_reporting(scan_root / path)
     if path.is_absolute():
@@ -169,7 +193,7 @@ def _unresolved_artifact_path(file_path: str, scan_root: Path | None) -> Path | 
     ``None`` when the path has a ``..`` segment: after a symlinked directory
     that names a different file than the lexically normalized path would.
     """
-    path = Path(file_path.replace("\\", "/"))
+    path = _native_posix_path(file_path, scan_root) or Path(file_path.replace("\\", "/"))
     if ".." in path.parts:
         return None
     if not path.is_absolute():

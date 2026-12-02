@@ -31,11 +31,20 @@ def _locations(reporter: SARIFReporter, results: list[ValidationResult]) -> list
     return [result["locations"][0]["physicalLocation"] for result in document["runs"][0]["results"]]
 
 
-def test_repeated_findings_do_not_repeat_filesystem_resolution(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("paths", "skill_wide"),
+    [
+        pytest.param(("SKILL.md", "script name.py"), False, id="files"),
+        pytest.param((".",), True, id="skill-directory"),
+        pytest.param(("",), True, id="no-file"),
+    ],
+)
+def test_repeated_findings_do_not_repeat_filesystem_resolution(
+    tmp_path: Path, paths: tuple[str, ...], skill_wide: bool
+) -> None:
     scan = tmp_path / "skill"
     scan.mkdir()
-    paths = ["SKILL.md", "script name.py"]
-    for path in paths:
+    for path in ("SKILL.md", "script name.py"):
         (scan / path).write_text("example\n", encoding="utf-8")
     reporter = SARIFReporter(include_timestamp=False, workspace_root=tmp_path, scan_root=scan)
     single = ValidationResult(validator_name="FIRST", findings=[_finding(path, 1) for path in paths])
@@ -55,6 +64,11 @@ def test_repeated_findings_do_not_repeat_filesystem_resolution(tmp_path: Path) -
     with patch("os.path.realpath", wraps=realpath) as resolve:
         locations = _locations(reporter, results)
         assert resolve.call_count == unique_file_calls
+    if skill_wide:
+        assert locations == [{"artifactLocation": {"uri": "skill/SKILL.md"}, "region": {"startLine": 1}}] * sum(
+            len(result.findings) for result in results
+        )
+        return
     assert locations == [
         {
             "artifactLocation": {"uri": uri},
@@ -66,12 +80,13 @@ def test_repeated_findings_do_not_repeat_filesystem_resolution(tmp_path: Path) -
     ]
 
 
-def test_reused_reporter_resolves_changed_scan_root(tmp_path: Path) -> None:
+@pytest.mark.parametrize("file_path", ["SKILL.md", ".", ""])
+def test_reused_reporter_resolves_changed_scan_root(tmp_path: Path, file_path: str) -> None:
     for directory in ("first", "second"):
         (tmp_path / directory).mkdir()
         (tmp_path / directory / "SKILL.md").write_text("example\n", encoding="utf-8")
     reporter = SARIFReporter(include_timestamp=False, workspace_root=tmp_path, scan_root=tmp_path / "first")
-    results = [ValidationResult(validator_name="TEST", findings=[_finding("SKILL.md", 1)])]
+    results = [ValidationResult(validator_name="TEST", findings=[_finding(file_path, 1)])]
     assert _locations(reporter, results)[0]["artifactLocation"]["uri"] == "first/SKILL.md"
     reporter.scan_root = tmp_path / "second"
     assert _locations(reporter, results)[0]["artifactLocation"]["uri"] == "second/SKILL.md"

@@ -8,7 +8,8 @@ components it ships. `tier3 evaluate-plugin` runs the same live comparison as
 [Tier 3: Live Agent Evaluation](/skills/skillevaluator/tier3-live-evaluation)
 on a whole bundle: real agents attempt your eval cases **with the bundle** and
 **without it**, and the run keeps what it observed about how the bundle loaded
-and behaved.
+and behaved. `validate` can run the same workflow as the live tier of its combined
+gate (see [Use it in the combined gate](#use-it-in-the-combined-gate)).
 
 Bundle evaluation, native loading, and hook census are available from GitHub
 source. PyPI 1.2.1 predates the bundle commands. Follow the **GitHub source** tab
@@ -66,11 +67,13 @@ them, the ones it adds, and the ones it does not offer.
 <Note>
 An authored `evals/config.yml` at the bundle root can set the loading mode
 (`plugin.load`), the lift mode (`plugin.lift_mode`) and setup retries
-(`harbor.trial_retries`). The command has no flag for setup retries;
-`--plugin-load` overrides the loading mode and `--lift-mode` overrides the lift
-mode. The config has no key for the host probe: only `--probe-mcp` turns it on
-(see [Probe URL MCP servers](#probe-url-mcp-servers)). This page describes the
-defaults.
+(`harbor.trial_retries`). `--plugin-load`, `--lift-mode` and `--trial-retries`
+override them for one run. The config has no key for the host probe: only
+`--probe-mcp` turns it on (see [Probe URL MCP servers](#probe-url-mcp-servers)).
+A bundle's config applies even when the command line names no option, so the run
+announces a loading mode other than `wrapper` and any setup retries, and says where
+each came from (see [How agents load the bundle](#how-agents-load-the-bundle)).
+This page describes the defaults.
 </Note>
 
 ## Add a dataset
@@ -109,9 +112,12 @@ The default folder still sits inside your authored tree, so Git reports it
 unless you ignore it: **in CI, pass `--results-dir` or set
 `SKILLEVALUATOR_RESULTS_DIR` to a folder outside the bundle.**
 
-The saved-run commands read the skill-style location by default, so give them
-the same results folder. The run prints these commands with your folder filled
-in, using PowerShell syntax on Windows:
+The saved-run commands accept the bundle root or a supported manifest file.
+They look first in `--results-dir`, then in `SKILLEVALUATOR_RESULTS_DIR`,
+then in the bundle's default results folder, and runs saved under
+`<bundle>/evals/results` by earlier versions are found too. Pass the same
+`--results-dir` if you used a custom folder. The run prints these commands with
+your folder filled in, using PowerShell syntax on Windows:
 
 ```bash title="Read a saved bundle run"
 skillevaluator tier3 view ./my-bundle --results-dir ./bundle-results
@@ -132,7 +138,29 @@ baseline arm is the same ordinary run in every mode.
 | `auto` | `native` where the agent and environment support it. Otherwise the wrapper, with the reason recorded in the run and printed as `(fell back)`. Hermes stays on the wrapper. |
 
 The option overrides `plugin.load` in `evals/config.yml`; with neither, the
-wrapper is used. The run prints one line per agent when it finishes:
+wrapper is used. A mode other than `wrapper` is announced with the arms, just before
+the first agent starts, and so are any setup retries (`--trial-retries`, or
+`harbor.trial_retries` in the config). Each line names where its value came from:
+the option, or `evals/config.yml`. A bundle you did not write can set either one
+without an option on your command line, so read these lines in a CI log. This is the
+announcement of a bundle whose config sets `plugin.load: native`,
+`plugin.lift_mode: both` and `harbor.trial_retries: 5`, run with
+`--agents claude-code --n-attempts 2` on a five-case dataset (`tier3 evaluate-plugin`
+and `validate` print the same lines):
+
+```text
+Lift mode: both. Arms per agent (trials = 5 cases x 2 x arms):
+  claude-code: full bundle, baseline, member skills (3 arms, 30 trials, 1.5x an effectiveness run)
+Every arm runs every case and attempt, and --max-attempts-total counts all of them.
+Loading mode: native (evals/config.yml).
+Setup retries: up to 5 (evals/config.yml); each retry repeats every arm.
+```
+
+A retry runs the whole evaluation again, so it repeats every arm. It happens only
+when every trial of every arm failed because an agent's setup could not reach the
+network. A run with wrapper loading and no retries prints neither line.
+
+The run prints one line per agent when it finishes:
 
 ```text
 Bundle loading (requested: auto):
@@ -209,12 +237,17 @@ Where each adapter puts the bundle, inside the task container:
   finding does not make the adapter stage it: `native` refuses, and `auto` falls
   back. An agent that would not stage that type (Codex never stages hooks) is
   not affected.
+- A package with no portable runnable component when a selected agent cannot
+  stage any of its component types natively, for example only hooks with Codex.
+  `native` refuses the run if any selected agent cannot load a present type.
+  `auto` records a wrapper fallback for that agent and refuses the run if no
+  selected agent can load the package natively.
 
-A refusal or fallback is decided before any trial starts. A component the adapter
-cannot stage is a different case: it fails while the run stages its tasks, for
-example an MCP server that references a host environment variable the operator
-has not approved. That also stops the run before any trial, and `auto` does not
-fall back for it.
+A refusal or fallback is decided before any trial starts. An otherwise supported
+component can still fail while the run stages its tasks, for example an MCP
+server that references a host environment variable the operator has not approved.
+That also stops the run before any trial, and `auto` does not fall back for that
+staging error.
 
 ## Measure what the bundle adds
 
@@ -230,8 +263,11 @@ every arm runs every case and attempt.
 | `both` | Both questions. | Full bundle, baseline, member skills (3) |
 | `ladder` | Both questions, and whether the bundle's packaging adds anything beyond its loose parts. | Full bundle, baseline, member skills, loose parts (4) |
 
-The reports name the arms `with_skill` (the full bundle), `without_skill` (the
-baseline), `sum_of_parts` (the member skills) and `loose_parts`.
+The saved JSON and the runtime sections of the reports name the arms `with_skill`
+(the full bundle), `without_skill` (the baseline), `sum_of_parts` (the member
+skills) and `loose_parts`. The console and the rest of the reports call the first
+two `with bundle` and `without bundle` (see
+[What the scores call the bundle](#what-the-scores-call-the-bundle)).
 
 The loose-parts arm puts the same skills, rules, MCP servers, subagents, commands
 and hooks where Claude Code loads them with no bundle around them. What cannot
@@ -470,8 +506,9 @@ probe has already sent its requests.
 ## Read the evidence
 
 The run directory holds the usual Tier 3 files (`result.json`, `run_config.json`,
-`what_to_fix.json` and one folder per agent) and two bundle-specific records,
-`plugin_runtime_report.json` and `plugin_runtime_evidence.json`. A run that
+`what_to_fix.json` and one folder per agent) and the bundle records
+`plugin_static_report.json`, `plugin_runtime_report.json` and
+`plugin_runtime_evidence.json`. A run that
 launched the member-skills or loose-parts arm also writes
 `private_comparisons.json`, the record of those comparisons.
 
@@ -498,8 +535,10 @@ qualifies. The runtime sections cover:
 
 A section with nothing recorded says `No retained observations for this section`.
 
-The report also carries a summary of the bundle's static inventory, under the
-`Plugin static evidence` heading.
+The HTML report opens on the live evaluation. Select **Static preflight** to
+see the manifest and component inventory recorded before the trials. Its
+status reflects the preflight checks. `tier3 view` includes the saved static
+and runtime evidence when it rebuilds a missing HTML report.
 
 To export a saved run without the bundle, a provider or any execution, replay
 its snapshot:
@@ -554,6 +593,50 @@ stages no census wrapper, and a census file in any other arm is ignored. The
 census never changes a score, and a run that staged no hook has no Hook census
 section.
 
+### What the scores call the bundle
+
+A run measures the whole bundle against a baseline that has none of it, so the
+console summary, the run directory's `report.html` and `tier3-benchmark.md` name
+the arms after the bundle and the headline measure after what it compares. When
+`tier3 view` rebuilds a missing `report.html` from a saved run, it does the same;
+it opens an existing report as it was saved. `validate` uses the same wording for the Tier 3 rows,
+the summary and the combined reports of a bundle run.
+
+| A skill run says | A bundle run says |
+| --- | --- |
+| `OVERALL SKILL LIFT`, `Skill Lift`, `Skill Uplift` | `OVERALL LIFT OVER BASELINE`, `Lift over baseline`, `Bundle Uplift` |
+| `with skill`, `without skill`, `No skill` (also capitalized, or hyphenated as `with-skill` and `no-skill`) as arm labels, in the case table, the pass-rate, evidence-volume and token tables, and the per-trial rows; the count `skill 10/10` in the token tables | `with bundle`, `without bundle`, `No bundle` (the same variants), and `bundle 10/10` |
+| `skill helps` and `skill hurts` in the console's verdict line, and the same words in its `mixed:` verdicts | `bundle helps` and `bundle hurts`, and the same words in its `mixed:` verdicts |
+| `Skill:` in the card's metadata, `whether the skill:` in its purpose and the other card sentences that name the thing measured, such as the Freshness line; the sentences of `report.html` that define the arms and the lift; the run-level next steps that name the skill | The same lines naming the bundle |
+
+`Lift over baseline` and the card's `Bundle Uplift` compare the with-bundle arm
+against the baseline. `Bundle lift` in Paired comparisons instead compares the
+full bundle against its member skills. An `integration` run has no baseline arm,
+so it prints no such figure and the console says `lift not measured`.
+
+This is display text only. Field names, file names and saved JSON keep their
+names (`with_skill`, `without_skill` and `lift` in `result.json`, the arm names in
+the runtime sections, run folders such as `claude-code/with-skill/`), and so do
+names about a skill the bundle carries, such as the `Skill Execution` signal and
+`expected_skill`. The headings of the page and the card keep the wording they have
+for a bundle, such as `Plugin evaluation` in `report.html` and
+`Plugin Benchmark: NAME` in the card (see [Read the evidence](#read-the-evidence)).
+Other wording keeps `skill` too: the dimension questions in the card's Scoring
+Methodology section, the `Skill effect` conclusion in the console feedback and the
+report's Insights, the fix advice under `How to improve` with its `[skill]` tags
+(written once with the run and saved in `what_to_fix.json`), the messages about an
+arm that failed or did not complete, such as `with-skill run incomplete`, the live
+progress lines (the run plan's `Skill-lift evaluation` and `With skill` fields
+among them) and `--help` text, `tier3 compare`, and the files
+`tier3 report-plugin` exports. A bundle's member skills are skills. The output of
+a skill run is unchanged.
+
+The pages that explain scoring,
+[Tier 3 results](/skills/skillevaluator/tier3-results) and
+[Reports](/skills/skillevaluator/reports#skill-lift), were written for skills; for
+a bundle run, read `Skill Lift` there as `Lift over baseline` and `with skill` as
+`with bundle`.
+
 ## Credential canary
 
 A run plants a random decoy credential in the generated tasks of every arm, the
@@ -586,8 +669,110 @@ Pass --block-on-incomplete to fail a run in this state.
 
 The exit status is unaffected by default, because an incomplete package can still
 give useful scores. Add `--block-on-incomplete` to exit with status 1 when the
-package is incomplete. A package with **nothing** to run, meaning no skill, rule,
-MCP server or text component, is refused before any trial.
+package is incomplete. (`validate` has no such flag: see
+[Use it in the combined gate](#use-it-in-the-combined-gate).) A package with
+**nothing** to run is refused before any trial: no skill, rule, MCP server or
+text component, and no hook, LSP server or supported setting that a selected
+agent loads natively (`--plugin-load native` or `auto`; with `wrapper`, the
+default, hooks, LSP servers and settings never count).
+
+## Use it in the combined gate
+
+`skillevaluator validate` checks a bundle with Tier 1 and Tier 2 by default and
+starts no live run. Ask for Tier 3 with `--tiers 1,3`, `--tier3` or `--full`, and
+after the earlier tiers have printed it runs the workflow of
+`tier3 evaluate-plugin` on the bundle and adds the result to the combined reports.
+`--tiers 1,3` runs Tier 1 and Tier 3 only; `--tier3` and `--full` add Tier 3 to the
+default Tier 1 and Tier 2.
+
+```bash title="Ask for a live bundle run in the combined gate"
+skillevaluator validate ./my-bundle --tiers 1,3 --lift-mode both \
+  --agents claude-code --results-dir ./bundle-results
+```
+
+**This is a paid run.** It launches the arms and trials that `tier3 evaluate-plugin`
+would, under the same cost controls (`--max-cases`, `--n-attempts`,
+`--max-attempts-total`, and `--max-cost-usd` with `--price-file`), and prints the
+arms, a loading mode other than `wrapper` and any setup retries before the first
+trial, as the command does.
+
+- **Options.** `validate` takes the five run options of the command
+  (`--plugin-load`, `--lift-mode`, `--probe-mcp` and `--no-probe-mcp`,
+  `--probe-mcp-env`, `--trial-retries`), declared once for both commands, and its own
+  Tier 3 flags, such as `--agents`, `--env-mode`, `--n-attempts` and
+  `--skip-baseline`. `--policy`, `--profile` and `--repo-root` go to the run too.
+  `PATH` is the bundle root or a manifest file, as for the command. The
+  [CLI reference](/skills/skillevaluator/cli-reference#validate) lists the flags.
+- **What is refused first.** These exit with status 2 before any tier starts: a
+  run option given for a target that is not a bundle, `--probe-mcp-env` without
+  `--probe-mcp` (for any target and tier selection), `--skip-baseline` with
+  `--lift-mode both` or `ladder`, and, with Tier 3 on for a bundle, `--autopilot`,
+  `--include-skills` and `--copy-repo`. A bundle has no generated dataset, so
+  `--full` runs Tier 3 without autopilot and writes nothing into `evals/`. With
+  Tier 3 off (`--tiers 1,2`, the default, `--no-tier3`) the run options are
+  ignored and no run starts.
+
+  ```text
+  Error: --lift-mode requires a bundle target (--type plugin).
+  Error: --autopilot does not apply to a bundle: tier3 evaluate-plugin generates no dataset. A bundle's cases come from evals/ at its root or from its member skills.
+  ```
+
+- **Advisory by default.** Tier 3 changes the exit status only with
+  `--block-on-agent-eval`. Without it a run exits 0 even when its quality verdict
+  is FAIL. With it, only a completed PASS verdict with complete attempt coverage
+  and a complete package passes.
+- **Where results go.** As in [Where results go](#where-results-go): `--results-dir`,
+  then `SKILLEVALUATOR_RESULTS_DIR`, then `<bundle>/results`, with each run in
+  `<results>/<bundle folder name>/<run ID>/`. In CI, pass a folder outside the
+  bundle. The combined reports go to `--output-dir` as for any `validate` run.
+- **What you see.** Tier 1 and Tier 2 print before the Tier 3 run starts. The compact
+  view adds a `bundle` row (the loading and lift modes), a `run` row with the run
+  directory and a `card` row with the benchmark card. `--verbose` prints what the
+  command prints: the arms, each agent's loading decision, the run directory, the
+  report and card paths and the commands to read the run again.
+- **No cases.** A bundle with no root `evals/evals.json` and no member dataset is
+  reported as a Tier 3 result that needs an evaluation dataset, and the message says
+  where to add cases (see [Add a dataset](#add-a-dataset)). No trial runs and nothing
+  is written into the bundle. It exits 0, or 1 with `--block-on-agent-eval`. In the
+  JSON report, `tier3_applicability.reason_code` is `eval_dataset_required`.
+- **A refused run.** Any other reason the workflow stops before a trial (see
+  [Before any trial](#before-any-trial)) does not end `validate`. Tier 1, Tier 2
+  and the combined reports are still written, and Tier 3 shows as skipped with the
+  reason:
+
+  ```text
+  Tier 3 live evaluation skipped: --plugin-load native is not supported for claude-code: local environment mode runs the agent on the host, and native staging needs a task container
+  ```
+
+  The exit status is 0, or 1 with `--block-on-agent-eval`. Tier 3 does not wait for
+  Tier 1, as for a skill. The workflow checks the bundle's manifest and component
+  inventory (the manifest schema, hooks, MCP servers and references) against the same
+  policy and refuses with `plugin policy blocks runtime evaluation: <check>` when that
+  check rates a finding blocking; Tier 1 itself exits 1. Any other Tier 1 finding leaves
+  the run going, so the paid trials still start: a member skill's own `SKILL.md`
+  findings, tree coverage, PII, hidden text, secrets and code risk. `--fail-fast` skips
+  Tier 2 but not Tier 3. Run `--tiers 1` first to read Tier 1 before paying for Tier 3.
+- **A failed run.** A run that fails after some agents scored keeps their scores and
+  lists each error once. One that fails with nothing scored is a skipped Tier 3
+  result (`Tier 3 live evaluation did not complete: <reason>`) that still carries
+  the run's retained runtime evidence.
+- **An incomplete package.** The Tier 3 result is marked incomplete and each reason is
+  added to its warnings. `validate` has no `--block-on-incomplete`: the package
+  fails the gate only with `--block-on-agent-eval`. The compact view says
+  `INCOMPLETE: 2 reasons, see report` in the `bundle` row, and `--verbose` prints
+  each reason, then `Pass --block-on-agent-eval to fail a run in this state.`
+- **The reports.** The combined JSON, HTML, Markdown, SARIF and terminal reports
+  carry the run's retained runtime evidence next to the Tier 1 inventory. In the
+  JSON it is `plugin_runtime`, equal to the run's `plugin_runtime_report.json`,
+  beside `plugin_static`, and `tier3_applicability.source_kind` is `plugin`. They use
+  the [wording of a bundle run](#what-the-scores-call-the-bundle).
+  `validate` reads the run directory the workflow returned, never the newest run in
+  the results folder.
+- **BENCHMARK.md.** `validate` also writes a `BENCHMARK.md` card for the bundle to
+  the report directory, from the same combined results. The run directory's
+  `tier3-benchmark.md` stays the card for the run itself.
+- **Insights.** The Tier 3 conclusions and recommendations in the combined report are
+  the rule-based ones: `validate` makes no extra model call to write them.
 
 ## Before any trial
 
@@ -617,6 +802,15 @@ These stop the run with exit status 1, except that a linked or unparseable
 with lift mode `both` or `ladder` and the probe grant errors above are reported
 as usage errors with exit status 2. A run that completes exits with status 0, even
 when its quality verdict is FAIL.
+
+Under `validate`, only `--skip-baseline` together with `--lift-mode both` or `ladder`
+on the command line and the probe grant errors stop the command with exit status 2,
+before any tier starts. Every other item above, including a `both` or `ladder` lift mode
+set in `evals/config.yml`, an `evals/config.yml` the workflow cannot read and `--max-cost-usd`
+without a price file, becomes a skipped Tier 3 result with the message, and a bundle with
+no cases becomes the dataset-needed result described in
+[Use it in the combined gate](#use-it-in-the-combined-gate). Either way the exit status is
+0, or 1 with `--block-on-agent-eval`.
 
 ## Limits of the evidence
 
@@ -662,4 +856,17 @@ when its quality verdict is FAIL.
   container image or a provider, so check the first result you get from a real
   agent before relying on a clean one.
 - A run that skips cases with `--max-cases` is not publication evidence.
-- Console and report wording that says `skill` still says it for a bundle run.
+- The combined path of `validate` is exercised by offline tests only: the real bundle
+  workflow with the Harbor launch, the provider and the prerequisites faked, and a faked
+  engine for the failure cases. It has not been run with a live agent, a container image
+  or a provider, and the live terminal view has not been checked on a real terminal.
+  Check the first result you get against what you expect.
+- `--hook-waivers` and `--pii-waivers` apply to Tier 1. The workflow's own static check,
+  which can stop the run before any trial, does not read them.
+- With the default results folder inside the bundle, a second `validate` run starts with
+  the first run's results in the tree. The offline test of that case ran with Tier 2
+  skipped, so it did not check Tier 2 on retained results: keep results outside the
+  bundle in CI.
+- A bundle run's console and reports say `bundle` only where
+  [What the scores call the bundle](#what-the-scores-call-the-bundle) lists it.
+  Other wording still says `skill`.

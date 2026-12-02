@@ -541,8 +541,9 @@ in the [plugin walkthrough](/skills/skillevaluator/tier2-deduplication#check-plu
 - `tier2 dedup-scan PLUGIN` checks duplicate skill and rule references in
   `agent_plugin.yaml` or `agent_plugin.yml` and repeated content within each
   bundled skill. A bundle with no catalog records cross-catalog comparisons as
-  skipped. If you supply a catalog that cannot be used, the report gives the
-  reason and shows the requested comparisons did not run.
+  skipped. If you supply a missing, malformed, or incompatible catalog, the
+  report gives the reason, marks the affected comparisons incomplete, and exits with status
+  `1`. Completed overlap findings remain advisory.
 - `tier2 similarity-check COLLECTION --type plugin --save-catalog FILE` builds
   a description catalog. Use a destination outside the collection. This
   indexes plugin names and descriptions and comparable bundled skills. If a
@@ -570,11 +571,62 @@ applies when a plugin query loads a version 1 skill catalog.
 The shared bundle context budget defaults to 512 chunks and 25,000,000 scalar
 comparisons across bundled skills. Context analysis also caps work at 32 bundled
 skills, 256 files, 8 MiB of text, 100 chat reviews and 1,000,000 prompt
-characters. A budget stop leaves the affected context check incomplete.
-Review `plugin_context_budget` and `work_limit` in the JSON result. The
-`--plugin-context-max-chunks` and
-`--plugin-context-max-scalar-comparisons` flags adjust the shared chunk and
-comparison limits.
+characters across the bundle, and each member skill keeps the per-skill limits in
+[Defaults and safety limits](#defaults-and-safety-limits). A budget stop leaves
+the affected context check incomplete. Two flags adjust the shared chunk and
+comparison limits:
+
+| Flag | Default | Accepts |
+| --- | --- | --- |
+| `--plugin-context-max-chunks` | `512` | 1 to 32,768 |
+| `--plugin-context-max-scalar-comparisons` | `25000000` | 1 to 536,346,624 |
+
+`validate`, `dedup-scan` and `context-optimization-check`, including
+`tier2 dedup-scan` and `tier2 context-optimization-check`, take them for a
+bundle. For any other target they are a usage error (exit status 2). Direct
+`tier2 PATH` and `similarity-check` do not take them. They change only the
+context check of the member skills, not catalog comparisons or similarity
+thresholds.
+
+```bash title="Allow more context work for a larger bundle"
+skillevaluator tier2 dedup-scan ./my-bundle \
+  --plugin-context-max-chunks 1024 \
+  --plugin-context-max-scalar-comparisons 100000000
+```
+
+Before any provider request, the check adds up the members' chunks in turn and
+stops as soon as the total passes the chunk limit, or the file or text limit. A
+member's comparison work is its chunk pairs, `n * (n - 1) / 2`, multiplied by the
+embedding width. Members run one after another, and each draws on what the
+earlier members left rather than on an equal share. Every member must return the
+same embedding width: the first embedding response sets it, and a member with a
+different width is incomplete. A member whose work would exceed what is left
+stops before its next embedding request; once an earlier member has set the
+width, that is before its first.
+
+For example, a bundle of 18 member skills with 716 chunks in all, and 32,652
+chunk pairs within its members, stops at the default chunk limit before any
+embedding request. With the allowance in the command above and 2,048-dimensional
+embeddings, no member stops at the chunk or comparison limit, and the check uses
+32,652 x 2,048 = 66,871,296 of its 100,000,000 scalar comparisons. The
+cluster-review and prompt-character limits still apply, and whether they stop a
+member depends on how much of its content is similar.
+
+Each bundle context result in the JSON report carries `plugin_context_budget`:
+`limits` (`chunks`, `scalar_comparisons`, `llm_cluster_reviews`,
+`prompt_chars`), `consumed` (`chunks_collected`, `chunks_embedded`,
+`scalar_comparisons`, `llm_clusters_submitted`, `prompt_chars_submitted`) and
+`vector_dimension`. `chunks_embedded` counts validated embedding vectors, and
+`llm_clusters_submitted` and `prompt_chars_submitted` count the cluster reviews
+sent to the chat model and their prompt characters, system prompt included. A
+check that a limit stopped also has a `work_limit` record whose `check_name`
+names the limit, such as `plugin_content_limit` or `scalar_comparison_limit`.
+The HTML report shows the chunks collected and the scalar comparisons consumed
+against their limits, as in this line for the example above:
+
+```text
+Plugin context budget: 716/1024 chunks collected; 66871296/100000000 scalar comparisons consumed.
+```
 
 ## Run the registry overlap pilot
 

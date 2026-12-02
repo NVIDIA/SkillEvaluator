@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Use the release-generated copy with reviewed workflow and image pins.
+# The image uses the default OSS validation policy for public and private repos.
+# No internal/external input is needed; report visibility is configured separately.
+name: Skill checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  # PR comments or hosted reports: uncomment this, then refresh trusted-caller-blobs.
+  # id-token: write
+jobs:
+  skills:
+    uses: NVIDIA/SkillEvaluator/.github/workflows/evaluate-skills.yml@108fab86c5c0a8e1548289c036f0977a8c934bf3
+    with:
+      image: ghcr.io/nvidia/skillevaluator-tier1@sha256:8dc128ce8c6b1159115ad11ff6144253ab538227ce4f904c54a00c4bce15dc13
+      paths: skills
+      min-score: 70
+      # Enable only after the reviewed baseline manifest reaches the target branch.
+      security-baselines: false
+      scan-mode: auto
+      llm: false

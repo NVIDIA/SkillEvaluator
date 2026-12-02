@@ -15,20 +15,28 @@ import json
 import os
 import re
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from skillevaluator import __version__
+from skillevaluator.constants import SKILL_MANIFEST_VARIANTS
 from skillevaluator.reporting.base import ReporterBase
 from skillevaluator.reporting.run_status import resolve_run_status
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from skillevaluator.models import Finding, ValidationResult
+
+    _ArtifactResolution = tuple[str | None, tuple[dict[str, Any], bool] | None]
+    _ArtifactResolver = Callable[[str | None], _ArtifactResolution]
 
 _SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 _TOOL_URI = "https://github.com/NVIDIA/SkillEvaluator"
 _RULE_ID_PATTERN = re.compile(r"[^A-Za-z0-9._/-]+")
+_SKILL_WIDE_NOTE = "This finding applies to the whole skill and is reported at its manifest."
 
 
 def _sanitize_rule_component(value: str) -> str:
@@ -61,17 +69,21 @@ def _finding_severity_value(finding: Finding) -> str:
 
 
 def _rule_descriptor(finding: Finding, validator_name: str) -> dict[str, Any]:
+    """Return a rule descriptor that is independent of any one finding.
+
+    One descriptor is kept per rule ID, so it must not carry a finding's
+    message: GitHub shows the rule description next to every result for the
+    rule, and the last finding would describe all of them. Each result keeps
+    its own ``message``.
+    """
     rule_id = _rule_id(validator_name, finding.check_name)
     severity = _finding_severity_value(finding)
-    descriptor: dict[str, Any] = {
+    return {
         "id": rule_id,
         "name": finding.check_name,
         "shortDescription": {"text": finding.check_name},
         "defaultConfiguration": {"level": _severity_to_level(severity)},
     }
-    if finding.message:
-        descriptor["fullDescription"] = {"text": finding.message}
-    return descriptor
 
 
 def _positive_start_line(line_number: Any) -> int | None:
@@ -221,12 +233,67 @@ def _normalize_artifact_uri(
     return _relative_reference(path.as_posix())
 
 
+def _skill_manifest(scan_root: Path) -> Path | None:
+    """Return the scanned skill's manifest file, if it has one.
+
+    Directory entries are matched by exact name so that a case-insensitive
+    file system does not report ``SKILL.md`` for a checkout that has
+    ``skill.md``; the URI must name the file as the repository stores it.
+    """
+    try:
+        names = {entry.name for entry in os.scandir(scan_root) if entry.is_file()}
+    except OSError:
+        return None
+    for variant in SKILL_MANIFEST_VARIANTS:
+        if variant in names:
+            return scan_root / variant
+    return None
+
+
+def _names_skill_root(file_path: str, scan_root: Path) -> bool:
+    """Return whether *file_path* is the scanned skill directory itself."""
+    try:
+        path = _resolve_artifact_path(file_path, scan_root)
+        return path.is_dir() and _resolve_for_reporting(path) == _resolve_for_reporting(scan_root)
+    except OSError:
+        return False
+
+
+def _skill_wide_location(
+    workspace_root: Path | None,
+    scan_root: Path,
+) -> tuple[dict[str, Any], bool]:
+    """Return the location for a finding about the skill as a whole.
+
+    GitHub annotates and fingerprints a result only at a file and line, so the
+    finding is reported at line 1 of the skill manifest when the skill has
+    one. The second value says whether that anchor was used, so the result's
+    message can keep the finding's wider scope visible.
+    """
+    manifest = _skill_manifest(scan_root)
+    if manifest is None:
+        uri = _normalize_artifact_uri(".", workspace_root, scan_root)
+        return {"physicalLocation": {"artifactLocation": {"uri": uri}}}, False
+    uri = _normalize_artifact_uri(manifest.name, workspace_root, scan_root)
+    return {"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": 1}}}, True
+
+
 def _physical_location(
     finding: Finding,
-    artifact_uri: str | None,
-) -> dict[str, Any] | None:
+    resolve_artifact: _ArtifactResolver,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return the result location and whether it is a skill-manifest anchor.
+
+    GitHub Code Scanning displays a result only when it has a location. A
+    finding without a file, or one that names the skill directory itself,
+    describes the scanned skill as a whole, so it is reported at the skill
+    when that is known.
+    """
+    artifact_uri, skill_wide_location = resolve_artifact(finding.file_path)
+    if skill_wide_location is not None:
+        return skill_wide_location
     if artifact_uri is None:
-        return None
+        return None, False
     location: dict[str, Any] = {
         "artifactLocation": {
             "uri": artifact_uri,
@@ -238,23 +305,24 @@ def _physical_location(
         if finding.line_content:
             region["snippet"] = {"text": finding.line_content}
         location["region"] = region
-    return {"physicalLocation": location}
+    return {"physicalLocation": location}, False
 
 
 def _result_from_finding(
     finding: Finding,
     validator_name: str,
-    artifact_uri: str | None,
+    resolve_artifact: _ArtifactResolver,
 ) -> dict[str, Any]:
     severity = _finding_severity_value(finding)
+    location, skill_wide = _physical_location(finding, resolve_artifact)
+    message = f"{finding.message} {_SKILL_WIDE_NOTE}" if skill_wide else finding.message
     result: dict[str, Any] = {
         "ruleId": _rule_id(validator_name, finding.check_name),
         "level": _severity_to_level(severity),
-        "message": {"text": finding.message},
+        "message": {"text": message},
     }
     if finding.suggestion:
-        result["message"]["markdown"] = f"{finding.message}\n\n**Suggestion:** {finding.suggestion}"
-    location = _physical_location(finding, artifact_uri)
+        result["message"]["markdown"] = f"{message}\n\n**Suggestion:** {finding.suggestion}"
     if location is not None:
         result["locations"] = [location]
     properties: dict[str, Any] = {
@@ -375,21 +443,21 @@ class SARIFReporter(ReporterBase):
         sarif_results: list[dict[str, Any]] = []
         workspace_root = self.workspace_root
         scan_root = self.scan_root
-        artifact_uris: dict[str, str] = {}
+
+        @cache
+        def resolve_artifact(file_path: str | None) -> _ArtifactResolution:
+            if scan_root is not None and (not file_path or _names_skill_root(file_path, scan_root)):
+                return None, _skill_wide_location(workspace_root, scan_root)
+            if not file_path:
+                return None, None
+            return _normalize_artifact_uri(file_path, workspace_root, scan_root), None
 
         for result in results:
             validator_name = result.validator_name or "UNKNOWN"
             for finding in result.findings:
                 rule = _rule_descriptor(finding, validator_name)
                 rules[rule["id"]] = rule
-                artifact_uri = None
-                if finding.file_path:
-                    if finding.file_path not in artifact_uris:
-                        artifact_uris[finding.file_path] = _normalize_artifact_uri(
-                            finding.file_path, workspace_root, scan_root
-                        )
-                    artifact_uri = artifact_uris[finding.file_path]
-                sarif_results.append(_result_from_finding(finding, validator_name, artifact_uri))
+                sarif_results.append(_result_from_finding(finding, validator_name, resolve_artifact))
 
         run: dict[str, Any] = {
             "tool": {

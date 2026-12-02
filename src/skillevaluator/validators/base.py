@@ -18,6 +18,9 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import posixpath
+import re
+import stat
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -46,6 +49,7 @@ __all__ = [
     "iter_outside_symlinks",
     "iter_scannable_files",
     "path_resolves_inside",
+    "script_suffix",
 ]
 
 # When enabled (via ``run_validation`` honoring ``--continue-on-failure``),
@@ -72,11 +76,51 @@ def continue_on_failure_scope(enabled: bool) -> Iterator[None]:
         _CONTINUE_ON_FAILURE.reset(token)
 
 
+_PYTHON_INTERPRETER = re.compile(r"python(?:\d+(?:\.\d+)*)?")
+_SHEBANG_READ_BYTES = 256
+
+
+def script_suffix(first_line: str) -> str:
+    """Return ``.py`` or ``.sh`` when a ``#!`` first line runs Python, sh, bash or zsh, else an empty string.
+
+    ``env``, its options and its ``NAME=value`` words are skipped, so ``#!/usr/bin/env -S python3 -u`` and
+    ``#!/usr/bin/env LC_ALL=C python3`` give ``.py``.
+    """
+    if not first_line.startswith("#!"):
+        return ""
+    words = first_line[2:].split()
+    if words and posixpath.basename(words[0]) == "env":
+        words = [word for word in words[1:] if not word.startswith("-") and "=" not in word]
+    name = posixpath.basename(words[0]) if words else ""
+    if _PYTHON_INTERPRETER.fullmatch(name):
+        return ".py"
+    return ".sh" if name in {"sh", "bash", "zsh"} else ""
+
+
+def _is_shebang_script(path: Path) -> bool:
+    """True for a regular file without an extension whose first line is a Python or shell shebang.
+
+    Reads at most 256 bytes, and never opens a pipe, socket or device.
+    """
+    if path.suffix:
+        return False
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return False
+        with path.open("rb") as handle:
+            first_line = handle.read(_SHEBANG_READ_BYTES).decode("utf-8", errors="ignore").split("\n", 1)[0]
+    except OSError:
+        return False
+    return bool(script_suffix(first_line))
+
+
 def iter_scannable_files(
     root: Path,
     extensions: Iterable[str],
     excluded_dirs: Iterable[str] | None = None,
     excluded_files: Iterable[str] | None = None,
+    *,
+    include_shebang_scripts: bool = False,
 ) -> list[Path]:
     """Walk ``root`` and return files matching any of ``extensions``.
 
@@ -98,6 +142,11 @@ def iter_scannable_files(
     If ``root`` is itself a file, returns ``[root]`` when its suffix matches
     one of ``extensions`` and its basename is not excluded (no directory walk
     performed).
+
+    With ``include_shebang_scripts``, a file without an extension is returned
+    as well when its first line is a Python or shell shebang (see
+    :func:`script_suffix`). The other rules apply to it unchanged, and a
+    symlink that leaves ``root`` is not opened.
 
     Args:
         root: Directory or file path to scan.
@@ -124,7 +173,7 @@ def iter_scannable_files(
     if root.is_file():
         if matches_filesystem_name(root, excluded_basenames):
             return []
-        return [root] if root.suffix in ext_set else []
+        return [root] if root.suffix in ext_set or (include_shebang_scripts and _is_shebang_script(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
     # output: a skill that has been through Tier 3 can hold tens of
@@ -139,14 +188,16 @@ def iter_scannable_files(
             d for d in dirnames if not matches_filesystem_name(base / d, excluded) and not os.path.isjunction(base / d)
         ]
         for name in filenames:
-            if not name.endswith(suffixes):
+            by_extension = name.endswith(suffixes)
+            if not by_extension and not (include_shebang_scripts and not Path(name).suffix):
                 continue
             candidate = base / name
             if matches_filesystem_name(candidate, excluded_basenames):
                 continue
             if _is_outside_link(candidate, root):
                 continue
-            out.append(candidate)
+            if by_extension or _is_shebang_script(candidate):
+                out.append(candidate)
     return out
 
 

@@ -45,9 +45,10 @@ from skillevaluator import finding_verification_policy
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
     HOME_PATH_SUBMITTER_ENV_VARS,
+    LINE_COMMENT_PREFIXES,
+    PII_SCANNABLE_EXTENSIONS,
     SCAN_EXCLUDED_DIRS,
     SCAN_EXCLUDED_FILES,
-    SCANNABLE_EXTENSIONS,
     SKILL_MANIFEST_VARIANTS,
 )
 from skillevaluator.logging_config import get_logger
@@ -94,6 +95,7 @@ from skillevaluator.validators.base import (
     ValidatorBase,
     iter_scannable_files,
     path_resolves_inside,
+    script_suffix,
 )
 from skillevaluator.validators.hook_review_artifact import HookReviewArtifact, capture_hook_review_artifact
 from skillevaluator.validators.hook_waivers import HookWaiver, load_hook_waivers
@@ -319,9 +321,9 @@ _YAML_FENCE_LANGS = frozenset({"yaml", "yml"})
 _SHELL_FENCE_LANGS = frozenset({"sh", "bash", "shell", "zsh"})
 
 
-def _leading_hash_or_slash_comment_lines(lines: list[str]) -> frozenset[int]:
-    """Lines whose first non-space text is `#` or `//`."""
-    return frozenset(index for index, line in enumerate(lines, 1) if line.lstrip().startswith(("#", "//")))
+def _leading_hash_or_slash_comment_lines(lines: list[str], prefixes: tuple[str, ...] = ("#", "//")) -> frozenset[int]:
+    """Lines whose first non-space text starts with one of ``prefixes``: `#` or `//` by default."""
+    return frozenset(index for index, line in enumerate(lines, 1) if line.lstrip().startswith(prefixes))
 
 
 def _shift_line_numbers(line_numbers: frozenset[int], offset: int) -> frozenset[int]:
@@ -454,7 +456,7 @@ def _markdown_comment_line_numbers(lines: list[str]) -> frozenset[int]:
 
 def _comment_line_numbers(file_path: Path, lines: list[str]) -> frozenset[int]:
     """Lines to skip as comments for the file's actual comment syntax."""
-    suffix = file_path.suffix.lower()
+    suffix = file_path.suffix.lower() or script_suffix(lines[0] if lines else "")
     if suffix == ".py":
         return _python_comment_line_numbers("\n".join(lines))
     if suffix in {".yaml", ".yml"}:
@@ -463,7 +465,7 @@ def _comment_line_numbers(file_path: Path, lines: list[str]) -> frozenset[int]:
         return _shell_comment_line_numbers(lines)
     if suffix in {".md", ".mdc", ".markdown"}:
         return _markdown_comment_line_numbers(lines)
-    return _leading_hash_or_slash_comment_lines(lines)
+    return _leading_hash_or_slash_comment_lines(lines, LINE_COMMENT_PREFIXES.get(suffix, ("#", "//")))
 
 
 def _skillspector_llm_stderr_failed(stderr: str) -> bool:
@@ -7022,10 +7024,8 @@ class SecurityValidator(ValidatorBase):
             rf"(?i)[a-z0-9_./+\\-]*{literal}[a-z0-9_.+\\-]*\."
             rf"{cls._PACKAGE_ARTIFACT_SUFFIX_PATTERN}(?:[?#][^\s\"']*)?"
         )
-        if any(
-            artifact.start() <= match.start() and artifact.end() >= match.end()
-            for artifact in artifact_pattern.finditer(line)
-        ):
+        # Anchored at the value and bounded: a search of the whole line stalls on long runs of digits and dots.
+        if artifact_pattern.match(line, match.start(), match.end() + 128):
             return True
 
         if (
@@ -7470,12 +7470,9 @@ class SecurityValidator(ValidatorBase):
     # ------------------------------------------------------------------
 
     def _get_scannable_files(self, skill_path: Path) -> list[Path]:
-        """Collect files with scannable extensions from path.
+        """Collect the files the PII scan reads: its extensions and extensionless Python or shell scripts.
 
-        Skips evaluation-artifact directories (``evals/``, ``results/``,
-        ``versions/`` and the dot-prefixed variants) at any depth via
-        :func:`iter_scannable_files` -- those trees contain LLM agent
-        transcripts and JSON score files whose random digit sequences
-        produce false-positive PII matches.
+        Evaluation-artifact directories (``evals/``, ``results/``, ``versions/`` and the dot-prefixed variants) are
+        skipped at any depth: their agent transcripts and score files hold digit sequences that match PII patterns.
         """
-        return iter_scannable_files(skill_path, SCANNABLE_EXTENSIONS)
+        return iter_scannable_files(skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True)

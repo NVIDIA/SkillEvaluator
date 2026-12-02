@@ -9,11 +9,17 @@ one finding per (check, matched value) with an occurrence count and the
 line list, so repeated values read as one row instead of pages of noise.
 """
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from skillevaluator.validators.security import SecurityValidator
+
+_SLASH_COMMENT_SOURCES = (".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx")
+_SOURCE_EXTENSIONS = (*_SLASH_COMMENT_SOURCES, ".rb")
 
 
 @pytest.fixture
@@ -59,6 +65,67 @@ class TestPiiGroupingByValue:
         )
         found = {f.metadata.get("matched_value") for f in _email_findings(SecurityValidator().validate_pii_only(rule))}
         assert {"lead@company.com", "owner@company.com"} <= found
+
+    @pytest.mark.parametrize(
+        ("name", "text", "reported"),
+        [
+            *((f"run{ext}", 'owner = "dev@acme-corp.io"\n', {"dev@acme-corp.io": 1}) for ext in _SOURCE_EXTENSIONS),
+            ("tool", "#!/usr/bin/env python3\nowner = 'dev@acme-corp.io'\n", {"dev@acme-corp.io": 2}),
+            ("tool", "#!/bin/sh\nOWNER=dev@acme-corp.io\n", {"dev@acme-corp.io": 2}),
+            ("tool", "#!/usr/bin/env -S python3.12 -u\nowner = 'e1@acme-corp.io'\n", {"e1@acme-corp.io": 2}),
+            ("tool", "#! /usr/bin/zsh\nOWNER=z1@acme-corp.io\n", {"z1@acme-corp.io": 2}),
+            ("a.js", "// c1@acme-corp.io\n/* b1@acme-corp.io */\n", {"b1@acme-corp.io": 2}),
+            ("a.c", '#define OWNER "d1@acme-corp.io"\n// c1@acme-corp.io\n', {"d1@acme-corp.io": 1}),
+            *(
+                (f"a{ext}", "// c1@acme-corp.io\n# h1@acme-corp.io\n", {"h1@acme-corp.io": 2})
+                for ext in _SLASH_COMMENT_SOURCES
+            ),
+            ("a.rb", "# c1@acme-corp.io\n// r1@acme-corp.io\n", {"r1@acme-corp.io": 2}),
+            ("a.txt", "# c1@acme-corp.io\n// c2@acme-corp.io\n", {}),
+            ("tool", '#!/usr/bin/python3\n# c1@acme-corp.io\n"""\n# s1@acme-corp.io\n"""\n', {"s1@acme-corp.io": 4}),
+            ("tool", "#!/bin/bash\n# c1@acme-corp.io\ncat <<EOF\n# h1@acme-corp.io\nEOF\n", {"h1@acme-corp.io": 4}),
+            ("tool", "#!/usr/bin/env LC_ALL=C python3\nowner = 'v1@acme-corp.io'\n", {"v1@acme-corp.io": 2}),
+            (".bootstrap", "#!/bin/sh\nOWNER=d1@acme-corp.io\n", {"d1@acme-corp.io": 2}),
+            ("tool", "#!/usr/bin/env".ljust(253) + "zsh\nOWNER=z2@acme-corp.io\n", {"z2@acme-corp.io": 2}),
+            ("tool", "#!/usr/bin/env node\nowner = 'n1@acme-corp.io'\n", {}),
+            ("tool", "#!/bin/ksh\nOWNER=k1@acme-corp.io\n", {}),
+            ("tool", "# /bin/sh\nOWNER=h2@acme-corp.io\n", {}),
+            ("tool", "#!/usr/bin/env\npython3\nowner = 'n2@acme-corp.io'\n", {}),
+            # The package-file search that exempts an IPv4-shaped release number stops 128 characters after the value.
+            ("a.txt", "package-4.5.1.2-" + "x" * 123 + ".whl\n", {}),
+            ("a.txt", "package-4.5.1.2-" + "x" * 124 + ".whl\n", {"4.5.1.2": 1}),
+            ("a.txt", "Download https://files.example.com/pkg-8.8.8.8.whl?v=8.8.8.8\n", {"8.8.8.8": 1}),
+            ("tool", "#!/bin/pythonista\nowner = 'p1@acme-corp.io'\n", {}),
+            ("tool", "\n#!/bin/sh\nOWNER=l1@acme-corp.io\n", {}),
+            ("tool", "#!/usr/bin/env".ljust(254) + "zsh\nOWNER=z3@acme-corp.io\n", {}),
+            ("tool.bin", "#!/bin/sh\nOWNER=b1@acme-corp.io\n", {}),
+            ("README", "Write to r1@acme-corp.io\n", {}),
+        ],
+    )
+    def test_source_and_script_pii_follows_the_language(self, tmp_path, name, text, reported):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        findings = [f for f in result.findings if f.check_name in {"emails", "ip_addresses"}]
+        assert {f.metadata["matched_value"]: f.line_number for f in findings} == reported
+        assert {f.file_path for f in findings} <= {name}
+
+    def test_minified_bundle_with_version_like_numbers_finishes(self, tmp_path):
+        bundle = tmp_path / "bundle.js"
+        bundle.write_text('d="M20.499v' + ".001.021.003.021" * 1600 + '";\n', encoding="utf-8")
+        script = """
+import json
+import sys
+from pathlib import Path
+from skillevaluator.validators.security import SecurityValidator
+result = SecurityValidator().validate_pii_only(Path(sys.argv[1]))
+print(json.dumps([finding.check_name for finding in result.findings]))
+"""
+        # A subprocess keeps a stall from hanging pytest.
+        completed = subprocess.run(
+            [sys.executable, "-c", script, str(bundle)], capture_output=True, text=True, timeout=120, check=True
+        )
+
+        assert json.loads(completed.stdout) == ["ip_addresses"]
 
     def test_repeated_value_collapses_to_one_finding(self, skill_with_repeated_emails):
         result = SecurityValidator().validate_pii_only(skill_with_repeated_emails)

@@ -6,6 +6,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 - Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
   as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
   to complete: the turn recovered. An `error` event outside a turn, or in a turn

@@ -89,6 +89,17 @@ All notable changes to SkillEvaluator are documented in this file.
   bundle runs from a root or manifest input, including the default results
   folder and the historical layout.
 
+### Documentation
+
+- The dataset reference lists the `plugin.load`, `plugin.lift_mode` and
+  `harbor.trial_retries` keys of `evals/config.yml` with their values, defaults
+  and overriding options, and says what a skill run does with them. The Tier 2
+  reference gives the defaults and ranges of the bundle context limits, the
+  commands that take them, how member skills share the budget, and the
+  `plugin_context_budget` fields of the JSON report. The CLI reference gives
+  the limits' defaults, and the dataset reference gives the 256 KiB size limit
+  of a bundle's `evals/config.yml`.
+
 ## 1.3.1 - 2026-11-30
 
 - Stable PR comments can verify scans routed through an approved shared component.

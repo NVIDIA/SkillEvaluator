@@ -6,19 +6,26 @@
 A finding is the same finding when its ``finding_id`` matches. A location is
 the same location when its ``occurrence_id`` matches too, so a check that
 spreads to another file is new at that location and unchanged where it
-already was. Severity on a new location comes from the report that contains
-it (the newer report, for anything still present).
+already was. Locations left over after that pair by file within the same
+finding, in line order, so a finding whose line moved stays unchanged and an
+extra location in that file is new. Absolute paths written from two
+different checkout directories pair after the checkout prefix is removed.
+Severity on a new location comes from the report that contains it (the newer
+report, for anything still present).
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from skillevaluator.reporting.finding_summary import _SEVERITY_ORDER
+from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.structured_data import load_bounded_json, read_bounded_file
 
 if TYPE_CHECKING:
@@ -28,6 +35,8 @@ if TYPE_CHECKING:
 # cap rather than the 64 KiB manifest defaults: a Tier 3 report can carry a
 # longer string (its text budget is 2 MiB). Nesting depth stays at the default.
 _MAX_REPORT_BYTES = 16 * 1024 * 1024
+# POSIX root or a Windows drive, after backslashes become "/".
+_ABSOLUTE_PATH_RE = re.compile(r"^(?:/|[A-Za-z]:/)")
 
 
 class ReportDiffError(ValueError):
@@ -67,6 +76,7 @@ class ReportDiff:
     unchanged_count: int
     skills: tuple[SkillScoreDelta, ...]
     version_warning: str | None
+    score_warning: str | None = None
 
 
 def load_report(path: Path | str) -> dict[str, Any]:
@@ -95,30 +105,149 @@ def load_report(path: Path | str) -> dict[str, Any]:
         raise ReportDiffError(f"cannot read report {source}: {_one_line(str(exc))}") from exc
     if not isinstance(data, dict) or "version" not in data or not isinstance(data.get("finding_groups"), list):
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {source}")
+    reason = _incomplete_reason(data)
+    if reason:
+        raise ReportDiffError(f"report {source} is incomplete: {reason}")
     return data
+
+
+def _incomplete_reason(report: dict[str, Any]) -> str | None:
+    """Why the report cannot stand for a finished scan, or ``None``.
+
+    A scan that did not finish lists fewer findings than the skill has, so
+    diffing it would show findings as fixed. That is any scan in
+    ``incomplete_scans``, or a quality result that ran but has no score.
+    """
+    scans = [str(item) for item in _list(report.get("incomplete_scans"))]
+    rows = [row for row in _list(report.get("results")) if isinstance(row, dict)]
+    for row in rows:
+        scans.extend(str(item) for item in _list(row.get("incomplete_scans")))
+    if scans:
+        return "scan did not finish: " + ", ".join(_one_line(item) for item in dict.fromkeys(scans))
+    for row in rows:
+        if row.get("validator") == "QUALITY" and not row.get("skipped") and not isinstance(row.get("quality"), dict):
+            return "quality scoring did not produce a score"
+    return None
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
 
 
 def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     """Return locations added or removed, and quality scores paired by skill name."""
     base_locations = _index_occurrences(base, "base")
     new_locations = _index_occurrences(new, "new")
-    added = tuple(sorted((new_locations[key] for key in new_locations.keys() - base_locations.keys()), key=_sort_key))
-    removed = tuple(
-        sorted((base_locations[key] for key in base_locations.keys() - new_locations.keys()), key=_sort_key)
+    exact = base_locations.keys() & new_locations.keys()
+    added, removed, moved = _pair_by_file(
+        [base_locations[key] for key in base_locations.keys() - exact],
+        [new_locations[key] for key in new_locations.keys() - exact],
+        _checkout_rewrite(list(base_locations.values()), list(new_locations.values())),
     )
-    base_scores = _skill_scores(base)
-    new_scores = _skill_scores(new)
+    base_scores, base_ambiguous = _skill_scores(base)
+    new_scores, new_ambiguous = _skill_scores(new)
+    ambiguous = base_ambiguous | new_ambiguous
     skills = tuple(
         SkillScoreDelta(name, base_scores.get(name), new_scores.get(name))
-        for name in sorted(base_scores.keys() | new_scores.keys())
+        for name in sorted((base_scores.keys() | new_scores.keys()) - ambiguous)
     )
+    score_warning = None
+    if ambiguous:
+        names = ", ".join(_one_line(name) for name in sorted(ambiguous))
+        score_warning = f"warning: more than one skill is named {names}; their quality scores are not compared"
     return ReportDiff(
-        new=added,
-        fixed=removed,
-        unchanged_count=len(base_locations.keys() & new_locations.keys()),
+        new=tuple(sorted(added, key=_sort_key)),
+        fixed=tuple(sorted(removed, key=_sort_key)),
+        unchanged_count=len(exact) + moved,
         skills=skills,
         version_warning=_version_warning(base, new),
+        score_warning=score_warning,
     )
+
+
+def _pair_by_file(
+    base: list[DiffOccurrence],
+    new: list[DiffOccurrence],
+    rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None,
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], int]:
+    """Pair locations that did not match by ID on finding and file, in line order.
+
+    ``rewrite`` maps the base checkout prefix onto the new one. Returns the
+    new locations, the fixed locations, and the number paired.
+    """
+    base_by_file: dict[tuple[str, str | None], list[DiffOccurrence]] = defaultdict(list)
+    new_by_file: dict[tuple[str, str | None], list[DiffOccurrence]] = defaultdict(list)
+    for item in base:
+        base_by_file[(item.finding_id, _rewritten(_slashed(item.file_path), rewrite))].append(item)
+    for item in new:
+        new_by_file[(item.finding_id, _slashed(item.file_path))].append(item)
+    added: list[DiffOccurrence] = []
+    removed: list[DiffOccurrence] = []
+    paired = 0
+    for key in base_by_file.keys() | new_by_file.keys():
+        old_rows = sorted(base_by_file.get(key, []), key=_line_key)
+        new_rows = sorted(new_by_file.get(key, []), key=_line_key)
+        count = min(len(old_rows), len(new_rows))
+        paired += count
+        removed.extend(old_rows[count:])
+        added.extend(new_rows[count:])
+    return added, removed, paired
+
+
+def _checkout_rewrite(
+    base: list[DiffOccurrence], new: list[DiffOccurrence]
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """The checkout prefix change between two reports with absolute paths.
+
+    ``quality-check`` writes absolute paths, so the same skill scanned from
+    ``/work/base`` and ``/work/new`` shares no path. When the absolute paths
+    of the two reports share none, each pair of paths with the
+    same file name votes for the prefixes left after their common trailing
+    parts. The prefix pair with the most votes wins; a tie means no rewrite.
+    """
+    base_paths = {path for path in (_slashed(item.file_path) for item in base) if _is_absolute(path)}
+    new_paths = {path for path in (_slashed(item.file_path) for item in new) if _is_absolute(path)}
+    if not base_paths or not new_paths or base_paths & new_paths:
+        return None
+    new_by_name: dict[str, list[tuple[str, ...]]] = defaultdict(list)
+    for path in new_paths:
+        parts = PurePosixPath(path).parts
+        new_by_name[parts[-1]].append(parts)
+    votes: Counter[tuple[tuple[str, ...], tuple[str, ...]]] = Counter()
+    for path in base_paths:
+        old = PurePosixPath(path).parts
+        for candidate in new_by_name.get(old[-1], []):
+            shared = 0
+            while shared < min(len(old), len(candidate)) - 1 and old[-1 - shared] == candidate[-1 - shared]:
+                shared += 1
+            if shared:
+                votes[(old[:-shared], candidate[:-shared])] += 1
+    ranked = votes.most_common(2)
+    if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
+        return None
+    return ranked[0][0]
+
+
+def _rewritten(path: str | None, rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None) -> str | None:
+    if path is None or rewrite is None or not _is_absolute(path):
+        return path
+    old_prefix, new_prefix = rewrite
+    parts = PurePosixPath(path).parts
+    if parts[: len(old_prefix)] != old_prefix:
+        return path
+    return str(PurePosixPath(*new_prefix, *parts[len(old_prefix) :]))
+
+
+def _slashed(path: str | None) -> str | None:
+    return None if path is None else path.replace("\\", "/")
+
+
+def _is_absolute(path: str | None) -> bool:
+    return path is not None and _ABSOLUTE_PATH_RE.match(path) is not None
+
+
+def _line_key(item: DiffOccurrence) -> tuple[int, str]:
+    return (item.line_number if item.line_number is not None else -1, item.occurrence_id)
 
 
 def reaches_threshold(severity: str, threshold: str) -> bool:
@@ -138,24 +267,18 @@ def reaches_threshold(severity: str, threshold: str) -> bool:
 
 def render_text(diff: ReportDiff, console: Console) -> None:
     """Print the human summary. Empty new and fixed sections are omitted."""
-    if diff.version_warning:
-        console.print(diff.version_warning, style="yellow", highlight=False, markup=False, soft_wrap=True)
-    console.print(
-        f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged",
-        highlight=False,
-        markup=False,
-        soft_wrap=True,
-    )
+    for warning in (diff.version_warning, diff.score_warning):
+        if warning:
+            _print_line(console, warning, style="yellow")
+    _print_line(console, f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged")
     for skill in diff.skills:
         if skill.base_score is None or skill.new_score is None:
             continue
         delta = skill.new_score - skill.base_score
-        console.print(
+        _print_line(
+            console,
             f"Quality: {skill.name} {_format_score(skill.base_score)} -> {_format_score(skill.new_score)} "
             f"({_format_score(delta, signed=True)})",
-            highlight=False,
-            markup=False,
-            soft_wrap=True,
         )
     _print_section(console, "New", diff.new)
     _print_section(console, "Fixed", diff.fixed)
@@ -167,6 +290,7 @@ def render_json(diff: ReportDiff) -> str:
         "new": [_occurrence_dict(item) for item in diff.new],
         "fixed": [_occurrence_dict(item) for item in diff.fixed],
         "unchanged_count": diff.unchanged_count,
+        "warnings": [warning for warning in (diff.version_warning, diff.score_warning) if warning],
         "skills": [
             {"name": skill.name, "base_score": skill.base_score, "new_score": skill.new_score} for skill in diff.skills
         ],
@@ -177,7 +301,7 @@ def render_json(diff: ReportDiff) -> str:
 def _print_section(console: Console, title: str, items: tuple[DiffOccurrence, ...]) -> None:
     if not items:
         return
-    console.print(title, highlight=False, markup=False)
+    _print_line(console, title)
     for item in items:
         label = "/".join(part for part in (item.category, item.check_name) if part)
         where = item.file_path or ""
@@ -185,12 +309,17 @@ def _print_section(console: Console, title: str, items: tuple[DiffOccurrence, ..
             where = f"{where}:{item.line_number}" if where else str(item.line_number)
         message = " ".join(item.message.split())
         tail = "  ".join(part for part in (label, where, message) if part)
-        console.print(
-            f"  {item.severity.upper():<8}  {tail}",
-            highlight=False,
-            markup=False,
-            soft_wrap=True,
-        )
+        _print_line(console, f"  {item.severity.upper():<8}  {tail}")
+
+
+def _print_line(console: Console, text: str, *, style: str | None = None) -> None:
+    """Print one line of report-controlled text with terminal controls removed.
+
+    ``markup=False`` stops Rich markup only; escape sequences in a message,
+    path, skill name, or version string would still reach the terminal.
+    """
+    safe = strip_terminal_controls(text).replace("\r", " ").replace("\n", " ")
+    console.print(safe, style=style, highlight=False, markup=False, soft_wrap=True)
 
 
 def _occurrence_dict(item: DiffOccurrence) -> dict[str, Any]:
@@ -258,45 +387,52 @@ def _occurrence(group: dict[str, Any], finding_id: str, raw: dict[str, Any], occ
     )
 
 
-def _skill_scores(report: dict[str, Any]) -> dict[str, float]:
-    """Per-skill scores from a ``-r json`` report.
+def _skill_scores(report: dict[str, Any]) -> tuple[dict[str, float], set[str]]:
+    """Per-skill scores from a ``-r json`` report, and the names that are ambiguous.
 
     A single skill is ``results[].quality`` and the same dict in
     ``quality_summary``, both with ``skill_name``. A catalog stores the
     collection average there (no ``skill_name``) and one dict per skill on
-    ``results[].quality_scores_all``.
+    ``results[].quality_scores_all``. A catalog names each skill by its
+    folder name, so two nested skills can share one; such a name appears
+    more than once in one ``quality_scores_all`` list and is not compared.
     """
     scores: dict[str, float] = {}
-    rows = report.get("results")
-    if isinstance(rows, list):
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            _record_score(scores, row.get("quality"))
-            many = row.get("quality_scores_all")
-            if isinstance(many, list):
-                for item in many:
-                    _record_score(scores, item)
-    summary = report.get("quality_summary")
-    if isinstance(summary, list):
-        for item in summary:
-            _record_score(scores, item)
-    return scores
+    ambiguous: set[str] = set()
+    for row in _list(report.get("results")):
+        if not isinstance(row, dict):
+            continue
+        _record_score(scores, row.get("quality"))
+        seen: set[str] = set()
+        for item in _list(row.get("quality_scores_all")):
+            name = _record_score(scores, item)
+            if name is not None:
+                if name in seen:
+                    ambiguous.add(name)
+                seen.add(name)
+    for item in _list(report.get("quality_summary")):
+        _record_score(scores, item)
+    return scores, ambiguous
 
 
-def _record_score(scores: dict[str, float], payload: object) -> None:
+def _record_score(scores: dict[str, float], payload: object) -> str | None:
     if not isinstance(payload, dict):
-        return
+        return None
     name = payload.get("skill_name")
     score = _finite_number(payload.get("overall_score"))
     if isinstance(name, str) and name.strip() and score is not None:
         scores[name.strip()] = score
+        return name.strip()
+    return None
 
 
 def _finite_number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
     return number if math.isfinite(number) else None
 
 

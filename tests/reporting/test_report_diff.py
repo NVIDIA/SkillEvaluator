@@ -139,7 +139,7 @@ def _write(path: Path, document: dict) -> None:
         ("same", 78, 0, 0, 2),
         ("add", 78, 1, 0, 2),
         ("remove", 78, 0, 1, 1),
-        ("move", 78, 1, 1, 1),
+        ("move", 78, 0, 0, 2),
         ("spread", 78, 1, 0, 2),
         ("score", 84, 0, 0, 2),
     ],
@@ -156,10 +156,6 @@ def test_new_fixed_and_unchanged_locations(
     assert f"Findings: {new_count} new, {fixed_count} fixed, {unchanged_count} unchanged" in rendered
     assert f"Quality: my-skill 78 -> {score:g} ({score - 78:+g})" in rendered
     assert "Quality: other-skill 90 -> 90 (+0)" in rendered
-    if variant == "move":
-        assert diff.new[0].line_number == 9
-        assert diff.fixed[0].line_number == 4
-        assert diff.new[0].finding_id == diff.fixed[0].finding_id
     if variant == "spread":
         assert [(item.check_name, item.file_path, item.line_number) for item in diff.new] == [
             ("name_consistency", "skills/my-skill/references/guide.md", 3)
@@ -504,6 +500,7 @@ def test_json_output_ignores_planted_temp_symlink(tmp_path: Path) -> None:
         "new": [],
         "fixed": [],
         "unchanged_count": 0,
+        "warnings": [],
         "skills": [],
     }
     assert planted.is_symlink()
@@ -522,3 +519,130 @@ def test_fixed_findings_do_not_fail_the_gate(tmp_path: Path) -> None:
     assert "Findings: 0 new, 1 fixed, 1 unchanged" in result.output
     assert "Fixed" in result.output
     assert "New" not in result.output
+
+
+def test_moved_line_stays_unchanged_and_an_extra_line_in_that_file_is_new() -> None:
+    base = _document([_stable(), _other(line=4)])
+    new = _document([_stable(), _other(line=9), _other(line=30)])
+
+    diff = diff_reports(base, new)
+
+    assert diff.unchanged_count == 2
+    assert [item.line_number for item in diff.new] == [30]
+    assert diff.fixed == ()
+
+
+def _checkout(root: str, *, extra: bool = False) -> dict:
+    skill = f"{root}/team-a/helper/SKILL.md"
+    rows = [
+        _stable_at(skill, 2),
+        _finding("description_length", "Short", severity=Severity.LOW, path=f"{root}/team-a/helper/SKILL.md", line=4),
+        _finding("license_missing", "No license file", path=f"{root}/team-b/helper/SKILL.md", line=1),
+    ]
+    if extra:
+        rows.append(_finding("license_missing", "No license file", path=f"{root}/team-a/helper/LICENSE", line=1))
+    return _document(rows)
+
+
+def _stable_at(path: str, line: int) -> Finding:
+    return _finding("name_consistency", "Directory name 'x' doesn't match the skill name", path=path, line=line)
+
+
+def test_same_scan_from_two_checkout_directories_is_unchanged() -> None:
+    diff = diff_reports(_checkout("/work/base"), _checkout("/work/new"))
+
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 3)
+
+    spread = diff_reports(_checkout("/work/base"), _checkout("C:\\work\\new", extra=True))
+    assert [(item.check_name, item.file_path) for item in spread.new] == [
+        ("license_missing", "C:\\work\\new/team-a/helper/LICENSE")
+    ]
+    assert spread.fixed == ()
+
+
+def test_checkout_rewrite_is_not_inferred_when_the_reports_share_a_path() -> None:
+    base = _document([_stable_at("/repo/skills/a/SKILL.md", 2), _stable_at("/repo/skills/b/SKILL.md", 2)])
+    new = _document([_stable_at("/repo/skills/a/SKILL.md", 2), _stable_at("/repo/skills/c/SKILL.md", 2)])
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.new] == ["/repo/skills/c/SKILL.md"]
+    assert [item.file_path for item in diff.fixed] == ["/repo/skills/b/SKILL.md"]
+
+
+def test_terminal_controls_in_report_text_are_not_printed() -> None:
+    base = _document([_stable()], version="1.0\x1b]0;title\x07")
+    new = _document([_stable(), _finding("evil", "red \x1b[31malert\x1b[0m\rgone", path="a\x1bc.md")])
+
+    rendered = _text(diff_reports(base, new))
+
+    assert "\x1b" not in rendered
+    assert "\x07" not in rendered
+    assert "\r" not in rendered
+    assert "red alert gone" in rendered
+
+
+def test_duplicate_catalog_skill_names_are_not_compared() -> None:
+    base = _catalog_document(70, 80)
+    new = _catalog_document(74, 80)
+    for document in (base, new):
+        document["results"][0]["quality_scores_all"][1]["skill_name"] = "alpha"
+
+    diff = diff_reports(base, new)
+    payload = json.loads(render_json(diff))
+
+    assert diff.skills == ()
+    assert diff.score_warning is not None
+    assert "alpha" in diff.score_warning
+    assert "Quality:" not in _text(diff)
+    assert payload["warnings"] == [diff.score_warning]
+
+
+def test_huge_integer_score_is_ignored() -> None:
+    base = _catalog_document(70, 80)
+    new = _catalog_document(74, 80)
+    new["results"][0]["quality_scores_all"][0]["overall_score"] = 10**400
+
+    by_name = {skill.name: skill for skill in diff_reports(base, new).skills}
+
+    assert by_name["alpha"].new_score is None
+    assert by_name["beta"].new_score == 80
+
+
+def test_incomplete_report_exits_2(tmp_path: Path) -> None:
+    good = tmp_path / "good.json"
+    incomplete = tmp_path / "incomplete.json"
+    unscored = tmp_path / "unscored.json"
+    _write(good, _document([_stable()]))
+    report = _document([_stable()])
+    report["incomplete_scans"] = ["quality"]
+    _write(incomplete, report)
+    report = _document([_stable()])
+    for row in report["results"]:
+        if row["validator"] == "QUALITY":
+            row.pop("quality")
+    _write(unscored, report)
+
+    for bad, needle in ((incomplete, "scan did not finish: quality"), (unscored, "did not produce a score")):
+        for args in ((good, bad), (bad, good)):
+            result = CliRunner().invoke(cli, ["report-diff", *map(str, args), "--fail-on-new"])
+            assert result.exit_code == 2, result.output
+            assert "is incomplete" in result.output
+            assert needle in result.output
+
+
+def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Path) -> None:
+    skill = tmp_path / "big-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        f'---\nname: big-skill\ndescription: "{"a" * 70_000}"\n---\n# Big\n', encoding="utf-8"
+    )
+    reports = tmp_path / "reports"
+
+    scan = CliRunner().invoke(cli, ["quality-check", str(skill), "-r", "json", "-o", str(reports)])
+    report = reports / "skillevaluator-quality.json"
+
+    assert scan.exit_code == 1, scan.output
+    assert json.loads(report.read_text(encoding="utf-8"))["overall_status"] == "incomplete"
+    with pytest.raises(ReportDiffError, match="is incomplete"):
+        load_report(report)

@@ -23,7 +23,7 @@ commands referenced below.
 | [tier1 PATH](#direct-tier-workflows) | Run Tier 1 static and configured LLM checks | External scanners; provider for LLM stages |
 | [tier2 PATH](#direct-tier-workflows) | Run intra-skill dedup; include inter-skill comparison with `--catalog` | Chat and embeddings provider |
 | [tier3 PATH](#direct-tier-workflows) | Prepare a missing starter dataset and run live evaluation | Provider, supported agent, and sandbox |
-| [validate](#validate) | Run all three tiers for skills, including Tier 3 autopilot, with explicit scope and gating controls | Provider access, scanners, supported agent, and sandbox; `--tiers 1` selects static checks |
+| [validate](#validate) | Run all three tiers for skills, including Tier 3 autopilot, with explicit scope and gating controls. A bundle runs Tier 1 and Tier 2, and its live bundle run when you ask for Tier 3 | Provider access, scanners, supported agent, and sandbox; `--tiers 1` selects static checks |
 | [ci init](#ci-init) | Set up GitHub Tier 1 checks with optional hosted reports, or all-tier CI with `--tiers 1,2,3`. Use `--channel stable` to opt a new setup into stable releases. | GitHub checkout and authenticated GitHub CLI for a setup PR |
 | [ci status](#ci-status) | Read the live CI setup state without changing it | Authenticated GitHub CLI; `SKILLEVALUATOR_GITLAB_TOKEN` for GitLab |
 | [ci demo](#ci-demo) | Open one small skill-change PR to see automatic feedback | Merged setup, a clean checkout, write access, authenticated GitHub CLI or `SKILLEVALUATOR_GITLAB_TOKEN` |
@@ -37,7 +37,7 @@ commands referenced below.
 | [dedup-scan](#dedup-scan) | Alias of `context-optimization-check` | Embeddings + LLM provider key |
 | [similarity-check](#similarity-check) | Detect duplicate content across a collection | Embeddings provider key |
 | [tier3 evaluate](#tier3-evaluate) | Run Tier 3 live agent evaluation | Provider key plus a credential the selected agents can use (one `NVIDIA_API_KEY` covers both on NVIDIA Build), backend (Docker by default) |
-| [tier3 evaluate-plugin](#tier3-evaluate-plugin) | Run Tier 3 live agent evaluation on a prepared runtime package (a bundle) | Same as `tier3 evaluate`, plus a bundle with an evaluation dataset |
+| [tier3 evaluate-plugin](#tier3-evaluate-plugin) | Run Tier 3 live agent evaluation on a prepared runtime package (a bundle); [validate](#validate) runs it in the combined gate on request | Same as `tier3 evaluate`, plus a bundle with an evaluation dataset |
 | [tier3 select-decoys](#tier3-select-decoys) | Save a reproducible set of neighboring skills for group evaluation | Local description-embedding catalog, skill collection, embeddings provider key |
 | [tier3 interact](#tier3-interact) | Measure departure from additive skill gains | At least two skills, one reviewed evaluation source, Tier 3 runtime and credentials |
 | [tier3 compare-versions](#tier3-compare-versions) | Compare current and prior retained with-skill scores without writes | Two compatible retained runs |
@@ -133,7 +133,8 @@ Direct Tier 3 preserves valid existing sources and rejects invalid ones; it
 does not overwrite a dataset to repair it.
 
 `validate PATH` runs all three tiers for skills by default, including Tier 3
-autopilot. It is separate from these tier-only workflows.
+autopilot. For a bundle it runs Tier 1 and Tier 2, and Tier 3 only when you ask
+for it (see [validate](#validate)). It is separate from these tier-only workflows.
 
 ### Direct tiers compared with `validate --tiers`
 
@@ -267,7 +268,7 @@ skillevaluator tier3 validate ./my-skill --strict
 
 ## validate
 
-Validate a skill, rule, workflow, or plugin. For skills, all three tiers run by default. Tier 3 uses autopilot to reuse an existing evaluation source or generate one starter case when none exists; invalid sources are reported rather than replaced. Tier 1 static, security, and quality checks always gate the exit code. Tier 2 deduplication runs and gates by default, but `--no-block-on-dedup` keeps the scan while making its findings advisory. Tier 3 is advisory unless `--block-on-agent-eval` is set. Rules, workflows, and plugins retain their applicable validation stages without automatically enabling live skill evaluation.
+Validate a skill, rule, workflow, or plugin. For skills, all three tiers run by default. Tier 3 uses autopilot to reuse an existing evaluation source or generate one starter case when none exists; invalid sources are reported rather than replaced. Tier 1 static, security, and quality checks always gate the exit code. Tier 2 deduplication runs and gates by default, but `--no-block-on-dedup` keeps the scan while making its findings advisory. Tier 3 is advisory unless `--block-on-agent-eval` is set. Rules, workflows, and bundles keep their applicable validation stages without automatically enabling live evaluation. Ask for Tier 3 on a bundle (`--tiers 1,3`, `--tier3` or `--full`) and `validate` runs the earlier tiers first, then the live bundle workflow of [`tier3 evaluate-plugin`](#tier3-evaluate-plugin): a paid run that stays advisory unless `--block-on-agent-eval` is set. [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#use-it-in-the-combined-gate) has the details. `validate` also writes a `BENCHMARK.md` card for the run to the report directory.
 
 ```bash title="Common invocations"
 skillevaluator validate ./my-skill                        # Tier 1 + Tier 2 + Tier 3 autopilot
@@ -300,8 +301,8 @@ Applies to the whole run: target typing, policy profile, reports, tier selection
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--type [skill\|rules\|workflows\|plugin\|auto]` | `auto` | Force the content type instead of auto-detecting it from the target path. |
-| `--tiers TEXT` | all three for skills | Explicit tier selection, e.g. `--tiers 1,2` skips live evaluation and `--tiers 1,3` skips dedup. Tier 1 always runs. |
-| `--full` | unnecessary for skills | Compatibility flag for all three tiers with autopilot. Explicit tier selection and disable flags still apply. |
+| `--tiers TEXT` | all three for skills; Tier 1 and Tier 2 for a bundle, rules and workflows | Explicit tier selection, e.g. `--tiers 1,2` skips live evaluation and `--tiers 1,3` skips dedup. Tier 1 always runs. `--tiers 1,3` is how a bundle asks for its live run. |
+| `--full` | unnecessary for skills | Compatibility flag for all three tiers with autopilot. Explicit tier selection and disable flags still apply. On a bundle it asks for Tier 3 and runs the bundle workflow without autopilot. |
 | `--verbose` | off | Print the full per-check detail stream instead of the compact pipeline view. |
 | `--profile TEXT` | `$SKILLEVALUATOR_PROFILE`, then `default` | Bundled validation policy: `default` or `registry`. `external` is a compatibility alias for `default`. |
 | `--external` | — | Compatibility alias for `--profile default`; does not change repository visibility. |
@@ -334,11 +335,12 @@ Static checks; LLM-free by default. Tier 1 gates the exit code and always runs.
 | `--llm, --tier1-llm / --no-llm, --no-tier1-llm` | `no-llm` | Enable LLM-backed security analysis (requires a configured public provider — see [Providers & Credentials](/skills/skillevaluator/configuration)). |
 | `--llm-verify` | off | Run a second LLM pass to suppress false-positive findings. |
 | `--skillspector-baseline FILE` | unset | Audited SkillSpector suppression baseline for the `security` check; never discovered from the skill. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
+| `--skillspector-baseline-for UNIT FILE` | unset | Repeat to apply a reviewed baseline to each named bundle scan unit. Use `.` for bundle-owned content or the exact bundle-relative member path. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
 | `--min-score INTEGER RANGE` | `70` | Minimum quality score (0–100) required per skill when the `quality` check runs; policy severity overrides cannot waive this gate. |
 | `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check; forwarded to each skill of a catalog run. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
-| `--repo-root DIRECTORY` | unset | Repository root used to resolve same-repository plugin component references. |
+| `--repo-root DIRECTORY` | unset | Repository root used to resolve same-repository plugin component references. A bundle's Tier 3 run gets it too. |
 | `--resolve-endpoints` | off | Opt into bounded DNS and redirect checks for declared plugin endpoints. |
 | `--claude-validate` | off | Run the installed Claude Code manifest validator. Its findings are advisory by default. A crash, timeout, or unusable report leaves Tier 1 incomplete and blocks validation. A missing CLI is recorded as skipped. |
 
@@ -350,8 +352,8 @@ Embedding + LLM dedup; on by default, skips gracefully without a provider key.
 | --- | --- | --- |
 | `--dedup, --tier2 / --no-dedup, --no-tier2` | `dedup` | Check semantic overlap within a skill or across bundled components. Skips gracefully without public embedding access. |
 | `--block-on-dedup / --no-block-on-dedup` | blocking | Choose whether Tier 2 findings participate in the `validate` exit gate. The scan and its report entries still run with `--no-block-on-dedup`. |
-| `--plugin-context-max-chunks INTEGER` | configured limit | Cap the total context chunks across bundled skills. Also accepted by `context-optimization-check` and `dedup-scan`. |
-| `--plugin-context-max-scalar-comparisons INTEGER` | configured limit | Cap bundle context comparisons multiplied by embedding dimensions. Also accepted by `context-optimization-check` and `dedup-scan`. |
+| `--plugin-context-max-chunks INTEGER` | `512` | Cap the total context chunks across bundled skills. Also accepted by `context-optimization-check` and `dedup-scan`. |
+| `--plugin-context-max-scalar-comparisons INTEGER` | `25000000` | Cap bundle context comparisons multiplied by embedding dimensions. Also accepted by `context-optimization-check` and `dedup-scan`. |
 
 Tier 2 overlap findings for plugins are advisory. Unsafe inputs can still fail the scan.
 
@@ -359,17 +361,19 @@ Tier 2 overlap findings for plugins are advisory. Unsafe inputs can still fail t
 
 <Note>
 The following flags are forwarded to the live-eval engine when Tier 3 is enabled, which is the default for skills. They do not re-enable a stage excluded by `--tiers` or `--no-tier3`. The Dockerfile-, workspace-, resource-, and progress-tuning flags (`--custom-dockerfile-mode`, `--skill-workspace-mode`, the `--override-*` flags, `--progress`, and `--progress-interval`) are not forwardable — use the standalone [tier3 evaluate](#tier3-evaluate) command for those.
+
+For a bundle, Tier 3 is off unless you ask for it with `--tiers 1,3`, `--tier3` or `--full`, and the flags go to the live bundle workflow of [tier3 evaluate-plugin](#tier3-evaluate-plugin). With Tier 3 on, `--autopilot`, `--include-skills` and `--copy-repo` are usage errors (exit status 2) for a bundle: it has no generated dataset, and `tier3 evaluate-plugin` offers neither of the other two. The Dockerfile-, resource-, and progress-tuning flags are offered by `tier3 evaluate-plugin` instead. The five bundle run options at the end of the table (`--plugin-load`, `--lift-mode`, `--probe-mcp`, `--probe-mcp-env`, `--trial-retries`) are ignored for a bundle when Tier 3 is off, and are a usage error for any other target. A request the bundle workflow refuses before any trial, such as `--plugin-load native` with `--env-mode local` or `--lift-mode integration` without a cross-component case, becomes a skipped Tier 3 result with the reason: exit status 0, or 1 with `--block-on-agent-eval`.
 </Note>
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--tier3 / --no-tier3` | enabled for skills | Run or skip Tier 3 live agent evaluation. Accepts a supported YAML/JSON dataset or native Harbor source and validates it before execution. `--agent-eval` / `--no-agent-eval` are compatibility aliases. Explicit `--tiers` selection controls scope; `--no-tier3` also disables autopilot. |
-| `--block-on-agent-eval / --no-block-on-agent-eval` | advisory | Choose whether Tier 3 findings, including missing or invalid selected task-source evidence, participate in the `validate` exit gate. When blocking, only a completed `PASS` verdict with complete attempt coverage passes; `NEUTRAL` and `FAIL` exit 1. This flag does not enable Tier 3 by itself. |
-| `--autopilot / --no-autopilot` | enabled for skills | Generate one starter case when no evaluation source exists, then run Tier 3. Existing sources are reused unchanged; invalid sources are reported. `--no-autopilot` requires an existing source. Explicit tier selection or `--no-tier3` can exclude Tier 3. |
+| `--tier3 / --no-tier3` | enabled for skills; off for a bundle | Run or skip Tier 3 live agent evaluation. Accepts a supported YAML/JSON dataset or native Harbor source and validates it before execution. `--agent-eval` / `--no-agent-eval` are compatibility aliases. Explicit `--tiers` selection controls scope; `--no-tier3` also disables autopilot. `--tier3` on a bundle adds the live bundle run to Tier 1 and Tier 2. |
+| `--block-on-agent-eval / --no-block-on-agent-eval` | advisory | Choose whether Tier 3 findings, including missing or invalid selected task-source evidence, participate in the `validate` exit gate. When blocking, only a completed `PASS` verdict with complete attempt coverage passes; `NEUTRAL` and `FAIL` exit 1. For a bundle, a run the workflow refuses or cannot complete and an incomplete package exit 1 too. This flag does not enable Tier 3 by itself. |
+| `--autopilot / --no-autopilot` | enabled for skills | Generate one starter case when no evaluation source exists, then run Tier 3. Existing sources are reused unchanged; invalid sources are reported. `--no-autopilot` requires an existing source. Explicit tier selection or `--no-tier3` can exclude Tier 3. Not for a bundle: asking for it with Tier 3 on is a usage error (exit status 2), and `--full` on a bundle leaves it off. |
 | `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents to evaluate. Defaults: NVIDIA Build=`opencode`, OpenAI=`codex`, Anthropic=`claude-code`. |
 | `--env-mode` | `docker` | Harbor environment backend (full list under [tier3 evaluate](#tier3-evaluate)). |
 | `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Forwarded only when Tier 3 is enabled; skill-owned `evals/config.yml` cannot set these values. Never pass secrets. |
-| `--skip-baseline` | off | Skip the without-skill baseline (no lift analysis, faster). |
+| `--skip-baseline` | off | Skip the without-skill baseline (no lift analysis, faster). With `--lift-mode both` or `ladder` on a bundle it is a usage error (exit status 2). |
 | `--n-concurrent INTEGER` | unset | Concurrent eval cases per agent. |
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
@@ -384,15 +388,24 @@ The following flags are forwarded to the live-eval engine when Tier 3 is enabled
 | `--model TEXT` | unset | Global agent model override. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable). |
 | `--grading-mode [default\|default_plus_custom\|custom_only]` | unset | Reward/grading mode for live eval. |
-| `--results-dir DIRECTORY` | unset | Directory for Harbor live-eval results. |
-| `--include-skills PATH` | none | Additional skill(s) to mount into the eval environment (repeatable; paths must exist). Requires group workspace mode, set via `skill_workspace.mode: group` in `evals/config.yml`. |
-| `--copy-repo` | off | Copy the surrounding repo into the eval environment. |
+| `--results-dir DIRECTORY` | unset | Directory for Harbor live-eval results. A bundle's runs go to `<dir>/<bundle folder>/<run ID>`, by default under `<bundle>/results`; use a folder outside the bundle in CI. |
+| `--include-skills PATH` | none | Additional skill(s) to mount into the eval environment (repeatable; paths must exist). Requires group workspace mode, set via `skill_workspace.mode: group` in `evals/config.yml`. Not offered for a bundle. |
+| `--copy-repo` | off | Copy the surrounding repo into the eval environment. Not offered for a bundle. |
 | `--timeout-multiplier FLOAT` | unset | Scale Harbor's agent, verifier, and environment-build timeouts (built-in default `1.0`). Must be a finite number greater than 0. |
 | `--harbor-keep-jobs` | off | Retain Harbor job dirs and artifacts after the run for inspection. |
 | `--agent-runtime-preflight / --no-agent-runtime-preflight` | disabled | Opt into an extra agent-only execution of the first staged task before the measured A/B matrix. The CLI value overrides `harbor.agent_runtime_preflight`; without either, no extra agent runs. |
 | `--tolerate-baseline-timeouts / --no-tolerate-baseline-timeouts` | disabled | Keep an agent scored on its clean with-skill arm when only baseline attempts hit the agent execution timeout; its baseline and Skill Lift are not reported, and the run is not complete publication evidence. The CLI value overrides `harbor.tolerate_baseline_timeouts`. See [Baseline timeouts](/skills/skillevaluator/tier3-run-reference#baseline-timeouts). |
+| `--plugin-load [wrapper\|native\|auto]` | authored `plugin.load`, else `wrapper` | Bundle only. How each agent receives the bundle: `wrapper` (the generated wrapper skill), `native` (the agent harness's own loader; refused before any trial for an agent or environment that cannot load natively) or `auto` (native where supported, otherwise the wrapper with the reason recorded; Hermes stays on the wrapper). The baseline arm is not changed. Overrides `plugin.load` in `evals/config.yml`. |
+| `--lift-mode [effectiveness\|integration\|both\|ladder]` | authored `plugin.lift_mode`, else `effectiveness` | Bundle only. What to measure: `effectiveness` (the full bundle against a baseline), `integration` (the full bundle against its member skills), `both`, or `ladder` (both plus the bundle's loose parts, measured only for native Claude Code). Every extra arm repeats every case and attempt. `integration` needs cross-component cases: without one it is refused, and `both` and `ladder` fall back to `effectiveness`. Overrides `plugin.lift_mode` in `evals/config.yml`. |
+| `--probe-mcp / --no-probe-mcp` | off | Bundle only. Before the run, probe each URL MCP server the bundle declares from this host: `initialize` and `tools/list` only, no redirects or proxies, addresses pinned, and a private host only when `--policy` allows it (`mcp.allowed_private_hosts`). The probe gives the arguments signal each tool's input schema to check calls against and puts per-server proof in the report. Off by default; `evals/config.yml` cannot turn it on. |
+| `--probe-mcp-env GRANT` | none | Bundle only. Let the probe send a host environment variable in a header a URL server declares as `${NAME}`. `GRANT` is `NAME@SERVER` (only that server), `NAME=HOST` (only URL servers at `HOST`) or a bare `NAME` (any URL server with a fully granted header that references it). Repeatable, at most 64 grants of at most 512 characters. Requires `--probe-mcp`: without it the command exits with status 2 whatever the target and tier selection. The run prints which names would go to which host before any request, never the values. |
+| `--trial-retries INTEGER RANGE` | authored `harbor.trial_retries`, else `0` | Bundle only. Run the evaluation again, up to this many times (0 to 5), when every trial of every arm failed only because an agent's setup could not reach the network; any other failure is never retried. Overrides `harbor.trial_retries` in `evals/config.yml`. |
 
 Flags marked "unset" fall back to their matching keys in `evals/config.yml` where one exists, then to the built-in defaults ([Eval Datasets](/skills/skillevaluator/eval-datasets) documents the config keys and precedence). The exception is `--results-dir`, which resolves independently of `evals/config.yml` (see [Reports & Results](/skills/skillevaluator/reports)).
+
+```bash title="Ask for a live bundle run in the combined gate"
+skillevaluator validate ./my-bundle --tiers 1,3 --lift-mode both --results-dir ./bundle-results
+```
 
 ### Evaluated source provenance
 
@@ -482,6 +495,13 @@ Show whether each agent harness loads, degrades or drops a skill. This runs the
 static, keyless Tier 1 `harness` check on its own. `TARGET_PATH` can be a skill
 folder, a folder of skills, or a plugin folder with a
 [supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
+A plugin gets its own compatibility panel. Passing an explicit manifest file
+such as `.claude-plugin/plugin.json` checks the owning plugin even when the
+manifest folder is itself a plugin. Passing the folder checks the nested plugin
+if the folder has an independent manifest. Without an independent manifest,
+the folder selects the owning plugin only when it contains the expected file,
+such as `plugin.json` in `.claude-plugin/`. Use the plugin root with
+SkillEvaluator 1.2.1 or earlier.
 See [Harness Check](/skills/skillevaluator/harness-check) for example output and
 [Tier 1: Validation](/skills/skillevaluator/tier1-validation) for the rules.
 
@@ -668,9 +688,9 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents. Defaults: NVIDIA Build=`opencode`, OpenAI=`codex`, Anthropic=`claude-code`. Supported: `claude-code`, `codex`, `opencode`; Experimental: `hermes` (Docker with NVIDIA Build only; see [Experimental Hermes](/skills/skillevaluator/agents-and-sandboxes#experimental-hermes)), `pi` (see [Experimental pi](/skills/skillevaluator/agents-and-sandboxes#experimental-pi)). The alias `claude` is accepted for `claude-code`. See [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes). |
-| `--env-mode` | `docker` | Where trials run. SkillEvaluator exposes 27 environment modes: 26 Harbor-native modes — `docker`, `daytona`, `e2b`, `modal`, `runloop`, `langsmith`, `ec2`, `gke`, `ack`, `openshift`, `novita`, `apple-container`, `singularity`, `islo`, `tensorlake`, `cwsandbox`, `wandb`, `use-computer`, `blaxel`, `beam`, `skypilot`, `hyperbrowser`, `vercel`, `kata`, `runta`, `mosaic` — plus SkillEvaluator `local` mode. `wandb` runs Harbor's `cwsandbox` backend with W&B authentication, so it needs the `harbor[cwsandbox]==0.25.0` extra; Harbor 0.25 has no `wandb` extra. Harbor's `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`, `prime`, `smol`, `sbx`, `sail`, and `kernel` backends are not selectable. See the complete extras and prerequisites matrix in [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#where-trials-run). Installed packages can add more modes; see [Custom execution backends](/skills/skillevaluator/agents-and-sandboxes#custom-execution-backends). |
+| `--env-mode` | `docker` | Where trials run. SkillEvaluator exposes 27 environment modes: 26 Harbor-native modes — `docker`, `daytona`, `e2b`, `modal`, `runloop`, `langsmith`, `ec2`, `gke`, `ack`, `openshift`, `novita`, `apple-container`, `singularity`, `islo`, `tensorlake`, `cwsandbox`, `wandb`, `use-computer`, `blaxel`, `beam`, `skypilot`, `hyperbrowser`, `vercel`, `kata`, `runta`, `mosaic` — plus SkillEvaluator `local` mode. `wandb` runs Harbor's `cwsandbox` backend with W&B authentication, so it needs the `harbor[cwsandbox]` extra at the Harbor version pinned by your SkillEvaluator release. Harbor's `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`, `prime`, `smol`, `sbx`, `sail`, `kernel`, `snowflake`, `boxd`, `superserve`, and `aca-sandbox` backends are not selectable. See the complete extras and prerequisites matrix in [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#where-trials-run). Installed packages can add more modes; see [Custom execution backends](/skills/skillevaluator/agents-and-sandboxes#custom-execution-backends). |
 | `--backend` | `harbor` | Execution backend: `harbor`, or the experimental `nemo-gym` task-folder adapter. Public Gym 0.7.0 is incompatible; see [NeMo Gym integration](/skills/skillevaluator/nemo-gym). |
-| `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Values accept JSON-compatible types; skill-owned `evals/config.yml` cannot set them. Never pass secrets. Docker and local reject all kwargs, Kata accepts only `kata_runtime` and `kata_dns`, and Harbor runtime-policy fields for overrides, mounts, networks, extra Compose, lifecycle, and pod security are reserved, as are `stream`, `enable_environment_dir_upload`, `auto_mounts`, `auto_mounting`, and `auth`/`forward_compose_env` for `cwsandbox`/`wandb`. Names the selected backend does not accept in Harbor 0.25.0 are rejected. See [Native backend constructor options](/skills/skillevaluator/agents-and-sandboxes#native-backend-constructor-options). |
+| `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Values accept JSON-compatible types; skill-owned `evals/config.yml` cannot set them. Never pass secrets. Docker and local reject all kwargs, Kata accepts only `kata_runtime` and `kata_dns`, and Harbor runtime-policy fields for overrides, mounts, networks, extra Compose, lifecycle, and pod security are reserved, as are `stream`, `enable_environment_dir_upload`, `auto_mounts`, `auto_mounting`, and `auth`/`forward_compose_env` for `cwsandbox`/`wandb`. Option names must be accepted by the selected backend. E2B also accepts the legacy `sandbox_timeout_secs` spelling. See [Native backend constructor options](/skills/skillevaluator/agents-and-sandboxes#native-backend-constructor-options). |
 | `--autopilot` | off | Create one eval case when no dataset/task source exists, then evaluate. The case is LLM-generated with the configured provider, with a deterministic keyless template fallback; an existing source is never overwritten. |
 | `--skip-baseline` | off | Skip the without-skill baseline (no lift analysis, faster). |
 | `--skip-with-skill` | off | Run only the without-skill baseline, for example to calibrate a task set or measure a model change before running the skill. The report is marked baseline-only: the overall score is the baseline score, with-skill and lift are unavailable (shown as `skipped` or N/A, never 0.0), and no skill verdict is given. Mutually exclusive with `--skip-baseline`. Not available on `validate`. |
@@ -853,6 +873,10 @@ it), agents chosen from the provider as in
 `SKILLEVALUATOR_RESULTS_DIR` names another folder (use one outside the bundle in CI). A run is written to
 `<results>/<bundle folder name>/<run ID>`.
 
+To run it from the combined gate instead, ask [validate](#validate) for Tier 3 on the bundle. `validate` takes the last five
+rows of the table below, and [Use it in the combined gate](/skills/skillevaluator/bundle-evaluation#use-it-in-the-combined-gate)
+covers what differs.
+
 Options it adds to the run options of `tier3 evaluate`:
 
 | Flag | Default | Effect |
@@ -863,6 +887,9 @@ Options it adds to the run options of `tier3 evaluate`:
 | `--block-on-incomplete` | off | Exit with status 1 when the package is incomplete, for example when referenced skills or rules were not staged. Without it the reasons are printed and the exit status is unaffected. |
 | `--plugin-load [wrapper\|native\|auto]` | authored `plugin.load`, else `wrapper` | How each agent receives the bundle. `wrapper` is the generated wrapper skill. `native` is the agent harness's own loader and stops the run before any trial for an agent or environment that cannot load natively, such as `--env-mode local` (the guide has the matrix of what each agent loads). `auto` loads natively where supported and otherwise uses the wrapper with the reason recorded; Hermes stays on the wrapper. Only the with-bundle arm changes. The option overrides an authored `plugin.load`. |
 | `--lift-mode [effectiveness\|integration\|both\|ladder]` | authored `plugin.lift_mode`, else `effectiveness` | What to measure. `effectiveness` compares the full bundle with a baseline. `integration` compares the full bundle with its member skills and runs no baseline arm. `both` runs both comparisons. `ladder` adds the bundle's loose parts, which are measured only for Claude Code with native loading; any other run reports them as not measured, with the reason. Every extra arm repeats every case and attempt. The option overrides an authored `plugin.lift_mode`. |
+| `--probe-mcp` / `--no-probe-mcp` | off | Before the run, probe each URL MCP server the bundle declares from this host: the `initialize` and `tools/list` calls only (no tool is called), no redirects, no proxies, and connections pinned to the addresses the endpoint policy checked. A private, loopback or link-local host is probed only when `--policy` lists it under `mcp.allowed_private_hosts`; otherwise the server is reported as not probed, with that reason. The probe gives the arguments signal each tool's input schema to check calls against and puts per-server proof in the report. Off by default, and an authored `evals/config.yml` cannot turn it on; with both flags the last one wins. |
+| `--probe-mcp-env GRANT` | none | Let the probe send a host environment variable in a header a URL server declares as `${NAME}`. Repeat it, up to 64 grants of up to 512 characters. `GRANT` is `NAME@SERVER` (only the server with that name), `NAME=HOST` (only URL servers at that host, given without a port) or a bare `NAME` (every URL server with a fully granted header that references it, so prefer the other two). A usage error (exit status 2) without `--probe-mcp` or when a grant is malformed, over the bounds or names a model-provider, agent or cloud credential (the run's own staging refuses those names too), before the bundle is read. Before the first request the run prints which variable names would go to which host. The proof redacts exact grant values in probe errors and omits tool names and input schemas that contain them. |
+| `--trial-retries INTEGER RANGE` | authored `harbor.trial_retries`, else `0` | Run the evaluation again, up to this many times (0 to 5), when every trial of every arm failed only because an agent's setup could not reach the network; any other failure is never retried. Overrides `harbor.trial_retries` in `evals/config.yml`. A value outside 0 to 5 is a usage error (exit status 2). |
 
 Every other run option of `tier3 evaluate` is shared, so its options table applies. `--results-dir` differs only in
 where it may point and what it defaults to, described above and in
@@ -875,7 +902,9 @@ matrix and the limits of the evidence.
 
 Before any agent starts, the run checks the cases it will run (the dataset the wrapper will stage, cut to the first
 `--max-cases` or `harbor.max_cases` cases) and prints the arms each agent will launch and,
-when `--n-attempts` is given, the trials they multiply to (cases, attempts and arms). `integration` without a
+when `--n-attempts` is given, the trials they multiply to (cases, attempts and arms). It then prints a loading mode
+other than `wrapper` and any setup retries, each with its source: `--plugin-load` or `--trial-retries`, else
+`evals/config.yml`, which applies even when no option is given. `integration` without a
 cross-component case is refused (exit status 1), `both` and `ladder` fall back to `effectiveness` with the reason printed,
 `--skip-baseline` with `both` or `ladder` is a usage error (exit status 2), and a behavior-signal field that cannot be
 scored stops the run in any mode
@@ -886,6 +915,12 @@ measured. One cross-component case is enough to start a run, but a verdict needs
 cross-component cases; with fewer, every arm still runs and the verdict is `inconclusive`.
 [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#measure-what-the-bundle-adds) explains the modes and what each
 can answer.
+
+With `--probe-mcp`, the run prints what the probe will do, then probes before the first trial. After the run it prints
+one `MCP proof <server>: <status>` line per server and a headline such as `1 of 3 URL MCP servers proven reachable`;
+the report's MCP proof section holds the same rows and headline in every format.
+[Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers) has the statuses, the grant
+table and the limits.
 
 Options of `tier3 evaluate` this command does not offer:
 
@@ -900,7 +935,8 @@ Options of `tier3 evaluate` this command does not offer:
 
 Exit status is `0` when the run completes (even when its quality verdict is FAIL), `1` when it fails or the workflow
 stops it before any trial, and `2` for a usage error. A linked or unparseable `evals/config.yml`, `--max-cost-usd`
-without `--price-file` and `--skip-baseline` with lift mode `both` or `ladder` are usage errors.
+without `--price-file`, `--skip-baseline` with lift mode `both` or `ladder`, `--probe-mcp-env` without `--probe-mcp`
+and a grant that is malformed, over the bounds or names a provider credential are usage errors.
 [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) lists what stops a run before any trial, the dataset rules,
 the results location and how to read the evidence.
 
@@ -934,11 +970,11 @@ including failed, incomplete, and corrupt runs. An unavailable lift is JSON
 `null` with `lift_status` and reasons, never an inferred zero. Segments and
 visible break markers separate model, dataset, attempt, scoring-policy, and
 other configuration changes; the change column never crosses a segment boundary.
-Skill revisions alone do not break baseline compatibility.
+Skill revisions alone do not break baseline compatibility. The input can also be a bundle root or supported manifest.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--results-dir DIRECTORY` | normal results-root resolution | External root containing the per-skill directory; honors the configured location and legacy fallback like `compare`. |
+| `--results-dir DIRECTORY` | normal results-root resolution | External root containing the per-target directory. Honors the configured location and default and legacy fallbacks like `compare`. |
 | `--agent TEXT` | all | Include only this agent's rows. |
 | `--json` | off | Print the complete history as JSON instead of a table. |
 | `--output FILE` | none | Write exactly this `.json`, `.csv`, or `.md` export. The file must be outside all candidate results roots; no directories are created. Stdout still follows `--json`. |

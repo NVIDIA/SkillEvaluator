@@ -29,9 +29,9 @@ from skillevaluator.utils.rich_markup import strip_terminal_controls
 ProgressMode = Literal["auto", "rich", "plain", "off"]
 logger = logging.getLogger(__name__)
 
-ProgressState = Literal["running", "ready", "complete", "failed", "degraded", "delegated", "skipped"]
+ProgressState = Literal["running", "ready", "complete", "failed", "incomplete", "degraded", "delegated", "skipped"]
 
-_TERMINAL_STATES = frozenset({"ready", "complete", "failed", "degraded", "delegated", "skipped"})
+_TERMINAL_STATES = frozenset({"ready", "complete", "failed", "incomplete", "degraded", "delegated", "skipped"})
 _SECRET_KEY_WORDS = r"(?:api[_-]?key|access[_-]?key|auth|bearer|credential|password|secret|token)"
 _SECRET_ASSIGNMENT_RE = re.compile(
     rf"(?i)((?:(?<![A-Za-z0-9_-])(?:--?)?{_SECRET_KEY_WORDS}\b\s*[:=]|"
@@ -828,6 +828,7 @@ class RichProgressReporter(PlainProgressReporter):
             "ready": GREEN,
             "complete": GREEN,
             "failed": f"bold {RED}",
+            "incomplete": f"bold {AMBER}",
             "degraded": f"bold {AMBER}",
             "delegated": AMBER,
             "skipped": "dim",

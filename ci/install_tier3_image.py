@@ -32,7 +32,10 @@ def docker_connection_settings(scratch: Path) -> dict[str, str]:
             os.environ.get(k) for k in ("DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
         ):
             raise ValueError("Set DOCKER_HOST to a Unix socket, or to TCP with DOCKER_TLS_VERIFY and DOCKER_CERT_PATH.")
-        settings.update({key: os.environ[key] for key in ("DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")})
+        settings["DOCKER_HOST"] = endpoint
+        settings["DOCKER_TLS_VERIFY"] = os.environ["DOCKER_TLS_VERIFY"]
+        # Docker and Harbor run from scratch directories after this point.
+        settings["DOCKER_CERT_PATH"] = str(Path(os.environ["DOCKER_CERT_PATH"]).absolute())
     return settings
 
 

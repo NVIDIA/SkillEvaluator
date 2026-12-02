@@ -186,3 +186,58 @@ def plan_arms(
                 )
         arms[agent] = tuple(names)
     return ArmPlan(mode, arms, missing)
+
+
+def setting_lines(*, load: object, load_given: bool, retries: object, retries_given: bool) -> list[str]:
+    """The loading mode and setup retries the run will use, said only when they are not the defaults.
+
+    The defaults are wrapper loading and no retries. A value that is not given on the command line comes from
+    the bundle's own ``evals/config.yml``, which a run with no option still reads, so each line says which.
+    A retry runs the whole evaluation again (``run_private_evaluation``), so every arm repeats.
+    """
+    lines = []
+    if isinstance(load, str) and load != "wrapper":
+        source = "--plugin-load" if load_given else "evals/config.yml"
+        lines.append(f"Loading mode: {_printable(load, limit=20)} ({source}).")
+    if type(retries) is int and retries > 0:
+        source = "--trial-retries" if retries_given else "evals/config.yml"
+        lines.append(f"Setup retries: up to {retries} ({source}); each retry repeats every arm.")
+    return lines
+
+
+def probe_plan_lines(targets: Sequence[Mapping[str, Any]], grants: Sequence[str]) -> list[str]:
+    """What the host probe will do, and which header variables it would send to which host.
+
+    Said before the probe's first request. Names only: the plan never reads a variable's value. Each server's
+    listed variables are the ones a grant reaches and its declared headers reference, as the probe itself
+    decides (``planned_env_sends``); the endpoint policy may still refuse a host, and then nothing is sent.
+    """
+    from skillevaluator.tier3.mcp_proof import MAX_PROBE_SERVERS, parse_env_grant, planned_env_sends
+
+    count = min(len(targets), MAX_PROBE_SERVERS)
+    if not count:
+        return ["Host probe (--probe-mcp): the bundle declares no URL MCP server, so nothing will be contacted."]
+    lines = [
+        f"Host probe (--probe-mcp): {count} URL MCP server{'' if count == 1 else 's'} will be contacted from this "
+        "host, with initialize and tools/list only. Redirects and proxies are not used, and a private host is "
+        "probed only when the policy allows it (mcp.allowed_private_hosts)."
+    ]
+    plan = planned_env_sends(targets, grants)
+    if plan:
+        lines.append("Header variables the probe would send (names only; this plan never shows values):")
+        lines.extend(
+            f"  {_printable(server, limit=120)} -> {_printable(host, limit=120)}: "
+            + ", ".join(_printable(name, limit=120) for name in names)
+            for server, host, names in plan
+        )
+    elif grants:
+        lines.append("No server header has a complete set of grants, so no header variable is sent.")
+    else:
+        lines.append("No variable is granted (--probe-mcp-env), so no header variable is sent.")
+    bare = [grant.name for grant in map(parse_env_grant, grants) if not grant.host and not grant.server]
+    if bare:
+        lines.append(
+            f"Warning: a bare grant ({', '.join(dict.fromkeys(bare))}) can go to every URL MCP server with a "
+            "fully granted header that references it. Prefer NAME=HOST or NAME@SERVER."
+        )
+    return lines

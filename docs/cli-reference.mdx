@@ -352,8 +352,8 @@ Embedding + LLM dedup; on by default, skips gracefully without a provider key.
 | --- | --- | --- |
 | `--dedup, --tier2 / --no-dedup, --no-tier2` | `dedup` | Check semantic overlap within a skill or across bundled components. Skips gracefully without public embedding access. |
 | `--block-on-dedup / --no-block-on-dedup` | blocking | Choose whether Tier 2 findings participate in the `validate` exit gate. The scan and its report entries still run with `--no-block-on-dedup`. |
-| `--plugin-context-max-chunks INTEGER` | configured limit | Cap the total context chunks across bundled skills. Also accepted by `context-optimization-check` and `dedup-scan`. |
-| `--plugin-context-max-scalar-comparisons INTEGER` | configured limit | Cap bundle context comparisons multiplied by embedding dimensions. Also accepted by `context-optimization-check` and `dedup-scan`. |
+| `--plugin-context-max-chunks INTEGER` | `512` | Cap the total context chunks across bundled skills. Also accepted by `context-optimization-check` and `dedup-scan`. |
+| `--plugin-context-max-scalar-comparisons INTEGER` | `25000000` | Cap bundle context comparisons multiplied by embedding dimensions. Also accepted by `context-optimization-check` and `dedup-scan`. |
 
 Tier 2 overlap findings for plugins are advisory. Unsafe inputs can still fail the scan.
 

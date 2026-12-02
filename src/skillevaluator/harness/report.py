@@ -85,7 +85,7 @@ def _plural(count: int, word: str) -> str:
 
 
 def _compact_grid(rows: list[dict[str, Any]]) -> Table | None:
-    """One line per flagged harness: its most serious finding, then how many more."""
+    """Summarize each flagged harness and surface incomplete MCP discovery."""
     grid = Table.grid(padding=(0, 2), expand=True)
     grid.add_column(no_wrap=True)
     grid.add_column(ratio=1, style=TEXT)
@@ -95,19 +95,28 @@ def _compact_grid(rows: list[dict[str, Any]]) -> Table | None:
         if row["status"] in ("pending", "checking") or not findings:
             continue
         worst = max(findings, key=lambda finding: _RANK[finding["effect"]])
+        mcp_warning = next(
+            (
+                finding
+                for finding in findings
+                if finding["effect"] == "advisory" and finding.get("id") == "CC-PLUGIN-MCP-LIMITS"
+            ),
+            None,
+        )
         problems = sum(finding["effect"] != "advisory" for finding in findings)
-        notes = len(findings) - problems
+        notes = len(findings) - problems - (mcp_warning is not None)
         glyph, color, label, _ = _STATUS[row["status"]]
         more = [f"+{problems - 1} more"] if problems > 1 else []
         more += [_plural(notes, "note")] if notes else []
         if worst["effect"] == "advisory":
-            grid.add_row(Text(f"{glyph} {row['harness']}", f"bold {color}"), Text(label, TEXT), ", ".join(more))
-            continue
-        grid.add_row(
-            Text(f"{glyph} {row['harness']}", f"bold {color}"),
-            Text.assemble((worst.get("outcome") or label, f"bold {color}"), ("  ", ""), (worst["message"], TEXT)),
-            ", ".join(more),
-        )
+            summary = Text(label, TEXT)
+        else:
+            summary = Text.assemble(
+                (worst.get("outcome") or label, f"bold {color}"), ("  ", ""), (worst["message"], TEXT)
+            )
+        if mcp_warning is not None:
+            summary.append(f"\n{mcp_warning['message']}", style=AMBER)
+        grid.add_row(Text(f"{glyph} {row['harness']}", f"bold {color}"), summary, ", ".join(more))
     return grid if grid.row_count else None
 
 

@@ -142,6 +142,14 @@ All notable changes to SkillEvaluator are documented in this file.
   the limits' defaults, and the dataset reference gives the 256 KiB size limit
   of a bundle's `evals/config.yml`.
 
+- Native bundle evaluation accepts packages containing only hooks, LSP servers,
+  or supported settings when a selected native adapter can stage them. Each
+  agent's native plan must support a present component; unsupported plans are
+  refused in native mode or fall back in auto mode with the reason recorded.
+  Packages with no runnable plan stop before any trial, naming their components
+  and the selected agents' loading modes. Native refusal messages also retain
+  the reasons that a package is incomplete.
+
 ## 1.3.1 - 2026-11-30
 
 - Stable PR comments can verify scans routed through an approved shared component.

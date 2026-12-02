@@ -738,16 +738,66 @@ def test_missing_tier3_dependencies_are_reported_plainly(tmp_path, monkeypatch):
     assert "Tier 3 dependencies are not installed" in outcome.output
 
 
-def test_a_package_with_nothing_to_run_is_refused_with_its_reasons(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("load", "agent", "with_reference"),
+    [
+        ("wrapper", "opencode", False),
+        ("wrapper", "claude-code", True),
+        ("auto", "claude-code", True),
+        ("native", "claude-code", True),
+    ],
+)
+def test_a_package_with_nothing_to_run_is_refused_with_its_reasons(tmp_path, monkeypatch, load, agent, with_reference):
     bundle = tmp_path / "bundle"
-    (bundle / ".claude-plugin").mkdir(parents=True)
-    (bundle / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "demo"}), encoding="utf-8")
+    if with_reference:
+        bundle.mkdir()
+        manifest = {
+            "name": "demo",
+            "author": {"email": "dev@example.com"},
+            "rules": {"refs": ["github::other/lib::rules::style.md"]},
+        }
+        (bundle / "agent_plugin.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+    else:
+        (bundle / ".claude-plugin").mkdir(parents=True)
+        (bundle / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "demo"}), encoding="utf-8")
     _no_engine(monkeypatch)
+    monkeypatch.setattr(
+        "skillevaluator.tier3.plugin_prepare.stage_wrapper_skill",
+        lambda *_args, **_kwargs: pytest.fail("A refused package reached staging"),
+    )
+    results = tmp_path / "results"
 
-    outcome = _invoke(str(bundle), "--results-dir", str(tmp_path / "results"))
+    outcome = CliRunner().invoke(
+        cli,
+        [
+            "tier3",
+            "evaluate-plugin",
+            str(bundle),
+            "--results-dir",
+            str(results),
+            "--plugin-load",
+            load,
+            "-a",
+            agent,
+            "--env-mode",
+            "docker",
+            "--progress",
+            "off",
+        ],
+    )
 
-    assert outcome.exit_code == 1
-    assert "no runnable skill, rule, MCP server, or text component" in outcome.output
+    assert outcome.exit_code == 1, outcome.output
+    assert not results.exists()
+    message = " ".join(outcome.output.split())
+    assert "present: none" in message
+    if load == "native":
+        assert f"--plugin-load native is not supported for {agent}" in message
+        assert "no runnable component for this native adapter" in message
+    else:
+        assert "no runnable component for the selected loading mode and agents" in message
+        assert f"load: {load}" in message and f"{agent}=wrapper" in message
+    if with_reference:
+        assert "rule reference 'github::other/lib::rules::style.md' was not staged (unresolved)" in message
 
 
 def _incomplete_bundle(root: Path) -> Path:

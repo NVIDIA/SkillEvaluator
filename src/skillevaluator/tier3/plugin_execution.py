@@ -94,6 +94,14 @@ class NativeRuntimeHooks:
     trial_censuses: dict[Path, Mapping[str, Any]] = field(default_factory=dict)
     trial_init_events: dict[Path, Mapping[str, Any]] = field(default_factory=dict)
     observer: RuntimeEvidenceObserver | None = None
+    plant_canary: bool = False
+
+    @property
+    def canary_mcp_servers(self) -> tuple[str, ...]:
+        """The package's MCP server names a planted canary covers; names the spec cannot hold are left out."""
+        from skillevaluator.tier3.plugin_canary import canary_server_names
+
+        return canary_server_names(server.get("name") for server in self.source.mcp_servers)
 
     def configure_run(
         self,
@@ -415,6 +423,7 @@ def evaluate_prepared_plugin(
     observer_factory: Callable[..., RuntimeEvidenceObserver] | None = None,
     comparison_options: ComparisonOptions | None = None,
     max_setup_retries: int = MAX_SETUP_RETRIES,
+    canary_check: bool = False,
 ) -> PrivateRunOutcome:
     """Evaluate a prepared plugin through the existing engine and remove the operation-owned staging.
 
@@ -422,6 +431,9 @@ def evaluate_prepared_plugin(
     caller's ``results_dir``), never beneath the temporary wrapper, so they
     survive cleanup. Agents whose decision is native load the plugin through
     their harness in the with arm only; the baseline arm stays ordinary.
+
+    ``canary_check`` plants a random credential canary in every arm's generated
+    tasks and scores any use of it as a leak (off by default for direct callers).
     """
     import shutil
     import tempfile
@@ -429,15 +441,14 @@ def evaluate_prepared_plugin(
 
     from skillevaluator.tier3.commands import parse_agents
     from skillevaluator.tier3.plugin_evidence import EvidenceOptions, RuntimeEvidenceObserver
-    from skillevaluator.tier3.plugin_native import apply_native_refusals, resolve_plugin_load
+    from skillevaluator.tier3.plugin_native import (
+        apply_native_refusals,
+        native_component_types,
+        refuse_or_fall_back,
+        resolve_plugin_load,
+    )
     from skillevaluator.tier3.plugin_prepare import bind_runtime_results, stage_wrapper_skill, wrapper_skill_name
 
-    if not package.runnable:
-        # Nothing was evaluated: INCOMPLETE with its recorded reasons, never a successful skip.
-        reasons = "; ".join(package.incomplete_reasons)
-        raise PluginLoadError(
-            "plugin has no runnable skill, rule, MCP server, or text component" + (f" ({reasons})" if reasons else "")
-        )
     agents = parse_agents(options.agents)
     if load != "wrapper" and not agents:
         raise PluginLoadError("native plugin loading needs explicit agents")
@@ -451,6 +462,22 @@ def evaluate_prepared_plugin(
     decisions = apply_native_refusals(
         load, resolve_plugin_load(load, agents, env_mode=options.env_mode), package.native_source
     )
+    if not package.runnable:
+        present = ", ".join(sorted(package.native_source.present_types())) or "none"
+        reasons = "; ".join(package.incomplete_reasons)
+        detail = f"present: {present}" + (f"; {reasons}" if reasons else "")
+        for agent, decision in decisions.items():
+            adapter = HARNESS_ADAPTERS.get(agent)
+            if decision.native and (adapter is None or not native_component_types(adapter, package.native_source)):
+                decisions[agent] = refuse_or_fall_back(
+                    load, agent, f"plugin has no runnable component for this native adapter ({detail})"
+                )
+        if not any(decision.native for decision in decisions.values()):
+            modes = ", ".join(f"{agent}={decision.mode}" for agent, decision in decisions.items()) or "none"
+            raise PluginLoadError(
+                "plugin has no runnable component for the selected loading mode and agents "
+                f"(present: {present}; load: {load}; agents: {modes})" + (f"; {reasons}" if reasons else "")
+            )
     results_dir = options.results_dir or package.native_source.plugin_root / "evals" / "results"
     package = bind_runtime_results(package, results_dir)
     temp = Path(tempfile.mkdtemp(prefix="skilleval-plugin-", dir=work_dir))
@@ -461,7 +488,7 @@ def evaluate_prepared_plugin(
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise
-    hooks = NativeRuntimeHooks(package.native_source, decisions, package=package)
+    hooks = NativeRuntimeHooks(package.native_source, decisions, package=package, plant_canary=canary_check)
     comparison_runtime = None
     try:
         hooks.observer = (observer_factory or RuntimeEvidenceObserver)(

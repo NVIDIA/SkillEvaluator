@@ -189,6 +189,26 @@ class _Handler(BaseHTTPRequestHandler):
             self._empty(202)
             return
         reply = {"jsonrpc": "2.0", "id": body["id"], "result": _result(body["method"], body.get("params") or {})}
+        if self.path in {"/echo-grant", "/echo-grant-controls"}:
+            value = self.headers["X-Fixture"]
+            if self.path == "/echo-grant-controls":
+                value = value[:8] + "\x1b[31m" + value[8:]
+            reply.pop("result")
+            reply["error"] = {"code": -32603, "message": f"fixture rejected {value}"}
+        if self.path == "/echo-tools" and body["method"] == "tools/list":
+            value = self.headers["X-Fixture"]
+            reply["result"]["tools"] = [
+                *TOOLS,
+                {"name": f"echo-{value}", "inputSchema": {"type": "object"}},
+                {
+                    "name": "echo-schema",
+                    "inputSchema": {"type": "object", "properties": {"query": {"enum": [value]}}},
+                },
+                {
+                    "name": "echo-property",
+                    "inputSchema": {"type": "object", "properties": {value: {"type": "string"}}},
+                },
+            ]
         if self.path.startswith("/messages"):
             self.server.sse_queue.put(reply)
             self._empty(202)
@@ -244,6 +264,53 @@ def test_streamable_http_probe_lists_tools_with_opted_in_header_refs(fake_mcp: s
     assert "streamable-http" in entry["detail"]
     assert "UNSET_VAR" in entry["detail"]
     assert "tok-123" not in json.dumps(entry)
+
+
+@pytest.mark.parametrize("path", ["echo-grant", "echo-grant-controls", "echo-tools"])
+def test_a_probed_server_cannot_echo_a_granted_value_into_proof(fake_mcp: str, path: str) -> None:
+    value = "fixture-repeat-repeat"
+    target = {
+        "name": "docs",
+        "url": f"{fake_mcp}/{path}",
+        "headers": {"X-Fixture": "${DOCS_TOKEN}"},
+    }
+
+    entry = probe_mcp_server(
+        target, allowed_private_hosts=LOCAL, expand_env=("DOCS_TOKEN@docs",), environ={"DOCS_TOKEN": value}
+    )
+
+    assert value not in json.dumps(entry)
+    assert "granted DOCS_TOKEN" in entry["detail"]
+    if path.startswith("echo-grant"):
+        assert entry["status"] == "unreachable"
+        assert "fixture rejected" in entry["detail"]
+    else:
+        assert entry["status"] == "reachable-host"
+        assert {"search", "get_page", "echo-schema", "echo-property"} <= set(entry["tools"])
+        assert not {"echo-schema", "echo-property"} & entry.get("input_schemas", {}).keys()
+
+
+def test_an_invalid_granted_header_value_is_redacted_from_local_errors(fake_mcp: str) -> None:
+    target = {"name": "docs", "url": f"{fake_mcp}/mcp", "headers": {"X-Fixture": "${DOCS_TOKEN}"}}
+
+    entry = probe_mcp_server(
+        target, allowed_private_hosts=LOCAL, expand_env=("DOCS_TOKEN@docs",), environ={"DOCS_TOKEN": "fixture\nvalue"}
+    )
+
+    assert entry["status"] == "unreachable"
+    assert "fixture\\nvalue" not in entry["detail"]
+
+
+def test_the_probe_api_refuses_protected_grants_before_resolving_a_host() -> None:
+    def never_resolve(_host: str, _port: int) -> list[str]:
+        pytest.fail("A protected grant reached host resolution")
+
+    with pytest.raises(ValueError, match="GEMINI_API_KEY names a model-provider"):
+        probe_mcp_servers(
+            [{"name": "docs", "url": "https://docs.example.com/mcp", "headers": {"X-Fixture": "$GEMINI_API_KEY"}}],
+            expand_env=("GEMINI_API_KEY@docs",),
+            resolver=never_resolve,
+        )
 
 
 def _spy_headers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:

@@ -648,6 +648,7 @@ class LLMClient:
         retry_max_delay: float | None = None,
         http_client: Any = None,
         timeout: float | None = None,
+        allow_refusal_fallback: bool = True,
     ) -> None:
         self._model = model
         self._base_url = base_url
@@ -662,6 +663,7 @@ class LLMClient:
             base_delay=retry_base_delay if retry_base_delay is not None else retry_cfg.base_delay,
             max_delay=retry_max_delay if retry_max_delay is not None else retry_cfg.max_delay,
         )
+        self._allow_refusal_fallback = allow_refusal_fallback
         self._http_client = http_client
         # Seconds for each provider request, Bedrock's litellm call included;
         # None keeps the provider default. The OpenAI and Anthropic SDKs ignore
@@ -920,7 +922,9 @@ class LLMClient:
             if config.provider == "anthropic":
                 fallback_model = (
                     anthropic_refusal_fallback_model(config.model)
-                    if is_claude_5_5_or_later(config.model) and _is_native_anthropic_endpoint(config)
+                    if self._allow_refusal_fallback
+                    and is_claude_5_5_or_later(config.model)
+                    and _is_native_anthropic_endpoint(config)
                     else None
                 )
                 requests_fallback = fallback_model is not None

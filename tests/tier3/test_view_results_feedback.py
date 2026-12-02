@@ -229,7 +229,7 @@ def test_view_ignores_feedback_saved_for_another_run(tmp_path: Path, monkeypatch
         return report
 
     # Run selection already rejects such a run; the feedback check must too.
-    monkeypatch.setattr(commands, "resolve_latest_results", lambda *_args: run)
+    monkeypatch.setattr(commands, "resolve_latest_results", lambda *_args, **_kwargs: run)
     monkeypatch.setattr(commands, "render_agent_eval_html_report", render)
     monkeypatch.setattr(commands.webbrowser, "open", lambda _uri: True)
 

@@ -52,6 +52,7 @@ from skillevaluator.evaluation.tier3_findings import (
 from skillevaluator.evidence import evidence_ref_identity
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.source_identity import resolve_evaluated_source
+from skillevaluator.subject_wording import for_bundle_runs
 from skillevaluator.tier3.declarative_coverage import (
     COMPACT_CHECK_ROWS_PER_ARM,
     agent_declarative_checks,
@@ -504,6 +505,34 @@ def agent_eval_result_from_run(
     )
 
 
+def agent_eval_result_from_engine_run(
+    source: Path,
+    engine_result: object,
+    *,
+    env_mode: str | None,
+) -> ValidationResult | None:
+    """Build the ``AGENT_EVAL`` result for the run a live engine result names, and for no other.
+
+    Unlike :func:`agent_eval_result_from_run` this never looks up the latest run in a results folder: a bundle's
+    runs sit at ``<results>/<bundle folder>/<run>``, where "latest" is empty or another execution's newer run.
+    The run's own ``report.html`` keeps the saved feedback, so no second LLM call is made here.
+
+    Returns ``None`` unless ``engine_result`` is a mapping whose ``run_dir`` is a directory with usable agent data.
+    """
+    if not isinstance(engine_result, dict):
+        return None
+    run_dir = engine_result.get("run_dir")
+    if not isinstance(run_dir, str | Path) or not Path(run_dir).is_dir():
+        return None
+    return agent_eval_result_from_directory(
+        source,
+        Path(run_dir),
+        env_mode=env_mode,
+        engine_result=engine_result,
+        use_llm_judge=False,
+    )
+
+
 def agent_eval_result_from_directory(
     skill_path: Path,
     run_dir: Path,
@@ -692,6 +721,7 @@ def _validation_result_from_payload(payload: dict[str, Any] | None) -> Validatio
     return result
 
 
+@for_bundle_runs
 def render_agent_eval_html_report(
     skill_path: Path,
     run_dir: Path,
@@ -753,25 +783,40 @@ def render_agent_eval_html_report(
     target = output_path.expanduser().resolve() if output_path is not None else run_dir / "report.html"
     from skillevaluator.publication_identity import publication_target_name
 
+    plugin_evidence = any(key in result.metadata for key in ("plugin_runtime_report", "plugin_static_report"))
     reporter = HTMLReporter(
         target_path=str(skill_path),
-        content_label="Plugin"
-        if result.metadata.get("plugin") or result.metadata.get("plugin_runtime_report")
-        else "Skill",
+        content_label="Plugin" if result.metadata.get("plugin") or plugin_evidence else "Skill",
         report_scope="tier3",
         tabs=[{"id": "tier3", "label": "Tier 3: Live Agent Evaluation"}],
         # The run records the filesystem entry name, which a lexical alias
         # on a case- or normalization-insensitive filesystem need not match.
         expected_skill_name=publication_target_name(skill_path) or skill_path.name,
     )
+
+    # A run that kept runtime evidence shows it in the run's own report and card. A skill run keeps
+    # the single-format save, so its documents are unchanged.
+    def write(document_reporter: Any, destination: Path) -> None:
+        if not plugin_evidence:
+            document_reporter.save([result], destination)
+            return
+        from skillevaluator.reporting.base import _write_report_atomically
+        from skillevaluator.reporting.plugin_reports import render_plugin_report
+
+        document = render_plugin_report(document_reporter, [result])
+        _write_report_atomically(destination, document.encode("utf-8", "backslashreplace"))
+
     written: list[Path] = []
     try:
-        reporter.save([result], target)
+        write(reporter, target)
         written.append(target)
         if include_benchmark:
-            BenchmarkReporter(
-                skill_name=publication_target_name(skill_path) or skill_path.name, report_scope="tier3"
-            ).save([result], target.with_name("tier3-benchmark.md"))
+            write(
+                BenchmarkReporter(
+                    skill_name=publication_target_name(skill_path) or skill_path.name, report_scope="tier3"
+                ),
+                target.with_name("tier3-benchmark.md"),
+            )
     except Exception:
         # Do not advertise half of a newly generated report pair. An unsafe
         # destination that the writer rejected is never followed or removed.

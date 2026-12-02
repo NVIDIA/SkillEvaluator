@@ -441,15 +441,14 @@ def evaluate_prepared_plugin(
 
     from skillevaluator.tier3.commands import parse_agents
     from skillevaluator.tier3.plugin_evidence import EvidenceOptions, RuntimeEvidenceObserver
-    from skillevaluator.tier3.plugin_native import apply_native_refusals, resolve_plugin_load
+    from skillevaluator.tier3.plugin_native import (
+        apply_native_refusals,
+        native_component_types,
+        refuse_or_fall_back,
+        resolve_plugin_load,
+    )
     from skillevaluator.tier3.plugin_prepare import bind_runtime_results, stage_wrapper_skill, wrapper_skill_name
 
-    if not package.runnable:
-        # Nothing was evaluated: INCOMPLETE with its recorded reasons, never a successful skip.
-        reasons = "; ".join(package.incomplete_reasons)
-        raise PluginLoadError(
-            "plugin has no runnable skill, rule, MCP server, or text component" + (f" ({reasons})" if reasons else "")
-        )
     agents = parse_agents(options.agents)
     if load != "wrapper" and not agents:
         raise PluginLoadError("native plugin loading needs explicit agents")
@@ -463,6 +462,22 @@ def evaluate_prepared_plugin(
     decisions = apply_native_refusals(
         load, resolve_plugin_load(load, agents, env_mode=options.env_mode), package.native_source
     )
+    if not package.runnable:
+        present = ", ".join(sorted(package.native_source.present_types())) or "none"
+        reasons = "; ".join(package.incomplete_reasons)
+        detail = f"present: {present}" + (f"; {reasons}" if reasons else "")
+        for agent, decision in decisions.items():
+            adapter = HARNESS_ADAPTERS.get(agent)
+            if decision.native and (adapter is None or not native_component_types(adapter, package.native_source)):
+                decisions[agent] = refuse_or_fall_back(
+                    load, agent, f"plugin has no runnable component for this native adapter ({detail})"
+                )
+        if not any(decision.native for decision in decisions.values()):
+            modes = ", ".join(f"{agent}={decision.mode}" for agent, decision in decisions.items()) or "none"
+            raise PluginLoadError(
+                "plugin has no runnable component for the selected loading mode and agents "
+                f"(present: {present}; load: {load}; agents: {modes})" + (f"; {reasons}" if reasons else "")
+            )
     results_dir = options.results_dir or package.native_source.plugin_root / "evals" / "results"
     package = bind_runtime_results(package, results_dir)
     temp = Path(tempfile.mkdtemp(prefix="skilleval-plugin-", dir=work_dir))

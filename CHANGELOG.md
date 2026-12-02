@@ -4,6 +4,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- The Tier 1 schema check no longer treats a `# comment` inside a fenced code
+  block or an HTML comment as the SKILL.md title, so a skill without a
+  `# Title` heading gets the HIGH `body_heading` finding again.
+
+## 1.4.0 - 2026-12-02
+
 - Group Tier 1 bundle reports by bundle checks and effective member skills.
   Tier 2 reports identify catalog targets and distinguish completed context
   checks from unavailable, skipped, and incomplete comparisons. A missing,
@@ -20,6 +28,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Native bundle evaluation accepts packages containing only hooks, LSP servers,
+  or supported settings when a selected native adapter can stage them. Each
+  agent's native plan must support a present component; unsupported plans are
+  refused in native mode or fall back in auto mode with the reason recorded.
+  Packages with no runnable plan stop before any trial, naming their components
+  and the selected agents' loading modes. Native refusal messages also retain
+  the reasons that a package is incomplete.
+- Report an advisory paired case-bootstrap interval and contributing case counts
+  for Tier 3 skill interactions. Scores and verdicts retain their existing definitions.
 - `validate --skillspector-baseline-for UNIT FILE` selects a reviewed
   SkillSpector baseline for one bundle scan unit. Use `.` for the bundle root
   or the exact bundle-relative skill directory for a member.
@@ -45,6 +62,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
 - Bundle Code Integrity & Hygiene resolves `${CLAUDE_PLUGIN_ROOT}` Markdown
   links against the staged package and reports missing or unsafe local links
   as blocking findings with package-relative paths.
@@ -69,9 +89,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- The Tier 1 schema check no longer treats a `# comment` inside a fenced code
-  block or an HTML comment as the SKILL.md title, so a skill without a
-  `# Title` heading gets the HIGH `body_heading` finding again.
+- Tier 1 folder checks read the layout from the nearest `skills/` or
+  `team-skills/` folder (`workflows/` or `team-workflows/` for workflows), so a
+  correctly placed skill is no longer reported as unexpectedly nested when an
+  ancestor folder has the same name, such as a checkout of a repository named
+  `skills`.
 - Tier 1 verifies literal, single-line `${CLAUDE_PLUGIN_ROOT}` Markdown
   links in bundled skills when a complete static or confirmed LLM root scan
   accounts for the exact target. Unresolved caveats still keep the scan incomplete.
@@ -304,9 +326,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
-- Retained-run history avoids quadratic directory membership scans when
-  combining completed runs and incomplete reservations. Existing chronological
-  ordering and directory eligibility checks are preserved.
 - Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
   Keep the existing environment modes and agent pins. E2B keeps its
   fixed sandbox lease and accepts both timeout option spellings. Incomplete
@@ -449,7 +468,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- Report an advisory paired case-bootstrap interval and contributing case counts for Tier 3 skill interactions, without changing their scores or verdicts.
 - Add a locked Tier 2 CI container with credential-free build verification and
   opt-in digest-pinned GitHub and GitLab jobs. Document how to run Tier 1 and
   Tier 2 together from the Repository Integration guide.

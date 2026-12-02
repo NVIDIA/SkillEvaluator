@@ -16,8 +16,8 @@ The shared image applies one default validation policy to public and private
 repositories. No `internal`/`external` variable is needed. Older image reports
 label the same policy `external`; repository access still controls scan artifacts.
 
-Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.1/gitlab-skill-checks.yml)
-from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.2.1).
+Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.1/gitlab-skill-checks.yml)
+from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.3.1).
 It includes the pinned shared configuration and scanner image. You do not need
 a GitLab mirror or a local onboarding CLI.
 
@@ -179,12 +179,23 @@ Skill result: "skills/glossary-builder" — FAILED
   <Accordion title="When does it run?">
     `SKILL_EVAL_SCAN_MODE: auto` evaluates changed skills in detached
     merge-request pipelines and all configured skills on the default branch or
-    a manual pipeline. Set it to `all` for a full scan each time. Changed-only
+    a manual pipeline. Set it to `all` to scan every configured skill each time. Changed-only
     selection needs the merge-request diff base and full Git history; missing
     history is an error, not a pass. Merged-results and merge-train pipelines
     must use `all` until changed-only selection is supported for them. Shared
     files outside skill directories do not select dependent skills; use `all`
     when those changes require a complete scan.
+  </Accordion>
+  <Accordion title="Scan a packaged plugin">
+    The reusable job invokes Tier 1 on directories containing `SKILL.md`.
+    Package and scan the plugin in a separate job when CI needs coverage for
+    its root manifest, hooks, bundled scripts, and member skills. From that
+    job, run the pinned SkillEvaluator CLI on your build's package directory.
+
+    ```bash
+    skillevaluator validate dist/packaged-plugin --type plugin --tiers 1 \
+      --no-llm --continue-on-failure -r json -o plugin-validation-reports
+    ```
   </Accordion>
   <Accordion title="Fit the job into an existing pipeline">
     GitLab requires merge-request `rules` in the root `.gitlab-ci.yml`, even

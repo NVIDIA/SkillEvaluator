@@ -22,7 +22,7 @@ from typing import Any
 
 #: The exact Harbor release whose CLI, models, and environment interfaces this
 #: SkillEvaluator release targets; the ``tier3`` extra pins it.
-HARBOR_VERSION = "0.25.0"
+HARBOR_VERSION = "0.27.0"
 
 HARBOR_ENVIRONMENTS = (
     "docker",
@@ -107,48 +107,22 @@ HARBOR_ENVIRONMENT_EXTRAS: dict[str, str | None] = {
     "mosaic": "mosaic",
 }
 
-# Constructor kwargs consumed by the pinned Harbor release. Keep this static so
-# importing the base SkillEvaluator CLI never imports Harbor or optional provider
-# SDKs. The packaging parity test AST-reads the pinned Harbor sources and catches
-# additions, removals, and provider kwargs that are consumed through **kwargs.
-# Registry-only entries (cua-cloud, opensandbox, hf-sandbox, podman, prime, smol,
-# sbx, sail, kernel) keep that parity exact; those modes are not exposed.
-_HARBOR_BASE_ENVIRONMENT_KWARGS = frozenset(
-    {
-        "auto_mounting",
-        "auto_mounts",
-        "cpu_enforcement_policy",
-        "enable_environment_dir_upload",
-        "environment_dir",
-        "environment_name",
-        "extra_docker_compose",
-        "logger",
-        "memory_enforcement_policy",
-        "mounts",
-        "network_policy",
-        "override_cpus",
-        "override_gpus",
-        "override_memory_mb",
-        "override_storage_mb",
-        "override_tpu",
-        "persistent_env",
-        "phase_network_policies",
-        "session_id",
-        "stream",
-        "suppress_override_warnings",
-        "task_env_config",
-        "trial_paths",
-    }
-)
-
+# Fields in Harbor's typed environment options. Keep this static so importing
+# the base CLI never loads Harbor or cloud SDKs. The packaging test checks the
+# model fields against the pinned sources. The runner separately reserves
+# evaluator-owned options. Only HARBOR_ENVIRONMENTS determines public modes.
+_HARBOR_BASE_ENVIRONMENT_KWARGS = frozenset({"auto_mounting", "suppress_override_warnings"})
 _HARBOR_BACKEND_ENVIRONMENT_KWARGS = {
     "docker": "keep_containers",
     "daytona": (
         "assume_global_snapshot auto_delete_interval_mins auto_labels auto_snapshot auto_stop_interval_mins "
         "connection_pool_maxsize dind_image dind_snapshot dockerd_wait_sec expose_sandbox_id labels network_block_all "
-        "secrets snapshot_template_name"
+        "secrets snapshot_template_name ttl_minutes"
     ),
-    "e2b": "sandbox_timeout_secs",
+    "e2b": (
+        "allow_memory_overcommit image_user max_api_reads_per_sec max_concurrent_builds prebuilt_template_id "
+        "renew_interval_sec restore_login_path sandbox_timeout_sec"
+    ),
     "modal": (
         "app_name auto_labels dind_image keepalive labels modal_vm_runtime region registry_secret "
         "sandbox_idle_timeout_secs sandbox_timeout_secs secrets volumes"
@@ -181,7 +155,7 @@ _HARBOR_BACKEND_ENVIRONMENT_KWARGS = {
     "apple-container": "keep_containers",
     "singularity": "singularity_force_pull singularity_image_cache_dir singularity_no_mount",
     "islo": "delete_after_seconds gateway gateway_profile",
-    "tensorlake": "dind_image is_public preinstall_packages snapshot_id timeout_secs use_oci_image_build",
+    "tensorlake": "cas dind_image is_public preinstall_packages snapshot_id timeout_secs use_oci_image_build",
     "cwsandbox": (
         "auth base_url dind_image docker_image forward_compose_env max_lifetime_seconds max_timeout_seconds "
         "mounts_json request_timeout_seconds secrets tags"
@@ -202,7 +176,7 @@ _HARBOR_BACKEND_ENVIRONMENT_KWARGS = {
     ),
     "beam": "keep_warm_seconds",
     "skypilot": "context_name namespace platform pool registry secrets",
-    "hf-sandbox": "flavor forward_hf_token job_timeout",
+    "hf-sandbox": "flavor forward_hf_token job_timeout namespace",
     "hyperbrowser": "builder_cpus builder_memory_mib builder_scratch_mib image_id image_name region timeout_minutes",
     "vercel": (
         "builder_image create_timeout_sec credential_injection destroy_timeout_sec host_bootstrap host_image image "
@@ -211,20 +185,33 @@ _HARBOR_BACKEND_ENVIRONMENT_KWARGS = {
     ),
     "podman": "keep_containers",
     "kata": "kata_dns kata_runtime keep_containers",
-    "runta": "connection_pool_maxsize endpoint mode request_timeout_sec startup_timeout_sec token",
+    "runta": (
+        "auto_delete_after_secs auto_shutdown_after_secs connection_pool_maxsize endpoint mode request_timeout_sec "
+        "startup_timeout_sec token"
+    ),
     "prime": "api_key compose_host_image gpu_type region team_id timeout_minutes",
     "mosaic": "build_args build_target enable_ssh metadata persist replicas secrets ttl_seconds volume",
     "smol": (
         "api_key auto_checkpoint base_url checkpoints fork_batch_size fork_batch_window_ms gpu_mode ready_timeout_sec "
         "target"
     ),
-    "sbx": "target",
+    "sbx": "cache_dir cleanup_timeout command_timeout default_cpus default_memory_mib max_output_bytes target transfer_timeout",
     "sail": "app_name max_lifetime_seconds",
     "kernel": (
         "browser_create_overrides browser_memory chrome_policy extensions gpu headless hypeman_create_attempts "
         "kiosk_mode memory name network profile profile_id profile_name proxy proxy_id region start_url stealth tags "
         "telemetry timeout_seconds vaults video_memory viewport viewport_height viewport_width"
     ),
+    "snowflake": (
+        "connection egress_eai emulate_non_root_user exec_timeout_sec idle_suspend image_repo max_live prebuilt_image "
+        "role run_entrypoint"
+    ),
+    "boxd": (
+        "api_key api_timeout_sec auto_destroy_timeout_sec base_url compose_up_timeout_sec create_stagger_sec "
+        "docker_ready_timeout_sec from_snapshot keep_machine_on_failure machine_ready_timeout_sec memory org region vcpu"
+    ),
+    "superserve": "api_key auto_delete_seconds base_url max_concurrent_builds secrets timeout_seconds",
+    "aca-sandbox": "acr_registry resource_group sandbox_group vnet_connection_name",
 }
 HARBOR_ENVIRONMENT_KWARGS: dict[str, frozenset[str]] = {
     mode: _HARBOR_BASE_ENVIRONMENT_KWARGS | frozenset(names.split())
@@ -236,7 +223,7 @@ for _alias, _harbor_type in HARBOR_ENVIRONMENT_TYPE_ALIASES.items():
         HARBOR_ENVIRONMENT_KWARGS[_harbor_type] - HARBOR_ENVIRONMENT_ALIAS_KWARGS[_alias].keys()
     )
 # SkillEvaluatorGKEEnvironment wrapper kwargs accepted on ``--env-mode gke`` in
-# addition to stock Harbor's GKEEnvironment.__init__ parameters.
+# addition to stock Harbor's GKE options.
 SKILLEVALUATOR_GKE_EXTRA_ENVIRONMENT_KWARGS = frozenset({"allow_workload_identity", "autopilot"})
 ENV_MODE_LOCAL = "local"
 DEFAULT_ENV_MODE = "docker"

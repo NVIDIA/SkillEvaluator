@@ -42,6 +42,11 @@ MODEL_ROUTING_OPTIONS = (
 GL_FEEDBACK_GUARD = {"if": '$SKILL_EVAL_FEEDBACK == "true"', "when": "never"}
 GL_NOT_FEEDBACK = ".skill-evaluation-not-feedback"
 _GL_GUARD_IF = re.compile(r"""\s*\$SKILL_EVAL_FEEDBACK\s*==\s*(["'])true\1\s*""")
+# GitHub owner and repository names are ASCII case-insensitive. File paths are case-sensitive.
+_GL_OFFICIAL_REPOSITORY = r"(?ai:NVIDIA/SkillEvaluator)"
+_GL_OFFICIAL_FEEDBACK_INCLUDE = re.compile(
+    rf"https://raw\.githubusercontent\.com/{_GL_OFFICIAL_REPOSITORY}/[0-9a-f]{{40}}/ci/gitlab/feedback\.yml"
+)
 _GL_GLOBAL_KEYS = {
     "after_script",
     "before_script",
@@ -63,6 +68,7 @@ _GL_EVALUATOR_JOBS = {
     "skill-evaluation-request-feedback",
     "skill-evaluation-feedback",
 }
+_GL_IMAGE_JOBS = {"skill-evaluation-image-tier2", "skill-evaluation-image-tier3"}
 
 
 def evaluator_timeout_seconds(minutes: int) -> int:
@@ -577,8 +583,8 @@ def _refuse_gitlab_root_replacement(mode):
         )
 
 
-def _print_gitlab_root_merge_steps(wizard, existing):
-    unguarded = gitlab_unguarded_jobs(existing)
+def _print_gitlab_root_merge_steps(wizard, existing, *, feedback=None):
+    unguarded = gitlab_unguarded_jobs(existing, feedback=feedback)
     steps = [
         f"{GL_SCAN} already exists; it will not be replaced. Merge the rendered files below by hand:",
         f"1. Make the root include list exactly the two rendered entries: the pinned all-tiers.yml remote and "
@@ -744,7 +750,11 @@ def initialize(
     if mode == "preview":
         plan["action"] = "preview"
         if merge_root:
-            _print_gitlab_root_merge_steps(wizard, (repo / GL_SCAN).read_text(errors="replace"))
+            # check_files verified any existing feedback file matches the rendered text.
+            existing_feedback = files[GL_FEEDBACK] if GL_FEEDBACK not in changed else None
+            _print_gitlab_root_merge_steps(
+                wizard, (repo / GL_SCAN).read_text(encoding="utf-8", errors="replace"), feedback=existing_feedback
+            )
             show_files = True
         if changed:
             wizard.console.print(
@@ -884,15 +894,18 @@ def gitlab_config_problem(text: str) -> str | None:
         document = yaml.safe_load(text)
     except yaml.YAMLError:
         return "invalid YAML"
+    return _gitlab_include_problem(document)
+
+
+def _gitlab_include_problem(document, *, official: bool = False) -> str | None:
     includes = document.get("include") if isinstance(document, dict) else None
     if not isinstance(includes, list) or len(includes) != 2:
         return "missing the pinned evaluator and trusted feedback includes"
     expected_rule = (
         '$CI_PIPELINE_SOURCE == "pipeline" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $SKILL_EVAL_FEEDBACK == "true"'
     )
-    pinned = re.compile(
-        r"https://raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[0-9a-f]{40}/ci/gitlab/all-tiers\.yml"
-    )
+    repository = _GL_OFFICIAL_REPOSITORY if official else r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+    pinned = re.compile(rf"https://raw\.githubusercontent\.com/{repository}/[0-9a-f]{{40}}/ci/gitlab/all-tiers\.yml")
     remotes = [i for i in includes if isinstance(i, dict) and set(i) == {"remote"}]
     locals_ = [i for i in includes if i == {"local": GL_FEEDBACK, "rules": [{"if": expected_rule}]}]
     if len(remotes) != 1 or not isinstance(remotes[0]["remote"], str) or not pinned.fullmatch(remotes[0]["remote"]):
@@ -902,14 +915,43 @@ def gitlab_config_problem(text: str) -> str | None:
     return None
 
 
+def _gitlab_feedback_config(text: str | None, root: dict) -> dict | None:
+    """Combine visible job definitions when downstream includes are understood."""
+    if text is None:
+        return None
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(document, dict):
+        return None
+    includes = document.get("include", [])
+    if isinstance(includes, dict):
+        includes = [includes]
+    if not isinstance(includes, list) or any(
+        not isinstance(item, dict)
+        or item.keys() - {"remote", "inputs"}
+        or not isinstance(item.get("remote"), str)
+        or not _GL_OFFICIAL_FEEDBACK_INCLUDE.fullmatch(item["remote"])
+        for item in includes
+    ):
+        return None
+    # Inspect the local definitions even when the local include comes first,
+    # since older evaluator pins can omit an image job. The root always wins.
+    return document | {
+        name: document[name] | value if isinstance(value, dict) and isinstance(document.get(name), dict) else value
+        for name, value in root.items()
+    }
+
+
 def _gitlab_rules(document, job, depth=0):
     if "rules" in job or depth > 10:
         return job.get("rules")
     extends = job.get("extends")
     for parent in reversed([extends] if isinstance(extends, str) else extends if isinstance(extends, list) else []):
+        base = document.get(parent) if isinstance(parent, str) else None
         if parent == GL_NOT_FEEDBACK:
-            return [GL_FEEDBACK_GUARD]
-        base = document.get(parent)
+            return base.get("rules", [GL_FEEDBACK_GUARD]) if isinstance(base, dict) else [GL_FEEDBACK_GUARD]
         rules = _gitlab_rules(document, base, depth + 1) if isinstance(base, dict) else None
         if rules is not None:
             return rules
@@ -941,14 +983,19 @@ def _gitlab_only_except(document, job) -> bool:
     return any(value is not None and value is not _GL_UNSET for value in values)
 
 
-def gitlab_unguarded_jobs(text: str) -> list[str]:
-    """Name root jobs that a trusted default-branch feedback pipeline would also run."""
+def gitlab_unguarded_jobs(text: str, *, feedback: str | None = None) -> list[str]:
+    """Name root jobs without a verified skip rule for trusted default-branch feedback."""
     try:
         document = yaml.safe_load(text)
     except yaml.YAMLError:
         return []
     if not isinstance(document, dict):
         return []
+    feedback_config = (
+        _gitlab_feedback_config(feedback, document)
+        if _gitlab_include_problem(document, official=True) is None
+        else None
+    )
     unguarded = []
     for name, job in document.items():
         if (
@@ -959,10 +1006,18 @@ def gitlab_unguarded_jobs(text: str) -> list[str]:
             or name in _GL_EVALUATOR_JOBS
         ):
             continue
-        rules = _gitlab_rules(document, job)
+        job_config = document
+        image_rules = False
+        if feedback_config is not None and name in _GL_IMAGE_JOBS:
+            job_config = feedback_config
+            job = job_config[name]
+            # A tags/timeout override keeps the image job's rules from the official include.
+            # Older pins can leave these names available for locally defined jobs.
+            image_rules = job.keys().isdisjoint({"rules", "extends", "script", "run", "trigger"})
+        rules = [GL_FEEDBACK_GUARD] if image_rules else _gitlab_rules(job_config, job)
         first = rules[0] if isinstance(rules, list) and rules else None
         # A job keeping only/except cannot also carry the guard rules.
-        if _gitlab_only_except(document, job) or not (
+        if _gitlab_only_except(job_config, job) or not (
             isinstance(first, dict)
             and set(first) == {"if", "when"}
             and first["when"] == "never"
@@ -1016,10 +1071,10 @@ def inspect(wizard, repo, platform="auto", tiers=None):
         feedback_status += f" ({feedback_path})"
     wizard.console.print("Trusted feedback: " + feedback_status, markup=False)
     # Advisory only; the trusted include check above keeps parity with feedback.
-    unguarded = gitlab_unguarded_jobs(scan) if scan and platform == "gitlab" and not problem else []
+    unguarded = gitlab_unguarded_jobs(scan, feedback=feedback) if scan and platform == "gitlab" and not problem else []
     if unguarded:
         wizard.console.print(
-            "Warning: trusted feedback pipelines on the default branch also run "
+            "Warning: trusted feedback pipelines on the default branch may also run "
             + ", ".join(unguarded)
             + ". Start their rules with if: '$SKILL_EVAL_FEEDBACK == \"true\"' and when: never; a job without "
             + "rules, only or except can extend "

@@ -65,34 +65,48 @@ _MARKDOWN_PARSER.inline.ruler.at("html_inline", _guarded_html_inline)
 
 
 def normalized_local_path(href: str, *, allow_directory: bool = False, reject_anchors: bool = False) -> str | None:
-    """Normalize a local destination, optionally rejecting anchors acquired in normalization.
+    """Normalize a local destination, optionally rejecting anchors acquired in normalization."""
+    path, _ = normalized_local_destination(href, allow_directory=allow_directory, reject_anchors=reject_anchors)
+    return path
+
+
+def normalized_local_destination(
+    href: str, *, allow_directory: bool = False, reject_anchors: bool = False, root_prefix: str | None = None
+) -> tuple[str | None, bool]:
+    """Return a normalized local path and whether it starts at the named root.
 
     Explicit URL schemes and URLs whose raw path begins with ``/`` remain
     outside local checks. Unparseable URLs also return ``None``.
     With ``reject_anchors``, a relative URL that gains an absolute or
     drive-relative path raises ``ValueError`` instead of being skipped.
+    Remove a matching first path component before normalization, so a
+    parent traversal cannot cancel the prefix or manufacture a root match.
     """
     href = _URL_EDGE_C0_OR_SPACE_RE.sub("", href)
     try:
         parsed = urlsplit(href)
     except ValueError:
-        return None
+        return None, False
     if parsed.scheme or parsed.netloc:
-        return None
+        return None, False
 
     # Preserve invalid UTF-8 bytes instead of aliasing distinct destinations to
     # the replacement character. Scheme classification belongs to the raw URL.
     path = unquote(parsed.path, errors="surrogateescape").replace("\\", "/")
     if parsed.path.startswith("/"):
-        return None
+        return None, False
+    head, separator, suffix = path.partition("/")
+    rooted = root_prefix is not None and head == root_prefix
+    if rooted:
+        path = suffix if separator else ""
     normalized = posixpath.normpath(path)
     if PureWindowsPath(normalized).anchor:
         if reject_anchors:
             raise ValueError("absolute or drive-relative path")
-        return None
+        return None, False
     if not allow_directory and path.endswith(("/", "/.", "/..")):
-        return None
-    return normalized
+        return None, False
+    return normalized, rooted
 
 
 def _find_script_end(content: str, start: int) -> int | None:
@@ -277,8 +291,12 @@ def markdown_link_targets(content: str, *, include_images: bool = False) -> list
         if isinstance(frontmatter_data, dict):
             markdown_content = frontmatter.group(2)
 
+    return _link_targets(_MARKDOWN_PARSER.parse(markdown_content), include_images=include_images)
+
+
+def _link_targets(tokens: Iterable[Token], *, include_images: bool = False) -> list[str]:
     html_parts: list[str] = []
-    for token in _walk_tokens(_MARKDOWN_PARSER.parse(markdown_content)):
+    for token in _walk_tokens(tokens):
         if token.type == "link_open":
             href = token.attrGet("href")
             if isinstance(href, str):
@@ -294,3 +312,18 @@ def markdown_link_targets(content: str, *, include_images: bool = False) -> list
     html_parser.feed("".join(html_parts))
     html_parser.close()
     return html_parser.targets
+
+
+def markdown_single_line_link_targets(content: str) -> dict[int, list[str]]:
+    """Return the destinations of links in single-line Markdown blocks."""
+    first_line = 1
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    if frontmatter := FRONTMATTER_PATTERN.match(content):
+        first_line += content.count("\n", 0, frontmatter.start(2))
+        content = frontmatter.group(2)
+
+    return {
+        first_line + token.map[0]: _link_targets([token])
+        for token in _MARKDOWN_PARSER.parse(content)
+        if token.type == "inline" and token.map and token.map[1] == token.map[0] + 1
+    }

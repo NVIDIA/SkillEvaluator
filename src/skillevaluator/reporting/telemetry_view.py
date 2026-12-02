@@ -17,6 +17,7 @@ from html import escape
 from itertools import islice
 from typing import Any
 
+from skillevaluator.subject_wording import reword
 from skillevaluator.utils.redaction import redact_sensitive_text
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 
@@ -135,7 +136,7 @@ def _scope_rows(scope: Mapping, *, case: str, latency: bool, runtime: Mapping, t
             arm_runtime = _mapping(runtime.get("with_skill" if condition == "with_skill" else "without_skill"))
             values.append(_display(arm_runtime.get("duration_ms")) if runtime else "—")
         summary, notes = _coverage(coverage, text)
-        rows.append({"case": case, "condition": label, "values": values, "coverage": summary, "notes": notes})
+        rows.append({"case": case, "condition": reword(label), "values": values, "coverage": summary, "notes": notes})
 
     delta = _mapping(scope.get("delta"))
     status = text(delta.get("status"), "unknown")
@@ -275,7 +276,9 @@ def _token_chart(raw: object) -> dict[str, Any] | None:
             if all(value is None for value in values):
                 continue
             name_label = text(name)[:_CHART_LABEL_CHARS] + ("…" if len(name) > _CHART_LABEL_CHARS else "")
-            labels.append(f"{name_label} · {label}" + (" (partial)" if coverage.get("status") != "complete" else ""))
+            labels.append(
+                f"{name_label} · {reword(label)}" + (" (partial)" if coverage.get("status") != "complete" else "")
+            )
             for dataset, value in zip(datasets, values, strict=True):
                 dataset["data"].append(value)
     return {"labels": labels, "datasets": datasets} if labels else None

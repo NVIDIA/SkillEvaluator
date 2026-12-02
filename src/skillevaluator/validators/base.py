@@ -197,6 +197,39 @@ def iter_outside_symlinks(root: Path, excluded_dirs: Iterable[str] | None = None
     return sorted(out)
 
 
+def find_layout_folder(path: Path, general: str, team: str) -> int | None:
+    """Return the index in ``path.parts`` of the folder that decides the layout, or None.
+
+    The nearest ``general`` or ``team`` folder above ``path`` decides. A ``team``
+    folder directly inside another one is a team named like the folder, unless the
+    outer one is the Git checkout's own folder (or above it) and the inner one
+    already holds ``<team>/<name>/``. A ``team`` folder above the checkout with
+    ``path`` directly inside it decides nothing: ``path`` is then a standalone
+    checkout in a nonstandard location.
+    """
+    parts = path.parts
+    checkout = _checkout_index(path)
+    idx = next((i for i in range(len(parts) - 2, -1, -1) if parts[i] in (general, team)), None)
+    if idx is None:
+        return None
+    depth = len(parts) - idx - 1
+    if idx > 0 and parts[idx - 1] == parts[idx] == team and (idx - 1 > checkout or depth < 2):
+        return idx - 1
+    if idx < checkout and parts[idx] == team and depth < 2:
+        return None
+    return idx
+
+
+def _checkout_index(path: Path) -> int:
+    """Return the index in ``path.parts`` of the nearest folder holding ``.git``, or -1."""
+    resolved = path.resolve()
+    for depth, folder in enumerate((resolved, *resolved.parents)):
+        # A file for worktrees and submodules, a folder otherwise
+        if (folder / ".git").exists():
+            return max(len(path.parts) - 1 - depth, -1)
+    return -1
+
+
 class ValidatorBase(ABC):
     """Abstract base class for skill validators.
 

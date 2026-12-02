@@ -17,6 +17,7 @@ import json
 import math
 from typing import TYPE_CHECKING
 
+from skillevaluator.constants import QUALITY_GRADE_THRESHOLDS
 from skillevaluator.models.quality import score_to_grade
 from skillevaluator.reporting.base import ReporterBase
 from skillevaluator.reporting.run_status import Status, resolve_run_status
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
 _CACHE_SECONDS = 3600
 _PASSING_COLOR = "green"
+_GRADES = frozenset(grade for _, grade in QUALITY_GRADE_THRESHOLDS)
 
 
 def _finite_score(value: object) -> float | None:
@@ -52,18 +54,24 @@ def _score_text(score: float) -> str:
     return f"{shown:.1f}"
 
 
-def _quality_scores(results: Iterable[ValidationResult]) -> list[float]:
-    """Return one score per skill, preferring per-skill rows over a folder average."""
-    scores: list[float] = []
+def _recorded_grade(row: dict) -> str | None:
+    """Return the grade quality metadata recorded for *row*, or None when it is not one."""
+    grade = row.get("grade")
+    return grade if isinstance(grade, str) and grade in _GRADES else None
+
+
+def _quality_scores(results: Iterable[ValidationResult]) -> list[tuple[float, str | None]]:
+    """Return one (score, recorded grade) per skill, preferring per-skill rows over a folder average."""
+    scores: list[tuple[float, str | None]] = []
     for result in results:
         metadata = result.metadata if isinstance(result.metadata, dict) else {}
         individuals = metadata.get("quality_scores_all")
-        parsed: list[float] = []
+        parsed: list[tuple[float, str | None]] = []
         if isinstance(individuals, list):
             for item in individuals:
                 score = _finite_score(item.get("overall_score")) if isinstance(item, dict) else None
                 if score is not None:
-                    parsed.append(score)
+                    parsed.append((score, _recorded_grade(item)))
         if parsed:
             scores.extend(parsed)
             continue
@@ -71,7 +79,7 @@ def _quality_scores(results: Iterable[ValidationResult]) -> list[float]:
         if isinstance(quality, dict):
             score = _finite_score(quality.get("overall_score"))
             if score is not None:
-                scores.append(score)
+                scores.append((score, _recorded_grade(quality)))
     return scores
 
 
@@ -88,9 +96,11 @@ def _score_color(score: float) -> str:
     return "red"
 
 
-def _score_message(scores: list[float]) -> str:
-    lowest = min(scores)
-    message = f"{_score_text(lowest)}/100 {score_to_grade(_shown_score(lowest))}"
+def _score_message(scores: list[tuple[float, str | None]]) -> str:
+    # The stored score is rounded but its grade was taken before rounding, so 89.96 is
+    # stored as 90.0 with grade B. Show the recorded grade; regrade only when it is missing.
+    lowest, grade = min(scores, key=lambda entry: entry[0])
+    message = f"{_score_text(lowest)}/100 {grade or score_to_grade(_shown_score(lowest))}"
     if len(scores) > 1:
         message += f" ({len(scores)} skills)"
     return message
@@ -104,7 +114,7 @@ def badge_payload(results: Iterable[ValidationResult]) -> dict[str, object]:
     if scores:
         label = "skill quality"
         message = _score_message(scores)
-        color = _score_color(min(scores))
+        color = _score_color(min(score for score, _ in scores))
     else:
         label = "skillevaluator"
         message = status.value

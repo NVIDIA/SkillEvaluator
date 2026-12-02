@@ -3346,7 +3346,7 @@ def test_reports_are_written_for_a_file_name_that_is_not_utf8(
 def _badge_result(score: float | None, status: str) -> ValidationResult:
     result = ValidationResult(validator_name="QUALITY" if score is not None else "Security Scan")
     if score is not None:
-        result.metadata["quality_scores"] = {"overall_score": score, "grade": "stored-grade-is-ignored"}
+        result.metadata["quality_scores"] = {"overall_score": score, "grade": "not-a-grade"}
     if status == "failed":
         result.add_error("gate failed")
     elif status == "incomplete":
@@ -3393,6 +3393,25 @@ def test_badge_endpoint_score_color_and_headline(score: float | None, status: st
     rendered = json.loads(BadgeReporter().render_all([_badge_result(score, status)]))
     assert rendered == payload
     assert BadgeReporter().get_file_extension() == ".badge.json"
+
+
+def test_badge_keeps_the_recorded_grade_at_the_rounding_boundary() -> None:
+    # 89.96 is stored as score 90.0 with grade B (graded before rounding); the badge must
+    # not regrade the rounded score as A.
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": 90.0, "grade": "B"}
+    assert badge_payload([result])["message"] == "90/100 B"
+
+    folder = ValidationResult(validator_name="QUALITY")
+    folder.metadata["quality_scores_all"] = [
+        {"overall_score": 95.0, "grade": "A"},
+        {"overall_score": 90.0, "grade": "B"},
+    ]
+    assert badge_payload([folder])["message"] == "90/100 B (2 skills)"
+
+    missing = ValidationResult(validator_name="QUALITY")
+    missing.metadata["quality_scores"] = {"overall_score": 90.0}
+    assert badge_payload([missing])["message"] == "90/100 A"
 
 
 def test_badge_multi_skill_uses_lowest_score_and_count() -> None:

@@ -36,6 +36,12 @@ All notable changes to SkillEvaluator are documented in this file.
   setup could not reach the network. Any other failure is never retried. The
   option overrides `harbor.trial_retries` in `evals/config.yml`, which was the
   only way to set it.
+- `skillevaluator.reporting` exports `load_plugin_runtime_report`, which reads
+  the runtime evidence a saved bundle run keeps;
+  `render_plugin_runtime_reports`, which renders the standard reports with a
+  bundle run's static and runtime evidence; and `render_plugin_static_reports`,
+  which renders them with a bundle's static evidence only. Importing the package
+  still needs only the base install.
 
 ### Changed
 
@@ -124,6 +130,17 @@ All notable changes to SkillEvaluator are documented in this file.
   `CP-PLUGIN-MCP-NAMES` and `HM-PLUGIN-DISABLED` is now medium.
   Custom plugin profiles report a clear error for an unsupported component
   outcome or a missing top-level fact read during rule evaluation.
+
+### Documentation
+
+- The dataset reference lists the `plugin.load`, `plugin.lift_mode` and
+  `harbor.trial_retries` keys of `evals/config.yml` with their values, defaults
+  and overriding options, and says what a skill run does with them. The Tier 2
+  reference gives the defaults and ranges of the bundle context limits, the
+  commands that take them, how member skills share the budget, and the
+  `plugin_context_budget` fields of the JSON report. The CLI reference gives
+  the limits' defaults, and the dataset reference gives the 256 KiB size limit
+  of a bundle's `evals/config.yml`.
 
 ## 1.3.1 - 2026-11-30
 

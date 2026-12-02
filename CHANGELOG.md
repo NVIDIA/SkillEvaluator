@@ -6,6 +6,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 - Folder-level Tier 1 reports keep the advisory findings and warnings of a
   skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
   `validate --type rules` or `--type workflows` on a folder that holds

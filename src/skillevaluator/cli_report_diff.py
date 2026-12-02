@@ -91,7 +91,9 @@ def _write_diff(path: Path, text: str) -> None:
             dir=path.parent,
         )
         temporary = Path(temp_name)
-        handle = os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+        # An undecodable file name reaches a saved report as a lone surrogate;
+        # write it as a JSON escape, as ReporterBase.save does, instead of failing.
+        handle = os.fdopen(descriptor, "w", encoding="utf-8", errors="backslashreplace", newline="\n")
         descriptor = None
         with handle:
             handle.write(text)

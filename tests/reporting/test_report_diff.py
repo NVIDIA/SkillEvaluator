@@ -570,6 +570,61 @@ def test_checkout_rewrite_is_not_inferred_when_the_reports_share_a_path() -> Non
     assert [item.file_path for item in diff.fixed] == ["/repo/skills/b/SKILL.md"]
 
 
+def test_large_cross_checkout_diff_indexes_skill_suffixes() -> None:
+    def scan(root: str, tag: str) -> dict:
+        return {
+            "version": "1",
+            "finding_groups": [
+                {
+                    "finding_id": "SEF-name",
+                    "severity": "high",
+                    "category": "schema",
+                    "check_name": "name_consistency",
+                    "message": "Directory name 'x' doesn't match the skill name",
+                    "occurrences": [
+                        {"occurrence_id": f"{tag}-{i}", "file_path": f"{root}/skills/s{i}/SKILL.md", "line_number": 2}
+                        for i in range(2_000)
+                    ],
+                }
+            ],
+        }
+
+    diff = diff_reports(scan("/work/base", "base"), scan("/work/new", "new"))
+
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2_000)
+
+
+def test_unmatched_or_ambiguous_skill_folder_casts_no_checkout_vote() -> None:
+    base = _document([_stable_at("/work/base/a/SKILL.md", 2), _stable_at("/work/base/b/SKILL.md", 2)])
+    new = _document([_stable_at("/work/new/a/SKILL.md", 2), _stable_at("/work/new/c/SKILL.md", 2)])
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.fixed] == ["/work/base/b/SKILL.md"]
+    assert [item.file_path for item in diff.new] == ["/work/new/c/SKILL.md"]
+    assert diff.unchanged_count == 1
+
+    ambiguous_base = _document(
+        [_stable_at("/work/base/alpha/SKILL.md", 2), _stable_at("/work/base/team-c/helper/SKILL.md", 2)]
+    )
+    ambiguous_new = _document(
+        [
+            _stable_at("/work/new/alpha/SKILL.md", 2),
+            _stable_at("/work/new/team-a/helper/SKILL.md", 2),
+            _stable_at("/work/new/team-b/helper/SKILL.md", 2),
+        ]
+    )
+
+    ambiguous = diff_reports(ambiguous_base, ambiguous_new)
+
+    assert [item.file_path for item in ambiguous.fixed] == ["/work/base/team-c/helper/SKILL.md"]
+    assert [item.file_path for item in ambiguous.new] == [
+        "/work/new/team-a/helper/SKILL.md",
+        "/work/new/team-b/helper/SKILL.md",
+    ]
+    assert ambiguous.unchanged_count == 1
+
+
 def test_finding_moved_between_two_files_of_one_checkout_is_new_and_fixed() -> None:
     base = _document([_stable_at("/repo/my-skill/references/a/guide.md", 3)])
     new = _document([_stable_at("/repo/my-skill/references/b/guide.md", 3)])

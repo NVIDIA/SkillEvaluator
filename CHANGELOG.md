@@ -33,6 +33,12 @@ All notable changes to SkillEvaluator are documented in this file.
   setup could not reach the network. Any other failure is never retried. The
   option overrides `harbor.trial_retries` in `evals/config.yml`, which was the
   only way to set it.
+- `skillevaluator.reporting` exports `load_plugin_runtime_report`, which reads
+  the runtime evidence a saved bundle run keeps;
+  `render_plugin_runtime_reports`, which renders the standard reports with a
+  bundle run's static and runtime evidence; and `render_plugin_static_reports`,
+  which renders them with a bundle's static evidence only. Importing the package
+  still needs only the base install.
 
 ### Changed
 

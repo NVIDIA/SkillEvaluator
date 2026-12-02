@@ -2114,6 +2114,7 @@ def test_catalog_child_argv_forwards_every_validate_option() -> None:
         "content_type": "each child is given the skill type selected by catalog discovery",
         "workers": "forwarding it would make each child fan out again",
         "output_dir": "each child is given its own per-skill output directory",
+        "skillspector_baseline_for": "scan-unit baselines require a bundle target and each child validates one skill",
         **dict.fromkeys((*bundle_only, *BUNDLE_RUN_OPTION_NAMES), "applies to a bundle target; every child is a skill"),
     }
     source = inspect.getsource(_catalog_child_argv_from_ctx)

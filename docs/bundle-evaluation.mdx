@@ -237,12 +237,17 @@ Where each adapter puts the bundle, inside the task container:
   finding does not make the adapter stage it: `native` refuses, and `auto` falls
   back. An agent that would not stage that type (Codex never stages hooks) is
   not affected.
+- A package with no portable runnable component when a selected agent cannot
+  stage any of its component types natively, for example only hooks with Codex.
+  `native` refuses the run if any selected agent cannot load a present type.
+  `auto` records a wrapper fallback for that agent and refuses the run if no
+  selected agent can load the package natively.
 
-A refusal or fallback is decided before any trial starts. A component the adapter
-cannot stage is a different case: it fails while the run stages its tasks, for
-example an MCP server that references a host environment variable the operator
-has not approved. That also stops the run before any trial, and `auto` does not
-fall back for it.
+A refusal or fallback is decided before any trial starts. An otherwise supported
+component can still fail while the run stages its tasks, for example an MCP
+server that references a host environment variable the operator has not approved.
+That also stops the run before any trial, and `auto` does not fall back for that
+staging error.
 
 ## Measure what the bundle adds
 
@@ -666,8 +671,10 @@ The exit status is unaffected by default, because an incomplete package can stil
 give useful scores. Add `--block-on-incomplete` to exit with status 1 when the
 package is incomplete. (`validate` has no such flag: see
 [Use it in the combined gate](#use-it-in-the-combined-gate).) A package with
-**nothing** to run, meaning no skill, rule, MCP server or text component, is
-refused before any trial.
+**nothing** to run is refused before any trial: no skill, rule, MCP server or
+text component, and no hook, LSP server or supported setting that a selected
+agent loads natively (`--plugin-load native` or `auto`; with `wrapper`, the
+default, hooks, LSP servers and settings never count).
 
 ## Use it in the combined gate
 

@@ -830,9 +830,10 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     each skill's report lists its advisories. When one dependency check covers
     several skills, as with `validate --type rules` or `--type workflows` on a
     folder, or `DependencySecurityValidator().validate()` on a folder in
-    Python, a skill whose audit passes is summarized as one passed check, so
-    its medium or low advisories are not listed; validate that skill on its own
-    to see them. The finding metadata records:
+    Python, a skill whose audit passes is summarized as one passed check, and
+    its medium or low advisories are listed with the skill's name in brackets
+    before the file path, such as `[my-skill] requirements.txt`. The finding
+    metadata records:
 
     - `package_name` and `resolved_version`: the package and version the
       scanner checked.
@@ -876,11 +877,11 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     A policy overlay can change one advisory with `DEPENDENCY.<advisory-id>`,
     such as `DEPENDENCY.PYSEC-2020-176: low`, or every advisory with
     `DEPENDENCY.*`. When one dependency check covers several skills, the
-    overlay sees only the advisories that check lists, so it cannot raise a
-    medium or low advisory of a skill whose audit passed. The warnings that say
-    why an audit is `INCOMPLETE`, such as a line without an exact pin, still
-    appear in the CLI and Markdown reports next to the advisories, and after a
-    policy overlay changes an advisory's severity.
+    overlay sees every advisory that check lists, including a medium or low
+    advisory of a skill whose audit passed, so it can raise one and fail the
+    run. The warnings that say why an audit is `INCOMPLETE`, such as a line
+    without an exact pin, still appear in the CLI and Markdown reports next to
+    the advisories, and after a policy overlay changes an advisory's severity.
 
     ```bash title="Opt-in dependency audit"
     skillevaluator validate ./my-skill --tiers 1 --checks dependency

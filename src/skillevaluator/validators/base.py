@@ -384,6 +384,9 @@ class ValidatorBase(ABC):
                     checks=check_details,
                     total_checks=len(check_details),
                 )
+                # Advisories of a passing skill stay in the folder report,
+                # named after the skill. Its successes are summarized above.
+                result.merge_advisories_with_prefix(skill_result, skill_name)
             else:
                 result.merge_with_prefix(skill_result, skill_name)
 

@@ -594,6 +594,27 @@ def test_folder_run_audits_every_skill_after_a_critical_advisory(tmp_path, pip_a
     assert overlaid.summary.high_count == 1
 
 
+def test_folder_run_lists_the_advisory_of_a_skill_whose_audit_passes(tmp_path, pip_audit):
+    """A medium advisory leaves its skill passing, but the folder report lists it and a policy can raise it."""
+    advisories, _ = pip_audit
+    advisories["pyyaml"] = [{**PYYAML_ADVISORY, "severity": "medium"}]
+    root = tmp_path / "skills"
+    root.mkdir()
+    _skill(root, {"requirements.txt": "pyyaml==5.3\n"}, name="a-skill")
+    _skill(root, {"requirements.txt": "numpy==1.0\n"}, name="b-skill")
+
+    result = DependencySecurityValidator(use_safety=False).validate(root)
+
+    assert result.passed
+    assert [(finding.file_path, finding.check_name, finding.severity) for finding in result.findings] == [
+        ("[a-skill] requirements.txt", "PYSEC-2020-176", Severity.MEDIUM)
+    ]
+    assert (result.summary.medium_count, result.summary.warnings) == (1, 1)
+    policy = ValidationPolicy(profile="reviewed", severity_overrides={"DEPENDENCY.PYSEC-2020-176": Severity.HIGH})
+    (overlaid,) = apply_policy([result], policy)
+    assert not overlaid.passed
+
+
 def test_safety_skips_an_advisory_pip_audit_already_reported(tmp_path, pip_audit, safety):
     """One vulnerability is one finding: Safety's copy of a pip-audit advisory is dropped by ID or CVE."""
     advisories, _ = pip_audit

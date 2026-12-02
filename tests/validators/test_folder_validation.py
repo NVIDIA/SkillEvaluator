@@ -3,10 +3,13 @@
 
 """Tests for folder-level validation functionality."""
 
+import json
 import shutil
 
 import pytest
+from click.testing import CliRunner
 
+from skillevaluator.cli import cli
 from skillevaluator.validators.hygiene import HygieneValidator
 from skillevaluator.validators.schema import SchemaValidator
 from skillevaluator.validators.security import SecurityValidator
@@ -151,6 +154,39 @@ Contact: john.doe@personal.com
         # Check that we found PII in the second skill
         pii_errors = [e for e in result.errors + result.warnings if "pii-skill" in e.lower()]
         assert len(pii_errors) > 0
+
+    def test_pii_scan_folder_report_lists_advisories_of_passing_skills(self, tmp_path, monkeypatch):
+        """A folder's merged PII report totals the advisories its passing skills report on their own."""
+        skills_dir = tmp_path / "skills"
+        for name in ("alpha", "beta"):
+            (skills_dir / name).mkdir(parents=True)
+            (skills_dir / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Demo\n---\n\nCall 415-555-0134 for help.\n", encoding="utf-8"
+            )
+
+        def scan(target, reports):
+            result = CliRunner().invoke(cli, ["pii-scan", str(target), "-r", "json", "-o", str(reports)])
+            assert result.exit_code == 0, result.output
+            return json.loads((reports / "skillevaluator-pii.json").read_text(encoding="utf-8"))
+
+        single = scan(skills_dir / "alpha", tmp_path / "single")
+        folder = scan(skills_dir, tmp_path / "folder")
+
+        assert (single["severity_counts"]["medium"], single["total_warnings"]) == (1, 1)
+        assert (folder["overall_status"], folder["severity_counts"]["medium"], folder["total_warnings"]) == (
+            "passed",
+            2,
+            2,
+        )
+        assert [f["file_path"] for f in folder["results"][0]["findings"]] == ["[alpha] SKILL.md", "[beta] SKILL.md"]
+
+        # --llm-verify sends those findings to the verifier too: with no verdicts back, the folder is incomplete.
+        monkeypatch.setattr("skillevaluator.inference.FindingVerifier.verify", lambda *_: {})
+        verified = tmp_path / "verified"
+        args = ["pii-scan", str(skills_dir), "--llm-verify", "-r", "json", "-o", str(verified)]
+        assert CliRunner().invoke(cli, args).exit_code == 1
+        report = json.loads((verified / "skillevaluator-pii.json").read_text(encoding="utf-8"))
+        assert (report["overall_status"], report["incomplete_scans"]) == ("incomplete", ["llm-verification"])
 
     def test_hygiene_validator_multiple_skills(self, tmp_path):
         """Test HygieneValidator with folder containing multiple skills."""

@@ -369,6 +369,47 @@ class TestValidatorBase:
         assert seen == visited
         assert not result.passed
 
+    @pytest.mark.parametrize("failing_neighbor", [False, True])
+    def test_validate_folder_or_skill_keeps_advisories_of_passing_skills(self, tmp_path, failing_neighbor):
+        """A passing skill's advisories join the folder report once, under its name, without failing it."""
+        root = tmp_path / "skills"
+        # The failing neighbor sorts first: the folder has failed before the skills after it merge.
+        for rel in ("a-neighbor", "group/skill-a", "skill-b"):
+            (root / rel).mkdir(parents=True)
+            (root / rel / "SKILL.md").write_text("---\nname: example\n---", encoding="utf-8")
+
+        def finding(severity, path):
+            return Finding(category="PII", severity=severity, check_name="example", message="Example", file_path=path)
+
+        def validate_single(path):
+            result = ValidationResult()
+            result.summary.files_scanned = 1
+            if path.name == "skill-a":
+                result.add_finding(finding(Severity.MEDIUM, "SKILL.md"))
+                result.add_finding(finding(Severity.LOW, "notes.md"))
+            elif path.name == "skill-b":
+                result.add_warning("Legacy advisory")
+            elif failing_neighbor and path.name == "a-neighbor":
+                result.add_finding(finding(Severity.HIGH, "SKILL.md"))
+            return result
+
+        result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
+
+        expected = [("[a-neighbor] SKILL.md", Severity.HIGH)] * failing_neighbor
+        expected += [("[skill-a] SKILL.md", Severity.MEDIUM), ("[skill-a] notes.md", Severity.LOW)]
+        assert [(f.file_path, f.severity) for f in result.findings] == expected
+        assert result.passed is not failing_neighbor
+        assert (result.summary.medium_count, result.summary.low_count, result.summary.high_count) == (
+            1,
+            1,
+            int(failing_neighbor),
+        )
+        assert (result.summary.warnings, result.summary.errors) == (3, int(failing_neighbor))
+        assert "[skill-b] Legacy advisory" in result.warnings and len(result.warnings) == 3
+        assert result.summary.files_scanned == 3
+        rows = ["skill_discovery"] + ["a-neighbor"] * (not failing_neighbor) + ["skill-a", "skill-b"]
+        assert [detail.check_name for detail in result.success_details] == rows
+
     def test_validate_folder_or_skill_no_fallback(self, tmp_path):
         """Test template method without fallback for empty folders."""
         empty_dir = tmp_path / "empty"

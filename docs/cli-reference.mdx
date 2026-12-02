@@ -464,7 +464,7 @@ skillevaluator security-scan ./my-skill
 | `--skillspector-baseline FILE` | unset | Audited SkillSpector suppression baseline; never discovered from the skill. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
 
-Plus the standard report options.
+Plus the standard report options. A folder of skills gets one merged report, laid out as for [`pii-scan`](#pii-scan).
 
 ## pii-scan
 
@@ -479,7 +479,7 @@ skillevaluator pii-scan ./my-skill
 | `--llm-verify` | off | Use LLM verification to reduce false positives. |
 | `--pii-waivers PATH` | none | Apply reviewed, expiring PII waivers from this YAML file. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 
-Plus the standard report options.
+Plus the standard report options. A folder of skills gets one merged report. A skill that passes is one `All checks passed` row, and its non-blocking findings and warnings are listed with the skill's name in brackets before the path, such as `[my-skill] SKILL.md`, and counted in the severity totals.
 
 ## lint-scripts
 

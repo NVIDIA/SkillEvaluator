@@ -4,6 +4,24 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Folder-level Tier 1 reports keep the advisory findings and warnings of a
+  skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
+  `validate --type rules` or `--type workflows` on a folder that holds
+  `SKILL.md` skills, listed them only for skills that failed, so a folder whose
+  skills each had a medium finding reported none and zero severity totals. The
+  findings now appear with the skill's name in brackets before the path, count
+  in the severity totals and are judged by the active policy. The warnings of
+  the other per-skill checks, such as a missing license, are listed the same
+  way. A skill still passes or fails as before, but a policy that raises such
+  a finding to high can now fail a folder run that passed. With `--llm-verify`
+  the verifier now receives these findings too, without the file excerpt and
+  line text that a single skill gives it, so a folder run that passed without
+  calling it is `INCOMPLETE` (exit 1) when a verdict is missing, as for a
+  single skill. `validate` on a folder of skills checks each skill as its own
+  job and is unchanged, as is a folder of rules files without `SKILL.md`.
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

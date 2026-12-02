@@ -380,8 +380,9 @@ PII scan appends when it folds repeats of one value into one finding. Other
 message and suggestion text stays part of the ID: script lint names the script
 in its messages and secret detection names the file in its suggestion, so the
 same problem in two files has two `finding_id` values. `occurrence_id`
-(`SEO-…`) adds the file path, line number, and line content, so it identifies
-one location; the source line itself stays on the finding in
+(`SEO-…`) adds the file path, line number, and line content, and the skill's
+folder when the finding records it in `metadata.collection_skill_path`, so it
+identifies one location; the source line itself stays on the finding in
 `results[].findings[]` and is not repeated in `finding_groups`.
 `finding_groups` groups findings by `finding_id` across validators, and each
 result in `results[]` carries its own `finding_counts`. Identical findings in

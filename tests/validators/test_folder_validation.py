@@ -5,6 +5,7 @@
 
 import json
 import shutil
+import xml.etree.ElementTree as ET
 
 import pytest
 from click.testing import CliRunner
@@ -155,21 +156,23 @@ Contact: john.doe@personal.com
         pii_errors = [e for e in result.errors + result.warnings if "pii-skill" in e.lower()]
         assert len(pii_errors) > 0
 
-    def test_pii_scan_folder_report_lists_advisories_of_passing_skills(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("rels", [("alpha", "beta"), ("service-a/setup", "service-b/setup")])
+    def test_pii_scan_folder_report_lists_advisories_of_passing_skills(self, tmp_path, monkeypatch, rels):
         """A folder's merged PII report totals the advisories its passing skills report on their own."""
+        monkeypatch.setattr("skillevaluator.cli.resolve_git_root", lambda _path: None)
         skills_dir = tmp_path / "skills"
-        for name in ("alpha", "beta"):
-            (skills_dir / name).mkdir(parents=True)
-            (skills_dir / name / "SKILL.md").write_text(
-                f"---\nname: {name}\ndescription: Demo\n---\n\nCall 415-555-0134 for help.\n", encoding="utf-8"
+        for rel in rels:
+            (skills_dir / rel).mkdir(parents=True)
+            (skills_dir / rel / "SKILL.md").write_text(
+                "---\nname: demo\ndescription: Demo\n---\n\nCall 415-555-0134 for help.\n", encoding="utf-8"
             )
 
         def scan(target, reports):
-            result = CliRunner().invoke(cli, ["pii-scan", str(target), "-r", "json", "-o", str(reports)])
+            result = CliRunner().invoke(cli, ["pii-scan", str(target), "-r", "json,sarif,junit", "-o", str(reports)])
             assert result.exit_code == 0, result.output
             return json.loads((reports / "skillevaluator-pii.json").read_text(encoding="utf-8"))
 
-        single = scan(skills_dir / "alpha", tmp_path / "single")
+        single = scan(skills_dir / rels[0], tmp_path / "single")
         folder = scan(skills_dir, tmp_path / "folder")
 
         assert (single["severity_counts"]["medium"], single["total_warnings"]) == (1, 1)
@@ -178,7 +181,18 @@ Contact: john.doe@personal.com
             2,
             2,
         )
-        assert [f["file_path"] for f in folder["results"][0]["findings"]] == ["[alpha] SKILL.md", "[beta] SKILL.md"]
+        findings = folder["results"][0]["findings"]
+        assert [f["file_path"] for f in findings] == [f"[{rel.split('/')[-1]}] SKILL.md" for rel in rels]
+
+        # SARIF and JUnit name each skill's file under the folder, not the "[skill]" label: skills of one name stay apart.
+        files = [f"{rel}/SKILL.md" for rel in rels]
+        sarif = json.loads((tmp_path / "folder" / "skillevaluator-pii.sarif.json").read_text(encoding="utf-8"))
+        spots = [r["locations"][0]["physicalLocation"] for r in sarif["runs"][0]["results"]]
+        junit = ET.parse(tmp_path / "folder" / "skillevaluator-pii.junit.xml")
+        cases = [(c.get("file"), c.get("line")) for c in junit.iter("testcase") if c.get("file")]
+        assert [(p["artifactLocation"]["uri"], p["region"]["startLine"]) for p in spots] == [(f, 6) for f in files]
+        assert cases == [(f, "6") for f in files]
+        assert len({f["occurrence_id"] for f in findings}) == folder["finding_counts"]["distinct_occurrences"] == 2
 
         # --llm-verify sends those findings to the verifier too: with no verdicts back, the folder is incomplete.
         monkeypatch.setattr("skillevaluator.inference.FindingVerifier.verify", lambda *_: {})

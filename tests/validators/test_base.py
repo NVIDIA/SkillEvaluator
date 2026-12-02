@@ -395,18 +395,16 @@ class TestValidatorBase:
 
         result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
 
-        expected = [("[a-neighbor] SKILL.md", Severity.HIGH)] * failing_neighbor
-        expected += [("[skill-a] SKILL.md", Severity.MEDIUM), ("[skill-a] notes.md", Severity.LOW)]
-        assert [(f.file_path, f.severity) for f in result.findings] == expected
+        # A carried advisory also records its skill's folder under the scanned one; a failing skill's findings do not.
+        expected = [("[a-neighbor] SKILL.md", None, Severity.HIGH)] * failing_neighbor
+        expected += [("[skill-a] SKILL.md", "group/skill-a", Severity.MEDIUM)]
+        expected += [("[skill-a] notes.md", "group/skill-a", Severity.LOW)]
+        assert [(f.file_path, f.metadata.get("collection_skill_path"), f.severity) for f in result.findings] == expected
         assert result.passed is not failing_neighbor
-        assert (result.summary.medium_count, result.summary.low_count, result.summary.high_count) == (
-            1,
-            1,
-            int(failing_neighbor),
-        )
-        assert (result.summary.warnings, result.summary.errors) == (3, int(failing_neighbor))
+        summary = result.summary
+        assert (summary.medium_count, summary.low_count, summary.high_count) == (1, 1, int(failing_neighbor))
+        assert (summary.warnings, summary.errors, summary.files_scanned) == (3, int(failing_neighbor), 3)
         assert "[skill-b] Legacy advisory" in result.warnings and len(result.warnings) == 3
-        assert result.summary.files_scanned == 3
         rows = ["skill_discovery"] + ["a-neighbor"] * (not failing_neighbor) + ["skill-a", "skill-b"]
         assert [detail.check_name for detail in result.success_details] == rows
 

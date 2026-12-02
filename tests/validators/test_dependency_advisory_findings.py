@@ -613,6 +613,11 @@ def test_folder_run_lists_the_advisory_of_a_skill_whose_audit_passes(tmp_path, p
     policy = ValidationPolicy(profile="reviewed", severity_overrides={"DEPENDENCY.PYSEC-2020-176": Severity.HIGH})
     (overlaid,) = apply_policy([result], policy)
     assert not overlaid.passed
+    # SARIF locates the advisory at the file of its own skill, or keeps the label without a scan root.
+    sarif = json.loads(SARIFReporter(include_timestamp=False, workspace_root=root, scan_root=root).render_all([result]))
+    (spot,) = [r["locations"][0]["physicalLocation"] for r in sarif["runs"][0]["results"]]
+    assert (spot["artifactLocation"]["uri"], spot["region"]["startLine"]) == ("a-skill/requirements.txt", 1)
+    assert "%5Ba-skill%5D%20requirements.txt" in SARIFReporter(include_timestamp=False).render_all([result])
 
 
 def test_safety_skips_an_advisory_pip_audit_already_reported(tmp_path, pip_audit, safety):

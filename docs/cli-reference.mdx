@@ -479,7 +479,7 @@ skillevaluator pii-scan ./my-skill
 | `--llm-verify` | off | Use LLM verification to reduce false positives. |
 | `--pii-waivers PATH` | none | Apply reviewed, expiring PII waivers from this YAML file. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 
-Plus the standard report options. A folder of skills gets one merged report. A skill that passes is one `All checks passed` row, and its non-blocking findings and warnings are listed with the skill's name in brackets before the path, such as `[my-skill] SKILL.md`, and counted in the severity totals.
+Plus the standard report options. A folder of skills gets one merged report. A skill that passes is one `All checks passed` row, and its non-blocking findings and warnings are listed with the skill's name in brackets before the path, such as `[my-skill] SKILL.md`, and counted in the severity totals. SARIF and JUnit reports place each of those findings at the skill's own file, such as `my-skill/SKILL.md`, so skills that share a name stay apart. In the JSON finding, `metadata.collection_skill_path` holds the skill's folder, relative to the scanned folder, and `metadata.artifact_path` holds the file's path inside that folder.
 
 ## lint-scripts
 

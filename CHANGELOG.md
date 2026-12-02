@@ -9,6 +9,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - The Tier 1 schema check no longer treats a `# comment` inside a fenced code
   block or an HTML comment as the SKILL.md title, so a skill without a
   `# Title` heading gets the HIGH `body_heading` finding again.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 
 ## 1.4.0 - 2026-12-02
 

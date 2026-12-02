@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +17,7 @@ from yaml.events import (
     AliasEvent,
     CollectionEndEvent,
     CollectionStartEvent,
+    Event,
     ScalarEvent,
 )
 from yaml.nodes import MappingNode, Node, SequenceNode
@@ -191,7 +192,8 @@ def _preflight_yaml_merge_work(root: Node) -> None:
             sizes[current] = size
 
 
-def _preflight_yaml(raw: str) -> None:
+def iter_bounded_yaml_events(raw: str) -> Iterator[Event]:
+    """Yield YAML events under the parser limits. Exhaust the iterator to check the entire stream."""
     depth = 0
     nodes = 0
     aliases = 0
@@ -215,6 +217,7 @@ def _preflight_yaml(raw: str) -> None:
                     raise _limit(f"alias reference count exceeds {MAX_YAML_ALIAS_REFERENCES}")
             if nodes > MAX_STRUCTURED_NODES:
                 raise _limit(f"parsed node count exceeds {MAX_STRUCTURED_NODES}")
+            yield event
     except StructuredDataLimitError:
         raise
     except RecursionError as exc:
@@ -224,6 +227,11 @@ def _preflight_yaml(raw: str) -> None:
         # number or an out-of-range code point raises a plain ValueError, or on Python 3.12 an
         # OverflowError for a code point above a C int. All of them are invalid YAML.
         raise StructuredDataSyntaxError("Input is not valid YAML") from exc
+
+
+def _preflight_yaml(raw: str) -> None:
+    for _ in iter_bounded_yaml_events(raw):
+        pass
 
 
 def _validate_graph(

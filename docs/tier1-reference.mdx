@@ -292,7 +292,7 @@ skillevaluator validate ./candidate-plugin --tiers 1 --checks schema \
   allowlists exclude cloud metadata endpoints.
 
 These settings apply to static validation. `mcp.allowed_private_hosts` also
-decides which private hosts `tier3 evaluate-plugin --probe-mcp` contacts (see
+decides which private hosts `tier3 evaluate-plugin --probe-mcp` (or `validate --probe-mcp` with Tier 3 on) contacts (see
 [Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers)).
 For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
 
@@ -362,9 +362,21 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Gate rules: Hermes `platforms` and OpenClaw `metadata.openclaw.requires` hide the skill on hosts that don't match.
 
-    The standalone plugin panel shows which formats each harness accepts and flags bundles with no declared or discovered components.
+    `harness-check` shows a plugin compatibility panel when the target folder has a recognized plugin manifest. A folder containing only default components such as `.mcp.json` does not trigger the panel. The panel provides static compatibility estimates for each harness and runs separately from the Tier 1 schema check. It flags bundles with no declared or discovered components.
 
-    Plugin component rules cover skill namespacing, Codex's plugin-skill cap and Agent Plugins hooks, Copilot CLI MCP server names, disabled plugins, and components a harness registers but doesn't deliver.
+    The Claude Code row checks its JSON manifest and requires a usable `name` without spaces or other forbidden characters. The panel reports compatibility as unchecked if it cannot safely read that manifest. When a recognized plugin has no Claude Code manifest, the row checks `skills/`, `commands/`, `agents/`, `hooks/`, `.mcp.json`, and `.lsp.json`.
+
+    The OpenClaw row checks `package.json` for a native `openclaw.extensions` declaration first. A non-empty array of non-blank strings selects native discovery. An invalid declaration stops discovery. If the declaration is missing or null, the row checks the first present client manifest in Codex, Cursor, then Claude order and expects a JSON5 object. For an ordinary local bundle, loading a selected manifest requires a regular file within the plugin with a single hard link and no symlinks in its path. The panel leaves manifests with Unicode escapes in unquoted JSON5 keys unchecked. If that manifest fails, OpenClaw can still try a root `index.ts`, `index.js`, `index.mjs`, or `index.cjs` entrypoint. For this fallback, the compatibility check requires a regular file within the plugin with a single hard link. An entrypoint symlink qualifies when its target meets the same requirements.
+
+    When no client manifest is selected, `openclaw.plugin.json` is checked before the portable root `plugin.json`, which must declare the Agent Plugins 1.0.0 schema and include a non-blank `name`. A root native entrypoint takes precedence over default bundle markers. Native discovery requires `openclaw.plugin.json`, and the row reports native compatibility as unchecked when that manifest is present. The default bundle markers are `skills/`, `commands/`, `agents/`, `hooks/hooks.json`, `.mcp.json`, `.lsp.json`, and `settings.json`.
+
+    In the repository checkout, the Hermes row selects `plugin.yaml` before `plugin.yml` and considers a portable Agent Plugins `plugin.json` only when both native filenames are absent. The Hermes installer requires a single YAML mapping or null document. Runtime discovery uses empty defaults for verified falsey non-mappings, such as `[]` or `false`. Those values yield `degraded` with the outcome `installation rejected`. Definite syntax errors and truthy non-mappings yield `not_loaded`. Unsafe reads and dialect-sensitive YAML yield `degraded` with an unchecked finding.
+
+    Plugin component rules cover skill namespacing, Codex's plugin-skill cap and Agent Plugins hooks, Copilot CLI MCP server names, disabled plugins, and components that did not reach the model or run when tested. In the repository checkout, a component kind that was not tested on a harness gets a note instead of a degraded status.
+
+    In source checkouts with this unreleased update, the "adds nothing" note (`…-PLUGIN-NO-COMPONENTS`) applies to folders that contain only descriptive JSON manifests and optional documentation such as a README or license. A native Hermes manifest may configure components whose delivery this check cannot verify. Unrecognized files or fields and unreadable folders also leave the bundle's contents uncertain. Components supplied from outside the folder, such as by a marketplace entry, are outside the check's scope. Claude Code's row counts servers declared at the top level of `.mcp.json`, a shape it documents. Other harnesses get an untested-format note. See [installation options](/skills/skillevaluator/installation-options) for the published release.
+
+    The Claude Code row counts usable endpoints from the default `.mcp.json` and applicable manifest declarations, including a default file linked within the bundle. It reports `not_loaded` with `CC-PLUGIN-MCP-MANIFEST` when the Claude Code manifest schema rejects the `mcpServers` declaration. This rule has medium confidence and is based on static schema inspection. If a configuration exceeds inspection limits, the panel reports incomplete discovery and labels any count as partial.
 
     `harness-check` takes the model setup some limits depend on: `--context-tokens`, `--custom-provider`, `--explicit-invocation` and `--headless`.
 
@@ -990,6 +1002,16 @@ Fingerprints bind to the scanned file content and to the SkillSpector version th
 Fingerprints only match static-only runs: `tier1 --no-llm`, or `validate` and `security-scan` without `--llm`. When the LLM security stage runs (`tier1` by default when a provider is configured, or `--llm`), SkillSpector's meta-analysis rewrites each finding's message, explanation, remediation, confidence, or tags before the baseline is applied. Those fields are part of the fingerprint, so fingerprints from `skillspector baseline --no-llm` no longer match, and the LLM stage reports the findings again. SkillEvaluator then reports `llm_stage_unmatched` with both stages' suppressed counts: as an error when blocking findings remain, otherwise as a warning. For runs with LLM analysis, use narrow `id`, `path`, and `message` rules instead; they still match because SkillSpector also checks `message` against the matched text.
 
 A baseline stored inside the skill is excluded from the scan, including when SkillEvaluator scans a staged copy without `evals/` outputs. For a folder of skills, the same baseline applies to each skill, and rule paths are relative to each skill.
+
+To give a bundle's scan units independent baselines, repeat `--skillspector-baseline-for UNIT FILE` in `validate`. Use `.` for bundle-owned files and the exact bundle-relative directory for each member. Rule paths are relative to their selected unit. A unit with no specified baseline runs without suppressions.
+
+```bash title="Apply separate bundle and member baselines"
+skillevaluator validate ./my-bundle --tiers 1 \
+  --skillspector-baseline-for . ./trusted/bundle.yaml \
+  --skillspector-baseline-for skills/summarize ./trusted/summarize.yaml
+```
+
+Each unit can be specified once. This option requires the `security` check and is incompatible with `--skillspector-baseline` and `--hook-waivers`. The latter uses a single whole-bundle scan. SkillEvaluator resolves the caller-selected parent directory, then pins the bytes of a regular baseline file without following links to the file. SkillSpector leaves the selected in-bundle policy files out of its scan. JSON reports include `scan_unit` with the results for each scoped baseline, alongside its file, digest, and suppression counts.
 
 For a single-skill target, when SkillSpector is installed, JSON reports record the outcome under `results[].skillspector_baseline`:
 

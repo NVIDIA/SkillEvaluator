@@ -310,6 +310,22 @@ bundle contains a file at any of these relative paths.
 - `.plugin/plugin.json`
 - `plugin.json`
 - `plugin.yaml`
+- `plugin.yml` (current GitHub source)
+- `openclaw.plugin.json` (current GitHub source)
+
+In the current GitHub source, the Hermes row checks `plugin.yaml` first, then
+`plugin.yml`. It considers a portable Agent Plugins `plugin.json` only when
+both native filenames are absent. It rejects invalid native YAML and reports
+compatibility as unchecked when it cannot safely read the selected manifest
+or verify how Hermes interprets its YAML. For values such as `[]`, `false`,
+`0`, or `""`, Hermes runtime discovery uses empty defaults. The
+`hermes plugins install` command rejects those document types, so the row
+shows `degraded` with the outcome `installation rejected`.
+
+A root `openclaw.plugin.json` is enough to show the plugin panel, even when
+the folder has no skills. When OpenClaw selects native discovery and finds
+the manifest, its row shows `degraded` with the outcome
+`native compatibility unchecked`.
 
 With the current GitHub source, you can also pass a conventional manifest file
 or folder. Passing `.claude-plugin/plugin.json` checks the outer plugin even
@@ -320,8 +336,8 @@ the expected manifest file, such as `.claude-plugin/plugin.json`. A folder
 containing only `marketplace.json` remains the scan target, even if its parent
 has a Codex manifest.
 
-Bundles with only `agent_plugin.yaml`, `agent_plugin.yml`, or
-`openclaw.plugin.json` receive skill-level results for any discoverable skills.
+Bundles with only `agent_plugin.yaml` or `agent_plugin.yml` receive skill-level
+results for any discoverable skills.
 When the command finds neither a supported plugin manifest nor skills, it
 exits `1`. Use [Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
 to check component inventory for those manifests.
@@ -340,7 +356,7 @@ The rules cover everything between your folder and the model's context.
 | Placeholders | Whether `$ARGUMENTS` and `${CLAUDE_SKILL_DIR}` reach the model literally; substitution depends on the harness and invocation path. |
 | Invocation | `disable-model-invocation`, `allowed-tools` and Claude Code-only fields that other harnesses ignore. |
 | Gates | Hermes `platforms` and OpenClaw `metadata.openclaw.requires`, which hide the skill on hosts that don't match. |
-| Plugins | Which plugin formats each harness accepts, how plugin skills are named, and components a harness registers but doesn't deliver. |
+| Plugins | Which plugin formats each harness accepts, how plugin skills are named, and plugin components (commands, agents, hooks, MCP and LSP servers) that did not reach the model or run when tested. A component kind that was not tested on a harness gets a note instead. |
 
 The full rule list, harness by harness, is in
 [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks) under **harness**.
@@ -371,11 +387,21 @@ Each harness has a profile that ships with SkillEvaluator. The profiles draw
 on harness source inspection and observations from runs that captured requests
 sent to the model.
 
+The `untested` plugin component outcome described below is available in the
+repository checkout. Plugin components are covered less evenly than skills. A harness is marked
+degraded for a component kind, such as commands or hooks, only when a test on that
+harness showed the components did not reach the model or run. If the test covered
+only one bundle format or one kind of command, the finding says which. Where no
+test covers a kind on a harness, the plugin panel adds a note such as
+`not tested on this harness`. Not every bundle format was tested for every kind,
+so a finding can rest on a test with a different bundle format. Where a test and
+the harness documentation disagree, the note says so. A note doesn't change the status.
+
 Harnesses change between releases, so every profile records the release and date
 it was verified against, and `-v` shows them.
 
 - `--harness-version codex=0.170.0` adds a note when you run a release other than the verified one.
-- `--harness-profiles DIR` uses your own profile YAML files, so you can try newer profiles without waiting for a release.
+- `--harness-profiles DIR` uses your own profile YAML files, so you can try changed profiles without waiting for a release. In the repository checkout, the check names any unsupported plugin component outcome or missing top-level fact read while evaluating a plugin rule.
 
 ## Match your setup
 

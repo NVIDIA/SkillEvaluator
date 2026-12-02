@@ -425,7 +425,8 @@ def apply_policy(
     Validators emit findings with a default severity; this central pass applies
     the policy's ``severity_overrides`` keyed on ``(category, check_name)``,
     rebuilds each result's pass/fail and summary counts, and stamps the active
-    profile onto ``result.metadata['policy']`` for reporters.
+    profile onto ``result.metadata['policy']`` for reporters. A validator may
+    lock the severity of a finding that represents a fixed validation gate.
 
     Passing ``None`` leaves results untouched (used when no policy applies).
     """
@@ -436,6 +437,8 @@ def apply_policy(
         independent_errors: list[str] = []
         independent_warnings: list[str] | None = None
         for finding in result.findings:
+            if isinstance(finding.metadata, dict) and finding.metadata.get("severity_locked") is True:
+                continue
             current = (
                 finding.severity if isinstance(finding.severity, Severity) else Severity(str(finding.severity).lower())
             )

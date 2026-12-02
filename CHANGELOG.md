@@ -4,6 +4,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
+  as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
+  to complete: the turn recovered. An `error` event outside a turn, or in a turn
+  that fails or never completes, still makes the trial an agent runtime failure,
+  and a failure Harbor recorded for the trial still excludes it. Other agents'
+  logs are read as before.
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

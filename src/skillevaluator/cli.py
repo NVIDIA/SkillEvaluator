@@ -2276,7 +2276,7 @@ def _finish_pipeline_view(
         details += (context.coverage.text, *context.coverage.details)
     details += (f"Publication eligibility: {context.publication_label}",)
 
-    ext = {"html": ".html", "json": ".json", "markdown": ".md", "sarif": ".sarif.json", "junit": ".junit.xml", "badge": ".badge.json"}
+    ext = _FILE_REPORT_EXTENSIONS
     links: list[tuple[str, str]] = [
         ("report" if fmt == "html" else fmt, str(output_dir / f"{basename}{ext[fmt]}"))
         for fmt in report_formats

@@ -20,6 +20,10 @@ from skillevaluator.validators.security import SecurityValidator
 
 _SLASH_COMMENT_SOURCES = (".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx")
 _SOURCE_EXTENSIONS = (*_SLASH_COMMENT_SOURCES, ".rb")
+# Package file suffixes, besides .7z, .whl, .zip and .tar.gz, that exempt an IPv4-shaped release number.
+_PACKAGE_SUFFIXES = "apk conda crate deb egg gem jar nupkg rpm tgz tbz2 txz tar.bz2 tar.xz tar.zst"
+# A wheel file name whose six compressed platform tags end the suffix 148 characters after the version.
+_LONG_WHEEL = "pkg-1.2.3.4-cp312-cp312-" + ".".join(f"manylinux_2_{minor}_x86_64" for minor in range(17, 23)) + ".whl"
 
 
 @pytest.fixture
@@ -91,9 +95,27 @@ class TestPiiGroupingByValue:
             ("tool", "#!/bin/ksh\nOWNER=k1@acme-corp.io\n", {}),
             ("tool", "# /bin/sh\nOWNER=h2@acme-corp.io\n", {}),
             ("tool", "#!/usr/bin/env\npython3\nowner = 'n2@acme-corp.io'\n", {}),
-            # The package-file search that exempts an IPv4-shaped release number stops 128 characters after the value.
-            ("a.txt", "package-4.5.1.2-" + "x" * 123 + ".whl\n", {}),
-            ("a.txt", "package-4.5.1.2-" + "x" * 124 + ".whl\n", {"4.5.1.2": 1}),
+            # An IPv4-shaped release number in a package file name is exempt however many compressed platform tags
+            # follow it (up to a 255-character file name), and so is the same number in the directory above the file.
+            ("a.md", f"Install [the wheel](https://files.example.com/dist/{_LONG_WHEEL}).\n", {}),
+            ("a.txt", f"https://files.example.com/releases/1.2.3.4/{_LONG_WHEEL}?v=1#frag\n", {}),
+            ("a.txt", "dist/" + "pkg-1.2.3.4-".ljust(251, "x") + ".whl\n", {}),
+            ("a.txt", "package-4.5.1.2.7z and PACKAGE-4.5.1.2.TAR.GZ\n", {}),
+            ("a.txt", "pkg-4.5.1.2+cu121-cp312-linux_x86_64.whl\n", {}),
+            ("a.txt", "https://files.example.com/dl/4.5.1.2/4.5.1.2/pkg-9.9.9.9.whl\n", {"4.5.1.2": 1}),
+            # The search stops 512 characters after the value.
+            ("a.txt", "package-4.5.1.2-" + "x" * 507 + ".whl\n", {}),
+            ("a.txt", "package-4.5.1.2-" + "x" * 508 + ".whl\n", {"4.5.1.2": 1}),
+            ("a.txt", "Server 4.5.1.2 is down, see " + "x" * 100 + ".whl\n", {"4.5.1.2": 1}),
+            ("a.txt", "build-4.5.1.2-linux.tar\n", {"4.5.1.2": 1}),
+            ("a.txt", "pkg-\u0661.\u0662.\u0663.\u0664.whl and pkg-\uff11.\uff12.\uff13.\uff14.zip\n", {}),
+            ("a.txt", "C:\\pkgs\\4.5.1.2\\pkg-4.5.1.2.whl\n", {}),
+            ("a.txt", "".join(f"p-4.5.1.2.{suffix} " for suffix in _PACKAGE_SUFFIXES.split()) + "\n", {}),
+            ("a.txt", "dl/4.5.1.2/4.5.1.2x/pkg.whl\n", {"4.5.1.2": 1}),
+            ("a.txt", "https://files.example.com/1.2.3.4/a.zip/pkg-1.2.3.4.whl\n", {}),
+            ("a.txt", "pkg-4.5.1.2.whl/download\n", {}),
+            ("a.txt", "pkg-4.5.1.2-zip\n", {"4.5.1.2": 1}),
+            ("a.txt", "dl/4.5.1.2/pkg.whl-4.5.1.2x\n", {"4.5.1.2": 1}),
             ("a.txt", "Download https://files.example.com/pkg-8.8.8.8.whl?v=8.8.8.8\n", {"8.8.8.8": 1}),
             ("tool", "#!/bin/pythonista\nowner = 'p1@acme-corp.io'\n", {}),
             ("tool", "\n#!/bin/sh\nOWNER=l1@acme-corp.io\n", {}),

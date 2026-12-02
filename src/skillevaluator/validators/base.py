@@ -46,6 +46,7 @@ __all__ = [
     "ValidationSummary",
     "ValidatorBase",
     "continue_on_failure_scope",
+    "is_package_path_value",
     "iter_outside_symlinks",
     "iter_scannable_files",
     "path_resolves_inside",
@@ -246,6 +247,35 @@ def iter_outside_symlinks(root: Path, excluded_dirs: Iterable[str] | None = None
         # it were a plain directory, so drop junctions before the walk descends.
         dirnames[:] = [d for d in dirnames if not os.path.isjunction(base / d)]
     return sorted(out)
+
+
+# The characters of a path to a package file (a file name and the directories before it), and a package suffix.
+# Every suffix starts with a letter or 7, so the look-ahead passes over the dots between numbers quickly.
+_PACKAGE_PATH = re.compile(r"(?i)[a-z0-9_./+\\-]*")
+_PACKAGE_SUFFIX = re.compile(
+    r"(?i)\.(?=[a-z7])(?:7z|apk|conda|crate|deb|egg|gem|jar|nupkg|rpm|tgz|tbz2|txz|whl|zip|"
+    r"tar\.(?:bz2|gz|xz|zst))"
+)
+# Characters read after a value: a file name is at most 255 bytes, and 512 leaves room for directories between the
+# value and the file name.
+_PACKAGE_PATH_WINDOW = 512
+
+
+def is_package_path_value(match: re.Match[str], line: str) -> bool:
+    """Return whether a value sits in a package file name, as in ``pkg-1.2.3.4-py3-none-any.whl``.
+
+    The name must end with a package suffix. The value may also sit in a directory before the file, as in
+    ``dl/1.2.3.4/pkg-1.2.3.4.whl``, when the file name holds the same value. Only the run of path characters that
+    follows the value is read, up to ``_PACKAGE_PATH_WINDOW`` characters.
+    """
+    value, start = match.group(), match.start()
+    end = _PACKAGE_PATH.match(line, match.end(), match.end() + _PACKAGE_PATH_WINDOW).end()
+    for suffix in _PACKAGE_SUFFIX.finditer(line, match.end(), end):
+        # The file name follows the last "/": the value is in it, or a copy of the value is.
+        slash = line.rfind("/", start, suffix.start())
+        if slash < 0 or line.find(value, slash, suffix.start()) >= 0:
+            return True
+    return False
 
 
 def find_layout_folder(path: Path, general: str, team: str) -> int | None:

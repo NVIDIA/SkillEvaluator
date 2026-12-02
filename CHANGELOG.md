@@ -14,10 +14,11 @@ All notable changes to SkillEvaluator are documented in this file.
   line that starts with a comment marker is skipped (`#` in Python, shell, and
   Ruby, `//` in the other languages); block comments are scanned. Accept a
   reviewed value with `--pii-waivers`.
-- The PII check no longer stalls on a long line of dot-separated numbers, such
-  as SVG path data in a minified bundle, that holds many IPv4-shaped values. A
-  single line with thousands of comma-separated decimals can still take a
-  minute or more.
+- The PII check scans a long line of dot-separated numbers, such as SVG path
+  data in a minified bundle, that holds many IPv4-shaped values: a 25 KB line
+  takes a few seconds. The time grows with the square of the line length, so a
+  single line of several hundred kilobytes of such numbers, or with thousands
+  of comma-separated decimals, can take a minute or more.
 
 ## 1.4.0 - 2026-12-02
 

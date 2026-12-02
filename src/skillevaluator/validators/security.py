@@ -93,6 +93,7 @@ from skillevaluator.validators.base import (
     Severity,
     ValidationResult,
     ValidatorBase,
+    is_package_path_value,
     iter_scannable_files,
     path_resolves_inside,
     script_suffix,
@@ -6784,10 +6785,6 @@ class SecurityValidator(ValidatorBase):
     _PACKAGE_VERSION_CALL_PATTERN = re.compile(
         r"(?i)\b[a-z_]\w*(?:wheel|archive|artifact|package|conda)[a-z_]*\([^)]*\Z"
     )
-    _PACKAGE_ARTIFACT_SUFFIX_PATTERN = (
-        r"(?:7z|apk|conda|crate|deb|egg|gem|jar|nupkg|rpm|tgz|tbz2|txz|whl|zip|"
-        r"tar\.(?:bz2|gz|xz|zst))"
-    )
     _NETWORK_ADDRESS_PATTERN = re.compile(
         r"(?i)(?:^|[^a-z0-9])(?:address|dns|endpoint|gateway|host|hostname|ip|mirror|nameserver|proxy|"
         r"registry|resolver|server|uri|url)(?=$|[^a-z0-9])"
@@ -7019,13 +7016,7 @@ class SecurityValidator(ValidatorBase):
         if cls._URL_AUTHORITY_PREFIX_PATTERN.search(prefix):
             return False
 
-        literal = re.escape(match.group())
-        artifact_pattern = re.compile(
-            rf"(?i)[a-z0-9_./+\\-]*{literal}[a-z0-9_.+\\-]*\."
-            rf"{cls._PACKAGE_ARTIFACT_SUFFIX_PATTERN}(?:[?#][^\s\"']*)?"
-        )
-        # Anchored at the value and bounded: a search of the whole line stalls on long runs of digits and dots.
-        if artifact_pattern.match(line, match.start(), match.end() + 128):
+        if is_package_path_value(match, line):
             return True
 
         if (

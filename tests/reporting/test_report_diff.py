@@ -646,3 +646,17 @@ def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Pa
     assert json.loads(report.read_text(encoding="utf-8"))["overall_status"] == "incomplete"
     with pytest.raises(ReportDiffError, match="is incomplete"):
         load_report(report)
+
+
+def test_json_output_escapes_a_surrogate_file_name(tmp_path: Path) -> None:
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    destination = tmp_path / "diff.json"
+    _write(base, _document([_stable()]))
+    _write(new, _document([_stable(), _finding("odd_name", "Odd file name", path="skills/bad\udcff.md")]))
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(destination.read_text(encoding="utf-8"))
+    assert payload["new"][0]["file_path"] == "skills/bad\udcff.md"

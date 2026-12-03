@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 from io import StringIO
 from pathlib import Path
 
@@ -1060,3 +1061,74 @@ def test_group_provenance_fallback_when_occurrence_has_no_validator() -> None:
     unknown_diff = diff_reports(unknown_base, new)
     assert [item.finding_id for item in unknown_diff.new] == ["SEF-code-only", "SEF-sec-only", "SEF-both"]
     assert unknown_diff.coverage_warning is None
+
+
+def test_lint_scripts_records_target_path_and_pairs_across_checkouts(tmp_path: Path) -> None:
+    fixture = Path(__file__).parents[1] / "fixtures/skills/lookup-code"
+    checkout_a = tmp_path / "checkout-a" / "lookup-code"
+    checkout_b = tmp_path / "checkout-b" / "lookup-code"
+    shutil.copytree(fixture, checkout_a)
+    shutil.copytree(fixture, checkout_b)
+
+    runner = CliRunner()
+    reports_a = tmp_path / "reports-a"
+    reports_b = tmp_path / "reports-b"
+    scan_a = runner.invoke(cli, ["lint-scripts", str(checkout_a), "-r", "json", "-o", str(reports_a)])
+    scan_b = runner.invoke(cli, ["lint-scripts", str(checkout_b), "-r", "json", "-o", str(reports_b)])
+
+    assert scan_a.exit_code == 0, scan_a.output
+    assert scan_b.exit_code == 0, scan_b.output
+    report_a_path = reports_a / "skillevaluator-script-lint.json"
+    report_b_path = reports_b / "skillevaluator-script-lint.json"
+    base_report = load_report(report_a_path)
+    new_report = load_report(report_b_path)
+
+    assert base_report["target_path"] == str(checkout_a.resolve())
+    assert new_report["target_path"] == str(checkout_b.resolve())
+    occurrences = [occ for group in base_report["finding_groups"] for occ in group["occurrences"]]
+    assert len(occurrences) > 0
+    assert all(not str(occ["file_path"]).lower().endswith("skill.md") for occ in occurrences)
+
+    diff = diff_reports(base_report, new_report)
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.unchanged_count == len(occurrences)
+
+    cli_diff = runner.invoke(cli, ["report-diff", str(report_a_path), str(report_b_path), "--fail-on-new"])
+    assert cli_diff.exit_code == 0, cli_diff.output
+    assert f"Findings: 0 new, 0 fixed, {len(occurrences)} unchanged" in cli_diff.output
+
+
+@pytest.mark.parametrize(
+    ("command", "runner_name", "report_file"),
+    [
+        ("quality-check", "run_quality_check", "skillevaluator-quality.json"),
+        ("rubric-eval", "run_rubric_eval", "skillevaluator-rubric.json"),
+        ("security-scan", "run_security_scan", "skillevaluator-security.json"),
+        ("pii-scan", "run_pii_scan", "skillevaluator-pii.json"),
+        ("lint-scripts", "run_lint_scripts", "skillevaluator-script-lint.json"),
+    ],
+)
+def test_standalone_tier1_commands_record_absolute_target_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    runner_name: str,
+    report_file: str,
+) -> None:
+    from skillevaluator import cli as cli_module
+
+    skill = tmp_path / "checkout" / "sample-skill"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: sample-skill\ndescription: Sample skill.\n---\n# Sample\n", encoding="utf-8"
+    )
+    reports = tmp_path / "reports"
+    monkeypatch.setattr(cli_module, runner_name, lambda *_args, **_kwargs: [ValidationResult(validator_name="CHECK")])
+    monkeypatch.chdir(skill.parent)
+
+    invocation = CliRunner().invoke(cli, [command, "sample-skill", "-r", "json", "-o", str(reports)])
+
+    assert invocation.exit_code == 0, invocation.output
+    payload = json.loads((reports / report_file).read_text(encoding="utf-8"))
+    assert payload["target_path"] == str(skill.resolve())

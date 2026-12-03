@@ -14,7 +14,10 @@ All notable changes to SkillEvaluator are documented in this file.
   compares. A finding whose line moved, or a scan from another checkout
   directory, stays unchanged. Findings from validators that only one report ran
   (or that the other report cleanly skipped) are excluded from `new` and `fixed`
-  with a warning.
+  with a warning. Standalone Tier 1 check commands (`quality-check`,
+  `rubric-eval`, `security-scan`, `pii-scan`, and `lint-scripts`) now record the
+  resolved absolute scan root in `target_path` so their JSON reports pair across
+  checkout directories.
 - `quality-check` marks a skill whose frontmatter is too large to score as an
   incomplete scan, so the report status is `incomplete` rather than `failed`.
 - JSON reports for a multi-skill catalog add `results[].quality_scores_all`,

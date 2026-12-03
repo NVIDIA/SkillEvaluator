@@ -3723,13 +3723,15 @@ def quality_check(
     output_dir: Path,
 ) -> None:
     """Score skill quality across correctness, discoverability, reliability, and efficiency."""
-    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
+    resolved_target = target_path.resolve()
+    output_dir = _resolve_file_report_output_location(resolved_target, output_dir, report_formats)
     if not emit_reports(
         run_quality_check(target_path, min_score=min_score, quality_config=quality_config),
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("quality"),
-        **_report_roots(target_path),
+        target_path=str(resolved_target),
+        **_report_roots(resolved_target),
     ):
         raise click.ClickException("quality check failed")
 
@@ -3740,13 +3742,15 @@ def quality_check(
 @_report_options
 def rubric_eval(target_path: Path, min_score: int, report_formats: tuple[str, ...], output_dir: Path) -> None:
     """Run LLM-as-judge rubric evaluation for a skill."""
-    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
+    resolved_target = target_path.resolve()
+    output_dir = _resolve_file_report_output_location(resolved_target, output_dir, report_formats)
     if not emit_reports(
         run_rubric_eval(target_path, min_score=min_score),
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("rubric"),
-        **_report_roots(target_path),
+        target_path=str(resolved_target),
+        **_report_roots(resolved_target),
     ):
         raise click.ClickException("rubric evaluation failed")
 
@@ -3785,6 +3789,7 @@ def security_scan(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("security"),
+        target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("security scan failed")
@@ -3803,13 +3808,15 @@ def pii_scan(
     output_dir: Path,
 ) -> None:
     """Scan for PII and local identifiers."""
-    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
+    resolved_target = target_path.resolve()
+    output_dir = _resolve_file_report_output_location(resolved_target, output_dir, report_formats)
     if not emit_reports(
         run_pii_scan(target_path, llm_verify=llm_verify, pii_waivers=pii_waivers),
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("pii"),
-        **_report_roots(target_path),
+        target_path=str(resolved_target),
+        **_report_roots(resolved_target),
     ):
         raise click.ClickException("PII scan failed")
 
@@ -3819,13 +3826,15 @@ def pii_scan(
 @_report_options
 def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir: Path) -> None:
     """Run advisory lint checks on skill scripts."""
-    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
+    resolved_target = target_path.resolve()
+    output_dir = _resolve_file_report_output_location(resolved_target, output_dir, report_formats)
     if not emit_reports(
         run_lint_scripts(target_path),
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("script-lint"),
-        **_report_roots(target_path),
+        target_path=str(resolved_target),
+        **_report_roots(resolved_target),
     ):
         raise click.ClickException("script lint failed")
 

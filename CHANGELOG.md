@@ -9,6 +9,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 3 pass summaries group recovered timeout attempts once instead of
   rescanning every recovery for every case. Pass rates and the accounting of
   recovered, missing, and intentionally skipped attempts stay unchanged.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 
 ## 1.4.0 - 2026-12-02
 

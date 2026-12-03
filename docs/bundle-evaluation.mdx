@@ -676,6 +676,43 @@ text component, and no hook, LSP server or supported setting that a selected
 agent loads natively (`--plugin-load native` or `auto`; with `wrapper`, the
 default, hooks, LSP servers and settings never count).
 
+### Declaring dependency sources
+
+By default, `agent_plugin.yaml` accepts `github` and `git` dependency sources.
+To recognize another source, install a trusted Python distribution in the
+same environment as SkillEvaluator. Add the following entry to that distribution's
+`pyproject.toml` before building it.
+
+```toml
+[project.entry-points."skillevaluator.plugin_ref_sources"]
+catalog = "example_catalog"
+```
+
+The entry-point name is the source identifier. It must start with a lowercase
+ASCII letter and contain at most 64 lowercase ASCII letters, digits, underscores
+or hyphens. The evaluator reads installed metadata once per process and never
+imports the target. Restart a running SDK process after installing a declaration.
+
+The CLI and SDK then accept both `catalog::Owner/Repo::skills::example` and
+`{source: catalog, repo: Owner/Repo, path: skills/example}`. For a source with
+no built-in resolver, repository identifiers retain their case and any `.git`
+suffix. Tier 1 records these references as `unresolved` with the cause
+`unbound_source`. Tier 3 skips their content and marks the package incomplete.
+Components shipped inside the plugin can still run.
+
+A declared `gitlab` source uses the Git resolver only when the checkout's origin
+has the expected hostname and repository path. The default hostname is
+`gitlab.com`. To use a self-hosted service, set one hostname in trusted installed
+distribution metadata:
+
+```toml
+[project.entry-points."skillevaluator.plugin_ref_hosts.gitlab"]
+"forge.example.org" = "example_catalog"
+```
+
+A different origin or conflicting hostname declarations leave the reference
+unresolved. Custom source declarations alone never authorize staging files.
+
 ## Use it in the combined gate
 
 `skillevaluator validate` checks a bundle with Tier 1 and Tier 2 by default and

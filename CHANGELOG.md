@@ -8,11 +8,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Retained Tier 3 baselines are invalidated when a staged file or directory's
   owner permissions or kind changes, including a script losing its executable bit or
-  an input directory becoming read-only with unchanged contents. Authored task
-  inputs also retain group, other, and special permission bits in the identity,
-  so root-owned Docker inputs visible to non-root runtimes cannot reuse a baseline
-  across an access change. Generated parents of selected input paths use mode 0755;
-  other generated paths retain owner-only hashing to avoid staging-umask noise.
+  an input directory becoming read-only with unchanged contents. Runtime context
+  retains group, other, and special permission bits, including task inputs,
+  copied repository files, linked context, reference/workspace skills, and custom
+  or native environment payloads. Non-root Docker access changes invalidate reuse.
+  Newly generated runtime directories use mode 0755; copied authored directory
+  modes are preserved, including projection roots used by local execution.
+  Dockerfile/Compose build controls, generated metadata, and symlinks retain
+  owner-only hashing to avoid staging-umask and platform noise.
   Digests carry a `sha256-v2:` format prefix, and comparisons against older
   identities explain that the source predates the current task-tree format.
   Baseline reuse requires a fresh no-skill baseline for runs that recorded the

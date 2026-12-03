@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.tier3.baseline_store import baseline_task_tree_digest, comparison_mismatches
-from skillevaluator.tier3.harbor.adapter import _stage_task_inputs, _write_dockerfile
+from skillevaluator.tier3.harbor.adapter import _prepare_native_environment, _stage_task_inputs, _write_dockerfile
 from skillevaluator.tier3.harbor.secure_copy import copy_file_secure, copytree_secure
 
 
@@ -92,12 +92,15 @@ def test_staged_read_only_directory_change_rejects_the_old_baseline(tmp_path: Pa
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes and symlinks")
+@pytest.mark.parametrize(
+    "relative", ["entry", "environment/repo/entry", "environment/fixture/entry", "environment/skills/helper/entry"]
+)
 def test_regular_file_cannot_impersonate_a_symlinks_digest_payload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
 ) -> None:
     task = tmp_path / "case-001"
-    task.mkdir()
-    entry = task / "entry"
+    entry = task / relative
+    entry.parent.mkdir(parents=True)
     entry.write_bytes(b"symlink\0target")
     entry.chmod(0o777)
     regular = baseline_task_tree_digest({"codex": [task]})
@@ -124,6 +127,11 @@ def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path, planted_c
         old_mask = os.umask(mask)
         try:
             (task / "empty").mkdir(parents=True)
+            environment = task / "environment"
+            environment.mkdir()
+            for control in ("Dockerfile", "docker-compose.yaml", "docker-compose.yml"):
+                (environment / control).write_text("generated build control\n", encoding="utf-8")
+            (environment / "repo-context.json").write_text(f'{{"staged_path":"{mask}"}}', encoding="utf-8")
             (task / "task.toml").write_text('[task]\nname = "case-001"\n', encoding="utf-8")
             entry = task / "tests" / "entry.json"
             entry.parent.mkdir()
@@ -148,7 +156,8 @@ def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path, planted_c
 @pytest.mark.skipif(os.name != "posix", reason="POSIX authored input permissions")
 @pytest.mark.parametrize("selected", [False, True])
 @pytest.mark.parametrize(
-    "kind,modes", [("file", (0o644, 0o600)), ("file", (0o660, 0o600)), ("directory", (0o755, 0o700))]
+    "kind,modes",
+    [("file", (0o644, 0o600)), ("file", (0o660, 0o600)), ("directory", (0o755, 0o700)), ("root", (0o755, 0o700))],
 )
 def test_authored_input_modes_change_identity_without_staging_umask_noise(
     tmp_path: Path, selected: bool, kind: str, modes: tuple[int, int]
@@ -165,8 +174,10 @@ def test_authored_input_modes_change_identity_without_staging_umask_noise(
     custom.mkdir()
     (custom / "Dockerfile").write_text("FROM python:3.12-slim\nUSER 10001:10001\n", encoding="utf-8")
     ref = "files/nested/fixtures/input.txt" if kind == "file" else "files/nested/fixtures"
+    if kind == "root":
+        ref = "files"
     entry = {"id": "case-001", **({"files": [ref]} if selected else {})}
-    authored = payload if kind == "file" else fixtures
+    authored = payload if kind == "file" else files if kind == "root" else fixtures
     identities = []
     for mode in modes:
         authored.chmod(mode)
@@ -198,6 +209,128 @@ def test_authored_input_modes_change_identity_without_staging_umask_noise(
             assert dockerfile.rstrip().endswith("USER 10001:10001")
             staged_identities.append(baseline_task_tree_digest({"codex": [task]}))
         assert len(set(staged_identities)) == 1, "restaging unchanged authored inputs must ignore the staging umask"
+        identities.append(staged_identities[0])
+    assert comparison_mismatches(
+        {"config": {}, "baseline_task_tree_digest": identities[1]},
+        {"config": {}, "baseline_task_tree_digest": identities[0]},
+    ) == ["staged baseline task tree changed"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX authored runtime-context permissions")
+@pytest.mark.parametrize(
+    "context,kind,modes",
+    [
+        (context, kind, modes)
+        for context in (
+            "repo",
+            "linked",
+            "reference",
+            "workspace",
+            "sidecar",
+            "sidecar-repo",
+            "native",
+            "native-skills",
+            "native-top",
+        )
+        for kind, modes in (("file", (0o644, 0o600)), ("file", (0o660, 0o600)), ("directory", (0o755, 0o700)))
+        if kind == "file" or context not in ("repo", "linked", "native-top")
+    ],
+)
+def test_authored_runtime_context_modes_change_identity_without_staging_umask_noise(
+    tmp_path: Path, context: str, kind: str, modes: tuple[int, int]
+) -> None:
+    repo = tmp_path / "repository"
+    skill = repo / "skills" / "target"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Target skill\n", encoding="utf-8")
+    custom = skill / "evals" / "environment"
+    custom.mkdir(parents=True)
+    native = tmp_path / "native-source"
+    helper = repo / "references" / "helper"
+    if context in ("repo", "linked"):
+        authored_dir = repo / "assets" / "fixture"
+        staged_rel = Path("repo/assets/fixture")
+        docker_copy = "COPY repo/ /workspace/repo/"
+    elif context in ("reference", "workspace"):
+        authored_dir = helper
+        staged_rel = Path("skills/helper")
+        docker_copy = "COPY skills/ /workspace/skills/"
+    else:
+        name = "repo" if context == "sidecar-repo" else "skills" if context == "native-skills" else "fixture"
+        staged_rel = Path() if context == "native-top" else Path(name)
+        authored_dir = (native / "environment" if context.startswith("native") else custom) / staged_rel
+        docker_copy = f"COPY {'payload.txt' if context == 'native-top' else name + '/'} /opt/fixture/"
+    authored_dir.mkdir(parents=True, exist_ok=True)
+    authored_dir.chmod(0o755)
+    payload = authored_dir / "payload.txt"
+    payload.write_text("unchanged runtime context", encoding="utf-8")
+    payload.chmod(0o644)
+    if context in ("reference", "workspace"):
+        (helper / "SKILL.md").write_text("# Reference helper\n", encoding="utf-8")
+    if context == "linked":
+        (skill / "SKILL.md").write_text(
+            "# Target skill\n[fixture](../../assets/fixture/payload.txt)\n", encoding="utf-8"
+        )
+    dockerfile_dir = native / "environment" if context.startswith("native") else custom
+    authored_copy = "" if context in ("repo", "linked", "reference", "workspace") else docker_copy + "\n"
+    (dockerfile_dir / "Dockerfile").write_text(
+        "FROM python:3.12-slim\n" + authored_copy + "USER 10001:10001\n", encoding="utf-8"
+    )
+    if context in ("repo", "linked"):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    authored = payload if kind == "file" else authored_dir
+    identities = []
+    for mode in modes:
+        authored.chmod(mode)
+        staged_identities = []
+        for mask in (0o022, 0o002, 0o077):
+            task = tmp_path / f"{mode}-{mask}" / "case-001"
+            old_mask = os.umask(mask)
+            try:
+                if context.startswith("native"):
+                    copytree_secure(native, task)
+                    _prepare_native_environment(
+                        task,
+                        skill_path=skill,
+                        reference_skills_dir=None,
+                        workspace_skill_paths=None,
+                        has_skill=False,
+                        base_image="",
+                        custom_dockerfile_mode="preserve",
+                        grading_mode="custom_only",
+                    )
+                else:
+                    _write_dockerfile(
+                        task,
+                        skill,
+                        helper.parent if context == "reference" else None,
+                        [helper] if context == "workspace" else None,
+                        context == "linked",
+                        evals_dir=skill / "evals",
+                        custom_dockerfile_mode="preserve",
+                        repo_context_skill_path=skill if context in ("repo", "linked") else None,
+                        repo_context_mode="full" if context == "repo" else "linked",
+                    )
+            finally:
+                os.umask(old_mask)
+            staged_dir = task / "environment" / staged_rel
+            staged = staged_dir / "payload.txt" if kind == "file" else staged_dir
+            assert stat.S_IMODE(staged.stat().st_mode) == mode
+            assert (staged_dir / "payload.txt").read_text() == "unchanged runtime context"
+            dockerfile = (task / "environment" / "Dockerfile").read_text()
+            assert docker_copy in dockerfile
+            assert dockerfile.rstrip().endswith("USER 10001:10001")
+            identity = baseline_task_tree_digest({"codex": [task]})
+            if context == "linked" and mode == modes[0]:
+                linked = task / "environment" / "repo-linked-root" / "assets" / "fixture" / "payload.txt"
+                assert stat.S_IMODE(linked.stat().st_mode) == mode
+                assert "COPY repo-linked-root/ /workspace/" in dockerfile
+                linked.chmod(modes[1])
+                assert baseline_task_tree_digest({"codex": [task]}) != identity
+                linked.chmod(mode)
+            staged_identities.append(identity)
+        assert len(set(staged_identities)) == 1, "restaging unchanged authored context must ignore the staging umask"
         identities.append(staged_identities[0])
     assert comparison_mismatches(
         {"config": {}, "baseline_task_tree_digest": identities[1]},

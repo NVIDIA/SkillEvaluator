@@ -41,6 +41,9 @@ _CANARY_ENTRY_KEY = "skilleval_canary"
 _ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names"})
 _CANARY_CONTEXT_PREFIX = "environment/skilleval-canary/"
 _CANARY_ENV_LINE = re.compile(r'(?m)^"SKILLEVAL_CANARY_API_KEY" = "[^"\r\n]*"\r?\n')
+_ENVIRONMENT_BUILD_CONTROLS = frozenset(
+    {"environment/Dockerfile", "environment/docker-compose.yaml", "environment/docker-compose.yml"}
+)
 BASELINE_ANNOTATION_KEYS = (
     "_trial_name",
     "_trial_root_name",
@@ -128,7 +131,7 @@ def _entry_without_canary(content: bytes) -> bytes:
 
 
 def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, planted_canary: bool = False) -> str:
-    """Hash staged kinds, runtime input permissions and contents, normalizing generated metadata and arm names."""
+    """Hash staged kinds, runtime-context permissions and contents, normalizing metadata and arm names."""
     digest = hashlib.sha256(b"skillevaluator-baseline-task-tree-v2\0")
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
         for task_dir in sorted(task_dirs, key=lambda path: path.name):
@@ -161,10 +164,15 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, 
                 digest.update(len(file_header).to_bytes(8, "big"))
                 digest.update(file_header)
                 digest.update(stat.S_IFMT(metadata.st_mode).to_bytes(4, "big"))
-                # Plain Docker COPY makes inputs root-owned, so non-root runtimes observe group/other bits too.
+                # Runtime payloads include inputs, repo/linked context, skills and authored sidecar/native files.
+                # Plain Docker COPY exposes group/other bits to non-root users; local copy also preserves roots.
+                # Staging fixes newly generated runtime directories at 0755 without changing authored modes.
+                # Build controls, generated metadata and platform-dependent symlink modes remain umask-neutral.
                 mode_mask = (
                     0o7777
-                    if relative.startswith("environment/input/") and not stat.S_ISLNK(metadata.st_mode)
+                    if relative.startswith("environment/")
+                    and relative not in _ENVIRONMENT_BUILD_CONTROLS
+                    and not stat.S_ISLNK(metadata.st_mode)
                     else 0o700
                 )
                 digest.update((stat.S_IMODE(metadata.st_mode) & mode_mask).to_bytes(2, "big"))

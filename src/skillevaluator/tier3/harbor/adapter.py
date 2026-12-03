@@ -1242,6 +1242,14 @@ def _repo_context_ignore_file(
     return False
 
 
+def _mkdir_staged_runtime_directory(path: Path) -> None:
+    """Give new runtime projection directories stable traversal while preserving authored directories."""
+    existed = path.exists()
+    path.mkdir(parents=True, exist_ok=True)
+    if not existed:
+        path.chmod(0o755)
+
+
 def _copy_repo_context_file(
     src: Path,
     dest_root: Path,
@@ -1263,7 +1271,8 @@ def _copy_repo_context_file(
         logger.warning("Skipping repo context after total size limit: %s", src)
         return False
     dest = dest_root / rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    for relative_parent in reversed(rel.parents):
+        _mkdir_staged_runtime_directory(dest_root / relative_parent)
     copy_file_secure(src, dest, allowed_root=source_root)
     total_bytes[0] += size
     return True
@@ -3107,7 +3116,7 @@ def _ensure_empty_docker_input_compatibility(
     # External base images can carry ONBUILD COPY input/ triggers that are not
     # visible in the authored Dockerfile. An empty reserved directory keeps
     # those builds valid without exposing any fixture bytes.
-    (context_dir / "input").mkdir(parents=True, exist_ok=True)
+    _mkdir_staged_runtime_directory(context_dir / "input")
 
 
 def _ensure_empty_custom_docker_input_compatibility(env_dir: Path, dockerfile: Path, *, has_input: bool) -> None:
@@ -3241,7 +3250,7 @@ def _ensure_empty_compose_input_compatibility(env_dir: Path, *, has_input: bool)
                         "Custom Docker Compose input contexts must use the canonical lowercase path 'input'"
                     )
                 if normalized.casefold() == "input":
-                    (env_dir / "input").mkdir(parents=True, exist_ok=True)
+                    _mkdir_staged_runtime_directory(env_dir / "input")
                 elif normalized.casefold().startswith("input/"):
                     raise ValueError(
                         "Custom Docker Compose references a specific input context, but this eval entry stages no input files"
@@ -4162,10 +4171,7 @@ def _copy_input_ref(source: Path, input_dir: Path, rel: Path, *, allowed_root: P
     dest = input_dir if rel == Path() else input_dir / rel
     # Referenced inputs can need generated parents; keep their runtime traversal independent of the staging umask.
     for relative_parent in reversed(dest.relative_to(input_dir).parents):
-        parent = input_dir / relative_parent
-        if not parent.exists():
-            parent.mkdir()
-            parent.chmod(0o755)
+        _mkdir_staged_runtime_directory(input_dir / relative_parent)
     if source.is_dir():
         if dest.exists() and dest.is_file():
             dest.unlink()
@@ -4199,7 +4205,7 @@ def _stage_task_inputs(
             evals_dir=evals_dir,
             input_files_dir=input_files_dir,
         )
-        input_dir.mkdir(parents=True, exist_ok=True)
+        _mkdir_staged_runtime_directory(input_dir)
         _copy_input_ref(source, input_dir, rel, allowed_root=evals_dir)
 
     return input_dir.exists()
@@ -4277,7 +4283,7 @@ def _write_dockerfile(
         )
 
     skills_dir = env_dir / "skills"
-    skills_dir.mkdir(parents=True, exist_ok=True)
+    _mkdir_staged_runtime_directory(skills_dir)
 
     if has_skill and skill_path and skill_path.exists():
         dest = skills_dir / skill_path.name
@@ -4520,7 +4526,7 @@ def _copy_skill_dirs(
 ) -> None:
     """Stage target/workspace skills into a task environment."""
     skills_dir = env_dir / "skills"
-    skills_dir.mkdir(parents=True, exist_ok=True)
+    _mkdir_staged_runtime_directory(skills_dir)
 
     if has_skill and skill_path and skill_path.exists():
         dest = skills_dir / skill_path.name

@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Full validation runs use distinct report basenames even when they finish at
+  the same time, preserving each run's JSON, HTML and other selected reports.
+  The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),
+  followed by a hyphen and a 12-character random hexadecimal run ID. Tools
+  parsing report basenames must accept `skillevaluator-output-<timestamp>-<run-id>`;
+  existing `skillevaluator-output-*` globs still match.
 - NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
   whole-file text copies alongside parsed rows. A row beyond the JSON decoder
   nesting limit is reported as unreadable while healthy rows remain available.

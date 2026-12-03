@@ -720,6 +720,30 @@ def _read_json_text(text: str) -> Any:
         return None
 
 
+def _json_event_type(line: str) -> str:
+    """Return the casefolded ``type`` of a log line that is a JSON object, else an empty string."""
+    event = _read_json_text(line.strip())
+    return str(event.get("type") or "").casefold() if isinstance(event, dict) else ""
+
+
+def _recovered_error_indexes(event_types: list[str]) -> set[int]:
+    """Return the indexes of ``error`` events inside a Codex turn that then completed.
+
+    Codex reports a reconnect as an ``error`` event mid-turn, and the turn still completes.
+    """
+    recovered: set[int] = set()
+    pending: list[int] = []
+    last_turn_event = ""
+    for index, event_type in enumerate(event_types):
+        if event_type == "error":
+            pending.append(index)
+        elif event_type in {"turn.started", "turn.completed", "turn.failed"}:
+            if event_type == "turn.completed" and last_turn_event == "turn.started":
+                recovered.update(pending)
+            pending, last_turn_event = [], event_type
+    return recovered
+
+
 def _text_contains_agent_runtime_failure(text: str) -> str:
     def _reason_from_value(value: Any) -> str:
         if isinstance(value, str):
@@ -925,9 +949,11 @@ def _agent_log_runtime_failure_reason(
         text = _read_bounded_text(path)
         if text is None:
             continue
-        for line in text.splitlines():
-            parsed = _read_json_text(line.strip())
-            if not isinstance(parsed, dict) or str(parsed.get("type") or "").casefold() != "error":
+        lines = text.splitlines()
+        event_types = [_json_event_type(line) for line in lines]
+        recovered = _recovered_error_indexes(event_types) if path.name == "codex.txt" else set()
+        for index, line in enumerate(lines):
+            if event_types[index] != "error" or index in recovered:
                 continue
             reason = _text_contains_agent_runtime_failure(line)
             if reason:

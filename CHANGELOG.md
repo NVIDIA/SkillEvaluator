@@ -21,7 +21,10 @@ All notable changes to SkillEvaluator are documented in this file.
   data in a minified bundle, that holds many IPv4-shaped values: a 25 KB line
   takes a few seconds. The time grows with the square of the line length, so a
   single line of several hundred kilobytes of such numbers, or with thousands
-  of comma-separated decimals, can take a minute or more.
+  of comma-separated decimals, can take a minute or more. A version number
+  inside a package file name (`pkg-1.2.3.4.whl`) is still not reported as an IP
+  address, but one after a `?` or `#` in a package URL
+  (`pkg-8.8.8.8.whl?v=8.8.8.8`) now is, as a medium finding that does not block.
 
 ## 1.4.0 - 2026-12-02
 

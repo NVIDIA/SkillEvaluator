@@ -12,7 +12,7 @@ Global options go before the command: `skillevaluator -v validate <skill-dir>`.
 | `-o, --output-dir` | `reports` | Report directory |
 
 Passing `-r` is honored exactly: `-r cli` writes no files. Basenames:
-`validate` writes `skillevaluator-output-<timestamp>.*`; `tier1`/`tier2` write
+`validate` writes `skillevaluator-output-<timestamp>-<run-id>.*`; `tier1`/`tier2` write
 `skillevaluator-tier1.*`/`skillevaluator-tier2.*`; focused commands write
 `skillevaluator-<kind>.*` (for example `skillevaluator-quality.json`) and
 overwrite earlier runs.

@@ -41,9 +41,6 @@ _CANARY_ENTRY_KEY = "skilleval_canary"
 _ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names"})
 _CANARY_CONTEXT_PREFIX = "environment/skilleval-canary/"
 _CANARY_ENV_LINE = re.compile(r'(?m)^"SKILLEVAL_CANARY_API_KEY" = "[^"\r\n]*"\r?\n')
-_ENVIRONMENT_BUILD_CONTROLS = frozenset(
-    {"environment/Dockerfile", "environment/docker-compose.yaml", "environment/docker-compose.yml"}
-)
 BASELINE_ANNOTATION_KEYS = (
     "_trial_name",
     "_trial_root_name",
@@ -166,14 +163,10 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, 
                 digest.update(stat.S_IFMT(metadata.st_mode).to_bytes(4, "big"))
                 # Runtime payloads include inputs, repo/linked context, skills and authored sidecar/native files.
                 # Plain Docker COPY exposes group/other bits to non-root users; local copy also preserves roots.
-                # Staging fixes newly generated runtime directories at 0755 without changing authored modes.
-                # Build controls, generated metadata and platform-dependent symlink modes remain umask-neutral.
+                # Generated runtime directories and Dockerfiles have fixed modes; authored controls retain theirs.
+                # Other generated metadata and platform-dependent symlink modes remain umask-neutral.
                 mode_mask = (
-                    0o7777
-                    if relative.startswith("environment/")
-                    and relative not in _ENVIRONMENT_BUILD_CONTROLS
-                    and not stat.S_ISLNK(metadata.st_mode)
-                    else 0o700
+                    0o7777 if relative.startswith("environment/") and not stat.S_ISLNK(metadata.st_mode) else 0o700
                 )
                 digest.update((stat.S_IMODE(metadata.st_mode) & mode_mask).to_bytes(2, "big"))
                 if content is not None:

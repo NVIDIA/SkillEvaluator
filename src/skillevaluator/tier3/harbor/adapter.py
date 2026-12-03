@@ -4465,6 +4465,7 @@ def _write_dockerfile(
         )
 
         (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+        (env_dir / "Dockerfile").chmod(0o644)
         return
 
     pip_reqs = _collect_txt_deps(skills_dir, "requirements.txt")
@@ -4512,6 +4513,7 @@ def _write_dockerfile(
     )
 
     (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+    (env_dir / "Dockerfile").chmod(0o644)
 
 
 def _copy_skill_dirs(
@@ -4600,6 +4602,7 @@ def _write_default_environment_dockerfile(
             agent_config_lines=agent_config_lines,
         )
         (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+        (env_dir / "Dockerfile").chmod(0o644)
         return
 
     pip_reqs = _collect_txt_deps(env_dir / "skills", "requirements.txt")
@@ -4641,6 +4644,7 @@ def _write_default_environment_dockerfile(
     )
     dockerfile_lines.extend(["", "WORKDIR /workspace"])
     (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+    (env_dir / "Dockerfile").chmod(0o644)
 
 
 def _prepare_native_environment(

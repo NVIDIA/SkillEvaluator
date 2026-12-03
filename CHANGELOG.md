@@ -12,10 +12,11 @@ All notable changes to SkillEvaluator are documented in this file.
   retains group, other, and special permission bits, including task inputs,
   copied repository files, linked context, reference/workspace skills, and custom
   or native environment payloads. Non-root Docker access changes invalidate reuse.
-  Newly generated runtime directories use mode 0755; copied authored directory
-  modes are preserved, including projection roots used by local execution.
-  Dockerfile/Compose build controls, generated metadata, and symlinks retain
-  owner-only hashing to avoid staging-umask and platform noise.
+  Newly generated runtime directories use mode 0755 and Dockerfiles use 0644;
+  copied authored modes are preserved, including Dockerfile/Compose controls
+  that can be copied into the runtime and projection roots used by local execution.
+  Other generated metadata and symlinks retain owner-only hashing to avoid
+  staging-umask and platform noise.
   Digests carry a `sha256-v2:` format prefix, and comparisons against older
   identities explain that the source predates the current task-tree format.
   Baseline reuse requires a fresh no-skill baseline for runs that recorded the

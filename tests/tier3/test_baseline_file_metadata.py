@@ -11,7 +11,12 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.tier3.baseline_store import baseline_task_tree_digest, comparison_mismatches
-from skillevaluator.tier3.harbor.adapter import _prepare_native_environment, _stage_task_inputs, _write_dockerfile
+from skillevaluator.tier3.harbor.adapter import (
+    _prepare_native_environment,
+    _stage_task_inputs,
+    _write_default_environment_dockerfile,
+    _write_dockerfile,
+)
 from skillevaluator.tier3.harbor.secure_copy import copy_file_secure, copytree_secure
 
 
@@ -120,7 +125,11 @@ def test_regular_file_cannot_impersonate_a_symlinks_digest_payload(
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 @pytest.mark.parametrize("planted_canary", [False, True])
-def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path, planted_canary: bool) -> None:
+@pytest.mark.parametrize("base_image", ["", "fixture-base"])
+@pytest.mark.parametrize("writer", ["task", "default"])
+def test_file_permissions_matter_but_timestamps_do_not(
+    tmp_path: Path, planted_canary: bool, base_image: str, writer: str
+) -> None:
     identities = []
     for mask in (0o022, 0o002, 0o077):
         task = tmp_path / str(mask) / "case-001"
@@ -129,8 +138,18 @@ def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path, planted_c
             (task / "empty").mkdir(parents=True)
             environment = task / "environment"
             environment.mkdir()
-            for control in ("Dockerfile", "docker-compose.yaml", "docker-compose.yml"):
-                (environment / control).write_text("generated build control\n", encoding="utf-8")
+            _write_dockerfile(task, None, None, None, False, base_image=base_image)
+            control = environment / "Dockerfile"
+            assert stat.S_IMODE(control.stat().st_mode) == 0o644
+            # Regenerating an existing destination must also restore the generated mode.
+            control.chmod(0o600)
+            if writer == "task":
+                _write_dockerfile(task, None, None, None, False, base_image=base_image)
+            else:
+                _write_default_environment_dockerfile(
+                    environment, base_image=base_image, agent_config_lines=[], include_input=False
+                )
+            assert stat.S_IMODE(control.stat().st_mode) == 0o644
             (environment / "repo-context.json").write_text(f'{{"staged_path":"{mask}"}}', encoding="utf-8")
             (task / "task.toml").write_text('[task]\nname = "case-001"\n', encoding="utf-8")
             entry = task / "tests" / "entry.json"
@@ -210,6 +229,81 @@ def test_authored_input_modes_change_identity_without_staging_umask_noise(
             staged_identities.append(baseline_task_tree_digest({"codex": [task]}))
         assert len(set(staged_identities)) == 1, "restaging unchanged authored inputs must ignore the staging umask"
         identities.append(staged_identities[0])
+    assert comparison_mismatches(
+        {"config": {}, "baseline_task_tree_digest": identities[1]},
+        {"config": {}, "baseline_task_tree_digest": identities[0]},
+    ) == ["staged baseline task tree changed"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX authored build-control permissions")
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("control", ["Dockerfile", "docker-compose.yaml", "docker-compose.yml"])
+@pytest.mark.parametrize("whole_context", [False, True])
+def test_authored_build_control_modes_change_projected_runtime_identity(
+    tmp_path: Path, native: bool, control: str, whole_context: bool
+) -> None:
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    source = tmp_path / "native" if native else skill / "evals"
+    environment = source / "environment"
+    environment.mkdir(parents=True)
+    staged_name = "Dockerfile" if control == "Dockerfile" else "docker-compose.yaml"
+    projection = "COPY . /opt/context/" if whole_context else f'ADD ["{staged_name}", "/opt/context/"]'
+    (environment / "Dockerfile").write_text(
+        f"FROM python:3.12-slim\n{projection}\nUSER 10001:10001\n", encoding="utf-8"
+    )
+    (environment / "Dockerfile").chmod(0o644)
+    if control != "Dockerfile":
+        (environment / control).write_text("services:\n  cache:\n    image: redis:7-alpine\n", encoding="utf-8")
+    authored = environment / control
+    authored_bytes = authored.read_bytes()
+    staged_bytes = None
+    identities = []
+    for mode in (0o644, 0o600):
+        authored.chmod(mode)
+        restaged = []
+        for mask in (0o022, 0o002, 0o077):
+            task = tmp_path / f"{mode}-{mask}" / "case-001"
+            old_mask = os.umask(mask)
+            try:
+                if native:
+                    copytree_secure(source, task)
+                    _prepare_native_environment(
+                        task,
+                        skill_path=skill,
+                        reference_skills_dir=None,
+                        workspace_skill_paths=None,
+                        has_skill=False,
+                        base_image="",
+                        custom_dockerfile_mode="preserve",
+                        grading_mode="custom_only",
+                    )
+                else:
+                    _write_dockerfile(
+                        task,
+                        skill,
+                        None,
+                        None,
+                        False,
+                        evals_dir=source,
+                        custom_dockerfile_mode="preserve",
+                        grading_mode="custom_only",
+                    )
+            finally:
+                os.umask(old_mask)
+            staged = task / "environment" / staged_name
+            assert stat.S_IMODE(staged.stat().st_mode) == mode
+            assert authored.read_bytes() == authored_bytes
+            if staged_bytes is None:
+                staged_bytes = staged.read_bytes()
+            assert staged.read_bytes() == staged_bytes
+            dockerfile = (task / "environment" / "Dockerfile").read_text()
+            assert projection in dockerfile
+            assert dockerfile.rstrip().endswith("USER 10001:10001")
+            restaged.append(baseline_task_tree_digest({"codex": [task]}))
+        assert len(set(restaged)) == 1, "unchanged authored controls must ignore the staging umask"
+        identities.append(restaged[0])
+    assert identities[0] != identities[1], "authored build-control permissions must change baseline identity"
     assert comparison_mismatches(
         {"config": {}, "baseline_task_tree_digest": identities[1]},
         {"config": {}, "baseline_task_tree_digest": identities[0]},

@@ -560,6 +560,19 @@ def test_same_scan_from_two_checkout_directories_is_unchanged() -> None:
     assert spread.fixed == ()
 
 
+def test_cross_checkout_diff_keeps_lines_that_did_not_move() -> None:
+    def scan(root: str, lines: list[int]) -> dict:
+        skill = f"{root}/my-skill/SKILL.md"
+        return _document([_finding("description_length", "Short", path=skill, line=line) for line in lines])
+
+    same = diff_reports(scan("/work/base", [30]), scan("/work/base", [4, 30]))
+    moved = diff_reports(scan("/work/base", [30]), scan("/work/new", [4, 30]))
+
+    assert [item.line_number for item in same.new] == [4]
+    assert [item.line_number for item in moved.new] == [4]
+    assert (moved.fixed, moved.unchanged_count) == ((), 1)
+
+
 def test_checkout_rewrite_is_not_inferred_when_the_reports_share_a_path() -> None:
     base = _document([_stable_at("/repo/skills/a/SKILL.md", 2), _stable_at("/repo/skills/b/SKILL.md", 2)])
     new = _document([_stable_at("/repo/skills/a/SKILL.md", 2), _stable_at("/repo/skills/c/SKILL.md", 2)])

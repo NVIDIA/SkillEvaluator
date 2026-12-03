@@ -7,8 +7,8 @@ A finding is the same finding when its ``finding_id`` matches. A location is
 the same location when its ``occurrence_id`` matches too, so a check that
 spreads to another file is new at that location and unchanged where it
 already was. Locations left over after that pair by file within the same
-finding, in line order, so a finding whose line moved stays unchanged and an
-extra location in that file is new. Absolute paths written from two
+finding, first on the same line and then in line order, so a finding whose
+line moved stays unchanged and an extra location in that file is new. Absolute paths written from two
 different checkout directories pair after the checkout prefix is removed;
 that prefix comes from the reports' absolute ``target_path`` values, or else
 from where ``SKILL.md`` sits in each report, and paths stay as written when
@@ -202,13 +202,38 @@ def _pair_by_file(
     removed: list[DiffOccurrence] = []
     paired = 0
     for key in base_by_file.keys() | new_by_file.keys():
-        old_rows = sorted(base_by_file.get(key, []), key=_line_key)
-        new_rows = sorted(new_by_file.get(key, []), key=_line_key)
+        old_rows, new_rows, same_line = _pair_same_line(base_by_file.get(key, []), new_by_file.get(key, []))
         count = min(len(old_rows), len(new_rows))
-        paired += count
+        paired += same_line + count
         removed.extend(old_rows[count:])
         added.extend(new_rows[count:])
     return added, removed, paired
+
+
+def _pair_same_line(
+    base: list[DiffOccurrence], new: list[DiffOccurrence]
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], int]:
+    """Pair locations on the same line first, so a checkout change keeps exact matches.
+
+    Returns the unpaired base and new locations in line order, and the number
+    paired. Locations without a line number are left for the line-order pass.
+    """
+    old_rows = sorted(base, key=_line_key)
+    new_rows = sorted(new, key=_line_key)
+    waiting: dict[int, list[DiffOccurrence]] = defaultdict(list)
+    for item in old_rows:
+        if item.line_number is not None:
+            waiting[item.line_number].append(item)
+    matched: set[int] = set()
+    left_new: list[DiffOccurrence] = []
+    for item in new_rows:
+        candidates = waiting.get(item.line_number) if item.line_number is not None else None
+        if candidates:
+            matched.add(id(candidates.pop(0)))
+        else:
+            left_new.append(item)
+    left_old = [item for item in old_rows if id(item) not in matched]
+    return left_old, left_new, len(matched)
 
 
 def _checkout_rewrite(

@@ -90,7 +90,7 @@ print the terminal report by default and write files for the formats you
 request with `-r`.
 
 File reports from `validate` use the basename
-`skillevaluator-output-<timestamp>`. Standalone commands use a fixed
+`skillevaluator-output-<timestamp>-<run-id>`. Standalone commands use a fixed
 `skillevaluator-<kind>` basename, such as `skillevaluator-quality.json`.
 Direct Tier 1 and Tier 2 workflows use `skillevaluator-tier1` and
 `skillevaluator-tier2`. Re-running a command with a fixed basename overwrites
@@ -148,7 +148,7 @@ its own. Tier 1 always runs and gates the exit code, so `--tiers 2`,
 | Tiers run | Only the named tier | Tier 1 plus any selected tiers |
 | Tier 1 dependency audit | Included in `tier1 PATH` | Opt-in with `--checks`, which replaces the default list, so name every check you want plus `dependency` ([selection rules](/skills/skillevaluator/tier1-reference#narrow-to-specific-checks)) |
 | Tier 1 LLM stages | Rubric, LLM security, and verification run when a provider is configured; `--no-llm` skips them | LLM security analysis runs only with `--llm`, and finding verification only with `--llm-verify`; no rubric stage |
-| Reports | `tier1` and `tier2` default to `-r cli,json,html` and write `skillevaluator-tier1.*` or `skillevaluator-tier2.*` under `-o`. `tier3` writes its run under `--results-dir` and does not accept `-r` or `-o` | The compact view writes HTML and JSON as `skillevaluator-output-<timestamp>.*`; skill targets also get `BENCHMARK.md` |
+| Reports | `tier1` and `tier2` default to `-r cli,json,html` and write `skillevaluator-tier1.*` or `skillevaluator-tier2.*` under `-o`. `tier3` writes its run under `--results-dir` and does not accept `-r` or `-o` | The compact view writes HTML and JSON as `skillevaluator-output-<timestamp>-<run-id>.*`; skill targets also get `BENCHMARK.md` |
 | Exit code `1` | `tier1`: a check failed or required evidence is incomplete. `tier2`: HIGH or CRITICAL findings or a blocking analysis error. `tier3`: the run did not complete; a `FAIL` verdict alone exits `0` | Tier 1 failed; Tier 2 findings unless `--no-block-on-dedup`; Tier 3 only with `--block-on-agent-eval` |
 
 For `tier2 PATH`, `tier3 PATH`, and `tier1 PATH --llm`, a missing provider is

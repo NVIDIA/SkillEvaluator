@@ -500,6 +500,17 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Instruction content in `.mdc` rules and workflow files is included, for both
     direct file inputs and directory scans.
 
+    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the source files `.c`,
+    `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, and `.tsx`; and files without an extension
+    that start with a `#!` line naming Python, `sh`, `bash`, or `zsh` within the first 256 bytes, such as
+    `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are skipped. Those scripts are read like
+    `.py` and `.sh` files.
+
+    A line that starts with a comment marker is skipped: `#` in Python, shell, and Ruby files, and `//` in the other
+    source languages, where a `#` line such as `#define` is scanned. Heredoc bodies, Python docstrings, and block
+    comments (`/* ... */`) are scanned, so a contact address in a license header is reported. Accept a reviewed value
+    with a [PII waiver](#pii-waivers).
+
     | Group | Examples | Notes |
     | --- | --- | --- |
     | Personal information | Personal paths, non-placeholder email addresses, phone numbers, SSNs, GPS coordinates, MAC addresses | Personal macOS/Windows paths are flagged; SSNs are CRITICAL |

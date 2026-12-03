@@ -3,6 +3,7 @@
 
 """Tests for the refactored ValidatorBase class."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -572,6 +573,67 @@ class TestIterScannableFiles:
 
         assert [p.relative_to(skill).as_posix() for p in out] == ["SKILL.md"]
         assert iter_outside_symlinks(skill) == [skill / "references" / "notes.md"]
+
+    def test_shebang_scripts_are_opt_in_and_never_opened_unsafely(self, tmp_path: Path, monkeypatch):
+        skill = tmp_path / "skill"
+        for name, first_line in {
+            "bin/py": "#!/usr/bin/env python3",
+            "bin/sh": "#!/bin/sh",
+            "bin/node": "#!/usr/bin/env node",
+            "bin/plain": "echo hi",
+            "bin/data.bin": "#!/bin/sh",
+            "node_modules/pkg/tool": "#!/bin/sh",
+            "run.py": "x",
+        }.items():
+            (skill / name).parent.mkdir(parents=True, exist_ok=True)
+            (skill / name).write_text(first_line + "\n", encoding="utf-8")
+        # A binary file without an extension is not a script, and bytes that are not UTF-8 never raise.
+        (skill / "bin" / "binary").write_bytes(b"\xcf\xfa\xed\xfe\x07\x00\x00\x01\x80\x80\xc3")
+        (skill / "bin" / "mixed").write_bytes(b"#!/bin/sh\n\xff\xfe\x80\n")
+
+        assert [p.name for p in iter_scannable_files(skill, {".py"})] == ["run.py"]
+        found = iter_scannable_files(skill, {".py"}, include_shebang_scripts=True)
+        assert sorted(p.relative_to(skill).as_posix() for p in found) == ["bin/mixed", "bin/py", "bin/sh", "run.py"]
+        script = skill / "bin" / "py"
+        assert iter_scannable_files(script, {".md"}, include_shebang_scripts=True) == [script]
+        assert iter_scannable_files(script, {".md"}) == []
+        assert iter_scannable_files(skill / "bin" / "data.bin", {".md"}, include_shebang_scripts=True) == []
+        assert iter_scannable_files(skill / "bin" / "node", {".md"}, include_shebang_scripts=True) == []
+        assert iter_scannable_files(skill / "bin" / "binary", {".md"}, include_shebang_scripts=True) == []
+
+        (skill / "locked").write_text("#!/bin/sh\n", encoding="utf-8")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(skill / "pipe")
+        opened: list[str] = []
+        real_open = Path.open
+
+        def recording_open(self, *args, **kwargs):
+            opened.append(self.name)
+            assert self.name != "pipe", "a pipe must never be opened"
+            if self.name == "locked":
+                raise PermissionError(self.name)
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", recording_open)
+
+        assert sorted(iter_scannable_files(skill, {".py"}, include_shebang_scripts=True)) == sorted(found)
+        assert {"py", "sh"} <= set(opened)
+
+        # The symlinks come last: where they are unavailable the test ends skipped, after the checks above ran.
+        outside = tmp_path / "outside-tool"
+        outside.write_text("#!/bin/sh\n", encoding="utf-8")
+        self._symlink(skill / "linked", outside)
+        self._symlink(skill / "bin" / "alias", script)
+        opened.clear()
+        linked = iter_scannable_files(skill, {".py"}, include_shebang_scripts=True)
+        assert sorted(p.relative_to(skill).as_posix() for p in linked) == [
+            "bin/alias",
+            "bin/mixed",
+            "bin/py",
+            "bin/sh",
+            "run.py",
+        ]
+        assert "linked" not in opened
 
     def test_symlinked_file_inside_root_is_still_returned(self, tmp_path: Path):
         skill = tmp_path / "skill"

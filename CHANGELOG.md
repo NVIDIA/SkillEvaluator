@@ -10,6 +10,9 @@ All notable changes to SkillEvaluator are documented in this file.
   keeps quality results for healthy members of the same directory. Unreadable
   members, including manifests that disappear after discovery, fail validation
   without receiving a numeric quality score.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 
 ## 1.4.0 - 2026-12-02
 

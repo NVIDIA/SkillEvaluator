@@ -12,9 +12,38 @@ All notable changes to SkillEvaluator are documented in this file.
   Saved report counts (`work_limit.actual`, `actual_chunks`, and `chunks_collected`)
   now record the first excess chunk (limit + 1), rather than the offending file's
   complete chunk count.
+- Full validation runs use distinct report basenames even when they finish at
+  the same time, preserving each run's JSON, HTML and other selected reports.
+  The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),
+  followed by a hyphen and a 12-character random hexadecimal run ID. Tools
+  parsing report basenames must accept `skillevaluator-output-<timestamp>-<run-id>`;
+  existing `skillevaluator-output-*` globs still match.
 - NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
   whole-file text copies alongside parsed rows. A row beyond the JSON decoder
   nesting limit is reported as unreadable while healthy rows remain available.
+- The Tier 1 PII check reads source files (`.c`, `.cc`, `.cpp`, `.cu`, `.go`,
+  `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, `.tsx`) and extensionless Python,
+  `sh`, `bash`, or `zsh` scripts that start with a `#!` line, in addition to the
+  file types it already read. Personal paths, emails, and other PII in those
+  files were not reported, so a skill that ships them can now fail Tier 1. A
+  line that starts with a comment marker is skipped (`#` in Python, shell, and
+  Ruby, `//` in the other languages); block comments are scanned. Accept a
+  reviewed value with `--pii-waivers`.
+- The PII check scans a long line of dot-separated numbers, such as SVG path
+  data in a minified bundle, that holds many IPv4-shaped values: a 25 KB line
+  takes a few seconds. The time grows with the square of the line length, so a
+  single line of several hundred kilobytes of such numbers, or with thousands
+  of comma-separated decimals, can take a minute or more. A version number
+  inside a package file name (`pkg-1.2.3.4.whl`) is still not reported as an IP
+  address, but one after a `?` or `#` in a package URL
+  (`pkg-8.8.8.8.whl?v=8.8.8.8`) now is, as a medium finding that does not block
+  by default.
+- Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
+  as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
+  to complete: the turn recovered. An `error` event outside a turn, or in a turn
+  that fails or never completes, still makes the trial an agent runtime failure,
+  and a failure Harbor recorded for the trial still excludes it. Other agents'
+  logs are read as before.
 
 ## 1.4.0 - 2026-12-02
 

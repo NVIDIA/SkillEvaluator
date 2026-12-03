@@ -765,6 +765,22 @@ def test_incomplete_report_exits_2(tmp_path: Path) -> None:
             assert needle in result.output
 
 
+def test_incomplete_report_error_strips_terminal_controls(tmp_path: Path) -> None:
+    good = tmp_path / "good.json"
+    bad = tmp_path / "bad.json"
+    _write(good, _document([_stable()]))
+    report = _document([_stable()])
+    report["incomplete_scans"] = ["qual\x1b[2Kity\x1b]0;title\x07", "sec\r\nurity"]
+    _write(bad, report)
+
+    result = CliRunner().invoke(cli, ["report-diff", str(good), str(bad)])
+
+    assert result.exit_code == 2, result.output
+    assert "\x1b" not in result.output
+    assert "\x07" not in result.output
+    assert "scan did not finish: quality, sec urity" in result.output
+
+
 def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Path) -> None:
     skill = tmp_path / "big-skill"
     skill.mkdir()

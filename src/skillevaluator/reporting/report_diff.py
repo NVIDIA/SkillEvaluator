@@ -94,7 +94,7 @@ def load_report(path: Path | str) -> dict[str, Any]:
     except OSError as exc:
         raise ReportDiffError(f"cannot read report {source}: {_one_line(exc.strerror or str(exc))}") from exc
     except ValueError as exc:
-        raise ReportDiffError(f"cannot read report {source}: {exc}") from exc
+        raise ReportDiffError(f"cannot read report {source}: {_one_line(str(exc))}") from exc
     try:
         text = raw.decode("utf-8")
     except UnicodeError as exc:
@@ -601,4 +601,5 @@ def _text(value: object) -> str:
 
 
 def _one_line(text: str) -> str:
-    return " ".join(text.split())
+    """Collapse whitespace and drop terminal controls from report-controlled text."""
+    return " ".join(strip_terminal_controls(text).split())

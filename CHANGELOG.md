@@ -9,6 +9,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
   whole-file text copies alongside parsed rows. A row beyond the JSON decoder
   nesting limit is reported as unreadable while healthy rows remain available.
+- The Bedrock provider sends no `temperature` when the model is an application
+  inference profile ARN, which names no model. Claude Opus 5.5 behind such a
+  profile rejected every request with HTTP 400.
 
 ## 1.4.0 - 2026-12-02
 
@@ -89,9 +92,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- The Bedrock provider sends no `temperature` when the model is an application
-  inference profile ARN, which names no model. Claude Opus 5.5 behind such a
-  profile rejected every request with HTTP 400.
 - Tier 1 folder checks read the layout from the nearest `skills/` or
   `team-skills/` folder (`workflows/` or `team-workflows/` for workflows), so a
   correctly placed skill is no longer reported as unexpectedly nested when an

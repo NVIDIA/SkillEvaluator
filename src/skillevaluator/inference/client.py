@@ -1025,7 +1025,7 @@ class LLMClient:
         raw = self.completions(system_prompt, user_prompt, response_schema=response_schema, schema_name=schema_name)
 
         cleaned = raw.strip()
-        if cleaned.startswith("```"):
+        if cleaned.startswith("```") and cleaned.endswith("```"):
             cleaned = cleaned.partition("\n")[2]
             cleaned = cleaned.rsplit("```", 1)[0].strip()
 

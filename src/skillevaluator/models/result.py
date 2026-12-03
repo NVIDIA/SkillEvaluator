@@ -132,6 +132,22 @@ class Finding:
             return f"[{self.category}-{self.severity.value.upper()}]"
         return f"[{self.category}-{str(self.severity).upper()}]"
 
+    @property
+    def is_blocking(self) -> bool:
+        """Whether this finding fails a result: HIGH and CRITICAL do, and so does a MEDIUM whose metadata sets ``fail_on_medium``."""
+        severity = self.severity if isinstance(self.severity, Severity) else Severity(str(self.severity).lower())
+        fail_on_medium = isinstance(self.metadata, dict) and self.metadata.get("fail_on_medium") is True
+        return severity.is_error(fail_on_medium=fail_on_medium)
+
+    @property
+    def is_passing_advisory(self) -> bool:
+        """Whether a skill that passed carried this finding into a folder report and it still blocks nothing.
+
+        Only ``merge_advisories_with_prefix`` records ``collection_skill``. Any other finding of a folder report is
+        from a skill that failed, and a policy that raises a carried advisory to a blocking severity ends this.
+        """
+        return isinstance(self.metadata, dict) and "collection_skill" in self.metadata and not self.is_blocking
+
     @staticmethod
     def _normalize_identity_text(value: object) -> str:
         """Normalize human text without coupling identity to formatting."""
@@ -598,10 +614,8 @@ class ValidationResult:
             )
             self.summary.tally_severity(sev)
 
-            fail_on_medium = isinstance(finding.metadata, dict) and finding.metadata.get("fail_on_medium") is True
-            is_error = sev.is_error(fail_on_medium=fail_on_medium)
             legacy_msg = finding.to_legacy_string()
-            if is_error:
+            if finding.is_blocking:
                 self.errors.append(legacy_msg)
                 self.passed = False
                 self.summary.errors += 1

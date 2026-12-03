@@ -49,7 +49,10 @@ All notable changes to SkillEvaluator are documented in this file.
   the JSON finding records the skill's folder, relative to the scanned folder,
   as `metadata.collection_skill_path`, so two skills with the same name stay
   two locations. The warnings of the other per-skill checks, such as a missing
-  license, are listed the same way. A skill still passes or fails as before.
+  license, are listed the same way. A skill still passes or fails as before,
+  and so do its HTML card and its `passed` entry in the JSON `skills` list: a
+  skill with only advisory findings reads as passed with them listed, and one
+  with a finding that blocks, such as one a policy raised to high, as failed.
   Its row reads `All checks passed`, or
   `No blocking findings before policy (N advisory finding(s) listed separately)`
   when it has advisory findings. `validate --type rules` and `--type workflows`

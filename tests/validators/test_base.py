@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.reporting import HTMLReporter
 from skillevaluator.validators.base import (
     Finding,
     Severity,
@@ -392,21 +393,26 @@ class TestValidatorBase:
             elif path.name == "skill-b":
                 result.add_warning("Legacy advisory")
             elif failing_neighbor and path.name == "a-neighbor":
-                result.add_finding(finding(Severity.HIGH, "SKILL.md"))
+                result.add_finding(finding(Severity.MEDIUM, "SKILL.md"))
+                result.add_error("Scanner crashed")
             return result
 
         result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
 
         # A carried advisory also records its skill's folder under the scanned one; a failing skill's findings do not.
-        expected = [("[a-neighbor] SKILL.md", None, Severity.HIGH)] * failing_neighbor
+        expected = [("[a-neighbor] SKILL.md", None, Severity.MEDIUM)] * failing_neighbor
         expected += [("[skill-a] SKILL.md", "group/skill-a", Severity.MEDIUM)]
         expected += [("[skill-a] notes.md", "group/skill-a", Severity.LOW)]
         assert [(f.file_path, f.metadata.get("collection_skill_path"), f.severity) for f in result.findings] == expected
         assert result.passed is not failing_neighbor
         summary = result.summary
-        assert (summary.medium_count, summary.low_count, summary.high_count) == (1, 1, int(failing_neighbor))
-        assert (summary.warnings, summary.errors, summary.files_scanned) == (3, int(failing_neighbor), 3)
-        assert "[skill-b] Legacy advisory" in result.warnings and len(result.warnings) == 3
+        assert (summary.medium_count, summary.low_count, summary.high_count) == (1 + failing_neighbor, 1, 0)
+        assert (summary.warnings, summary.errors, summary.files_scanned) == (
+            3 + failing_neighbor,
+            int(failing_neighbor),
+            3,
+        )
+        assert "[skill-b] Legacy advisory" in result.warnings and len(result.warnings) == 3 + failing_neighbor
         rows = ["skill_discovery"] + ["a-neighbor"] * (not failing_neighbor) + ["skill-a", "skill-b"]
         assert [detail.check_name for detail in result.success_details] == rows
         # A skill with findings states only its pre-policy outcome, then its baseline note; one with a legacy warning
@@ -417,6 +423,15 @@ class TestValidatorBase:
             "1 finding(s) suppressed by the requested baseline"
         )
         assert messages["skill-b"] == "All checks passed"
+        # In the HTML report a skill's advisories leave its card passing; a skill that failed fails its card even when
+        # all its findings are advisory-level.
+        cards = HTMLReporter(include_timestamp=False)._reorganize_by_skill([result])
+        assert {name: card["passed"] for name, card in cards.items()} == {
+            "a-neighbor": not failing_neighbor,
+            "skill-a": True,
+            "skill-b": True,
+        }
+        assert all(v["passed"] == card["passed"] for card in cards.values() for v in card["validators"].values())
 
     def test_validate_folder_or_skill_no_fallback(self, tmp_path):
         """Test template method without fallback for empty folders."""

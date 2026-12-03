@@ -169,7 +169,7 @@ Contact: john.doe@personal.com
             )
 
         def scan(target, reports):
-            args = ["pii-scan", str(target), "-r", "json,sarif,junit,github", "-o", str(reports)]
+            args = ["pii-scan", str(target), "-r", "json,html,sarif,junit,github", "-o", str(reports)]
             result = CliRunner().invoke(cli, args)
             assert result.exit_code == 0, result.output
             return json.loads((reports / "skillevaluator-pii.json").read_text(encoding="utf-8")), result.output
@@ -198,15 +198,22 @@ Contact: john.doe@personal.com
         assert re.findall(r"^::warning file=([^,]+),line=(\d+),", annotations, re.MULTILINE) == cases
         assert len({f["occurrence_id"] for f in findings}) == folder["finding_counts"]["distinct_occurrences"] == 2
 
+        # The skills pass with their advisories listed: the JSON roll-up and every HTML card read pass.
+        card = r'<div class="skill-card" data-skill-status="(\w+)"'
+        html = (tmp_path / "folder" / "skillevaluator-pii.html").read_text(encoding="utf-8")
+        assert set(re.findall(card, html)) == {"pass"} and {s["passed"] for s in folder["skills"]} == {True}
+        assert sum(s["issue_count"] for s in folder["skills"]) == 2
+
         # A policy that raises the advisories fails the run. Each skill's row then states only its pre-policy outcome.
         policy = tmp_path / "policy.yaml"
         policy.write_text("severity_overrides:\n  PII.phone_numbers: high\n", encoding="utf-8")
         gated = tmp_path / "gated"
         args = ["validate", str(skills_dir), "--type", "rules", "--tiers", "1", "--checks", "pii", "-o", str(gated)]
-        assert CliRunner().invoke(cli, [*args, "--policy", str(policy), "-r", "json"]).exit_code == 1
+        assert CliRunner().invoke(cli, [*args, "--policy", str(policy), "-r", "json,html"]).exit_code == 1
         report = json.loads(next(gated.glob("*.json")).read_text(encoding="utf-8"))
         rows = [row["message"] for row in report["results"][0]["success_details"] if row["check"] != "skill_discovery"]
         assert (report["overall_status"], report["severity_counts"]["high"]) == ("failed", 2)
+        assert set(re.findall(card, next(gated.glob("*.html")).read_text(encoding="utf-8"))) == {"fail"}
         assert rows == ["No blocking findings before policy (1 advisory finding(s) listed separately)"] * 2
 
         # --llm-verify sends those findings to the verifier too: with no verdicts back, the folder is incomplete.

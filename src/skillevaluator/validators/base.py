@@ -378,9 +378,17 @@ class ValidatorBase(ABC):
                     for detail in skill_result.success_details
                     if detail.check_name == "skillspector_baseline" or "suppressed_count" in detail.metadata
                 ]
+                # A policy that validate applies later can raise an advisory to
+                # blocking, so a skill with advisories reports its pre-policy outcome.
+                advisories = len(skill_result.findings)
+                summary = (
+                    f"No blocking findings before policy ({advisories} advisory finding(s) listed separately)"
+                    if advisories
+                    else "All checks passed"
+                )
                 result.add_success(
                     check_name=skill_name,
-                    message="All checks passed" + (f"; {'; '.join(notes)}" if notes else ""),
+                    message=summary + (f"; {'; '.join(notes)}" if notes else ""),
                     checks=check_details,
                     total_checks=len(check_details),
                 )

@@ -387,6 +387,7 @@ class TestValidatorBase:
             if path.name == "skill-a":
                 result.add_finding(finding(Severity.MEDIUM, "SKILL.md"))
                 result.add_finding(finding(Severity.LOW, "notes.md"))
+                result.add_success("skillspector_baseline", "1 finding(s) suppressed by the requested baseline")
             elif path.name == "skill-b":
                 result.add_warning("Legacy advisory")
             elif failing_neighbor and path.name == "a-neighbor":
@@ -407,6 +408,14 @@ class TestValidatorBase:
         assert "[skill-b] Legacy advisory" in result.warnings and len(result.warnings) == 3
         rows = ["skill_discovery"] + ["a-neighbor"] * (not failing_neighbor) + ["skill-a", "skill-b"]
         assert [detail.check_name for detail in result.success_details] == rows
+        # A skill with findings states only its pre-policy outcome, then its baseline note; one with a legacy warning
+        # alone passed outright.
+        messages = {detail.check_name: detail.message for detail in result.success_details}
+        assert messages["skill-a"] == (
+            "No blocking findings before policy (2 advisory finding(s) listed separately); "
+            "1 finding(s) suppressed by the requested baseline"
+        )
+        assert messages["skill-b"] == "All checks passed"
 
     def test_validate_folder_or_skill_no_fallback(self, tmp_path):
         """Test template method without fallback for empty folders."""

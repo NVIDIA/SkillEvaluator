@@ -4,6 +4,7 @@
 """Tests for folder-level validation functionality."""
 
 import json
+import re
 import shutil
 import xml.etree.ElementTree as ET
 
@@ -159,7 +160,7 @@ Contact: john.doe@personal.com
     @pytest.mark.parametrize("rels", [("alpha", "beta"), ("service-a/setup", "service-b/setup")])
     def test_pii_scan_folder_report_lists_advisories_of_passing_skills(self, tmp_path, monkeypatch, rels):
         """A folder's merged PII report totals the advisories its passing skills report on their own."""
-        monkeypatch.setattr("skillevaluator.cli.resolve_git_root", lambda _path: None)
+        monkeypatch.setattr("skillevaluator.cli.resolve_git_root", lambda _path: tmp_path)
         skills_dir = tmp_path / "skills"
         for rel in rels:
             (skills_dir / rel).mkdir(parents=True)
@@ -168,12 +169,13 @@ Contact: john.doe@personal.com
             )
 
         def scan(target, reports):
-            result = CliRunner().invoke(cli, ["pii-scan", str(target), "-r", "json,sarif,junit", "-o", str(reports)])
+            args = ["pii-scan", str(target), "-r", "json,sarif,junit,github", "-o", str(reports)]
+            result = CliRunner().invoke(cli, args)
             assert result.exit_code == 0, result.output
-            return json.loads((reports / "skillevaluator-pii.json").read_text(encoding="utf-8"))
+            return json.loads((reports / "skillevaluator-pii.json").read_text(encoding="utf-8")), result.output
 
-        single = scan(skills_dir / rels[0], tmp_path / "single")
-        folder = scan(skills_dir, tmp_path / "folder")
+        single, _ = scan(skills_dir / rels[0], tmp_path / "single")
+        folder, annotations = scan(skills_dir, tmp_path / "folder")
 
         assert (single["severity_counts"]["medium"], single["total_warnings"]) == (1, 1)
         assert (folder["overall_status"], folder["severity_counts"]["medium"], folder["total_warnings"]) == (
@@ -184,15 +186,28 @@ Contact: john.doe@personal.com
         findings = folder["results"][0]["findings"]
         assert [f["file_path"] for f in findings] == [f"[{rel.split('/')[-1]}] SKILL.md" for rel in rels]
 
-        # SARIF and JUnit name each skill's file under the folder, not the "[skill]" label: skills of one name stay apart.
-        files = [f"{rel}/SKILL.md" for rel in rels]
+        # SARIF, JUnit and GitHub name each skill's file under the Git root, not the "[skill]" label: skills of one name
+        # stay apart.
+        files = [f"skills/{rel}/SKILL.md" for rel in rels]
         sarif = json.loads((tmp_path / "folder" / "skillevaluator-pii.sarif.json").read_text(encoding="utf-8"))
         spots = [r["locations"][0]["physicalLocation"] for r in sarif["runs"][0]["results"]]
         junit = ET.parse(tmp_path / "folder" / "skillevaluator-pii.junit.xml")
         cases = [(c.get("file"), c.get("line")) for c in junit.iter("testcase") if c.get("file")]
         assert [(p["artifactLocation"]["uri"], p["region"]["startLine"]) for p in spots] == [(f, 6) for f in files]
         assert cases == [(f, "6") for f in files]
+        assert re.findall(r"^::warning file=([^,]+),line=(\d+),", annotations, re.MULTILINE) == cases
         assert len({f["occurrence_id"] for f in findings}) == folder["finding_counts"]["distinct_occurrences"] == 2
+
+        # A policy that raises the advisories fails the run. Each skill's row then states only its pre-policy outcome.
+        policy = tmp_path / "policy.yaml"
+        policy.write_text("severity_overrides:\n  PII.phone_numbers: high\n", encoding="utf-8")
+        gated = tmp_path / "gated"
+        args = ["validate", str(skills_dir), "--type", "rules", "--tiers", "1", "--checks", "pii", "-o", str(gated)]
+        assert CliRunner().invoke(cli, [*args, "--policy", str(policy), "-r", "json"]).exit_code == 1
+        report = json.loads(next(gated.glob("*.json")).read_text(encoding="utf-8"))
+        rows = [row["message"] for row in report["results"][0]["success_details"] if row["check"] != "skill_discovery"]
+        assert (report["overall_status"], report["severity_counts"]["high"]) == ("failed", 2)
+        assert rows == ["No blocking findings before policy (1 advisory finding(s) listed separately)"] * 2
 
         # --llm-verify sends those findings to the verifier too: with no verdicts back, the folder is incomplete.
         monkeypatch.setattr("skillevaluator.inference.FindingVerifier.verify", lambda *_: {})

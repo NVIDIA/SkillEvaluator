@@ -517,7 +517,7 @@ the checkout. On POSIX, GitHub preserves a backslash in an existing file name.
 For a tracked `alpha/design\notes.md`, GitHub emits
 `file=alpha/design\notes.md` and SARIF and JUnit use `alpha/design/notes.md`.
 `line=` (and `endLine=` when recorded) is included when the finding has a location.
-`file` is omitted when the path is outside the repository. In a catalog run,
+`file` is omitted when the path is outside the repository. In a report on a folder of skills, a non-blocking finding of a skill that passed is annotated at that skill's own file and line, such as `file=skills/my-skill/SKILL.md,line=6`, so skills that share a name stay apart. In a catalog run,
 member skill annotations resolve paths against the catalog's repository root
 (including across nested Git repositories), or omit `file` and prefix the
 message with the catalog-relative skill path when outside that workspace. `title=` is the

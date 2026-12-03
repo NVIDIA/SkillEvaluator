@@ -251,9 +251,9 @@ Content types (--type):
 
 Report formats (-r/--report):
   cli        Rich terminal output (default)
-  json       Machine-readable JSON (skillevaluator-output-<timestamp>.json)
-  html       Standalone HTML report (skillevaluator-output-<timestamp>.html)
-  markdown   Markdown for PR comments (skillevaluator-output-<timestamp>.md)
+  json       Machine-readable JSON (skillevaluator-output-<timestamp>-<run-id>.json)
+  html       Standalone HTML report (skillevaluator-output-<timestamp>-<run-id>.html)
+  markdown   Markdown for PR comments (skillevaluator-output-<timestamp>-<run-id>.md)
 
 Tiers:
   Tier 1  Static, security, and quality validation (gates the exit code).

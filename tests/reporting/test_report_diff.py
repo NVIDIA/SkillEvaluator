@@ -1007,6 +1007,61 @@ def test_mixed_validator_group_keeps_covered_occurrence_and_deduplicated_contrib
     assert reverse.unchanged_count == 1
 
 
+def test_uncovered_occurrence_does_not_steal_pairing_from_moved_covered_occurrence(tmp_path: Path) -> None:
+    def unsafe(line: int) -> Finding:
+        return _finding(
+            "unsafe_command",
+            "Unsafe command execution",
+            category="SECURITY",
+            severity=Severity.HIGH,
+            path="skills/my-skill/scripts/run.py",
+            line=line,
+        )
+
+    base_security = ValidationResult(validator_name="SECURITY")
+    base_security.add_finding(unsafe(4))
+    base = json.loads(JSONReporter(include_timestamp=False).render_all([base_security]))
+
+    new_security = ValidationResult(validator_name="SECURITY")
+    new_security.add_finding(unsafe(10))
+    new_code_risk = ValidationResult(validator_name="CODE_RISK")
+    new_code_risk.add_finding(unsafe(6))
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([new_security, new_code_risk]))
+
+    diff = diff_reports(base, new)
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+    assert diff.coverage_warning is not None
+    assert "base report did not run CODE_RISK" in diff.coverage_warning
+
+    base_file = tmp_path / "base.json"
+    new_file = tmp_path / "new.json"
+    _write(base_file, base)
+    _write(new_file, new)
+    result = CliRunner().invoke(cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new"])
+    assert result.exit_code == 0, result.output
+    assert "Findings: 0 new, 0 fixed, 1 unchanged" in result.output
+
+    reverse = diff_reports(new, base)
+    assert reverse.new == ()
+    assert reverse.fixed == ()
+    assert reverse.unchanged_count == 1
+    assert reverse.coverage_warning is not None
+    assert "new report did not run CODE_RISK" in reverse.coverage_warning
+
+    code_risk_only_result = ValidationResult(validator_name="CODE_RISK")
+    code_risk_only_result.add_finding(unsafe(4))
+    code_risk_only = json.loads(JSONReporter(include_timestamp=False).render_all([code_risk_only_result]))
+    disjoint = diff_reports(base, code_risk_only)
+    assert disjoint.new == ()
+    assert disjoint.fixed == ()
+    assert disjoint.unchanged_count == 0
+    assert disjoint.coverage_warning is not None
+    assert "base report did not run CODE_RISK" in disjoint.coverage_warning
+    assert "new report did not run SECURITY" in disjoint.coverage_warning
+
+
 def test_group_provenance_fallback_when_occurrence_has_no_validator() -> None:
     base = {
         "version": "1",

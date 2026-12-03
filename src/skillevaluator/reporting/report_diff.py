@@ -16,8 +16,8 @@ neither establishes it. A catalog member label such as ``[alpha] `` is kept
 and only the path after it is rewritten.
 Severity on a new location comes from the report that contains it (the newer
 report, for anything still present). Findings whose validators did not run (or
-were cleanly skipped) in the other report are excluded from ``new`` and
-``fixed`` with a coverage warning.
+were cleanly skipped) in the other report are excluded from comparison with a
+coverage warning.
 """
 
 from __future__ import annotations
@@ -147,18 +147,16 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     new_locations, new_validators = _index_occurrences(new, "new")
     base_coverage = _covered_validators(base)
     new_coverage = _covered_validators(new)
-    exact = base_locations.keys() & new_locations.keys()
+    covered_base = {
+        key: item for key, item in base_locations.items() if _is_covered(base_validators[key], new_coverage)
+    }
+    covered_new = {key: item for key, item in new_locations.items() if _is_covered(new_validators[key], base_coverage)}
+    exact = covered_base.keys() & covered_new.keys()
     added, removed, moved = _pair_by_file(
-        [base_locations[key] for key in base_locations.keys() - exact],
-        [new_locations[key] for key in new_locations.keys() - exact],
+        [covered_base[key] for key in covered_base.keys() - exact],
+        [covered_new[key] for key in covered_new.keys() - exact],
         _checkout_rewrite(base, new, list(base_locations.values()), list(new_locations.values())),
     )
-    added = [
-        item for item in added if _is_covered(new_validators[(item.finding_id, item.occurrence_id)], base_coverage)
-    ]
-    removed = [
-        item for item in removed if _is_covered(base_validators[(item.finding_id, item.occurrence_id)], new_coverage)
-    ]
     base_scores, base_ambiguous = _skill_scores(base)
     new_scores, new_ambiguous = _skill_scores(new)
     ambiguous = base_ambiguous | new_ambiguous

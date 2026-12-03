@@ -24,7 +24,8 @@ All notable changes to SkillEvaluator are documented in this file.
   of comma-separated decimals, can take a minute or more. A version number
   inside a package file name (`pkg-1.2.3.4.whl`) is still not reported as an IP
   address, but one after a `?` or `#` in a package URL
-  (`pkg-8.8.8.8.whl?v=8.8.8.8`) now is, as a medium finding that does not block.
+  (`pkg-8.8.8.8.whl?v=8.8.8.8`) now is, as a medium finding that does not block
+  by default.
 
 ## 1.4.0 - 2026-12-02
 

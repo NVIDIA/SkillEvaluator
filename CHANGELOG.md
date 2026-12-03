@@ -9,6 +9,12 @@ All notable changes to SkillEvaluator are documented in this file.
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.
 
+### Fixed
+
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

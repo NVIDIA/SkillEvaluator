@@ -427,51 +427,56 @@ def test_fail_on_new_threshold(tmp_path: Path, threshold: str | None, severity: 
     assert "Findings: 1 new, 0 fixed, 1 unchanged" in result.output
 
 
-def test_json_cleanup_failure_reports_the_temp_file_and_exits_2(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_json_write_failure_exits_2_and_leaves_no_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import skillevaluator.reporting.base as reporting_base
+
     base = tmp_path / "before.json"
     new = tmp_path / "after.json"
     destination = tmp_path / "diff.json"
-    temporary: Path | None = None
     _write(base, {"version": "1", "finding_groups": []})
     _write(new, {"version": "1", "finding_groups": []})
-    original_replace = Path.replace
-    original_unlink = Path.unlink
 
-    def refuse_replace(self: Path, target: Path) -> Path:
-        nonlocal temporary
-        if (
-            target == destination
-            and self.parent == destination.parent
-            and self.name.startswith(f".{destination.name}.")
-            and self.name.endswith(".tmp")
-            and len(self.name) > len(f".{destination.name}..tmp")
-        ):
-            temporary = self
-            raise OSError(13, "Permission denied")
-        return original_replace(self, target)
+    def refuse_write(descriptor: int, payload: bytes) -> None:
+        raise OSError(28, "No space left on device")
 
-    def refuse_unlink(self: Path, *args: object, **kwargs: object) -> None:
-        if temporary is not None and self == temporary:
-            raise OSError(13, "Resource busy")
-        return original_unlink(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "replace", refuse_replace)
-    monkeypatch.setattr(Path, "unlink", refuse_unlink)
+    monkeypatch.setattr(reporting_base, "_write_all", refuse_write)
 
     result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
     error_lines = [line for line in result.output.splitlines() if "cannot write diff" in line]
 
-    assert temporary is not None
     assert result.exit_code == 2, result.output
     assert "Traceback" not in result.output
-    expected = (
-        f"Error: cannot write diff {destination}: Permission denied; leftover temporary file {temporary}: Resource busy"
-    )
-    assert error_lines == [expected]
-    assert temporary.is_file()
+    assert error_lines == [f"Error: cannot write diff {destination}: No space left on device"]
     assert not destination.exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["after.json", "before.json"]
+
+
+def test_json_output_refuses_symlinked_parent_directory(tmp_path: Path) -> None:
+    if not hasattr(os, "symlink"):
+        pytest.skip("os.symlink is unavailable")
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "diff.json"
+    victim.write_text("keep me\n", encoding="utf-8")
+    reports = tmp_path / "checkout" / "reports"
+    reports.parent.mkdir()
+    _write(base, {"version": "1", "finding_groups": []})
+    _write(new, {"version": "1", "finding_groups": []})
+    try:
+        reports.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(reports / "diff.json")])
+
+    assert result.exit_code == 2, result.output
+    assert "Traceback" not in result.output
+    assert "cannot write diff" in result.output
+    assert "Unsafe report output path" in result.output
+    assert victim.read_text(encoding="utf-8") == "keep me\n"
+    assert sorted(path.name for path in outside.iterdir()) == ["diff.json"]
 
 
 def test_json_output_ignores_planted_temp_symlink(tmp_path: Path) -> None:

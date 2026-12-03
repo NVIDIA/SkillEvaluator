@@ -5,9 +5,6 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
-from contextlib import suppress
 from pathlib import Path
 
 import click
@@ -83,39 +80,16 @@ def build_report_diff_command(
 
 
 def _write_diff(path: Path, text: str) -> None:
-    descriptor: int | None = None
-    temporary: Path | None = None
+    """Write the diff with the report writer, which refuses symlinked parents."""
+    from skillevaluator.reporting.base import UnsafeReportPathError, _write_report_atomically
+
+    # An undecodable file name reaches a saved report as a lone surrogate;
+    # write it as a JSON escape, as ReporterBase.save does, instead of failing.
+    payload = text.encode("utf-8", "backslashreplace")
     try:
-        descriptor, temp_name = tempfile.mkstemp(
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            dir=path.parent,
-        )
-        temporary = Path(temp_name)
-        # An undecodable file name reaches a saved report as a lone surrogate;
-        # write it as a JSON escape, as ReporterBase.save does, instead of failing.
-        handle = os.fdopen(descriptor, "w", encoding="utf-8", errors="backslashreplace", newline="\n")
-        descriptor = None
-        with handle:
-            handle.write(text)
-        temporary.replace(path)
+        _write_report_atomically(path, payload)
+    except UnsafeReportPathError as exc:
+        raise _ReportInputError(" ".join(f"cannot write diff {path}: {exc.message}".split())) from exc
     except OSError as exc:
-        if descriptor is not None:
-            with suppress(OSError):
-                os.close(descriptor)
-        leftover = _unlink_temporary(temporary) if temporary is not None else ""
         detail = " ".join((exc.strerror or str(exc)).split())
-        message = f"cannot write diff {path}: {detail}"
-        if leftover:
-            message = f"{message}; leftover temporary file {leftover}"
-        raise _ReportInputError(" ".join(message.split())) from exc
-
-
-def _unlink_temporary(temporary: Path) -> str:
-    """Remove the temp file. Return its path when cleanup itself fails."""
-    try:
-        temporary.unlink(missing_ok=True)
-    except OSError as exc:
-        reason = " ".join((exc.strerror or str(exc)).split())
-        return f"{temporary}: {reason}" if reason else str(temporary)
-    return ""
+        raise _ReportInputError(" ".join(f"cannot write diff {path}: {detail}".split())) from exc

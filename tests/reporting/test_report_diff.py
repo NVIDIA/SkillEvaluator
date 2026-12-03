@@ -915,3 +915,114 @@ def test_cleanly_skipped_validator_does_not_count_as_coverage_while_covered_find
     assert reverse.unchanged_count == 1
     assert reverse.coverage_warning is not None
     assert "base report did not run QUALITY" in reverse.coverage_warning
+
+
+def test_mixed_validator_group_keeps_covered_occurrence_and_deduplicated_contributors(tmp_path: Path) -> None:
+    def unsafe(line: int) -> Finding:
+        return _finding(
+            "unsafe_command",
+            "Unsafe command execution",
+            category="SECURITY",
+            severity=Severity.HIGH,
+            path="skills/my-skill/scripts/run.py",
+            line=line,
+        )
+
+    base_security = ValidationResult(validator_name="SECURITY")
+    base_security.add_finding(unsafe(4))
+    base = json.loads(JSONReporter(include_timestamp=False).render_all([base_security]))
+
+    # CODE_RISK comes first so the shared location at line 20 keeps CODE_RISK as
+    # its compatibility validator field while recording both contributors.
+    new_code_risk = ValidationResult(validator_name="CODE_RISK")
+    new_code_risk.add_finding(unsafe(15))
+    new_code_risk.add_finding(unsafe(20))
+    new_security = ValidationResult(validator_name="SECURITY")
+    new_security.add_finding(unsafe(4))
+    new_security.add_finding(unsafe(10))
+    new_security.add_finding(unsafe(20))
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([new_code_risk, new_security]))
+
+    [group] = new["finding_groups"]
+    assert group["validators"] == ["CODE_RISK", "SECURITY"]
+    by_line = {item["line_number"]: item for item in group["occurrences"]}
+    assert by_line[10]["validator"] == "SECURITY"
+    assert by_line[15]["validator"] == "CODE_RISK"
+    assert by_line[20]["validator"] == "CODE_RISK"
+    assert by_line[20]["validators"] == ["CODE_RISK", "SECURITY"]
+
+    diff = diff_reports(base, new)
+    assert [item.line_number for item in diff.new] == [10, 20]
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+    assert diff.coverage_warning is not None
+    assert "base report did not run CODE_RISK" in diff.coverage_warning
+
+    base_file = tmp_path / "base.json"
+    new_file = tmp_path / "new.json"
+    _write(base_file, base)
+    _write(new_file, new)
+    result = CliRunner().invoke(cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new"])
+    assert result.exit_code == 1, result.output
+    assert "Findings: 2 new, 0 fixed, 1 unchanged" in result.output
+
+    reverse = diff_reports(new, base)
+    assert reverse.new == ()
+    assert [item.line_number for item in reverse.fixed] == [10, 20]
+    assert reverse.unchanged_count == 1
+
+
+def test_group_provenance_fallback_when_occurrence_has_no_validator() -> None:
+    base = {
+        "version": "1",
+        "results": [{"validator": "SECURITY", "findings": []}],
+        "finding_groups": [],
+    }
+    new = {
+        "version": "1",
+        "results": [
+            {"validator": "SECURITY", "findings": []},
+            {"validator": "CODE_RISK", "findings": []},
+        ],
+        "finding_groups": [
+            {
+                "finding_id": "SEF-code-only",
+                "severity": "high",
+                "category": "SECURITY",
+                "check_name": "code_only",
+                "message": "Reported only by CODE_RISK",
+                "validators": ["CODE_RISK"],
+                "occurrences": [{"occurrence_id": "occ-code", "file_path": _SKILL, "line_number": 5}],
+            },
+            {
+                "finding_id": "SEF-sec-only",
+                "severity": "high",
+                "category": "SECURITY",
+                "check_name": "sec_only",
+                "message": "Reported by SECURITY",
+                "validators": ["SECURITY"],
+                "occurrences": [{"occurrence_id": "occ-sec", "file_path": _SKILL, "line_number": 6}],
+            },
+            {
+                "finding_id": "SEF-both",
+                "severity": "high",
+                "category": "SECURITY",
+                "check_name": "both_validators",
+                "message": "Reported by SECURITY and CODE_RISK",
+                "validators": ["CODE_RISK", "SECURITY"],
+                "occurrences": [{"occurrence_id": "occ-both", "file_path": _SKILL, "line_number": 7}],
+            },
+        ],
+    }
+
+    diff = diff_reports(base, new)
+    assert [item.finding_id for item in diff.new] == ["SEF-sec-only", "SEF-both"]
+    assert diff.fixed == ()
+    assert diff.coverage_warning is not None
+    assert "base report did not run CODE_RISK" in diff.coverage_warning
+
+    # Without results metadata, baseline coverage is unknown and every group counts as covered.
+    unknown_base = {"version": "1", "finding_groups": []}
+    unknown_diff = diff_reports(unknown_base, new)
+    assert [item.finding_id for item in unknown_diff.new] == ["SEF-code-only", "SEF-sec-only", "SEF-both"]
+    assert unknown_diff.coverage_warning is None

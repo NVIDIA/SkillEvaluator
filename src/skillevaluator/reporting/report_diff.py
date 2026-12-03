@@ -412,9 +412,7 @@ def _index_occurrences(
         occurrences = group.get("occurrences") or []
         if not isinstance(occurrences, list):
             raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}: finding occurrences must be a list")
-        group_validators = {
-            name.strip() for name in _list(group.get("validators")) if isinstance(name, str) and name.strip()
-        }
+        group_validators = _validator_names(group.get("validators"))
         rows = occurrences or [{"occurrence_id": finding_id}]
         for raw in rows:
             if not isinstance(raw, dict):
@@ -431,12 +429,21 @@ def _index_occurrences(
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
                 indexed[key] = item
-            row_validators = set(group_validators)
-            raw_validator = raw.get("validator")
-            if isinstance(raw_validator, str) and raw_validator.strip():
-                row_validators.add(raw_validator.strip())
-            validators_by_key[key] = validators_by_key.get(key, frozenset()) | frozenset(row_validators)
+            row_validators = _occurrence_validators(raw, group_validators)
+            validators_by_key[key] = validators_by_key.get(key, frozenset()) | row_validators
     return indexed, validators_by_key
+
+
+def _validator_names(values: object) -> frozenset[str]:
+    return frozenset(name.strip() for name in _list(values) if isinstance(name, str) and name.strip())
+
+
+def _occurrence_validators(raw: dict[str, Any], group_validators: frozenset[str]) -> frozenset[str]:
+    validators = set(_validator_names(raw.get("validators")))
+    raw_validator = raw.get("validator")
+    if isinstance(raw_validator, str) and raw_validator.strip():
+        validators.add(raw_validator.strip())
+    return frozenset(validators) if validators else group_validators
 
 
 def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
@@ -462,7 +469,7 @@ def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
 def _is_covered(validators: frozenset[str], coverage: frozenset[str] | None) -> bool:
     if coverage is None or not validators:
         return True
-    return validators <= coverage
+    return bool(validators & coverage)
 
 
 def _coverage_warning(

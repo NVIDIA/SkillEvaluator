@@ -34,10 +34,15 @@ All notable changes to SkillEvaluator are documented in this file.
   by default.
 - Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
   as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
-  to complete: the turn recovered. An `error` event outside a turn, or in a turn
-  that fails or never completes, still makes the trial an agent runtime failure,
-  and a failure Harbor recorded for the trial still excludes it. Other agents'
-  logs are read as before.
+  to complete: a completed turn is read as recovered, whatever the event says (an
+  authentication or `model_not_found` message included). The forgiven event is
+  not reported; the trial's copy of `codex.txt` still holds it. An `error` event
+  whose text matches a failure pattern, outside a turn or in a turn that fails or
+  never completes, still makes the trial an agent runtime failure, and a failure
+  Harbor recorded for the trial still excludes it. Other agents' logs are read as
+  before, except that a log line the JSON reader rejects for an over-long integer
+  or deep nesting is now treated as a non-JSON line instead of aborting result
+  collection.
 
 ## 1.4.0 - 2026-12-02
 

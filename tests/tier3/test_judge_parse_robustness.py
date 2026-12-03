@@ -504,6 +504,7 @@ def test_template_last_resort_judge_follows_the_selected_provider(judge_env, pro
         "bedrock/arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
         "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-5",
         "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+        "arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/team-profile.v2:1",
         "openai/application-inference-profile/team-model",
         "aws/anthropic/bedrock-claude-opus-5",
         "aws/anthropic/bedrock-claude-opus-5-5",

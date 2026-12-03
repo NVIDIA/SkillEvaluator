@@ -1336,7 +1336,7 @@ def _supports_custom_temperature(model):
         return False
     # A Bedrock application inference profile ARN hides its model, which may reject temperature.
     if re.fullmatch(
-        r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9]+",
+        r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9:.-]+",
         str(model or "").strip().casefold(),
     ):
         return False

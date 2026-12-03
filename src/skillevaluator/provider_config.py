@@ -105,9 +105,10 @@ _UNRESERVED_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv
 _NO_CUSTOM_TEMPERATURE_MODEL_IDS = frozenset({"claude-mythos-preview"})
 # A Bedrock application inference profile ARN names an opaque profile ID, not its model:
 # ``[bedrock/]arn:<partition>:bedrock:<region>:<account>:application-inference-profile/<id>``,
-# where the partition is ``aws`` or ``aws-<name>`` (``aws-us-gov``, ``aws-cn``).
+# where the partition is ``aws`` or ``aws-<name>`` (``aws-us-gov``, ``aws-cn``) and the ID may hold
+# ``-``, ``:`` and ``.`` (the CreateInferenceProfile ARN grammar).
 _BEDROCK_APPLICATION_PROFILE_RE = re.compile(
-    r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9]+"
+    r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9:.-]+"
 )
 # Bedrock inference-profile geographies: two letters (``us``, ``eu``), a two-letter
 # ``-gov`` partition (``us-gov``), ``apac`` and ``global``.

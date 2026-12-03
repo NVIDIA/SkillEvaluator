@@ -150,6 +150,8 @@ def test_skillspector_reasoning_effort_is_set_only_for_gpt_6_models(model: str, 
             False,
             False,
         ),
+        # The documented ID grammar allows "-", ":" and ".".
+        ("arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/team-profile.v2:1", False, False, False),
         # A gateway catalog ID with the same words is not a Bedrock ARN and keeps its temperature.
         ("openai/application-inference-profile/team-model", False, False, True),
         # A system inference profile or foundation model ARN still names the model.

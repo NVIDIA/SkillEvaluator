@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 _CACHE_SECONDS = 3600
 _PASSING_COLOR = "green"
-_GRADES = frozenset(grade for _, grade in QUALITY_GRADE_THRESHOLDS)
+_GRADE_RANK = {grade: rank for rank, (_, grade) in enumerate(reversed(QUALITY_GRADE_THRESHOLDS))}
 
 
 def _finite_score(value: object) -> float | None:
@@ -57,7 +57,7 @@ def _score_text(score: float) -> str:
 def _recorded_grade(row: dict) -> str | None:
     """Return the grade quality metadata recorded for *row*, or None when it is not one."""
     grade = row.get("grade")
-    return grade if isinstance(grade, str) and grade in _GRADES else None
+    return grade if isinstance(grade, str) and grade in _GRADE_RANK else None
 
 
 def _quality_scores(results: Iterable[ValidationResult]) -> list[tuple[float, str | None]]:
@@ -96,11 +96,21 @@ def _score_color(score: float) -> str:
     return "red"
 
 
+def _resolved_score(entry: tuple[float, str | None]) -> tuple[float, str]:
+    score, grade = entry
+    shown = _shown_score(score)
+    return shown, grade or score_to_grade(shown)
+
+
 def _score_message(scores: list[tuple[float, str | None]]) -> str:
     # The stored score is rounded but its grade was taken before rounding, so 89.96 is
     # stored as 90.0 with grade B. Show the recorded grade; regrade only when it is missing.
-    lowest, grade = min(scores, key=lambda entry: entry[0])
-    message = f"{_score_text(lowest)}/100 {grade or score_to_grade(_shown_score(lowest))}"
+    # When skills tie on the rounded score, pick the lower grade regardless of catalog order.
+    lowest, grade = min(
+        (_resolved_score(entry) for entry in scores),
+        key=lambda entry: (entry[0], _GRADE_RANK[entry[1]]),
+    )
+    message = f"{_score_text(lowest)}/100 {grade}"
     if len(scores) > 1:
         message += f" ({len(scores)} skills)"
     return message

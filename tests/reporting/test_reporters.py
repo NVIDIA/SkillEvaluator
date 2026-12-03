@@ -3414,6 +3414,28 @@ def test_badge_keeps_the_recorded_grade_at_the_rounding_boundary() -> None:
     assert badge_payload([missing])["message"] == "90/100 A"
 
 
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [{"overall_score": 90.0, "grade": "A"}, {"overall_score": 90.0, "grade": "B"}],
+        [{"overall_score": 90.0, "grade": "B"}, {"overall_score": 90.0, "grade": "A"}],
+        [{"overall_score": 90.0}, {"overall_score": 90.0, "grade": "B"}],
+        [{"overall_score": 90.0, "grade": "B"}, {"overall_score": 90.0}],
+    ],
+)
+def test_badge_breaks_score_ties_with_the_lower_recorded_grade(entries: list[dict[str, object]]) -> None:
+    folder = ValidationResult(validator_name="QUALITY")
+    folder.metadata["quality_scores_all"] = entries
+    assert badge_payload([folder])["message"] == "90/100 B (2 skills)"
+
+    separate = []
+    for entry in entries:
+        result = ValidationResult(validator_name="QUALITY")
+        result.metadata["quality_scores"] = entry
+        separate.append(result)
+    assert badge_payload(separate)["message"] == "90/100 B (2 skills)"
+
+
 def test_badge_multi_skill_uses_lowest_score_and_count() -> None:
     separate = [
         _badge_result(95, "passed"),

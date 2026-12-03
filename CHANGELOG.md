@@ -9,6 +9,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Parallel catalog validation records worker exceptions, abrupt worker exits,
   and rejected jobs as failed members in the catalog summary. Completed
   members keep their reports, and the command still fails the validation gate.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 
 ## 1.4.0 - 2026-12-02
 

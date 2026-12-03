@@ -12,6 +12,9 @@ All notable changes to SkillEvaluator are documented in this file.
   followed by a hyphen and a 12-character random hexadecimal run ID. Tools
   parsing report basenames must accept `skillevaluator-output-<timestamp>-<run-id>`;
   existing `skillevaluator-output-*` globs still match.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 
 ## 1.4.0 - 2026-12-02
 

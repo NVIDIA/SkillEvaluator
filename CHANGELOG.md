@@ -9,6 +9,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Declarative `output_matches` preflight reports regex compiler limits as
   invalid-pattern diagnostics. Deep nesting, oversized repetition counts, and
   decimal-conversion limits no longer abort dataset validation or coverage.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 
 ## 1.4.0 - 2026-12-02
 

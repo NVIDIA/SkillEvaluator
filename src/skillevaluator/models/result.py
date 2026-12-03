@@ -134,7 +134,10 @@ class Finding:
 
     @property
     def is_blocking(self) -> bool:
-        """Whether this finding fails a result: HIGH and CRITICAL do, and so does a MEDIUM whose metadata sets ``fail_on_medium``."""
+        """Whether this finding fails a result.
+
+        HIGH and CRITICAL do, and so does a MEDIUM whose metadata sets ``fail_on_medium``.
+        """
         severity = self.severity if isinstance(self.severity, Severity) else Severity(str(self.severity).lower())
         fail_on_medium = isinstance(self.metadata, dict) and self.metadata.get("fail_on_medium") is True
         return severity.is_error(fail_on_medium=fail_on_medium)

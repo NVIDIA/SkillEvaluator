@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.tier3.baseline_store import baseline_task_tree_digest, comparison_mismatches
-from skillevaluator.tier3.harbor.adapter import _stage_task_inputs
+from skillevaluator.tier3.harbor.adapter import _stage_task_inputs, _write_dockerfile
 from skillevaluator.tier3.harbor.secure_copy import copy_file_secure, copytree_secure
 
 
@@ -143,3 +143,63 @@ def test_file_permissions_matter_but_timestamps_do_not(tmp_path: Path, planted_c
         entry.chmod(entry.stat().st_mode & ~stat.S_IWUSR)
         assert baseline_task_tree_digest({"codex": [task]}, planted_canary=planted_canary) != original
     assert len(set(identities)) == 1, "group/other permissions from the umask must not change baseline identity"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX authored input permissions")
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize(
+    "kind,modes", [("file", (0o644, 0o600)), ("file", (0o660, 0o600)), ("directory", (0o755, 0o700))]
+)
+def test_authored_input_modes_change_identity_without_staging_umask_noise(
+    tmp_path: Path, selected: bool, kind: str, modes: tuple[int, int]
+) -> None:
+    skill = tmp_path / "skill"
+    files = skill / "evals" / "files"
+    fixtures = files / "nested" / "fixtures"
+    fixtures.mkdir(parents=True)
+    payload = fixtures / "input.txt"
+    payload.write_text("unchanged input", encoding="utf-8")
+    payload.chmod(0o644)
+    fixtures.chmod(0o755)
+    custom = skill / "evals" / "environment"
+    custom.mkdir()
+    (custom / "Dockerfile").write_text("FROM python:3.12-slim\nUSER 10001:10001\n", encoding="utf-8")
+    ref = "files/nested/fixtures/input.txt" if kind == "file" else "files/nested/fixtures"
+    entry = {"id": "case-001", **({"files": [ref]} if selected else {})}
+    authored = payload if kind == "file" else fixtures
+    identities = []
+    for mode in modes:
+        authored.chmod(mode)
+        staged_identities = []
+        for mask in (0o022, 0o002, 0o077):
+            task = tmp_path / f"{mode}-{mask}" / "case-001"
+            old_mask = os.umask(mask)
+            try:
+                _write_dockerfile(
+                    task,
+                    skill,
+                    None,
+                    None,
+                    False,
+                    input_files_dir=files,
+                    entry=entry,
+                    evals_dir=skill / "evals",
+                    custom_dockerfile_mode="preserve",
+                )
+            finally:
+                os.umask(old_mask)
+            staged = task / "environment" / "input" / authored.relative_to(files)
+            assert stat.S_IMODE(staged.stat().st_mode) == mode
+            assert (
+                task / "environment" / "input" / "nested" / "fixtures" / "input.txt"
+            ).read_text() == "unchanged input"
+            dockerfile = (task / "environment" / "Dockerfile").read_text()
+            assert "COPY input/ /workspace/input/" in dockerfile
+            assert dockerfile.rstrip().endswith("USER 10001:10001")
+            staged_identities.append(baseline_task_tree_digest({"codex": [task]}))
+        assert len(set(staged_identities)) == 1, "restaging unchanged authored inputs must ignore the staging umask"
+        identities.append(staged_identities[0])
+    assert comparison_mismatches(
+        {"config": {}, "baseline_task_tree_digest": identities[1]},
+        {"config": {}, "baseline_task_tree_digest": identities[0]},
+    ) == ["staged baseline task tree changed"]

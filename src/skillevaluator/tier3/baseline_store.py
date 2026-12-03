@@ -128,7 +128,7 @@ def _entry_without_canary(content: bytes) -> bytes:
 
 
 def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, planted_canary: bool = False) -> str:
-    """Hash staged entry kinds, owner permissions and contents, normalizing arm-specific task names."""
+    """Hash staged kinds, runtime input permissions and contents, normalizing generated metadata and arm names."""
     digest = hashlib.sha256(b"skillevaluator-baseline-task-tree-v2\0")
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
         for task_dir in sorted(task_dirs, key=lambda path: path.name):
@@ -161,7 +161,13 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, 
                 digest.update(len(file_header).to_bytes(8, "big"))
                 digest.update(file_header)
                 digest.update(stat.S_IFMT(metadata.st_mode).to_bytes(4, "big"))
-                digest.update((stat.S_IMODE(metadata.st_mode) & 0o700).to_bytes(2, "big"))
+                # Plain Docker COPY makes inputs root-owned, so non-root runtimes observe group/other bits too.
+                mode_mask = (
+                    0o7777
+                    if relative.startswith("environment/input/") and not stat.S_ISLNK(metadata.st_mode)
+                    else 0o700
+                )
+                digest.update((stat.S_IMODE(metadata.st_mode) & mode_mask).to_bytes(2, "big"))
                 if content is not None:
                     digest.update(len(content).to_bytes(8, "big"))
                     digest.update(content)

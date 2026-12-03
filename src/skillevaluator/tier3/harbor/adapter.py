@@ -4160,13 +4160,18 @@ def _resolve_entry_file_ref(
 
 def _copy_input_ref(source: Path, input_dir: Path, rel: Path, *, allowed_root: Path) -> None:
     dest = input_dir if rel == Path() else input_dir / rel
+    # Referenced inputs can need generated parents; keep their runtime traversal independent of the staging umask.
+    for relative_parent in reversed(dest.relative_to(input_dir).parents):
+        parent = input_dir / relative_parent
+        if not parent.exists():
+            parent.mkdir()
+            parent.chmod(0o755)
     if source.is_dir():
         if dest.exists() and dest.is_file():
             dest.unlink()
         copytree_secure(source, dest, dirs_exist_ok=True, allowed_root=allowed_root)
         return
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
     copy_file_secure(source, dest, allowed_root=allowed_root)
 
 

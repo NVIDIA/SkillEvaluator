@@ -8,8 +8,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Retained Tier 3 baselines are invalidated when a staged file or directory's
   owner permissions or kind changes, including a script losing its executable bit or
-  an input directory becoming read-only with unchanged contents. Group and other
-  permission bits are excluded so staging umasks do not change the identity.
+  an input directory becoming read-only with unchanged contents. Authored task
+  inputs also retain group, other, and special permission bits in the identity,
+  so root-owned Docker inputs visible to non-root runtimes cannot reuse a baseline
+  across an access change. Generated parents of selected input paths use mode 0755;
+  other generated paths retain owner-only hashing to avoid staging-umask noise.
   Digests carry a `sha256-v2:` format prefix, and comparisons against older
   identities explain that the source predates the current task-tree format.
   Baseline reuse requires a fresh no-skill baseline for runs that recorded the

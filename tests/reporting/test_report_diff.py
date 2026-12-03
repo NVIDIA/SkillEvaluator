@@ -1086,13 +1086,17 @@ def test_lint_scripts_records_target_path_and_pairs_across_checkouts(tmp_path: P
     assert base_report["target_path"] == str(checkout_a.resolve())
     assert new_report["target_path"] == str(checkout_b.resolve())
     occurrences = [occ for group in base_report["finding_groups"] for occ in group["occurrences"]]
-    assert len(occurrences) > 0
-    assert all(not str(occ["file_path"]).lower().endswith("skill.md") for occ in occurrences)
+    assert occurrences
+    assert all(Path(occ["file_path"]).suffix == ".py" for occ in occurrences)
 
     diff = diff_reports(base_report, new_report)
     assert diff.new == ()
     assert diff.fixed == ()
     assert diff.unchanged_count == len(occurrences)
+
+    legacy_diff = diff_reports(dict(base_report, target_path=None), dict(new_report, target_path=None))
+    assert len(legacy_diff.new) == len(legacy_diff.fixed) == len(occurrences)
+    assert legacy_diff.unchanged_count == 0
 
     cli_diff = runner.invoke(cli, ["report-diff", str(report_a_path), str(report_b_path), "--fail-on-new"])
     assert cli_diff.exit_code == 0, cli_diff.output

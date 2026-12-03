@@ -15,9 +15,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `.ipynb_checkpoints` as a regenerable cache. A relative path counts only where
   the directory is known to be under `/workspace` or `/app`; for a native Harbor
   task without an `[environment]` `workdir`, only the absolute `workdir` or `cwd`
-  of the call gives that directory. Each other command of the sequence keeps its
-  own findings, and pipelines, groups, redirections, wrappers such as `sudo` or
-  `sh -c`, and traces that create links keep the finding.
+  of the call gives that directory. A `workdir` or `cd` target whose name holds
+  spaces, such as `/workspace/My Project`, is a known directory, and a `cd` in a
+  quoted message, such as `printf '%s\n' 'Run cd docs [optional]'`, does not
+  leave the directory unknown. Each other command of the sequence keeps
+  its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
+  or `sh -c`, and traces that create links keep the finding.
 
 ## 1.4.0 - 2026-12-02
 

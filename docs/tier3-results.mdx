@@ -520,11 +520,27 @@ working directory: only a call that names an absolute `workdir` or `cwd`
 without a variable or substitution has a known directory, and a call that names
 none or a relative one, even right after such a call, retains the finding. A
 directory the command text does not determine retains the finding too: after a
-`cd` or `pushd` whose target holds a variable, a substitution or a glob, as in
-`cd $DIR/..`, or after a `CDPATH` setting, no later command of that command
-line counts, and none of a later call does until a call names a `workdir` or
-`cwd` that gives a known directory. Directories are read from the command text,
-not from a shell or the file system, and without regard to letter case.
+`cd` or `pushd` whose target holds a variable, a substitution, a glob or a
+backslash, as in `cd $DIR/..`, or after a `CDPATH` setting, no later command of
+that command line counts, and none of a later call does until a call names a
+`workdir` or `cwd` that gives a known directory. In a plain sequence each
+command is read by its command word, so a `cd` inside a quoted message, as in
+`printf '%s\n' 'Run cd docs [optional]'`, does not count. A `cd`, a `pushd`, a
+`CDPATH` assignment, and `export`, `declare`, `typeset`, `local`, `readonly`,
+`read`, `set` or `printf` with a `CDPATH` or `CDPATH=...` argument do. A command
+whose word is an `alias`, `mapfile` or `readarray`, holds an expansion, as in
+`cd$IFS..`, or sits behind a wrapper chain that is not read, as in
+`time ! cd /etc`, leaves the directory unknown when it names `cd`, `pushd` or
+`CDPATH`. Any other command line is read as text, where a `cd` word followed by
+such a target counts. A `workdir`, `cwd` or `cd` target may hold spaces and any
+other printable character except `$`, a backtick, `*`, `?`, `[`, `{`, `~`, `%`,
+`+` and a backslash, as in a `workdir` of `/workspace/My Project` or
+`cd "/workspace/My Project"`; a name with one of those, or with a control
+character, is not known. A `find` start path may hold spaces but not punctuation
+such as parentheses or `@`, and an `rm` operand stays plain:
+`rm -rf "My Project/.pytest_cache"` keeps the finding. Directories are read from
+the command text, not from a shell or the file system, and without regard to
+letter case.
 
 Pipelines, groups, subshells, loops, here-documents, substitutions,
 redirections, a background `&`, wrappers such as `sudo`, `env`, `ssh` or

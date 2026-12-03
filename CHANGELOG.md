@@ -9,6 +9,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Advisory script lint reports a Python parser recursion limit for the affected
   file and continues checking the remaining scripts, preserving their findings
   instead of aborting the entire lint result.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
 
 ## 1.4.0 - 2026-12-02
 

@@ -12,7 +12,8 @@ All notable changes to SkillEvaluator are documented in this file.
   partial and unassessed compatibility in JSON, HTML and SARIF reports.
   Static plugin and installed-skill collections use combined reports when
   HarnessCheck is enabled, preserving individual quality details in JSON and
-  retained HTML alongside the aggregate summary.
+  retained HTML alongside the aggregate summary. Duplicate member names use
+  consistent relative paths across checks and retained reports.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 

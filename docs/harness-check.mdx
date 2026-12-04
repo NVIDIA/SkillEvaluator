@@ -376,7 +376,8 @@ that catalog workflow for collections.
 Aggregate quality results store individual skill breakdowns in JSON
 `quality_all` and their summary in `quality`. Retained HTML preserves both
 levels of detail. Repeated skill names are qualified with paths relative to
-the collection so each member remains identifiable.
+the collection across schema, version, lint and quality results, so each member
+keeps one identity in combined and retained reports.
 
 Plugin discovery reads the manifest's component declarations as well as the
 format's default locations. Custom paths and inline components are included;

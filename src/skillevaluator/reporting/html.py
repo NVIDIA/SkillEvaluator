@@ -2320,7 +2320,16 @@ class HTMLReporter(ReporterBase):
         Aggregate quality and prefixed findings preserve folder mode; otherwise
         use the explicit name or infer it from manifests and metadata.
         """
-        if any("skill_count" in result.metadata.get("quality_scores", {}) for result in results):
+        if any(
+            "skill_count" in result.metadata.get("quality_scores", {})
+            or any(
+                detail.check_name == "skill_discovery"
+                and type(count := detail.metadata.get("skill_count")) is int
+                and count > 0
+                for detail in result.success_details
+            )
+            for result in results
+        ):
             return None
         if self.explicit_skill_name is not None:
             return self.explicit_skill_name

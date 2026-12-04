@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from unicodedata import normalize
@@ -400,12 +399,10 @@ class QualityScoreValidator(ValidatorBase):
 
         result = ValidationResult(validator_name="QUALITY", validator_description=self.description)
         all_quality: list[dict] = []
-        names = Counter(path.name for path in skill_dirs)
+        labels = self._member_labels(root, skill_dirs)
         for skill_dir in skill_dirs:
             sub = self._validate_single_skill(skill_dir)
-            name = skill_dir.name
-            if names[name] > 1:
-                name = skill_dir.resolve().relative_to(root.resolve()).as_posix()
+            name = labels[skill_dir]
             if not sub.gate_failures:
                 # Policy can raise or lower these findings after aggregation.
                 # Independent score/parse gates must keep their failing member.

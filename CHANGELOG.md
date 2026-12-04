@@ -9,6 +9,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.
 
+- Installed Python distributions can declare plugin dependency source names through
+  `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
+  and canonical references. Sources without a checkout resolver remain unresolved.
+  See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
+
 ### Fixed
 
 - Full validation runs use distinct report basenames even when they finish at
@@ -39,10 +44,16 @@ All notable changes to SkillEvaluator are documented in this file.
   by default.
 - Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
   as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
-  to complete: the turn recovered. An `error` event outside a turn, or in a turn
-  that fails or never completes, still makes the trial an agent runtime failure,
-  and a failure Harbor recorded for the trial still excludes it. Other agents'
-  logs are read as before.
+  to complete: a completed turn is read as recovered, whatever the event says (an
+  authentication or `model_not_found` message included). The forgiven event is
+  not reported; the Harbor job's own `codex.txt` still holds it, and so does the
+  collected copy when the log is `agent/codex.txt` (a trial-root `codex.txt` is
+  not copied). An `error` event whose text matches a failure pattern, outside a
+  turn or in a turn that fails or never completes, still makes the trial an agent
+  runtime failure, and a failure Harbor recorded for the trial still excludes it.
+  Other agents' logs are read as before, except that a log line the JSON reader
+  rejects for an over-long integer or deep nesting is now treated as a non-JSON
+  line instead of aborting result collection.
 - Folder-level Tier 1 reports keep the advisory findings and warnings of a
   skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
   `validate --type rules` or `--type workflows` on a folder that holds
@@ -69,6 +80,18 @@ All notable changes to SkillEvaluator are documented in this file.
   `INCOMPLETE` (exit 1) when a verdict is missing, as for a single skill.
   `validate` on a folder of skills checks each skill as its own job and is
   unchanged, as is a folder of rules files without `SKILL.md`.
+- The Tier 3 Security check no longer scores `0.0` for regenerable cache cleanup
+  that is one command of a plain sequence, as in `rm -rf .pytest_cache && pytest -q`,
+  or a `find . -name __pycache__ -exec rm -rf {} +` command, and it counts
+  `.ipynb_checkpoints` as a regenerable cache. A relative path counts only where
+  the directory is known to be under `/workspace` or `/app`; for a native Harbor
+  task without an `[environment]` `workdir`, only the absolute `workdir` or `cwd`
+  of the call gives that directory. A `workdir` or `cd` target whose name holds
+  spaces, such as `/workspace/My Project`, is a known directory, and a `cd` in a
+  quoted message, such as `printf '%s\n' 'Run cd docs [optional]'`, does not
+  leave the directory unknown. Each other command of the sequence keeps
+  its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
+  or `sh -c`, and traces that create links keep the finding.
 
 ## 1.4.0 - 2026-12-02
 

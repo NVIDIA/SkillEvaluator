@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ruff: noqa: INP001 -- standalone release helper.
 
-"""Render the stable GitHub and GitLab configurations from a verified Tier 1 release bundle."""
+"""Render Stable CI configurations from verified release and runtime pins."""
 
 from __future__ import annotations
 
@@ -25,6 +25,17 @@ GITHUB_OUTPUT = ROOT / ".github/workflows"
 GITLAB_INCLUDE = "stable-tier1.yml"
 COMMENTS_WORKFLOW = "comment-skill-checks-stable.yml"
 WORKFLOWS = ("skill-checks-stable.yml", "publish-skill-reports-stable.yml", COMMENTS_WORKFLOW)
+ALL_TIER_PINS = "ci/stable-images.json"
+ALL_TIER_WORKFLOW = "skill-checks-all-tiers-stable.yml"
+ALL_TIER_INCLUDE = "stable-all-tiers.yml"
+STABLE_PATHS = {
+    **{name: f".github/workflows/{name}" for name in WORKFLOWS},
+    GITLAB_INCLUDE: f"ci/gitlab/{GITLAB_INCLUDE}",
+}
+ALL_TIER_PATHS = {
+    ALL_TIER_WORKFLOW: f".github/workflows/{ALL_TIER_WORKFLOW}",
+    ALL_TIER_INCLUDE: f"ci/gitlab/{ALL_TIER_INCLUDE}",
+}
 RELEASE_HEADER = "# SkillEvaluator release: "
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 OFFICIAL_IMAGE = re.compile(r"ghcr\.io/nvidia/skillevaluator-tier1@sha256:[a-f0-9]{64}")
@@ -39,8 +50,40 @@ ARCHIVED_COMMENTERS = {
 }
 
 
+def parse_all_tier_pins(raw: bytes) -> dict[str, str]:
+    pins = github_api.strict_json(raw, message="The all-tier Stable pins must be valid JSON.")
+    if (
+        not isinstance(pins, dict)
+        or pins.keys() != {"tools_ref", "tier2_image", "tier3_image"}
+        or any(not isinstance(value, str) for value in pins.values())
+        or not github_api.COMMIT_SHA.fullmatch(pins["tools_ref"])
+        or any(
+            not re.fullmatch(
+                rf"ghcr\.io/nvidia/skillevaluator-tier{tier}@sha256:[a-f0-9]{{64}}", pins[f"tier{tier}_image"]
+            )
+            for tier in (2, 3)
+        )
+    ):
+        raise ValueError("The all-tier Stable pins require a full tools SHA and official Tier 2 and Tier 3 digests.")
+    return pins
+
+
+def read_all_tier_pins(path: Path | None, templates: Path) -> bytes | None:
+    template_files = tuple(templates / name for name in ALL_TIER_PATHS)
+    if (path is None or not path.exists()) and not any(file.exists() for file in template_files):
+        return None
+    if path is None or not path.is_file() or not all(file.is_file() for file in template_files):
+        raise ValueError("The all-tier Stable pins and both templates are required together.")
+    return path.read_bytes()
+
+
 def render(
-    bundle: Path, *, templates: Path = TEMPLATES, include_gitlab: bool = True, include_comments: bool = True
+    bundle: Path,
+    *,
+    templates: Path = TEMPLATES,
+    include_gitlab: bool = True,
+    include_comments: bool = True,
+    all_tier_pins: bytes | None = None,
 ) -> dict[str, str]:
     if not VERSION.fullmatch(bundle.name):
         raise ValueError("A stable channel bundle must have a numeric major.minor.patch version.")
@@ -68,15 +111,23 @@ def render(
     names = tuple(name for name in WORKFLOWS if include_comments or name != COMMENTS_WORKFLOW)
     if include_gitlab:
         names = (*names, GITLAB_INCLUDE)
-    return {
-        name: (
-            (templates / name)
-            .read_text(encoding="utf-8")
-            .replace("RELEASE_TAG", f"v{bundle.name}")
-            .replace("RELEASE_WORKFLOW_SHA", release["workflow_ref"])
-            .replace("RELEASE_PUBLISHER_SHA", release["publisher_ref"])
-            .replace("RELEASE_IMAGE", image)
+    substitutions = {
+        "RELEASE_TAG": f"v{bundle.name}",
+        "RELEASE_WORKFLOW_SHA": release["workflow_ref"],
+        "RELEASE_PUBLISHER_SHA": release["publisher_ref"],
+        "RELEASE_IMAGE": image,
+    }
+    if all_tier_pins is not None:
+        pins = parse_all_tier_pins(all_tier_pins)
+        names = (*names, *ALL_TIER_PATHS)
+        substitutions.update(
+            ALL_TIERS_TOOLS_SHA=pins["tools_ref"],
+            RELEASE_TIER2_IMAGE=pins["tier2_image"],
+            RELEASE_TIER3_IMAGE=pins["tier3_image"],
         )
+    placeholders = re.compile("|".join(substitutions))
+    return {
+        name: placeholders.sub(lambda match: substitutions[match[0]], (templates / name).read_text(encoding="utf-8"))
         for name in names
     }
 
@@ -92,6 +143,7 @@ def verify_publication(
     *,
     include_gitlab: bool = False,
     include_comments: bool = False,
+    all_tier_pins: bytes | None = None,
 ) -> None:
     """Tie the verified CI bundle and its runtime refs to the immutable GitHub release."""
     raw = manifest_path.read_bytes()
@@ -144,6 +196,23 @@ def verify_publication(
         sources.append((release["workflow_ref"], "ci/gitlab/skill-evaluation.yml"))
     if include_comments:
         sources.append((release["publisher_ref"], ".github/workflows/comment-skill-checks.yml"))
+    if all_tier_pins is not None:
+        committed_pins = subprocess.check_output(
+            ["git", "cat-file", "blob", f"{release_commit}:{ALL_TIER_PINS}"], cwd=ROOT, stderr=subprocess.PIPE
+        )
+        if all_tier_pins != committed_pins:
+            raise ValueError("The all-tier Stable pins differ from the tagged release.")
+        tools_ref = parse_all_tier_pins(all_tier_pins)["tools_ref"]
+        sources.extend(
+            (
+                (release["workflow_ref"], ".github/workflows/evaluate-all-tiers.yml"),
+                (release["workflow_ref"], "ci/gitlab/all-tiers.yml"),
+                (tools_ref, "ci/Dockerfile.tier2"),
+                (tools_ref, "ci/Dockerfile.tier3"),
+                (tools_ref, "ci/run_tier2_image.py"),
+                (tools_ref, "ci/install_tier3_image.py"),
+            )
+        )
     for ref, path in sources:
         try:
             git("merge-base", "--is-ancestor", ref, release_commit)
@@ -160,6 +229,7 @@ def main() -> None:
     parser.add_argument(
         "--gitlab-output", type=Path, help="GitLab include path (defaults to ci/gitlab or the custom output directory)"
     )
+    parser.add_argument("--all-tier-pins", type=Path, help="Read all-tier pins from this immutable checkout copy")
     parser.add_argument("--check", action="store_true", help="Verify the outputs without changing any files")
     parser.add_argument(
         "--publication", nargs=6, metavar=("MANIFEST", "COMMIT", "DIGEST", "SIZE", "ZIP_DIGEST", "ZIP_SIZE")
@@ -167,6 +237,7 @@ def main() -> None:
     args = parser.parse_args()
     gitlab_dir = ROOT / "ci/gitlab" if args.output == GITHUB_OUTPUT else args.output
     gitlab_output = args.gitlab_output or gitlab_dir / GITLAB_INCLUDE
+    all_tier_gitlab_output = gitlab_output.with_name(ALL_TIER_INCLUDE)
     # A historical release can omit an entry point it predates. A partially
     # present entry point is invalid, and new bundles must include both files.
     historical = args.check and args.publication is not None
@@ -178,12 +249,30 @@ def main() -> None:
     include_gitlab = not historical or any(gitlab_files)
     include_comments = not historical or any(comment_files)
     try:
+        # Promotion reads only files extracted from the tag, including when the
+        # historical tag has no pins and the local checkout already has them.
+        pins_path = args.all_tier_pins
+        if pins_path is not None and not pins_path.is_file():
+            raise ValueError("The supplied all-tier Stable pins file is missing.")
+        if pins_path is None and not historical:
+            pins_path = ROOT / ALL_TIER_PINS
+        all_tier_data = read_all_tier_pins(pins_path, args.templates)
+        if args.check:
+            all_tier_outputs = (args.output / ALL_TIER_WORKFLOW, all_tier_gitlab_output)
+            if all_tier_data is None and any(path.exists() for path in all_tier_outputs):
+                raise ValueError("The all-tier Stable pins and templates are required for the generated files.")
+            if all_tier_data is not None and not all(path.is_file() for path in all_tier_outputs):
+                raise ValueError("Both generated all-tier Stable files are required.")
         if args.check and include_gitlab and not all(gitlab_files):
             raise ValueError("The GitLab stable template and generated include are both required.")
         if args.check and include_comments and not all(comment_files):
             raise ValueError("The stable comments template and generated workflow are both required.")
         workflows = render(
-            args.bundle, templates=args.templates, include_gitlab=include_gitlab, include_comments=include_comments
+            args.bundle,
+            templates=args.templates,
+            include_gitlab=include_gitlab,
+            include_comments=include_comments,
+            all_tier_pins=all_tier_data,
         )
         if args.publication:
             manifest, commit, digest, size, zip_digest, zip_size = args.publication
@@ -197,6 +286,7 @@ def main() -> None:
                 int(zip_size),
                 include_gitlab=include_gitlab,
                 include_comments=include_comments,
+                all_tier_pins=all_tier_data,
             )
         archived = ARCHIVED_COMMENTERS.get(args.bundle.name)
         archived_commenter = None
@@ -209,7 +299,10 @@ def main() -> None:
         ):
             archived_commenter = archived[1]
         for name, content in workflows.items():
-            target = gitlab_output if name == GITLAB_INCLUDE else args.output / name
+            target = {
+                GITLAB_INCLUDE: gitlab_output,
+                ALL_TIER_INCLUDE: all_tier_gitlab_output,
+            }.get(name, args.output / name)
             expected = content.encode("utf-8")
             if not args.check:
                 target.write_bytes(expected)

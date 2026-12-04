@@ -76,7 +76,7 @@ def build_dist(dist, package, *, documentation="https://docs.nvidia.com/skills/s
 
 
 @pytest.fixture
-def release(tmp_path, monkeypatch):
+def release(tmp_path, monkeypatch, request):
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -96,6 +96,11 @@ def release(tmp_path, monkeypatch):
         {"schema_version": 2, "capabilities": CAPABILITIES, "report_contract": "skillevaluator-ci-v1"},
     )
     candidate = commit(repo)
+    if getattr(request, "param", False):
+        pins = json.loads((SCRIPT.parents[1] / stable_channel.ALL_TIER_PINS).read_bytes())
+        write_json(repo / stable_channel.ALL_TIER_PINS, {**pins, "tools_ref": candidate})
+        shutil.copytree(stable_channel.TEMPLATES, repo / "ci/templates/stable")
+        candidate = commit(repo)
     smoke = tmp_path / "smoke-receipt.json"
     write_json(
         smoke,

@@ -58,10 +58,7 @@ SMOKE_CASES = {
     "missing-llm-key": (1, "error"),
 }
 SCANNER_NAMES = ("bandit", "gitleaks", "pip-audit", "semgrep", "skillevaluator", "skillspector")
-STABLE_PATHS = {
-    **{name: f".github/workflows/{name}" for name in stable_channel.WORKFLOWS},
-    "stable-tier1.yml": "ci/gitlab/stable-tier1.yml",
-}
+STABLE_PATHS = stable_channel.STABLE_PATHS | stable_channel.ALL_TIER_PATHS
 
 
 class IndexPending(ValueError):
@@ -107,6 +104,10 @@ def source_file(commit: str, path: str) -> bytes:
     return git("cat-file", "blob", f"{commit}:{path}")
 
 
+def has_all_tier_pins(commit: str) -> bool:
+    return bool(git("ls-tree", "-r", "--name-only", commit, "--", stable_channel.ALL_TIER_PINS))
+
+
 def check_ancestry(ancestor: str, source: str) -> None:
     try:
         git("merge-base", "--is-ancestor", ancestor, source)
@@ -124,8 +125,10 @@ def check_candidate_diff(candidate: str, source: str, bundle: str) -> None:
         "ci/templates/README.md",
         "ci/templates/all-tiers/README.md",
         *(f"{PACKAGE}/{name}" for name in DESCRIPTORS),
-        *STABLE_PATHS.values(),
+        *stable_channel.STABLE_PATHS.values(),
     }
+    if has_all_tier_pins(candidate):
+        allowed.update(stable_channel.ALL_TIER_PATHS.values())
     changed = git("diff", "--no-renames", "--name-only", "-z", candidate, source).decode().split("\0")
     unexpected = [path for path in changed if path and path not in allowed and not path.startswith(("docs/", bundle))]
     require(not unexpected, f"The final release changed image-candidate inputs: {', '.join(unexpected)}.")
@@ -230,7 +233,17 @@ def verify_bundle(
             "The checked-in bundle differs from the rendered immutable onboarding templates.",
         )
         (generated / VERIFICATION).write_bytes(content[VERIFICATION])
-        workflows = stable_channel.render(generated)
+        if has_all_tier_pins(candidate):
+            pins_data = source_file(candidate, stable_channel.ALL_TIER_PINS)
+            # Use the reviewed templates even when verifying an older release from main.
+            templates = Path(scratch) / "templates"
+            templates.mkdir()
+            all_templates = (*stable_channel.STABLE_PATHS, *stable_channel.ALL_TIER_PATHS)
+            for name in all_templates:
+                (templates / name).write_bytes(source_file(candidate, f"ci/templates/stable/{name}"))
+            workflows = stable_channel.render(generated, templates=templates, all_tier_pins=pins_data)
+        else:
+            workflows = stable_channel.render(generated)
     for name, text in workflows.items():
         path = STABLE_PATHS[name]
         require(source_file(source, path) == text.encode(), f"{path} differs from the verified release bundle.")

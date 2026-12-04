@@ -154,9 +154,10 @@ def build_bundle(output: Path, version: str, source_sha: str, image: str, smoke_
     )
     _write_json(installation / "ci-release-all-tiers.json", all_tiers)
 
-    for name, content in stable_channel.render(bundle).items():
-        directory = "ci/gitlab" if name == "stable-tier1.yml" else ".github/workflows"
-        target = output / directory / name
+    pins = stable_channel.read_all_tier_pins(ROOT / stable_channel.ALL_TIER_PINS, ROOT / "ci/templates/stable")
+    paths = stable_channel.STABLE_PATHS | stable_channel.ALL_TIER_PATHS
+    for name, content in stable_channel.render(bundle, all_tier_pins=pins).items():
+        target = output / paths[name]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
 

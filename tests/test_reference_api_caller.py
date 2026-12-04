@@ -256,6 +256,46 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
 
 
 @pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        (
+            {"properties": {"name": {"type": "string", "description": None}, "extra": True}, "required": ["name"]},
+            {
+                "fields": [
+                    {"name": "name", "type": "string", "required": True, "description": ""},
+                    {"name": "extra", "type": "string", "required": False, "description": ""},
+                ],
+            },
+        ),
+        (True, {"type": "object"}),
+    ],
+    ids=["boolean-property-null-description", "boolean-schema"],
+)
+def test_request_bodies_with_boolean_schemas_or_null_descriptions_preserve_operations(
+    schema: dict | bool, expected: dict
+) -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}},
+                "post": {
+                    "operationId": "createItem",
+                    "requestBody": {"content": {"application/json": {"schema": schema}}},
+                    "responses": {"200": {"description": "OK"}},
+                },
+            },
+        },
+    }
+
+    operations = parser.parse_spec(spec)["operations"]
+
+    assert [operation["operation_id"] for operation in operations] == ["listItems", "createItem"]
+    assert operations[1]["request_body"] == expected
+
+
+@pytest.mark.parametrize(
     ("path_parameters", "operation_parameters"),
     [
         (

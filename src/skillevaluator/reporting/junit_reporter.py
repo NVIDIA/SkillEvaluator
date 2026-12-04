@@ -37,6 +37,7 @@ from skillevaluator.reporting.base import (
 )
 from skillevaluator.reporting.run_status import Status, finding_blocks, result_status
 from skillevaluator.reporting.sarif_reporter import (
+    _locating_path,
     _positive_start_line,
     _quote_uri_path,
     _resolve_artifact_path,
@@ -296,7 +297,8 @@ def _cases_for_result(
 
     cases: list[_Case] = []
     for finding in result.findings:
-        file_path = _junit_file_path(finding.file_path, workspace_root, scan_root)
+        located_path, located_root = _locating_path(finding, scan_root)
+        file_path = _junit_file_path(located_path, workspace_root, located_root)
         line = _positive_start_line(finding.line_number)
         failed = finding_blocks(result, finding)
         name = _unique_name(_finding_case_name(_xml_text(finding.check_name), file_path, line), used)

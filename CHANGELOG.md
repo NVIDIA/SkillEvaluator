@@ -38,6 +38,32 @@ All notable changes to SkillEvaluator are documented in this file.
   that fails or never completes, still makes the trial an agent runtime failure,
   and a failure Harbor recorded for the trial still excludes it. Other agents'
   logs are read as before.
+- Folder-level Tier 1 reports keep the advisory findings and warnings of a
+  skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
+  `validate --type rules` or `--type workflows` on a folder that holds
+  `SKILL.md` skills, listed them only for skills that failed, so a folder whose
+  skills each had a medium finding reported none and zero severity totals. The
+  findings now appear with the skill's name in brackets before the path and
+  count in the severity totals. SARIF and JUnit reports and GitHub annotations
+  place them at the skill's own file and line, such as `my-skill/SKILL.md`, and
+  the JSON finding records the skill's folder, relative to the scanned folder,
+  as `metadata.collection_skill_path`, so two skills with the same name stay
+  two locations. The warnings of the other per-skill checks, such as a missing
+  license, are listed the same way. A skill still passes or fails as before,
+  and so do its HTML card and its `passed` entry in the JSON `skills` list: a
+  skill with only advisory findings reads as passed with them listed, and one
+  with a finding that blocks, such as one a policy raised to high, as failed.
+  Its row reads `All checks passed`, or
+  `No blocking findings before policy (N advisory finding(s) listed separately)`
+  when it has advisory findings. `validate --type rules` and `--type workflows`
+  apply a policy after that row is written, so a policy that raises such a
+  finding to high can fail a folder run that passed; `pii-scan` and
+  `security-scan` apply no policy. With `--llm-verify` the verifier now
+  receives these findings too, without the file excerpt and line text that a
+  single skill gives it, so a folder run that passed without calling it is
+  `INCOMPLETE` (exit 1) when a verdict is missing, as for a single skill.
+  `validate` on a folder of skills checks each skill as its own job and is
+  unchanged, as is a folder of rules files without `SKILL.md`.
 
 ## 1.4.0 - 2026-12-02
 

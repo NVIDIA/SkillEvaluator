@@ -686,6 +686,7 @@ Example.
             "   # <b></b>",
             "   # <br>",
             "   # \u200b",
+            "   # <imgur></imgur>",
         ],
         ids=[
             "backtick-fence",
@@ -700,6 +701,7 @@ Example.
             "empty-html-heading",
             "break-only-heading",
             "zero-width-heading",
+            "img-prefixed-tag-heading",
         ],
     )
     def test_hash_line_outside_markdown_heading_is_not_a_title(self, tmp_path: Path, hidden_title: str):
@@ -743,11 +745,23 @@ Example.
             "# <b>Titled</b> Skill",
             "# `titled-skill`",
             "# ![Titled Skill](logo.png)",
+            '# <img src="logo.png" alt="Titled Skill">',
+            '   # <IMG SRC="logo.png"/>',
         ],
-        ids=["indented", "tab-after-hash", "inline-comment", "leading-comment", "inline-html", "code", "image"],
+        ids=[
+            "indented",
+            "tab-after-hash",
+            "inline-comment",
+            "leading-comment",
+            "inline-html",
+            "code",
+            "image",
+            "raw-img",
+            "indented-uppercase-raw-img",
+        ],
     )
     def test_visible_title_is_accepted(self, tmp_path: Path, title: str):
-        """Indentation, a tab after the '#', inline HTML or an image still leave a visible title."""
+        """Indentation, a tab after the '#', inline HTML or an image, Markdown or raw, still leave a visible title."""
         skill_dir = tmp_path / "titled"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(

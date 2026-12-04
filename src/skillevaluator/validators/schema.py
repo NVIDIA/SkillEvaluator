@@ -234,14 +234,19 @@ def _duplicate_frontmatter_keys(frontmatter_yaml: str) -> list[tuple[str, int]]:
 _BODY_PARSER = MarkdownIt("commonmark")
 
 
+_RAW_IMAGE_TAG = re.compile(r"<img[\s/>]", re.IGNORECASE)
+
+
 def _has_visible_text(inline: Token) -> bool:
     """Return whether a heading's inline content has visible text or an image.
 
     Raw HTML, such as a comment or an empty tag, and invisible characters
-    such as a zero-width space do not count.
+    such as a zero-width space do not count. A raw ``<img>`` tag counts like
+    a Markdown image.
     """
     return any(
         child.type == "image"
+        or (child.type == "html_inline" and _RAW_IMAGE_TAG.match(child.content) is not None)
         or (
             child.type != "html_inline"
             and any(not char.isspace() and unicodedata.category(char) != "Cf" for char in child.content)
@@ -255,9 +260,8 @@ def _has_atx_title(body: str) -> bool:
 
     Parsing the Markdown keeps a ``# comment`` line inside a fenced code
     block or an HTML comment, or a heading nested in a blockquote or list
-    item, from counting as the skill's title. A heading whose only content
-    is raw HTML, such as a comment, renders as an empty title and does not
-    count either.
+    item, from counting as the skill's title. A heading that renders empty,
+    such as one holding only an HTML comment, does not count either.
     """
     tokens = _BODY_PARSER.parse(body)
     return any(

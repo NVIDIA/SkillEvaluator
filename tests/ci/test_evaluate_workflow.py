@@ -74,10 +74,46 @@ def test_enforcement_mode_validation_executes_before_setup(tmp_path, mode, expec
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
         cwd=tmp_path,
-        env={**os.environ, "ENFORCEMENT_MODE": mode},
+        env={**os.environ, "ENFORCEMENT_MODE": mode, "INCOMPLETE": "fail"},
         capture_output=True,
     )
     assert result.returncode == expected
+
+
+def test_incomplete_scans_fail_by_default():
+    policy = _workflow()["on"]["workflow_call"]["inputs"]["incomplete"]
+    assert (policy["type"], policy["default"]) == ("string", "fail")
+    validate = _job()["steps"][0]
+    assert validate["env"]["INCOMPLETE"] == "${{ inputs.incomplete }}"
+    scan = next(step for step in _job()["steps"] if step.get("name") == "Evaluate selected skills")
+    assert scan["env"]["INCOMPLETE"] == "${{ inputs.incomplete }}"
+
+
+@pytest.mark.parametrize(
+    "mode,incomplete,error",
+    [
+        ("strict", "fail", ""),
+        ("advisory", "fail", ""),
+        ("advisory", "report", ""),
+        # A blocking run cannot be relaxed, so the combination is refused up front.
+        ("strict", "report", "incomplete: report requires enforcement-mode: advisory"),
+        ("advisory", "Report", "incomplete must be fail or report"),
+        ("advisory", "warn", "incomplete must be fail or report"),
+        ("advisory", "", "incomplete must be fail or report"),
+        ("bogus", "report", "enforcement-mode must be strict or advisory"),
+    ],
+)
+def test_incomplete_policy_validation_executes_before_setup(tmp_path, mode, incomplete, error):
+    step = _job()["steps"][0]
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "ENFORCEMENT_MODE": mode, "INCOMPLETE": incomplete},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == (1 if error else 0)
+    assert error in result.stderr
 
 
 @pytest.mark.parametrize("mode", ["strict", "advisory"])
@@ -135,6 +171,20 @@ def test_real_workflow_shell_preserves_container_boundary_and_secret_selection(t
     args = json.loads(captured.read_text())
     image_index = args.index(env["IMAGE"])
     assert args[image_index + 1 :] == (["--enforcement-mode", "advisory"] if mode == "advisory" else [])
+    # Only an advisory run asks the image to report incomplete scans.
+    for incomplete in ("fail", "report"):
+        subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", scan["run"]],
+            env={**env, "INCOMPLETE": incomplete},
+            check=True,
+            capture_output=True,
+        )
+        args = json.loads(captured.read_text())
+        assert args[args.index(env["IMAGE"]) + 1 :] == (
+            ["--enforcement-mode", "advisory", *(["--incomplete", "report"] if incomplete == "report" else [])]
+            if mode == "advisory"
+            else []
+        )
     passed_environment = [args[index + 1] for index, arg in enumerate(args) if arg == "--env"]
     assert {
         "SCAN_MODE",

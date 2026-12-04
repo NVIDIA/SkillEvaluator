@@ -545,6 +545,12 @@ def _compact_summary(
     lines.append(
         f"{len(models)} {noun} · {counts['PASS']} passed · {counts['FAIL']} failed · {counts['INCOMPLETE']} incomplete"
     )
+    if _dict(summary.get("enforcement")).get("incomplete_reported") is True:
+        # The check is green by request; say so next to the counts that are not.
+        lines.append(
+            "**Incomplete scans are reported, not enforced** (`incomplete: report`). "
+            "Skills with an incomplete scan did not pass."
+        )
     if include_scores and models:
         lines.extend(["| Skill | Status | Quality / 100 |", "| --- | --- | --- |"])
         for model, outcome in list(zip(models, outcomes, strict=True))[:SUMMARY_SKILL_LIMIT]:

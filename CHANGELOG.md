@@ -24,6 +24,17 @@ All notable changes to SkillEvaluator are documented in this file.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 
+- The Tier 1 reusable workflow accepts `incomplete: fail|report` (default
+  `fail`). With `enforcement-mode: advisory`, opt-in `report` keeps a skill
+  whose scan is incomplete from failing the job. The skill stays `INCOMPLETE`
+  in the step summary, PR comment, reports and `summary.json`, and the run
+  emits a workflow warning naming the skills.
+  A scanner that could not be started, evaluator errors, the scan time limit
+  and missing or contradictory evidence still block. `incomplete: report` with
+  `enforcement-mode: strict`, or an unknown value, is a configuration error.
+  The option requires workflow and scanner image pins from a release that
+  includes it; the released 1.4.0 bundle does not accept this input.
+
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.
 

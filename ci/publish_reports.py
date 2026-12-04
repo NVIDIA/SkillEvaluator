@@ -129,6 +129,17 @@ def advisory_downgraded(summary: dict) -> bool:
     )
 
 
+def incomplete_reported(summary: dict) -> bool:
+    """Whether advisory mode with ``incomplete: report`` kept incomplete scans non-blocking."""
+    enforcement = summary.get("enforcement")
+    return (
+        isinstance(enforcement, dict)
+        and enforcement.get("mode") == "advisory"
+        and enforcement.get("incomplete") == "report"
+        and enforcement.get("incomplete_reported") is True
+    )
+
+
 def validate_summary(summary: dict) -> None:
     if not isinstance(summary, dict) or not isinstance(summary.get("skills"), list):
         raise PublicationError("The report summary lacks its skill list.")
@@ -240,6 +251,20 @@ def validate_summary(summary: dict) -> None:
             enforcement["mode"] == "advisory"
             and summary["overall_status"] == "failed"
             and summary["overall_passed"] is False
+        ):
+            raise PublicationError("The summary enforcement metadata contradicts its verdict.")
+        # Summaries written before the incomplete policy existed have neither key.
+        reported = enforcement.get("incomplete_reported", False)
+        if enforcement.get("incomplete", "fail") not in {"fail", "report"} or type(reported) is not bool:
+            raise PublicationError("The summary enforcement metadata is invalid.")
+        # A reported incomplete scan needs the opt-in, a skill that is incomplete,
+        # and a complete evaluator run for every skill. It never rescues an error.
+        if reported and not (
+            incomplete_reported(summary)
+            and summary["overall_passed"] is False
+            and (enforcement["downgraded"] or summary["overall_status"] == "incomplete")
+            and any(row["incomplete_scans"] for row in rows)
+            and all(row["overall_status"] != "error" and row["exit_code"] in {0, 1} for row in rows)
         ):
             raise PublicationError("The summary enforcement metadata contradicts its verdict.")
     for key in ("total_validators", "total_errors", "total_warnings"):
@@ -974,7 +999,12 @@ def load_report_evidence(api, repository: str, run_id: int, run_attempt: int, *,
     provenance = _validate_workflow_provenance(api, repository, run)
     artifact = _select_artifact(api, repository, run)
     summary, reports = read_artifact(api.download_artifact(artifact["id"]))
-    successful = summary["overall_passed"] or summary["overall_status"] == "skipped" or advisory_downgraded(summary)
+    successful = (
+        summary["overall_passed"]
+        or summary["overall_status"] == "skipped"
+        or advisory_downgraded(summary)
+        or incomplete_reported(summary)
+    )
     if (run["conclusion"] == "success") != successful:
         raise PublicationError("The workflow conclusion contradicts the report artifact verdict.")
     if summary["overall_status"] == "skipped" and summary["selection"]["head"] != run["head_sha"]:

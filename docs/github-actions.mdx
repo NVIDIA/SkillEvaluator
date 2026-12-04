@@ -239,6 +239,39 @@ error, 10 warning, and 10 notice annotations per step; see
     support rejects the explicit advisory flag; strict mode continues to work
     with existing images.
   </Accordion>
+  <Accordion title="Report incomplete scans without failing an advisory check">
+    An incomplete scan fails the job in both enforcement modes by default. A
+    scanner can report partial analysis for a file it cannot fully read, so a
+    PR that touches such a skill shows a failed check even when its findings
+    are advisory. To keep those runs green, add `incomplete: report` to an
+    advisory caller of `evaluate-skills.yml`:
+
+    ```yaml
+    with:
+      enforcement-mode: advisory
+      incomplete: report
+    ```
+
+    The skill is still reported as incomplete, never as passed. The step
+    summary and PR comment show `INCOMPLETE` with the affected skills and add
+    a line saying that incomplete scans are reported, not enforced. The run emits
+    a workflow warning naming the skills. `summary.json` keeps
+    `overall_passed: false`, the `incomplete` count and each skill's
+    `incomplete_scans`, and records
+    `enforcement: {mode: advisory, incomplete: report, incomplete_reported: true}`.
+    Hosted publication and PR comments run for these results.
+
+    Only incomplete scans are relaxed. A scanner that could not be started,
+    an evaluator error, the scan time limit, and missing or malformed
+    evidence still fail the job. With `upload-sarif: true`, an incomplete full
+    scan is still not published to Code Scanning and that step fails.
+
+    `incomplete: report` with `enforcement-mode: strict`, or any value other
+    than `fail` and `report`, is a configuration error. Pin a workflow and
+    scanner image from a release that includes this input; an older workflow
+    does not accept it, and an older image rejects the flag. Omit the input,
+    or set `incomplete: fail`, to keep the default.
+  </Accordion>
   <Accordion title="Why is an author email reported as PII?">
     The `metadata.author` attribution is accepted. Extra copies in contact
     fields, body text, or reference documents are checked separately. Keep the
@@ -421,8 +454,8 @@ or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
     runs quality and security checks only.
 
     Keep `enforcement-mode: strict` for a required check. Advisory checks stay
-    green on failed policy or score verdicts, so do not use them as required
-    merge gates.
+    green on failed policy or score verdicts, and with `incomplete: report`
+    also on incomplete scans, so do not use them as required merge gates.
   </Accordion>
   <Accordion title="The scan finished, but the comment is missing">
     Confirm setup is on the default branch and the PR is eligible for comments.

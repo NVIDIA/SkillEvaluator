@@ -24,6 +24,10 @@ on:
         description: strict fails on non-passing Tier 1 results; advisory uploads evidence without blocking on verdict
         type: string
         default: strict
+      incomplete:
+        description: fail blocks on incomplete scans; report keeps them visible but non-blocking, and requires enforcement-mode advisory
+        type: string
+        default: fail
       llm:
         description: Enable additional LLM security, verification, and rubric checks
         type: boolean
@@ -77,12 +81,18 @@ jobs:
       - name: Validate enforcement mode
         env:
           ENFORCEMENT_MODE: ${{ inputs.enforcement-mode }}
+          INCOMPLETE: ${{ inputs.incomplete }}
         run: |
           python3 -I - <<'PY'
           import os
           mode = os.environ["ENFORCEMENT_MODE"]
           if mode not in {"strict", "advisory"}:
               raise SystemExit("enforcement-mode must be strict or advisory")
+          incomplete = os.environ["INCOMPLETE"]
+          if incomplete not in {"fail", "report"}:
+              raise SystemExit("incomplete must be fail or report")
+          if incomplete == "report" and mode != "advisory":
+              raise SystemExit("incomplete: report requires enforcement-mode: advisory")
           PY
       - name: Capture the optional hosted-report execution receipt
         id: provenance
@@ -157,6 +167,7 @@ jobs:
         id: scan
         env:
           ENFORCEMENT_MODE: ${{ inputs.enforcement-mode }}
+          INCOMPLETE: ${{ inputs.incomplete }}
           IMAGE: ${{ inputs.image }}
           DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DIFF_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -188,6 +199,10 @@ jobs:
           enforcement_args=()
           if [ "$ENFORCEMENT_MODE" = advisory ]; then
             enforcement_args=(--enforcement-mode advisory)
+            # Only advisory runs can report incomplete scans without failing.
+            if [ "$INCOMPLETE" = report ]; then
+              enforcement_args+=(--incomplete report)
+            fi
           fi
           set +e
           docker run --rm --user "$(id -u):$(id -g)" \

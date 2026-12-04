@@ -38,6 +38,7 @@ policy label. Profile names do not control network access or report visibility.
 | `report-base-url` | Optional own Pages URL, only after hosted publication is configured |
 | `scan-workers` | `4`; skills scanned at once, from 1 to 16. `1` scans one skill at a time |
 | `enforcement-mode` | `strict` (default) blocks on failed verdicts; `advisory` keeps complete policy/score failures non-blocking but still blocks runtime/evidence/incomplete failures |
+| `incomplete` | `fail` (default) fails the job when a scan is incomplete; `report` keeps incomplete scans non-blocking and visible, only with `enforcement-mode: advisory`, as described below |
 | `security-baselines` | `false`; explicitly apply reviewed per-skill SkillSpector baselines as described below |
 
 The runtime discovers exact-case `SKILL.md` files, rejects unsafe paths and
@@ -70,6 +71,24 @@ file. Tier 2/3 and plugin evaluation are outside this workflow.
 Scanner installation and source evaluation happen in the prebuilt Linux image;
 reports are written outside the read-only consumer checkout. Missing scanners,
 incomplete scans and missing or contradictory report evidence fail the job.
+
+An advisory caller can set `incomplete: report` to stop an incomplete scan from
+failing the job, for example when a scanner reports partial analysis of a
+reference file. The skill does not pass: it stays `INCOMPLETE` in `summary.md`,
+the PR comment and the HTML and JSON reports, and `summary.json` keeps
+`overall_passed: false`, the `incomplete` count and each skill's
+`incomplete_scans`. The run adds a workflow warning that names the skills and
+records `incomplete: report` and `incomplete_reported: true` under
+`enforcement` in `summary.json`.
+
+`incomplete: report` relaxes nothing else. A scanner that could not be started,
+an evaluator error, the scan time limit, and missing or contradictory report
+evidence still fail the job. So does Code Scanning publication of an incomplete
+full scan when `upload-sarif` is enabled. `incomplete: report` with
+`enforcement-mode: strict`, and any value other than `fail` or `report`, is
+rejected as a configuration error before the scan starts. The option needs a
+workflow and scanner image from a release that includes it; an older image
+rejects the flag. The default, `fail`, works with existing images.
 
 The short `summary.md` is the Actions landing view. `details.md`, original
 per-skill JSON, native HTML, SARIF and scanner logs retain detailed evidence in

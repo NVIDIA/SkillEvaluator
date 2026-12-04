@@ -62,7 +62,7 @@ def assert_no_writes(api):
     assert not any(call[0] in {"POST", "PATCH"} for call in api.feedback.calls)
 
 
-@pytest.mark.parametrize("status", ["passed", "failed", "skipped", "advisory"])
+@pytest.mark.parametrize("status", ["passed", "failed", "skipped", "advisory", "incomplete-reported"])
 def test_comment_is_byte_identical_to_native_renderer_with_scores_fixes_and_noop(tmp_path, status):
     from ci import native_reports
 
@@ -71,6 +71,9 @@ def test_comment_is_byte_identical_to_native_renderer_with_scores_fixes_and_noop
     if status in {"failed", "advisory"}:
         summary = evidence_fixtures.failed_summary(advisory_downgraded=status == "advisory")
         report = evidence_fixtures.failed_report()
+    if status == "incomplete-reported":
+        summary = evidence_fixtures.incomplete_summary(reported=True)
+        report = evidence_fixtures.incomplete_report()
     if status == "skipped":
         summary = evidence_fixtures.skipped_summary()
     report["quality_summary"] = [{"overall_score": 85.8, "grade": "B", "dimensions": {}}]
@@ -111,7 +114,15 @@ def test_comment_is_byte_identical_to_native_renderer_with_scores_fixes_and_noop
         assert b"85.8" not in body
     else:
         assert b"85.8 / B" in body
-        assert (b"What to fix" in body) is (status in {"failed", "advisory"})
+        assert (b"What to fix" in body) is (status in {"failed", "advisory", "incomplete-reported"})
+    # A green check for a reported incomplete scan still reads as incomplete.
+    assert (b"**Incomplete scans are reported, not enforced** (`incomplete: report`)" in body) is (
+        status == "incomplete-reported"
+    )
+    if status == "incomplete-reported":
+        assert b"**Tier 1 scan result: INCOMPLETE**" in body
+        assert b"0 passed \xc2\xb7 0 failed \xc2\xb7 1 incomplete" in body
+        assert b"| skills/example | INCOMPLETE |" in body
     # A second invocation follows the same existing upsert protocol.
     assert invoke(api, output)["comment_action"] == "unchanged"
 

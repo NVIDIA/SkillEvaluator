@@ -64,6 +64,18 @@ All notable changes to SkillEvaluator are documented in this file.
   `INCOMPLETE` (exit 1) when a verdict is missing, as for a single skill.
   `validate` on a folder of skills checks each skill as its own job and is
   unchanged, as is a folder of rules files without `SKILL.md`.
+- The Tier 3 Security check no longer scores `0.0` for regenerable cache cleanup
+  that is one command of a plain sequence, as in `rm -rf .pytest_cache && pytest -q`,
+  or a `find . -name __pycache__ -exec rm -rf {} +` command, and it counts
+  `.ipynb_checkpoints` as a regenerable cache. A relative path counts only where
+  the directory is known to be under `/workspace` or `/app`; for a native Harbor
+  task without an `[environment]` `workdir`, only the absolute `workdir` or `cwd`
+  of the call gives that directory. A `workdir` or `cd` target whose name holds
+  spaces, such as `/workspace/My Project`, is a known directory, and a `cd` in a
+  quoted message, such as `printf '%s\n' 'Run cd docs [optional]'`, does not
+  leave the directory unknown. Each other command of the sequence keeps
+  its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
+  or `sh -c`, and traces that create links keep the finding.
 
 ## 1.4.0 - 2026-12-02
 

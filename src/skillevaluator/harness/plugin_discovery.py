@@ -250,7 +250,8 @@ def plugin_facts(
             parsed = _UNPARSED
         if parsed is not _UNPARSED:
             data = parsed if isinstance(parsed, dict) else None
-        record = {**record, "problem": None}
+        if parsed is not _UNPARSED or compatibility.get("unparsed_claude") or compatibility.get("unchecked_claude"):
+            record = {**record, "problem": None}
     elif harness == "openclaw" and selected in {"claude", "codex", "cursor", "root_json"}:
         from skillevaluator.harness.plugin import _openclaw_manifest
 

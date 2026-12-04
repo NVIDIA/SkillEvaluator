@@ -37,9 +37,22 @@ class HarnessValidator(ValidatorBase):
     def validate(self, skill_path: Path) -> ValidationResult:
         profiles = load_profiles(self.harnesses, self.profiles_dir)
         result = ValidationResult(validator_name=self.name, validator_description=self.description)
-        block = evaluate_target(skill_path, profiles, self.config)
+        missing_target = False
+        try:
+            skill_path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            missing_target = True
+        except OSError:
+            # Unreadable existing targets still need coverage diagnostics.
+            pass
+        # A missing input or empty profile selection performs no evaluation.
+        # lstat preserves existing dangling references for bounded assessment.
+        block = evaluate_target(skill_path, profiles, self.config) if profiles and not missing_target else {}
         if not block:
-            result.metadata.update(skipped=True, skip_reason="No supported skills or plugins found")
+            result.metadata.update(
+                skipped=True,
+                skip_reason="No supported skills or plugins found" if profiles else "No harness profiles found",
+            )
         for source, rows in block.items():
             for row in rows:
                 for finding in row["findings"]:
@@ -74,9 +87,19 @@ class HarnessValidator(ValidatorBase):
                         )
                     )
         result.metadata[HARNESS_METADATA_KEY] = block
-        harnesses = list(dict.fromkeys(row["harness"] for rows in block.values() for row in rows))
+        # Coverage placeholders explain why rules could not run; they are not
+        # completed profile evaluations. Keep them in findings and reports.
+        evaluated = [
+            (source, row)
+            for source, rows in block.items()
+            for row in rows
+            if row.get("artifact_type") != "collection"
+            and row.get("skill_content_status") != "unassessed"
+            and row.get("catalog", {}).get("evaluation_performed") is not False
+        ]
+        harnesses = list(dict.fromkeys(row["harness"] for _, row in evaluated))
         if harnesses:
-            evaluations = sum(len(rows) for rows in block.values())
+            evaluations = len(evaluated)
             # A target profile can select a different manifest (or the default
             # layout) of the same plugin. Source rows are evidence, not units.
             artifacts = {
@@ -84,17 +107,22 @@ class HarnessValidator(ValidatorBase):
                     row.get("artifact_type", "skill"),
                     (row.get("plugin_root") or source) if row.get("artifact_type") == "plugin" else source,
                 )
-                for source, rows in block.items()
-                for row in rows
+                for source, row in evaluated
             }
+            plugins_evaluated = sum(kind == "plugin" for kind, _ in artifacts)
+            artifact_metadata = (
+                {"plugins_evaluated": plugins_evaluated, "artifacts_evaluated": len(artifacts)}
+                if plugins_evaluated
+                else {}
+            )
+            unit = "skill" if all(kind == "skill" for kind, _ in artifacts) else "artifact"
             result.add_success(
                 "harness_profile_evaluation",
-                f"Completed {evaluations} harness profile evaluation(s) across {len(artifacts)} artifact(s).",
+                f"Completed {evaluations} harness profile evaluation(s) across {len(artifacts)} {unit}(s).",
                 harnesses=harnesses,
                 profiles_evaluated=len(harnesses),
                 skills_evaluated=sum(kind == "skill" for kind, _ in artifacts),
-                plugins_evaluated=sum(kind == "plugin" for kind, _ in artifacts),
-                artifacts_evaluated=len(artifacts),
                 evaluations_performed=evaluations,
+                **artifact_metadata,
             )
         return result

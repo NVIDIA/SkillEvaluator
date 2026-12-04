@@ -365,3 +365,51 @@ def test_manifest_inspection_limit_is_unknown_but_malformed_json_is_rejected(
     facts = plugin_facts(tmp_path, harness=harness)
     assert facts["manifest_invalid"] and not facts.get("manifest_unchecked")
     assert _result(tmp_path, harness).status == "not_loaded"
+
+
+@pytest.mark.parametrize("mode", [0o000, 0o400])
+@pytest.mark.parametrize("has_manifest", [False, True])
+def test_unreadable_plugin_root_is_unknown_before_compatibility_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int, has_manifest: bool
+):
+    import os
+
+    from skillevaluator.harness import plugin
+
+    if os.name != "posix":
+        pytest.skip("requires POSIX directory permissions")
+    root = tmp_path / "plugin"
+    root.mkdir()
+    if has_manifest:
+        _manifest(root, MANIFESTS["claude"])
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("An unreadable root must not reach manifest or component reads")
+
+    root.chmod(mode)
+    try:
+        if os.access(root, os.R_OK | os.X_OK):
+            pytest.skip("filesystem or account bypasses directory permissions")
+        monkeypatch.setattr(plugin, "_compatibility_facts", unexpected_read)
+        facts = plugin_facts(root, harness="claude-code")
+        assert facts["coverage"] == "unassessed" and not facts["manifest_invalid"]
+        assert facts["manifest_path"] is None
+        assert not facts["child_skill_paths"] and not facts["discovery_complete"]
+        result = _result(root, "claude-code")
+        assert result.status == "degraded"
+        assert result.catalog["evaluation_performed"] is False
+        assert [finding["id"] for finding in result.findings] == ["PLUGIN-ROOT-UNASSESSED"]
+    finally:
+        root.chmod(0o700)
+
+
+def test_dangling_claude_manifest_remains_unassessed_not_known_empty(tmp_path: Path):
+    manifest = tmp_path / MANIFESTS["claude"]
+    manifest.parent.mkdir()
+    manifest.symlink_to(tmp_path / "missing.json")
+    facts = plugin_facts(tmp_path, harness="claude-code")
+    assert facts["manifest_unchecked"] and not facts["manifest_invalid"]
+    assert facts["coverage"] == "unassessed"
+    result = _result(tmp_path, "claude-code")
+    assert result.status == "degraded"
+    assert [finding["id"] for finding in result.findings] == ["PLUGIN-MANIFEST-UNCHECKED"]

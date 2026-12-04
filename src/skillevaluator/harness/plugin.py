@@ -712,7 +712,19 @@ def plugin_facts(root: Path, *, harness: str | None = None) -> dict[str, Any]:
     coverage; parsing a native manifest never proves its runtime registrations.
     """
     root = resolve_plugin_root(root) or plugin_root_for(root, resolve_path=True)
-    if harness is not None and root.is_symlink():
+    root_unassessed = False
+    if harness is not None:
+        try:
+            # Open only the root directory, through the same no-follow helper
+            # used by component reads. A failed root inspection cannot prove
+            # the absence of manifests or default component folders.
+            with SecureRoot(root):
+                # A readable but unsearchable POSIX directory can be opened,
+                # while every child probe fails. Treat that as unknown too.
+                root_unassessed = not os.access(root, os.R_OK | os.X_OK)
+        except (SecurePathError, OSError):
+            root_unassessed = True
+    if root_unassessed:
         return {
             "root": str(root),
             "harness": harness,
@@ -733,7 +745,7 @@ def plugin_facts(root: Path, *, harness: str | None = None) -> dict[str, Any]:
                     "id": "PLUGIN-ROOT-UNASSESSED",
                     "effect": "degraded",
                     "scope": "plugin",
-                    "message": "The plugin root is a symbolic link; its contents were not read.",
+                    "message": "The plugin root could not be safely opened and searched; its contents were not read.",
                     "source_path": str(root),
                 }
             ],
@@ -894,6 +906,7 @@ def evaluate_plugin(
         findings=findings,
         catalog={
             "scope": "plugin",
+            "evaluation_performed": not facts.get("unsafe_root", False),
             "coverage": facts.get("coverage", "assessed"),
             "discovery_complete": facts.get("discovery_complete", True),
             "manifest_path": facts.get("manifest_path"),

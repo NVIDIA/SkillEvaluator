@@ -585,6 +585,27 @@ def test_paths_are_relative_to_scanned_root(tmp_path: Path) -> None:
     assert "skills/demo/SKILL.md:2" in (failure.text or "")
 
 
+def test_paths_preserve_leading_spaces_in_filenames(tmp_path: Path) -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    for filename in (" notes.md", "notes.md"):
+        (tmp_path / filename).touch()
+        result.add_finding(
+            Finding(
+                category="QUALITY",
+                severity=Severity.HIGH,
+                check_name="spacing",
+                message="issue",
+                file_path=filename,
+                line_number=2,
+            )
+        )
+
+    reporter = JUnitReporter(workspace_root=tmp_path, scan_root=tmp_path)
+    cases = _cases(ET.fromstring(reporter.render(result)))
+    assert [case.attrib["file"] for case in cases] == ["%20notes.md", "notes.md"]
+    assert [case.attrib["name"] for case in cases] == ["spacing (%20notes.md:2)", "spacing (notes.md:2)"]
+
+
 def test_emit_reports_writes_junit_file(tmp_path: Path) -> None:
     result = ValidationResult(validator_name="SCHEMA")
     result.add_success("manifest_found", "Found SKILL.md")

@@ -96,10 +96,9 @@ def _junit_file_path(
     """Return a percent-encoded POSIX path relative to the scanned workspace, matching SARIF."""
     if not isinstance(file_path, str) or not file_path.strip():
         return ""
-    raw = file_path.strip()
-    path = _resolve_artifact_path(raw, scan_root)
+    path = _resolve_artifact_path(file_path, scan_root)
     if workspace_root is not None and (path.is_absolute() or path.root):
-        relative = _workspace_relative_path(path, raw, workspace_root, scan_root)
+        relative = _workspace_relative_path(path, file_path, workspace_root, scan_root)
         if relative is not None:
             return _quote_uri_path(relative.as_posix())
     if scan_root is not None:
@@ -111,7 +110,7 @@ def _junit_file_path(
             pass
     if path.is_absolute() or path.root:
         return _quote_uri_path(path.as_posix())
-    return _quote_uri_path(raw.replace("\\", "/"))
+    return _quote_uri_path(file_path.replace("\\", "/"))
 
 
 def _relative_posix(path: Path, root: Path | None) -> str | None:

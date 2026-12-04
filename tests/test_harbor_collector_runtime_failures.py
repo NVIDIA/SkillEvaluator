@@ -702,6 +702,7 @@ _FAILED = {"type": "turn.failed", "error": {"message": "stream disconnected befo
 _FAILED_401 = {"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized"}}
 _RECONNECT = {"type": "error", "message": "Reconnecting... 1/5 (unexpected status 401 Unauthorized)"}
 _MCP_START = {"type": "error", "message": "MCP client for `docs` failed to start: 401 Unauthorized"}
+_MODEL_GONE = {"type": "error", "message": "model_not_found: the model gpt-x does not exist"}
 _STDERR = "ERROR responses_websocket: HTTP error: 405 Method Not Allowed"
 _QUOTED_DONE = {"type": "item.completed", "item": {"type": "agent_message", "text": '{"type": "turn.completed"}'}}
 
@@ -719,6 +720,9 @@ def _write_codex_log(path: Path, *events: dict[str, object] | str) -> None:
         pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _ANSWER, _DONE], False, id="reconnect-then-completed"),
         pytest.param("codex.txt", [_STDERR, "[1]", _TURN, _RECONNECT, _DONE, _STDERR], False, id="root-log-with-noise"),
         pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _DONE, _TURN, _RECONNECT, _DONE], False, id="two-turns"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _RECONNECT, _DONE], False, id="consecutive-notices"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _ANSWER, _RECONNECT, _DONE], False, id="spread-notices"),
+        pytest.param("agent/codex.txt", [_TURN, _MODEL_GONE, _DONE], False, id="notice-text-is-not-checked"),
         pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _FAILED], True, id="reconnect-then-turn-failed"),
         pytest.param("agent/codex.txt", [_TURN, _RECONNECT], True, id="turn-never-ends"),
         pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _TURN, _DONE], True, id="turn-restarted-without-ending"),
@@ -744,9 +748,10 @@ def _write_codex_log(path: Path, *events: dict[str, object] | str) -> None:
         pytest.param("agent/codex.txt", [_TURN, {**_RECONNECT, "type": "ERROR"}], True, id="event-type-case"),
         pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _QUOTED_DONE], True, id="quoted-turn-completed"),
         pytest.param("agent/opencode.txt", [_TURN, _RECONNECT, _DONE], True, id="only-codex-logs-recover"),
+        pytest.param("agent/opencode.txt", [_RECONNECT, "1" * 5000, "[" * 200000], True, id="unreadable-lines"),
     ],
 )
-def test_codex_error_event_invalidates_a_trial_only_when_no_completed_turn_follows(
+def test_codex_error_event_invalidates_a_trial_unless_its_own_turn_completes(
     tmp_path: Path, log_name: str, events: list[dict[str, object] | str], failed: bool
 ) -> None:
     trial_dir = tmp_path / "case-001__attempt"

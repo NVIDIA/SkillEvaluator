@@ -34,10 +34,16 @@ All notable changes to SkillEvaluator are documented in this file.
   by default.
 - Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
   as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
-  to complete: the turn recovered. An `error` event outside a turn, or in a turn
-  that fails or never completes, still makes the trial an agent runtime failure,
-  and a failure Harbor recorded for the trial still excludes it. Other agents'
-  logs are read as before.
+  to complete: a completed turn is read as recovered, whatever the event says (an
+  authentication or `model_not_found` message included). The forgiven event is
+  not reported; the Harbor job's own `codex.txt` still holds it, and so does the
+  collected copy when the log is `agent/codex.txt` (a trial-root `codex.txt` is
+  not copied). An `error` event whose text matches a failure pattern, outside a
+  turn or in a turn that fails or never completes, still makes the trial an agent
+  runtime failure, and a failure Harbor recorded for the trial still excludes it.
+  Other agents' logs are read as before, except that a log line the JSON reader
+  rejects for an over-long integer or deep nesting is now treated as a non-JSON
+  line instead of aborting result collection.
 - Folder-level Tier 1 reports keep the advisory findings and warnings of a
   skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
   `validate --type rules` or `--type workflows` on a folder that holds

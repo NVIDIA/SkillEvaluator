@@ -27,6 +27,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Advisory script lint reports a Python parser recursion limit for the affected
+  file and continues checking the remaining scripts, preserving their findings
+  instead of aborting the entire lint result.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

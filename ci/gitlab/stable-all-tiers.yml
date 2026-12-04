@@ -12,3 +12,8 @@ variables:
   SKILL_EVAL_TOOLS_REF: 'ab8cba09229e6ebbfa1589659a23a49dabf4f028'
   SKILL_EVAL_TIERS: '1,2,3'
   SKILL_EVAL_ENV_MODE: docker
+
+# The moving Stable include is outside the pinned feedback contract.
+skill-evaluation-request-feedback:
+  rules:
+    - when: never

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 from zipfile import ZipFile
 
 import pytest
@@ -97,6 +98,12 @@ def test_render_pins_all_tier_images_without_changing_tier1(bundle):
     assert {name: files[name] for name in tier1} == tier1
     scan = yaml.load(files["skill-checks-all-tiers-stable.yml"], Loader=yaml.BaseLoader)
     assert "workflow_call" in scan["on"]
+    assert scan["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "id-token": "write",
+        "pull-requests": "read",
+    }
     (job,) = scan["jobs"].values()
     assert job["uses"] == f"NVIDIA/SkillEvaluator/.github/workflows/evaluate-all-tiers.yml@{SCAN_REF}"
     assert job["with"]["env-mode"] == "docker"
@@ -110,6 +117,7 @@ def test_render_pins_all_tier_images_without_changing_tier1(bundle):
     assert gitlab["include"] == [
         {"remote": f"https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/{SCAN_REF}/ci/gitlab/all-tiers.yml"}
     ]
+    assert gitlab["skill-evaluation-request-feedback"]["rules"] == [{"when": "never"}]
     assert {
         key: gitlab["variables"][key]
         for key in (
@@ -245,7 +253,7 @@ from pathlib import Path
 
 def open_fixture(self, request, *, timeout):
     url = request.full_url
-    paths = json.loads(os.environ["TEST_INDEX_RESPONSES"])
+    paths = json.loads(os.environ["TEST_HTTP_RESPONSES"])
     response = io.BytesIO(Path(paths[url]).read_bytes())
     response.geturl = lambda: url
     response.headers = {}
@@ -286,13 +294,36 @@ def index_responses(directory, version, artifacts, problem):
     pypi_listing.write_text(json.dumps({"info": {"version": version}, "urls": pypi}), encoding="utf-8")
     devzone_listing = directory / "devzone.html"
     devzone_listing.write_text("\n".join(devzone), encoding="utf-8")
-    return json.dumps(
-        {
-            **downloads,
-            f"https://pypi.org/pypi/skillevaluator/{version}/json": str(pypi_listing),
-            DEVZONE_URL: str(devzone_listing),
-        }
+    return {
+        **downloads,
+        f"https://pypi.org/pypi/skillevaluator/{version}/json": str(pypi_listing),
+        DEVZONE_URL: str(devzone_listing),
+    }
+
+
+def registry_responses(directory, revision):
+    def document(name, value):
+        path = directory / name
+        raw = json.dumps(value).encode()
+        path.write_bytes(raw)
+        return str(path), "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    config, config_digest = document(
+        "container-config.json",
+        {"os": "linux", "architecture": "amd64", "config": {"Labels": {"org.opencontainers.image.revision": revision}}},
     )
+    manifest, digest = document("container-manifest.json", {"schemaVersion": 2, "config": {"digest": config_digest}})
+    token, _ = document("registry-token.json", {"token": "test-pull-token"})
+    responses = {}
+    pins = {"tools_ref": revision}
+    for tier in (2, 3):
+        repository = f"nvidia/skillevaluator-tier{tier}"
+        pins[f"tier{tier}_image"] = f"ghcr.io/{repository}@{digest}"
+        scope = urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:pull"})
+        responses[f"https://ghcr.io/token?{scope}"] = token
+        responses[f"https://ghcr.io/v2/{repository}/manifests/{digest}"] = manifest
+        responses[f"https://ghcr.io/v2/{repository}/blobs/{config_digest}"] = config
+    return pins, responses
 
 
 @pytest.mark.skipif(os.name != "posix", reason="The release promotion workflow runs Bash on Linux.")
@@ -352,6 +383,7 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
 
     for name in (
         "github_api.py",
+        "release_image.py",
         "stable_channel.py",
         "product_release.py",
         "render_templates.py",
@@ -432,6 +464,7 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
 
     assets = tmp_path / "assets"
     assets.mkdir()
+    pins, registry = registry_responses(assets, source)
 
     def promote(
         tag,
@@ -494,7 +527,9 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
                     f"{tag}\tsha256:{manifest_digest}\t{len(body)}\tsha256:{archive_digest}\t{archive_size}"
                 ),
                 "TEST_ASSETS": str(assets),
-                "TEST_INDEX_RESPONSES": index_responses(assets, version, artifacts, index_problem),
+                "TEST_HTTP_RESPONSES": json.dumps(
+                    {**index_responses(assets, version, artifacts, index_problem), **registry}
+                ),
                 "RELEASE_DEVZONE_INDEX_URL": DEVZONE_URL,
                 "STABLE_PUSH_TOKEN": "" if mode else "synthetic-test-token",
                 "STABLE_BOOTSTRAP_SHA": bootstrap_sha,
@@ -510,8 +545,7 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
 
     first = prepare_release(initial, include_gitlab=not existing_github_only, include_comments=False)
     all_tier_pins = repo / "ci/stable-images.json"
-    pins = json.loads((ROOT / "ci/stable-images.json").read_bytes())
-    all_tier_pins.write_text(json.dumps({**pins, "tools_ref": source}), encoding="utf-8")
+    all_tier_pins.write_text(json.dumps(pins), encoding="utf-8")
     all_tier_templates = ("skill-checks-all-tiers-stable.yml", "stable-all-tiers.yml")
     for name in all_tier_templates:
         shutil.copyfile(ROOT / "ci/templates/stable" / name, templates / name)
@@ -648,3 +682,11 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
     missing_include = promote("v1.0.7")
     assert missing_include.returncode != 0 and published_ref() == second
     assert "must retain ci/gitlab/stable-all-tiers.yml" in missing_include.stderr
+
+    all_tier_pins.write_text(json.dumps({**pins, "tools_ref": first}), encoding="utf-8")
+    prepare_release(prepare_bundle("1.0.8", second))
+    git("tag", "v1.0.8")
+    git("push", "origin", "main", "v1.0.8")
+    bad_revision = promote("v1.0.8")
+    assert bad_revision.returncode != 0 and published_ref() == second
+    assert "Tier 2 Stable image verification failed. The public image revision" in bad_revision.stderr

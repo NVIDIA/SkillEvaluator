@@ -16,8 +16,9 @@ from zipfile import BadZipFile, ZipFile
 
 try:
     import github_api
+    import release_image
 except ModuleNotFoundError:
-    from ci import github_api
+    from ci import github_api, release_image
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "ci/templates/stable"
@@ -75,6 +76,14 @@ def read_all_tier_pins(path: Path | None, templates: Path) -> bytes | None:
     if path is None or not path.is_file() or not all(file.is_file() for file in template_files):
         raise ValueError("The all-tier Stable pins and both templates are required together.")
     return path.read_bytes()
+
+
+def verify_all_tier_images(pins: dict[str, str]) -> None:
+    for tier in (2, 3):
+        try:
+            release_image.verify_public_digest(pins[f"tier{tier}_image"], pins["tools_ref"])
+        except release_image.ReleaseImageError as exc:
+            raise ValueError(f"Tier {tier} Stable image verification failed. {exc}") from exc
 
 
 def render(
@@ -196,13 +205,15 @@ def verify_publication(
         sources.append((release["workflow_ref"], "ci/gitlab/skill-evaluation.yml"))
     if include_comments:
         sources.append((release["publisher_ref"], ".github/workflows/comment-skill-checks.yml"))
+    pins = None
     if all_tier_pins is not None:
         committed_pins = subprocess.check_output(
             ["git", "cat-file", "blob", f"{release_commit}:{ALL_TIER_PINS}"], cwd=ROOT, stderr=subprocess.PIPE
         )
         if all_tier_pins != committed_pins:
             raise ValueError("The all-tier Stable pins differ from the tagged release.")
-        tools_ref = parse_all_tier_pins(all_tier_pins)["tools_ref"]
+        pins = parse_all_tier_pins(all_tier_pins)
+        tools_ref = pins["tools_ref"]
         sources.extend(
             (
                 (release["workflow_ref"], ".github/workflows/evaluate-all-tiers.yml"),
@@ -219,6 +230,8 @@ def verify_publication(
             git("cat-file", "-e", f"{ref}:{path}")
         except subprocess.CalledProcessError as exc:
             raise ValueError(f"The published release does not contain its pinned source for {path}.") from exc
+    if pins is not None:
+        verify_all_tier_images(pins)
 
 
 def main() -> None:

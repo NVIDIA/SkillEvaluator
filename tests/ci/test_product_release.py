@@ -133,10 +133,21 @@ def release(tmp_path, monkeypatch, request):
         return VERSION if scanner == "skillevaluator" else "2.0.0"
 
     generated = tmp_path / "generated"
+    verified_runtimes = []
     with monkeypatch.context() as patch:
         patch.setattr(release_bundle, "ROOT", repo)
         patch.setattr(release_bundle.subprocess, "check_output", scanner_version)
+        patch.setattr(
+            stable_channel.release_image, "verify_public_digest", lambda *args: verified_runtimes.append(args)
+        )
         release_bundle.build_bundle(generated, VERSION, candidate, IMAGE, smoke, RUN)
+    if getattr(request, "param", False):
+        reviewed_pins = json.loads((repo / stable_channel.ALL_TIER_PINS).read_bytes())
+        assert verified_runtimes == [
+            (reviewed_pins[f"tier{tier}_image"], reviewed_pins["tools_ref"]) for tier in (2, 3)
+        ]
+    else:
+        assert verified_runtimes == []
     shutil.copytree(generated, repo, dirs_exist_ok=True)
     source = commit(repo)
     dist = tmp_path / "dist"

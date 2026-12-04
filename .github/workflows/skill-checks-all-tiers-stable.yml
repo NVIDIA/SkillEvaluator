@@ -102,7 +102,12 @@ on:
       EMBEDDING_API_KEY:
         required: false
 
-# The caller grants the permissions required by the evaluator.
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+  pull-requests: read
+
 jobs:
   evaluate:
     uses: NVIDIA/SkillEvaluator/.github/workflows/evaluate-all-tiers.yml@4ed3aecd24d368b74e9e9ea21fac08a104723667

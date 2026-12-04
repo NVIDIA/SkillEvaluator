@@ -122,17 +122,27 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 ```
 
-On GitLab, use the following remote include in the root `.gitlab-ci.yml`, and
-keep merge request pipeline rules in that root file. The Tier 3 Docker service
-needs a privileged runner with `/certs/client` shared between the job and its
-service. Leave the supplied image, tools and Docker mode variables alone to
-follow Stable. Root or higher-priority CI variables take precedence over the
+On GitLab, put the include and merge request rule directly in the root
+`.gitlab-ci.yml`. The example also enables pushes and manual runs on the
+default branch. If the project already declares workflow rules, integrate
+these rules with its existing policy. The Tier 3 Docker service needs a
+privileged runner with `/certs/client` shared between the job and its service.
+Leave the supplied image, tools and Docker mode variables alone to follow
+Stable. Root or higher-priority CI variables take precedence over the
 included defaults.
 
 ```yaml
 include:
   - remote: https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/stable/ci/gitlab/stable-all-tiers.yml
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web")'
 ```
+
+The Stable all-tier entry points retain evaluation reports as CI artifacts.
+For automatic PR or MR comments, use the
+[pinned three-tier onboarding](templates/all-tiers/README.md#opt-in-to-three-tier-ci).
 
 See the [all-tier CI reference](templates/all-tiers/README.md) for credentials,
 eligible runs, runner requirements and retained reports.

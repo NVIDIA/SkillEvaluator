@@ -98,8 +98,8 @@ def release(tmp_path, monkeypatch, request):
     candidate = commit(repo)
     if getattr(request, "param", False):
         pins = json.loads((SCRIPT.parents[1] / stable_channel.ALL_TIER_PINS).read_bytes())
-        write_json(repo / stable_channel.ALL_TIER_PINS, {**pins, "tools_ref": candidate})
         shutil.copytree(stable_channel.TEMPLATES, repo / "ci/templates/stable")
+        write_json(repo / stable_channel.ALL_TIER_PINS, {**pins, "tools_ref": candidate})
         candidate = commit(repo)
     smoke = tmp_path / "smoke-receipt.json"
     write_json(

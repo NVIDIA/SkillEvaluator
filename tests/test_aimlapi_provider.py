@@ -9,11 +9,12 @@ import json
 
 import httpx
 import pytest
+from click.testing import CliRunner
 
 from skillevaluator import model_catalog
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.inference.diagnostics import safe_llm_labels
-from skillevaluator.model_catalog import fetch_model_records
+from skillevaluator.model_catalog import fetch_model_records, select_catalog_models
 from skillevaluator.provider_config import (
     AIMLAPI_BASE_URL,
     ProviderConfigurationError,
@@ -95,7 +96,7 @@ def test_aimlapi_catalog_request_goes_only_to_aimlapi_host(monkeypatch) -> None:
             return None
 
         def read(self, size: int = -1) -> bytes:
-            raw = json.dumps({"data": [{"id": "openai/gpt-6.1-sol"}]}).encode()
+            raw = json.dumps({"data": [{"id": "openai/gpt-6.1-sol", "type": "openai/chat-completions"}]}).encode()
             return raw if size < 0 else raw[:size]
 
     def fake_urlopen(request, *, timeout):
@@ -193,3 +194,61 @@ def test_llm_checks_turn_on_by_default_with_only_an_aimlapi_key(monkeypatch) -> 
     monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
 
     assert _chat_enabled(None) is True
+
+
+def test_aimlapi_catalog_keeps_only_chat_completions_records(monkeypatch) -> None:
+    # A chat model can be listed first under another endpoint, so the filter
+    # must run before IDs are deduplicated.
+    catalog = {
+        "data": [
+            {"id": "openai/gpt-6.1-sol", "type": "anthropic/messages"},
+            {"id": "openai/gpt-6.1-sol", "type": "openai/chat-completions"},
+            {"id": "acme/video-model", "type": "internal/video-generations/submit"},
+            {"id": "acme/picture-model", "type": "openai/image-generations"},
+            {"id": "acme/untyped-model"},
+            {"id": "acme/chat-model", "type": "openai/chat-completions"},
+        ]
+    }
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args) -> None:
+            return None
+
+        def read(self, size: int = -1) -> bytes:
+            raw = json.dumps(catalog).encode()
+            return raw if size < 0 else raw[:size]
+
+    monkeypatch.setattr(model_catalog, "urlopen", lambda _request, **_kwargs: _Response())
+    config = resolve_llm_provider({"SKILL_EVAL_LLM_PROVIDER": "aimlapi", "AIMLAPI_API_KEY": _KEY})
+
+    records = fetch_model_records(config)
+
+    assert [record.id for record in records] == ["openai/gpt-6.1-sol", "acme/chat-model"]
+    assert [model.id for model in select_catalog_models(config, records)] == [
+        "openai/gpt-6.1-sol",
+        "acme/chat-model",
+    ]
+
+
+def test_tier3_doctor_reports_missing_aimlapi_agent_without_traceback(monkeypatch) -> None:
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3 import commands as tier3_commands
+
+    for name in ("SKILL_EVAL_LLM_PROVIDER", "NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
+    monkeypatch.setattr(tier3_commands, "_check_prerequisites", lambda **_kwargs: [])
+
+    result = CliRunner().invoke(cli, ["doctor", "--tier", "3"], terminal_width=400)
+
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    output = " ".join(result.output.split())
+    assert "Public LLM provider pass aimlapi" in output
+    assert "Harbor agents fail aimlapi does not support live agents yet" in output
+    assert "SKILL_EVAL_LLM_PROVIDER=openai-compatible" in output
+    assert f"SKILL_EVAL_LLM_BASE_URL set to {AIMLAPI_BASE_URL}" in output
+    assert _KEY not in result.output

@@ -1062,6 +1062,170 @@ def test_uncovered_occurrence_does_not_steal_pairing_from_moved_covered_occurren
     assert "new report did not run SECURITY" in disjoint.coverage_warning
 
 
+def test_uncovered_high_sibling_does_not_raise_covered_low_severity_gate(tmp_path: Path) -> None:
+    def doc_issue(severity: Severity, line: int) -> Finding:
+        return _finding(
+            "ambiguous_instruction",
+            "Instruction wording is ambiguous",
+            category="DOCUMENTATION",
+            severity=severity,
+            path=_SKILL,
+            line=line,
+        )
+
+    def render(*results: ValidationResult) -> dict:
+        return json.loads(JSONReporter(include_timestamp=False).render_all(list(results)))
+
+    base = render(ValidationResult(validator_name="DOCUMENTATION"))
+    base_both = render(
+        ValidationResult(validator_name="DOCUMENTATION"),
+        ValidationResult(validator_name="OPTIONAL_REVIEW"),
+    )
+
+    # Without an uncovered sibling, a new LOW occurrence passes --fail-on-new=high.
+    low_only_docs = ValidationResult(validator_name="DOCUMENTATION")
+    low_only_docs.add_finding(doc_issue(Severity.LOW, 4))
+    low_only = render(low_only_docs)
+
+    low_diff = diff_reports(base, low_only)
+    assert [(item.line_number, item.severity) for item in low_diff.new] == [(4, "low")]
+    assert low_diff.coverage_warning is None
+
+    # Adding an uncovered HIGH sibling at another line raises the JSON group's
+    # maximum severity to HIGH, but the covered LOW location must stay LOW.
+    docs_with_sibling = ValidationResult(validator_name="DOCUMENTATION")
+    docs_with_sibling.add_finding(doc_issue(Severity.LOW, 4))
+    optional_high = ValidationResult(validator_name="OPTIONAL_REVIEW")
+    optional_high.add_finding(doc_issue(Severity.HIGH, 20))
+    with_uncovered_high = render(docs_with_sibling, optional_high)
+
+    [group] = with_uncovered_high["finding_groups"]
+    assert group["severity"] == "high"
+    assert len(group["occurrences"]) == 2
+
+    sibling_diff = diff_reports(base, with_uncovered_high)
+    assert [(item.line_number, item.severity) for item in sibling_diff.new] == [(4, "low")]
+    assert sibling_diff.fixed == ()
+    assert sibling_diff.unchanged_count == 0
+    assert sibling_diff.coverage_warning is not None
+    assert "base report did not run OPTIONAL_REVIEW" in sibling_diff.coverage_warning
+
+    reverse_diff = diff_reports(with_uncovered_high, base)
+    assert reverse_diff.new == ()
+    assert [(item.line_number, item.severity) for item in reverse_diff.fixed] == [(4, "low")]
+
+    # Even when the uncovered HIGH lands on the exact same line, the covered
+    # validator's LOW severity is preserved.
+    docs_same_line = ValidationResult(validator_name="DOCUMENTATION")
+    docs_same_line.add_finding(doc_issue(Severity.LOW, 4))
+    optional_same_line = ValidationResult(validator_name="OPTIONAL_REVIEW")
+    optional_same_line.add_finding(doc_issue(Severity.HIGH, 4))
+    with_uncovered_same_line = render(docs_same_line, optional_same_line)
+
+    same_line_diff = diff_reports(base, with_uncovered_same_line)
+    assert [(item.line_number, item.severity) for item in same_line_diff.new] == [(4, "low")]
+    assert same_line_diff.coverage_warning is not None
+    assert "base report did not run OPTIONAL_REVIEW" in same_line_diff.coverage_warning
+
+    # A genuinely comparable HIGH (from a validator that ran in the baseline)
+    # preserves LOW on line 4, reports HIGH on line 20, and trips the gate.
+    comparable_docs = ValidationResult(validator_name="DOCUMENTATION")
+    comparable_docs.add_finding(doc_issue(Severity.LOW, 4))
+    comparable_docs.add_finding(doc_issue(Severity.HIGH, 20))
+    with_comparable_high = render(comparable_docs)
+
+    comparable_diff = diff_reports(base, with_comparable_high)
+    assert [(item.line_number, item.severity) for item in comparable_diff.new] == [(20, "high"), (4, "low")]
+    assert comparable_diff.coverage_warning is None
+
+    covered_both_diff = diff_reports(base_both, with_uncovered_high)
+    assert [(item.line_number, item.severity) for item in covered_both_diff.new] == [(20, "high"), (4, "low")]
+    assert covered_both_diff.coverage_warning is None
+
+    runner = CliRunner()
+    base_file = tmp_path / "base.json"
+    base_both_file = tmp_path / "base-both.json"
+    low_only_file = tmp_path / "low-only.json"
+    uncovered_high_file = tmp_path / "uncovered-high.json"
+    uncovered_same_line_file = tmp_path / "uncovered-same-line.json"
+    comparable_high_file = tmp_path / "comparable-high.json"
+    _write(base_file, base)
+    _write(base_both_file, base_both)
+    _write(low_only_file, low_only)
+    _write(uncovered_high_file, with_uncovered_high)
+    _write(uncovered_same_line_file, with_uncovered_same_line)
+    _write(comparable_high_file, with_comparable_high)
+
+    for tag, target_file in (
+        ("low-only", low_only_file),
+        ("uncovered-high", uncovered_high_file),
+        ("uncovered-same-line", uncovered_same_line_file),
+    ):
+        diff_json = tmp_path / f"{tag}-diff.json"
+        res = runner.invoke(
+            cli, ["report-diff", str(base_file), str(target_file), "--fail-on-new=high", "--json", str(diff_json)]
+        )
+        assert res.exit_code == 0, res.output
+        payload = json.loads(diff_json.read_text(encoding="utf-8"))
+        assert [(item["line_number"], item["severity"]) for item in payload["new"]] == [(4, "low")]
+        assert "  LOW       " in res.output
+        assert "  HIGH      " not in res.output
+
+    for base_path, target_file in (
+        (base_file, comparable_high_file),
+        (base_both_file, uncovered_high_file),
+    ):
+        res = runner.invoke(cli, ["report-diff", str(base_path), str(target_file), "--fail-on-new=high"])
+        assert res.exit_code == 1, res.output
+        assert "  HIGH      " in res.output
+        assert "  LOW       " in res.output
+
+
+def test_folded_occurrences_preserve_per_validator_severity(tmp_path: Path) -> None:
+    base = json.loads(JSONReporter(include_timestamp=False).render_all([ValidationResult(validator_name="PII")]))
+
+    pii = ValidationResult(validator_name="PII")
+    pii.add_finding(
+        Finding(
+            category="PII",
+            severity=Severity.LOW,
+            check_name="email_address",
+            message="Email address found",
+            file_path=_SKILL,
+            line_number=4,
+            metadata={"occurrences": [{"file": _SKILL, "line": 4}, {"file": _SKILL, "line": 10}]},
+        )
+    )
+    optional = ValidationResult(validator_name="OPTIONAL_PII")
+    optional.add_finding(
+        Finding(
+            category="PII",
+            severity=Severity.HIGH,
+            check_name="email_address",
+            message="Email address found",
+            file_path=_SKILL,
+            line_number=20,
+        )
+    )
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([pii, optional]))
+
+    [group] = new["finding_groups"]
+    assert group["severity"] == "high"
+    assert len(group["occurrences"]) == 3
+
+    diff = diff_reports(base, new)
+    assert [(item.line_number, item.severity) for item in diff.new] == [(4, "low"), (10, "low")]
+    assert diff.coverage_warning is not None
+    assert "base report did not run OPTIONAL_PII" in diff.coverage_warning
+
+    base_file = tmp_path / "base.json"
+    new_file = tmp_path / "new.json"
+    _write(base_file, base)
+    _write(new_file, new)
+    result = CliRunner().invoke(cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new=high"])
+    assert result.exit_code == 0, result.output
+
+
 def test_group_provenance_fallback_when_occurrence_has_no_validator() -> None:
     base = {
         "version": "1",

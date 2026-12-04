@@ -7,7 +7,7 @@
 A quality score is ``<score>/100 <grade>`` (the lowest score, plus a skill
 count, when several skills were scored), using the same grade thresholds as
 the quality check. A run with no score shows the headline ``passed``,
-``failed``, or ``incomplete``. Color follows the score, except a failed run is
+``failed``, or ``incomplete``. Color follows the shown score and grade, except a failed run is
 always red and an incomplete scan is always light grey.
 """
 
@@ -83,17 +83,22 @@ def _quality_scores(results: Iterable[ValidationResult]) -> list[tuple[float, st
     return scores
 
 
-def _score_color(score: float) -> str:
-    shown = _shown_score(score)
-    if shown >= 90:
-        return "brightgreen"
-    if shown >= 80:
-        return "green"
-    if shown >= 70:
-        return "yellow"
-    if shown >= 50:
-        return "orange"
-    return "red"
+_COLOR_BANDS = ((90, "brightgreen"), (80, "green"), (70, "yellow"), (50, "orange"), (0, "red"))
+_GRADE_FLOOR = {grade: floor for floor, grade in QUALITY_GRADE_THRESHOLDS}
+
+
+def _band_color(score: float) -> str:
+    return next(color for floor, color in _COLOR_BANDS if score >= floor)
+
+
+def _score_color(score: float, grade: str) -> str:
+    """Return the color for *score*, never above the band of the recorded *grade*."""
+    # 89.96 is stored as 90.0 with grade B: color it as a B, not with the A color.
+    ceiling = _GRADE_FLOOR[grade]
+    for floor, _ in QUALITY_GRADE_THRESHOLDS:
+        if floor > ceiling:
+            score = min(score, math.nextafter(floor, -math.inf))
+    return _band_color(score)
 
 
 def _resolved_score(entry: tuple[float, str | None]) -> tuple[float, str]:
@@ -102,18 +107,14 @@ def _resolved_score(entry: tuple[float, str | None]) -> tuple[float, str]:
     return shown, grade or score_to_grade(shown)
 
 
-def _score_message(scores: list[tuple[float, str | None]]) -> str:
+def _lowest_score(scores: list[tuple[float, str | None]]) -> tuple[float, str]:
     # The stored score is rounded but its grade was taken before rounding, so 89.96 is
     # stored as 90.0 with grade B. Show the recorded grade; regrade only when it is missing.
     # When skills tie on the rounded score, pick the lower grade regardless of catalog order.
-    lowest, grade = min(
+    return min(
         (_resolved_score(entry) for entry in scores),
         key=lambda entry: (entry[0], _GRADE_RANK[entry[1]]),
     )
-    message = f"{_score_text(lowest)}/100 {grade}"
-    if len(scores) > 1:
-        message += f" ({len(scores)} skills)"
-    return message
 
 
 def badge_payload(results: Iterable[ValidationResult]) -> dict[str, object]:
@@ -123,8 +124,11 @@ def badge_payload(results: Iterable[ValidationResult]) -> dict[str, object]:
     status = resolve_run_status(recorded).headline
     if scores:
         label = "skill quality"
-        message = _score_message(scores)
-        color = _score_color(min(score for score, _ in scores))
+        lowest, grade = _lowest_score(scores)
+        message = f"{_score_text(lowest)}/100 {grade}"
+        if len(scores) > 1:
+            message += f" ({len(scores)} skills)"
+        color = _score_color(lowest, grade)
     else:
         label = "skillevaluator"
         message = status.value

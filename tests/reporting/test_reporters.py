@@ -3401,6 +3401,7 @@ def test_badge_keeps_the_recorded_grade_at_the_rounding_boundary() -> None:
     result = ValidationResult(validator_name="QUALITY")
     result.metadata["quality_scores"] = {"overall_score": 90.0, "grade": "B"}
     assert badge_payload([result])["message"] == "90/100 B"
+    assert badge_payload([result])["color"] == "green"
 
     folder = ValidationResult(validator_name="QUALITY")
     folder.metadata["quality_scores_all"] = [
@@ -3408,10 +3409,39 @@ def test_badge_keeps_the_recorded_grade_at_the_rounding_boundary() -> None:
         {"overall_score": 90.0, "grade": "B"},
     ]
     assert badge_payload([folder])["message"] == "90/100 B (2 skills)"
+    assert badge_payload([folder])["color"] == "green"
 
     missing = ValidationResult(validator_name="QUALITY")
     missing.metadata["quality_scores"] = {"overall_score": 90.0}
     assert badge_payload([missing])["message"] == "90/100 A"
+    assert badge_payload([missing])["color"] == "brightgreen"
+
+
+@pytest.mark.parametrize(
+    ("score", "grade", "message", "color"),
+    [
+        (90.0, "B", "90/100 B", "green"),
+        (80.0, "C", "80/100 C", "yellow"),
+        (70.0, "D", "70/100 D", "orange"),
+        (89.96, "B", "90/100 B", "green"),
+    ],
+)
+def test_badge_color_never_sits_above_the_recorded_grade(score: float, grade: str, message: str, color: str) -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": score, "grade": grade}
+    payload = badge_payload([result])
+    assert payload["message"] == message
+    assert payload["color"] == color
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf"), True, "90", None])
+def test_badge_ignores_a_score_that_is_not_a_finite_number(score: object) -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": score, "grade": "A"}
+    payload = badge_payload([result])
+    _assert_shields_endpoint(payload)
+    assert payload["label"] == "skillevaluator"
+    assert payload["message"] == "passed"
 
 
 @pytest.mark.parametrize(
@@ -3434,6 +3464,7 @@ def test_badge_breaks_score_ties_with_the_lower_recorded_grade(entries: list[dic
         result.metadata["quality_scores"] = entry
         separate.append(result)
     assert badge_payload(separate)["message"] == "90/100 B (2 skills)"
+    assert badge_payload(separate)["color"] == "green"
 
 
 def test_badge_multi_skill_uses_lowest_score_and_count() -> None:

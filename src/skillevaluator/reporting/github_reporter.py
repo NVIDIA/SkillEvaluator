@@ -783,7 +783,8 @@ def _summary_message(counts: tuple[int, int, int, int], omitted: int, report_for
     text = f"{checked} {skill_word} checked, {passed} passed, {failed} failed, {incomplete} incomplete"
     if omitted:
         text += f". {omitted} more were not annotated (GitHub limits 10 errors, 10 warnings, and 10 notices per step)."
-        file_reports = ", ".join(fmt for fmt in report_formats if fmt not in {"cli", "github"})
+        # The badge holds only the score or headline, so it cannot show omitted findings.
+        file_reports = ", ".join(fmt for fmt in report_formats if fmt not in {"cli", "github", "badge"})
         if file_reports:
             text += f" See the requested file reports ({file_reports})."
         else:

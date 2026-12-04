@@ -89,7 +89,7 @@ Never print, echo, or commit API keys; keep them in the host environment.
 | CI-safe keyless gate | `skillevaluator validate <skills-dir> --profile default --tiers 1 -r json,markdown,sarif -o reports` | scanners |
 | CI test report (JUnit XML) | add `junit` to `-r`, for example `-r json,sarif,junit` | same as the gate |
 | GitHub Actions annotations | add `github` to `-r`, for example `-r cli,github` | same as the gate |
-| README badge (shields.io endpoint JSON) | add `badge` to `-r`, for example `-r json,badge` | same as the gate |
+| README badge (shields.io endpoint JSON) | `skillevaluator quality-check <skill-or-folder> -r badge -o reports` (fixed name `skillevaluator-quality.badge.json`) | nothing |
 | Set up repo CI | `skillevaluator ci init` | GitHub checkout |
 
 Full flag tables: [Tier 1](references/commands-tier1.md),

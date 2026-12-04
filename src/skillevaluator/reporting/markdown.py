@@ -231,7 +231,7 @@ class MarkdownReporter(ReporterBase):
         skip_count = sum(1 for r in results if is_cleanly_skipped(r))
         advisory_skip_count = sum(1 for r in results if is_advisory_agent_eval_skip(r))
         executed_count = len(results) - skip_count
-        passed_count = sum(1 for r in results if result_status(r) == Status.PASSED)
+        passed_count = sum(1 for r in results if run_status.of(r) == Status.PASSED)
         status = "⚠️ INCOMPLETE" if has_incomplete else "✅ PASSED" if all_passed else "❌ FAILED"
         lines.append(f"**Status:** {status}")
         publication = assess_publication(results, expected_skill_name=self.expected_skill_name)
@@ -284,10 +284,10 @@ class MarkdownReporter(ReporterBase):
         lines.append(f"| Validators Run | {executed_count} |")
         lines.append(f"| ✅ Passed | {passed_count} |")
         lines.append(
-            f"| ❌ Failed | {sum(1 for r in results if result_status(r) == Status.FAILED and not is_advisory_agent_eval_skip(r))} |"
+            f"| ❌ Failed | {sum(1 for r in results if run_status.of(r) == Status.FAILED and not is_advisory_agent_eval_skip(r))} |"
         )
         # A scan that did not finish is listed here even when a blocking finding fails its result.
-        incomplete_count = sum(1 for r in results if r.is_incomplete or result_status(r) == Status.INCOMPLETE)
+        incomplete_count = sum(1 for r in results if r.is_incomplete or run_status.of(r) == Status.INCOMPLETE)
         lines.append(f"| ⚠️ Incomplete | {incomplete_count} |")
         if skip_count:
             lines.append(f"| ⏭️ Skipped | {skip_count} |")

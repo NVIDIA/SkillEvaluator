@@ -86,22 +86,33 @@ def test_report_surfaces_share_failure_precedence():
 
 
 @pytest.mark.parametrize(
-    ("verdict", "heading", "failed", "incomplete"),
-    [("fail", "### ❌ AGENT_EVAL", 1, 0), ("inconclusive", "### ⚠️ INCOMPLETE AGENT_EVAL", 0, 1)],
+    ("name", "metadata", "heading", "failed", "incomplete"),
+    [
+        ("AGENT_EVAL", {"agent_eval": {"verdict": "fail", "summary": {"verdict": "fail"}}}, "### ❌ AGENT_EVAL", 1, 0),
+        (
+            "AGENT_EVAL",
+            {"agent_eval": {"verdict": "inconclusive", "summary": {"verdict": "inconclusive"}}},
+            "### ⚠️ INCOMPLETE AGENT_EVAL",
+            0,
+            1,
+        ),
+        ("QUALITY", {"quality_scores": {"grade": "B"}, "confirmed_failure": True}, "### ❌ B QUALITY", 1, 0),
+    ],
+    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure"],
 )
-def test_markdown_counts_a_completed_tier3_run_by_its_verdict(verdict, heading, failed, incomplete):
+def test_markdown_counts_a_result_stored_as_passed_by_its_status(name, metadata, heading, failed, incomplete):
     from skillevaluator.reporting.html import HTMLReporter
     from skillevaluator.reporting.markdown import MarkdownReporter
 
     schema = ValidationResult(validator_name="SCHEMA")
     schema.add_success("schema", "Schema passed")
-    # A completed Tier 3 run is stored as passed whatever its verdict.
-    tier3 = ValidationResult(validator_name="AGENT_EVAL")
-    tier3.add_success("agent_eval", f"Tier 3 evaluation complete: verdict {verdict.upper()}")
-    tier3.metadata["agent_eval"] = {"verdict": verdict, "summary": {"verdict": verdict}}
+    # Stored as passed: a completed Tier 3 run whatever its verdict, and a graded result with a confirmed failure.
+    result = ValidationResult(validator_name=name)
+    result.add_success(name.lower(), f"{name} complete")
+    result.metadata.update(metadata)
 
-    markdown = MarkdownReporter().render_all([schema, tier3])
-    html = HTMLReporter().render_all([schema, tier3])
+    markdown = MarkdownReporter().render_all([schema, result])
+    html = HTMLReporter().render_all([schema, result])
     embedded = re.search(r'<script id="report-data" type="application/json">(.*?)</script>', html, re.DOTALL)
     assert embedded is not None
     assert json.loads(embedded.group(1))["summary"]["passed_count"] == 1

@@ -144,10 +144,11 @@ class Finding:
 
     @property
     def is_passing_advisory(self) -> bool:
-        """Whether a skill that passed carried this finding into a folder report and it still blocks nothing.
+        """Whether a member finding can be advisory and currently blocks nothing.
 
-        Only ``merge_advisories_with_prefix`` records ``collection_skill``. Any other finding of a folder report is
-        from a skill that failed, and a policy that raises a carried advisory to a blocking severity ends this.
+        Folder producers mark severity-governed members with ``collection_skill``;
+        independent gate failures remain unmarked. Policy can raise or lower a
+        marked finding's severity without losing the member's current outcome.
         """
         return isinstance(self.metadata, dict) and "collection_skill" in self.metadata and not self.is_blocking
 

@@ -191,8 +191,8 @@ def _catalog_document(alpha: float, beta: float) -> dict:
     """A folder catalog in the shape ``JSONReporter`` writes for ``-r json``.
 
     The collection average has no ``skill_name``. The reporter copies
-    ``metadata["quality_scores_all"]`` onto the result, which is the per-skill
-    list a saved catalog report actually contains.
+    ``metadata["quality_scores_all"]`` onto the result as ``quality_all``, which
+    is the per-skill list a saved catalog report actually contains.
     """
     quality = ValidationResult(validator_name="QUALITY")
     quality.metadata["quality_scores"] = {
@@ -209,7 +209,7 @@ def _catalog_document(alpha: float, beta: float) -> dict:
     row = document["results"][0]
     assert "metadata" not in row
     assert "skill_name" not in row["quality"]
-    assert [item["skill_name"] for item in row["quality_scores_all"]] == ["alpha", "beta"]
+    assert [item["skill_name"] for item in row["quality_all"]] == ["alpha", "beta"]
     return document
 
 
@@ -740,7 +740,7 @@ def test_duplicate_catalog_skill_names_are_not_compared() -> None:
     base = _catalog_document(70, 80)
     new = _catalog_document(74, 80)
     for document in (base, new):
-        document["results"][0]["quality_scores_all"][1]["skill_name"] = "alpha"
+        document["results"][0]["quality_all"][1]["skill_name"] = "alpha"
 
     diff = diff_reports(base, new)
     payload = json.loads(render_json(diff))
@@ -755,7 +755,7 @@ def test_duplicate_catalog_skill_names_are_not_compared() -> None:
 def test_huge_integer_score_is_ignored() -> None:
     base = _catalog_document(70, 80)
     new = _catalog_document(74, 80)
-    new["results"][0]["quality_scores_all"][0]["overall_score"] = 10**400
+    new["results"][0]["quality_all"][0]["overall_score"] = 10**400
 
     by_name = {skill.name: skill for skill in diff_reports(base, new).skills}
 

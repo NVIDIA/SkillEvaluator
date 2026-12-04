@@ -643,9 +643,9 @@ def _skill_scores(report: dict[str, Any]) -> tuple[dict[str, float], set[str]]:
     A single skill is ``results[].quality`` and the same dict in
     ``quality_summary``, both with ``skill_name``. A catalog stores the
     collection average there (no ``skill_name``) and one dict per skill on
-    ``results[].quality_scores_all``. A catalog names each skill by its
+    ``results[].quality_all``. A catalog names each skill by its
     folder name, so two nested skills can share one; such a name appears
-    more than once in one ``quality_scores_all`` list and is not compared.
+    more than once in one ``quality_all`` list and is not compared.
     """
     scores: dict[str, float] = {}
     ambiguous: set[str] = set()
@@ -654,7 +654,7 @@ def _skill_scores(report: dict[str, Any]) -> tuple[dict[str, float], set[str]]:
             continue
         _record_score(scores, row.get("quality"))
         seen: set[str] = set()
-        for item in _list(row.get("quality_scores_all")):
+        for item in _list(row.get("quality_all")):
             name = _record_score(scores, item)
             if name is not None:
                 if name in seen:

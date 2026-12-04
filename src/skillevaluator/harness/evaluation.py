@@ -53,16 +53,20 @@ def discover_targets(target: Path) -> HarnessTargets:
     except (SecurePathError, OSError) as exc:
         return HarnessTargets(problem=f"Target discovery is incomplete: {exc}")
     plugins = sorted({root for file in files if (root := resolve_plugin_root(target / file.relative_path)) is not None})
-    # A package owns its own nested layout. Its selected view decides which of
-    # those members are components, including any nested package-like folders.
-    plugins = [root for root in plugins if not any(parent in plugins for parent in root.parents)]
+    skill_dirs = {
+        (target / file.relative_path).parent for file in files if file.relative_path.name in SKILL_MANIFEST_VARIANTS
+    }
+    # Each artifact owns its nested layout, including skill templates that
+    # contain package manifests. A plugin takes precedence at the same root.
+    # Conventional manifest resolution may canonicalize trusted system aliases
+    # such as /var. Compare identities while preserving the source spelling.
+    owners = {root.resolve() for root in set(plugins) | skill_dirs}
+    plugins = [root for root in plugins if not any(parent in owners for parent in root.resolve().parents)]
+    plugin_roots = {root.resolve() for root in plugins}
     skills = sorted(
-        {
-            (target / file.relative_path).parent
-            for file in files
-            if file.relative_path.name in SKILL_MANIFEST_VARIANTS
-            and not any((target / file.relative_path).is_relative_to(root) for root in plugins)
-        }
+        root
+        for root in skill_dirs
+        if root.resolve() not in plugin_roots and not any(parent in owners for parent in root.resolve().parents)
     )
     return HarnessTargets(plugins=plugins, skills=skills)
 

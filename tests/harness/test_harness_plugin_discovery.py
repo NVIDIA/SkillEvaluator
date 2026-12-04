@@ -4,6 +4,7 @@
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -185,6 +186,51 @@ def test_collection_preserves_native_plugin_coverage_and_child_ownership(
         assert row["parent_plugin"] == str(root)
         assert row["requires_plugin_load"]
         assert row["status"] != "loads"
+
+
+@pytest.mark.parametrize("relative", [".claude-plugin/plugin.json", "plugin.yaml", "openclaw.plugin.json"])
+@pytest.mark.parametrize("has_sibling_plugin", [False, True])
+def test_collection_skill_owns_nested_plugin_templates(tmp_path: Path, relative: str, has_sibling_plugin: bool):
+    collection = tmp_path.resolve()
+    skill = _skill(collection, "demo").parent
+    _manifest(skill / "templates", relative, id="template", configSchema={})
+    _skill(skill / "templates", "skills/nested")
+    sibling = collection / "sibling"
+    if has_sibling_plugin:
+        _manifest(sibling, ".claude-plugin/plugin.json")
+
+    targets = discover_targets(collection)
+    assert targets.skills == [skill]
+    assert targets.plugins == ([sibling] if has_sibling_plugin else [])
+    profiles = load_profiles()
+    direct = evaluate_target(skill, profiles)
+    combined = evaluate_target(collection, profiles)
+    assert combined[str(skill)] == direct[str(skill)]
+    if not has_sibling_plugin:
+        assert combined == direct
+
+
+@pytest.mark.parametrize("relative", [".claude-plugin/plugin.json", "plugin.yaml", "openclaw.plugin.json"])
+def test_collection_plugin_wins_over_skill_at_same_root(tmp_path: Path, relative: str):
+    root = _skill(tmp_path.resolve(), "mixed").parent
+    _manifest(root, relative, id="mixed", configSchema={})
+
+    targets = discover_targets(root.parent)
+    assert targets.plugins == [root]
+    assert not targets.skills
+
+
+def test_collection_ownership_compares_trusted_system_aliases():
+    # macOS returns /var here, while conventional plugin manifests resolve to
+    # /private/var. Keep the original root spelling to exercise that boundary.
+    with TemporaryDirectory() as directory:
+        collection = Path(directory)
+        skill = _skill(collection, "demo").parent
+        _manifest(skill / "templates", ".claude-plugin/plugin.json")
+
+        targets = discover_targets(collection)
+        assert targets.skills == [skill]
+        assert not targets.plugins
 
 
 def test_symlink_component_is_incomplete_not_empty_success(tmp_path: Path):

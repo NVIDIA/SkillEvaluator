@@ -181,6 +181,15 @@ BANNED_PACKAGES = [
 # File extensions to scan
 SCANNABLE_EXTENSIONS = {".py", ".sh", ".yaml", ".yml", ".json", ".md", ".mdc", ".txt"}
 
+# Source languages whose line comments start with "//" and not "#".
+SLASH_COMMENT_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx"})
+
+# File extensions the PII scan reads: the ones above, those source languages and Ruby.
+PII_SCANNABLE_EXTENSIONS = frozenset(SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"})
+
+# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment.
+LINE_COMMENT_PREFIXES = {".rb": ("#",), **dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",))}
+
 # Directories to skip at any depth during Tier 1 file-tree walks (scan artifact roots, version snapshots, build caches).
 SCAN_EXCLUDED_DIRS = frozenset(
     {

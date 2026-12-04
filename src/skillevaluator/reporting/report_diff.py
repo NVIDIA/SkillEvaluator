@@ -515,13 +515,16 @@ def _finding_occurrence_ids(finding: dict[str, Any], finding_id: str) -> list[st
         return occurrence_ids
     file_path = finding.get("file_path")
     line_number = finding.get("line_number")
+    skill_path = metadata.get("collection_skill_path")
     for item in listed:
         if not isinstance(item, dict) or "file" not in item:
             continue
         item_file, item_line = item.get("file"), item.get("line")
         if item_file == file_path and item_line == line_number:
             continue
-        occurrence_ids.append(Finding.occurrence_id_for(finding_id, item_file, item_line))
+        occurrence_ids.append(
+            Finding.occurrence_id_for(finding_id, item_file, item_line, collection_skill_path=skill_path)
+        )
     return occurrence_ids
 
 

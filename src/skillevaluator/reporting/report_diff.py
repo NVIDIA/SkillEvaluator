@@ -14,10 +14,11 @@ that prefix comes from the reports' absolute ``target_path`` values, or else
 from where ``SKILL.md`` sits in each report, and paths stay as written when
 neither establishes it. A catalog member label such as ``[alpha] `` is kept
 and only the path after it is rewritten.
-Severity on a new location comes from the report that contains it (the newer
-report, for anything still present). Findings whose validators did not run (or
-were cleanly skipped) in the other report are excluded from comparison with a
-coverage warning.
+Severity on a location comes from the report's covered per-validator findings
+(falling back to the group severity when per-validator findings are absent), so
+an uncovered validator cannot raise a comparable location's severity. Findings
+whose validators did not run (or were cleanly skipped) in the other report are
+excluded from comparison with a coverage warning.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from skillevaluator.models.result import Finding
 from skillevaluator.reporting.finding_summary import _SEVERITY_ORDER
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.structured_data import load_bounded_json, read_bounded_file
@@ -143,10 +145,10 @@ def _list(value: object) -> list[Any]:
 
 def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     """Return locations added or removed, and quality scores paired by skill name."""
-    base_locations, base_validators = _index_occurrences(base, "base")
-    new_locations, new_validators = _index_occurrences(new, "new")
     base_coverage = _covered_validators(base)
     new_coverage = _covered_validators(new)
+    base_locations, base_validators = _index_occurrences(base, "base", new_coverage)
+    new_locations, new_validators = _index_occurrences(new, "new", base_coverage)
     covered_base = {
         key: item for key, item in base_locations.items() if _is_covered(base_validators[key], new_coverage)
     }
@@ -420,10 +422,13 @@ def _occurrence_dict(item: DiffOccurrence) -> dict[str, Any]:
 
 
 def _index_occurrences(
-    report: dict[str, Any], label: str
+    report: dict[str, Any],
+    label: str,
+    other_coverage: frozenset[str] | None,
 ) -> tuple[dict[tuple[str, str], DiffOccurrence], dict[tuple[str, str], frozenset[str]]]:
     if not isinstance(report, dict) or "version" not in report or not isinstance(report.get("finding_groups"), list):
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
+    covered_severities, result_group_severities = _result_severities(report, other_coverage)
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
     validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
     for group in report["finding_groups"]:
@@ -447,7 +452,13 @@ def _index_occurrences(
                 raise ReportDiffError(
                     f"not a SkillEvaluator JSON report: {label}: finding occurrence is missing occurrence_id"
                 )
-            item = _occurrence(group, finding_id, raw, occurrence_id)
+            severity = _resolve_occurrence_severity(
+                group,
+                raw,
+                covered_severities.get((finding_id, occurrence_id)),
+                result_group_severities.get(finding_id),
+            )
+            item = _occurrence(group, finding_id, raw, occurrence_id, severity)
             key = (item.finding_id, item.occurrence_id)
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
@@ -455,6 +466,88 @@ def _index_occurrences(
             row_validators = _occurrence_validators(raw, group_validators)
             validators_by_key[key] = validators_by_key.get(key, frozenset()) | row_validators
     return indexed, validators_by_key
+
+
+def _result_severities(
+    report: dict[str, Any],
+    other_coverage: frozenset[str] | None,
+) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
+    """Collect per-occurrence severities from covered ``results[].findings[]``.
+
+    Returns ``(covered_occurrence_severities, all_group_severities)``.
+    ``covered_occurrence_severities`` keeps only validators covered by
+    ``other_coverage`` so an uncovered validator cannot raise a comparable
+    occurrence's severity through a shared group maximum.
+    """
+    covered_severities: dict[tuple[str, str], str] = {}
+    group_severities: dict[str, str] = {}
+    for row in _list(report.get("results")):
+        if not isinstance(row, dict):
+            continue
+        validator = _text(row.get("validator")).strip()
+        row_validators = frozenset({validator}) if validator else frozenset()
+        skipped = bool(row.get("skipped") or row.get("status") in {"skipped", "not_run"})
+        covered = not skipped and _is_covered(row_validators, other_coverage)
+        for finding in _list(row.get("findings")):
+            if not isinstance(finding, dict):
+                continue
+            finding_id = _text(finding.get("finding_id")).strip()
+            severity = _text(finding.get("severity")).strip().lower()
+            if not finding_id or not severity:
+                continue
+            _keep_higher_severity(group_severities, finding_id, severity)
+            if not covered:
+                continue
+            for occurrence_id in _finding_occurrence_ids(finding, finding_id):
+                _keep_higher_severity(covered_severities, (finding_id, occurrence_id), severity)
+    return covered_severities, group_severities
+
+
+def _finding_occurrence_ids(finding: dict[str, Any], finding_id: str) -> list[str]:
+    """Return every occurrence ID one raw per-validator finding contributes."""
+    occurrence_ids: list[str] = []
+    occurrence_id = finding.get("occurrence_id")
+    if isinstance(occurrence_id, str) and occurrence_id:
+        occurrence_ids.append(occurrence_id)
+    metadata = finding.get("metadata")
+    listed = metadata.get("occurrences") if isinstance(metadata, dict) else None
+    if not isinstance(listed, list):
+        return occurrence_ids
+    file_path = finding.get("file_path")
+    line_number = finding.get("line_number")
+    for item in listed:
+        if not isinstance(item, dict) or "file" not in item:
+            continue
+        item_file, item_line = item.get("file"), item.get("line")
+        if item_file == file_path and item_line == line_number:
+            continue
+        occurrence_ids.append(Finding.occurrence_id_for(finding_id, item_file, item_line))
+    return occurrence_ids
+
+
+def _keep_higher_severity(mapping: dict[Any, str], key: Any, severity: str) -> None:
+    current = mapping.get(key)
+    if current is None or _severity_rank(severity) > _severity_rank(current):
+        mapping[key] = severity
+
+
+def _resolve_occurrence_severity(
+    group: dict[str, Any],
+    raw: dict[str, Any],
+    covered_severity: str | None,
+    result_group_severity: str | None,
+) -> str:
+    group_severity = _text(group.get("severity")).strip().lower()
+    raw_severity = _text(raw.get("severity")).strip().lower()
+    if covered_severity is not None:
+        if (
+            group_severity
+            and result_group_severity is not None
+            and _severity_rank(group_severity) > _severity_rank(result_group_severity)
+        ):
+            return group_severity
+        return covered_severity
+    return raw_severity or group_severity
 
 
 def _validator_names(values: object) -> frozenset[str]:
@@ -474,7 +567,7 @@ def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
 
     A cleanly skipped result does not count as coverage.
     """
-    rows = report.get("results")
+    rows = report.get("results") if isinstance(report, dict) else None
     if not isinstance(rows, list):
         return None
     covered: set[str] = set()
@@ -516,7 +609,13 @@ def _coverage_warning(
     return f"warning: validator coverage differs ({detail}); findings from uncovered validators are excluded"
 
 
-def _occurrence(group: dict[str, Any], finding_id: str, raw: dict[str, Any], occurrence_id: str) -> DiffOccurrence:
+def _occurrence(
+    group: dict[str, Any],
+    finding_id: str,
+    raw: dict[str, Any],
+    occurrence_id: str,
+    severity: str,
+) -> DiffOccurrence:
     line_number = raw.get("line_number")
     if isinstance(line_number, bool) or not isinstance(line_number, int):
         line_number = None
@@ -525,7 +624,7 @@ def _occurrence(group: dict[str, Any], finding_id: str, raw: dict[str, Any], occ
     return DiffOccurrence(
         finding_id=finding_id,
         occurrence_id=occurrence_id,
-        severity=_text(group.get("severity")).lower(),
+        severity=severity,
         category=_text(group.get("category")),
         check_name=_text(group.get("check_name")),
         message=_text(group.get("message")),

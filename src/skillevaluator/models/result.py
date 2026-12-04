@@ -206,6 +206,22 @@ class Finding:
         digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
         return f"SEF-{digest}"
 
+    @classmethod
+    def occurrence_id_for(
+        cls, finding_id: str, file_path: object, line_number: object, line_content: object = None
+    ) -> str:
+        """Return the occurrence ID for ``finding_id`` at one location."""
+        identity = "\x1f".join(
+            (
+                finding_id,
+                ("" if file_path is None else str(file_path)).replace("\\", "/"),
+                str(line_number) if line_number is not None else "",
+                cls._normalize_identity_text(line_content),
+            )
+        )
+        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
+        return f"SEO-{digest}"
+
     def location_occurrence_id(self, file_path: object, line_number: object, line_content: object = None) -> str:
         """Return the occurrence ID this finding has at another location.
 
@@ -214,16 +230,7 @@ class Finding:
         give each of them an ID this way. At the finding's own location and
         line content it equals ``occurrence_id``.
         """
-        identity = "\x1f".join(
-            (
-                self.finding_id,
-                ("" if file_path is None else str(file_path)).replace("\\", "/"),
-                str(line_number) if line_number is not None else "",
-                self._normalize_identity_text(line_content),
-            )
-        )
-        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
-        return f"SEO-{digest}"
+        return self.occurrence_id_for(self.finding_id, file_path, line_number, line_content)
 
     @property
     def occurrence_id(self) -> str:

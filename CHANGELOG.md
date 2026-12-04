@@ -16,6 +16,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 schema check no longer treats a `# comment` inside a fenced code
+  block or an HTML comment, or a `#` heading that renders empty such as
+  `# <!-- Draft title -->`, as the SKILL.md title, so a skill without a visible
+  `# Title` heading gets the HIGH `body_heading` finding again.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

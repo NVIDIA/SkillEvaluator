@@ -8,15 +8,17 @@ pass-dependent statistics use the canonical Tier 3 attempt verdict. The
 collector does all file I/O and hands this module plain observations, so the
 functions here are pure and deterministic.
 
-The blocks produced here (``lift_uncertainty``, ``reliability``, ``cost``,
-``token_efficiency``, ``context_cost_measured``, ``lift_ladder`` and
-``integration_completeness``) follow the shared C4 statistics contract.
+The blocks produced here (``lift_uncertainty``, ``power_planning``,
+``reliability``, ``cost``, ``token_efficiency``, ``context_cost_measured``,
+``lift_ladder`` and ``integration_completeness``) follow the shared C4
+statistics contract.
 """
 
 from __future__ import annotations
 
 import math
 import random
+import statistics
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -30,6 +32,8 @@ from skillevaluator.constants import (
     LIFT_BOOTSTRAP_TAIL_RESAMPLES,
     LIFT_CI_LOW_PRECISION_WIDTH,
     LIFT_CI_MIN_PAIRED_CASES,
+    POWER_ANALYSIS_ALPHA,
+    POWER_ANALYSIS_TARGET,
     TOKEN_EFFICIENCY_HALF_LIFE,
 )
 from skillevaluator.tier3.attempt_verdict import attempt_verdict
@@ -48,6 +52,7 @@ from skillevaluator.tier3.runtime_arms import ARM_LOOSE_PARTS, ARM_SUM_OF_PARTS,
 
 LIFT_UNCERTAINTY_METHOD = "paired_case_bootstrap"
 INTERACTION_UNCERTAINTY_METHOD = "paired_case_interaction_bootstrap"
+POWER_PLANNING_METHOD = "normal_approximation_paired_deltas"
 CONTEXT_COST_METHOD = "paired_first_turn_prompt_tokens"
 
 PRECISION_ADEQUATE = "adequate"
@@ -64,6 +69,7 @@ _JUDGE_METRICS = ("accuracy", "goal_accuracy", "behavior_check")
 # ``lift_ladder`` is ``None`` unless the agent ran a loose-parts arm.
 STATISTICS_BLOCKS = (
     "lift_uncertainty",
+    "power_planning",
     "reliability",
     "cost",
     "token_efficiency",
@@ -76,7 +82,7 @@ STATISTICS_BLOCKS = (
 # The blocks an ordinary skill run (two plain arms) reports on each agent. The
 # collector writes them to statistics.json and the agent's results; the report
 # loader reads them back.
-RUN_STATISTICS_FIELDS = ("lift_uncertainty", "reliability")
+RUN_STATISTICS_FIELDS = ("lift_uncertainty", "power_planning", "reliability")
 
 _SUCCEEDED = "succeeded"
 
@@ -594,6 +600,18 @@ def _resample_means(deltas: Sequence[float], *, resamples: int, seed: int) -> li
     return [math.fsum(rng.choices(deltas, k=n_cases)) / n_cases for _ in range(resamples)]
 
 
+def _paired_case_deltas(treatment: Mapping[str, float], control: Mapping[str, float]) -> list[float]:
+    """``treatment - control`` for every case both arms scored, in case-id order."""
+    paired = sorted(
+        case
+        for case in set(treatment) & set(control)
+        if _case_id(case) is not None
+        and _logical_score(treatment[case]) is not None
+        and _logical_score(control[case]) is not None
+    )
+    return [float(treatment[case_id]) - float(control[case_id]) for case_id in paired]
+
+
 def paired_case_bootstrap(
     treatment: Mapping[str, float],
     control: Mapping[str, float],
@@ -616,15 +634,9 @@ def paired_case_bootstrap(
     with the seed. With fewer cases the bounds are the extreme resampled means,
     which the minimum already reaches.
     """
-    paired = sorted(
-        case
-        for case in set(treatment) & set(control)
-        if _case_id(case) is not None
-        and _logical_score(treatment[case]) is not None
-        and _logical_score(control[case]) is not None
+    result = case_mean_bootstrap(
+        _paired_case_deltas(treatment, control), resamples=resamples, seed=seed, confidence=confidence, _means=_means
     )
-    deltas = [float(treatment[case_id]) - float(control[case_id]) for case_id in paired]
-    result = case_mean_bootstrap(deltas, resamples=resamples, seed=seed, confidence=confidence, _means=_means)
     result["method"] = LIFT_UNCERTAINTY_METHOD
     return result
 
@@ -813,6 +825,101 @@ def lift_by_case_type(
             "reason": reason,
         }
     return split
+
+
+# ---------------------------------------------------------------------------
+# Power planning: what this run could detect, and what a target lift needs
+# ---------------------------------------------------------------------------
+
+# The smallest lift the reporting treats as worth resolving: the width the lift
+# precision rule already calls "narrow" (:func:`lift_precision`). It is a
+# reporting convention, not a verdict threshold.
+POWER_PLANNING_TARGET_LIFT = LIFT_CI_LOW_PRECISION_WIDTH
+
+
+def _normal_quantiles(alpha: float, power: float) -> tuple[float, float]:
+    """Two-sided normal quantile for *alpha* and one-sided normal quantile for *power*."""
+    normal = statistics.NormalDist()
+    return normal.inv_cdf(1.0 - alpha / 2.0), normal.inv_cdf(power)
+
+
+def minimum_detectable_lift(
+    deltas: Sequence[float],
+    *,
+    alpha: float = POWER_ANALYSIS_ALPHA,
+    power: float = POWER_ANALYSIS_TARGET,
+) -> float | None:
+    """Smallest mean paired lift this many cases could detect at *power*.
+
+    A two-sided normal-approximation test of the mean of *deltas*, the per-case
+    paired score differences. ``None`` when fewer than two cases were paired or
+    every difference is identical, so there is no spread to measure. Advisory
+    only: it changes no score or verdict.
+    """
+    if len(deltas) < 2:
+        return None
+    spread = statistics.stdev(deltas)
+    if spread == 0:
+        return None
+    z_alpha, z_power = _normal_quantiles(alpha, power)
+    return round((z_alpha + z_power) * spread / math.sqrt(len(deltas)), 4)
+
+
+def required_cases_for_lift(
+    deltas: Sequence[float],
+    target_lift: float,
+    *,
+    alpha: float = POWER_ANALYSIS_ALPHA,
+    power: float = POWER_ANALYSIS_TARGET,
+) -> int | None:
+    """Paired cases needed to detect *target_lift* with the spread of *deltas*.
+
+    The normal-approximation sample size, never below the cases this run
+    already paired. ``None`` when fewer than two cases were paired, every
+    difference is identical, or *target_lift* is not positive. Advisory only.
+    """
+    n_cases = len(deltas)
+    if n_cases < 2 or target_lift <= 0:
+        return None
+    variance = statistics.variance(deltas)
+    if variance == 0:
+        return None
+    z_alpha, z_power = _normal_quantiles(alpha, power)
+    required = math.ceil((z_alpha + z_power) ** 2 * variance / target_lift**2)
+    return max(required, n_cases)
+
+
+def power_planning(
+    treatment: Mapping[str, float],
+    control: Mapping[str, float],
+    *,
+    alpha: float = POWER_ANALYSIS_ALPHA,
+    power: float = POWER_ANALYSIS_TARGET,
+    target_lift: float = POWER_PLANNING_TARGET_LIFT,
+) -> dict[str, Any]:
+    """Advisory power plan for the paired per-case differences of one comparison.
+
+    ``treatment`` and ``control`` map case ids to case-level mean scores, as
+    :func:`paired_case_bootstrap` does, so both blocks describe the same pairs.
+    ``minimum_detectable_lift`` is the smallest mean lift this run could
+    resolve; ``required_cases`` says how many pairs a *target_lift* would need
+    at the observed spread. Each is ``None`` when the run cannot support it, and
+    ``insufficient`` says so. Nothing here changes a score or verdict.
+    """
+    deltas = _paired_case_deltas(treatment, control)
+    detectable = minimum_detectable_lift(deltas, alpha=alpha, power=power)
+    return {
+        "method": POWER_PLANNING_METHOD,
+        "alpha": alpha,
+        "power": power,
+        "n_cases": len(deltas),
+        "minimum_detectable_lift": detectable,
+        "required_cases": {
+            "target_lift": target_lift,
+            "n": required_cases_for_lift(deltas, target_lift, alpha=alpha, power=power),
+        },
+        "insufficient": detectable is None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1631,6 +1738,11 @@ def build_agent_statistics(
     marks it ``partial`` with ``n_cases`` of ``expected_cases`` pairs instead of
     removing it. Reliability requires successful, complete execution. Cost
     and token blocks also retain failed attempts when every observation is available.
+    ``power_planning`` is advisory: it describes the same with-skill/baseline
+    pairs as the effectiveness interval. It is ``None`` when that comparison is
+    structurally invalid (a staged-parts baseline, a never-activated skill or no
+    paired case), but it is kept when the interval is only too imprecise to
+    resolve the target lift: the plan is what says how many pairs would.
 
     ``baseline_is_sum_of_parts`` marks a two-arm integration comparison,
     whose only baseline stages the member skills: its
@@ -1690,6 +1802,26 @@ def build_agent_statistics(
                 load_failures_by_case=load_failures_by_case,
                 _index=index,
             )
+    # Advisory only, on the same pairs as the effectiveness interval. Like that
+    # interval, it is withheld when the comparison is structurally invalid; an
+    # interval kept only because it is too imprecise still gets a plan, since the
+    # plan explains how many pairs would sharpen it.
+    power = None
+    if (
+        not baseline_is_sum_of_parts
+        and ARM_WITH not in never_activated
+        and with_arm is not None
+        and without_arm is not None
+    ):
+        treatment_scores, control_scores, _dimensions = shared_case_scores(
+            with_arm.trials,
+            without_arm.trials,
+            load_failures_by_case=load_failures_by_case,
+            _index=index,
+            _arms=(ARM_WITH, ARM_WITHOUT),
+        )
+        if treatment_scores:
+            power = power_planning(treatment_scores, control_scores)
     integration = None
     if not never_activated & {ARM_WITH, members_name}:
         integration = paired_lift(
@@ -1765,6 +1897,7 @@ def build_agent_statistics(
         }
     return {
         "lift_uncertainty": {"effectiveness": effectiveness, "integration": integration},
+        "power_planning": power,
         "reliability": reliability,
         "cost": cost,
         "token_efficiency": token_efficiency,

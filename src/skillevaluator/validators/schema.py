@@ -15,6 +15,7 @@ from typing import Any
 
 import yaml
 from markdown_it import MarkdownIt
+from markdown_it.token import Token
 from pydantic import ValidationError
 
 from skillevaluator.constants import (
@@ -233,12 +234,30 @@ def _duplicate_frontmatter_keys(frontmatter_yaml: str) -> list[tuple[str, int]]:
 _BODY_PARSER = MarkdownIt("commonmark")
 
 
+def _has_visible_text(inline: Token) -> bool:
+    """Return whether a heading's inline content has visible text or an image.
+
+    Raw HTML, such as a comment or an empty tag, and invisible characters
+    such as a zero-width space do not count.
+    """
+    return any(
+        child.type == "image"
+        or (
+            child.type != "html_inline"
+            and any(not char.isspace() and unicodedata.category(char) != "Cf" for char in child.content)
+        )
+        for child in inline.children or []
+    )
+
+
 def _has_atx_title(body: str) -> bool:
     """Return whether the body has a non-empty ``# Title`` heading.
 
     Parsing the Markdown keeps a ``# comment`` line inside a fenced code
     block or an HTML comment, or a heading nested in a blockquote or list
-    item, from counting as the skill's title.
+    item, from counting as the skill's title. A heading whose only content
+    is raw HTML, such as a comment, renders as an empty title and does not
+    count either.
     """
     tokens = _BODY_PARSER.parse(body)
     return any(
@@ -247,7 +266,7 @@ def _has_atx_title(body: str) -> bool:
         and token.tag == "h1"
         and token.markup == "#"
         and index + 1 < len(tokens)
-        and tokens[index + 1].content.strip()
+        and _has_visible_text(tokens[index + 1])
         for index, token in enumerate(tokens)
     )
 

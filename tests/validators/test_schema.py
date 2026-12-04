@@ -680,8 +680,27 @@ Example.
             "<!--\n# Draft Title\n-->",
             "> # Report example",
             "- # Nested in a list item",
+            "# <!-- Draft title goes here -->",
+            "   # <!-- Draft title goes here -->",
+            "#\t<!-- Draft title goes here -->",
+            "   # <b></b>",
+            "   # <br>",
+            "   # \u200b",
         ],
-        ids=["backtick-fence", "tilde-fence", "indented-code", "html-comment", "blockquote", "list-item"],
+        ids=[
+            "backtick-fence",
+            "tilde-fence",
+            "indented-code",
+            "html-comment",
+            "blockquote",
+            "list-item",
+            "comment-only-heading",
+            "indented-comment-only-heading",
+            "tab-comment-only-heading",
+            "empty-html-heading",
+            "break-only-heading",
+            "zero-width-heading",
+        ],
     )
     def test_hash_line_outside_markdown_heading_is_not_a_title(self, tmp_path: Path, hidden_title: str):
         """A '# ...' line inside code, an HTML comment, a blockquote or a list item is not the body's title."""
@@ -708,6 +727,32 @@ Example.
             "---\nname: titled\ndescription: A skill with a title and commented code\n---\n\n"
             "```bash\n# install dependencies\n```\n\n# Titled Skill\n\n"
             "## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "   # Titled Skill",
+            "#\tTitled Skill",
+            "# Titled <!-- draft --> Skill",
+            "# <!-- draft --> Titled Skill",
+            "# <b>Titled</b> Skill",
+            "# `titled-skill`",
+            "# ![Titled Skill](logo.png)",
+        ],
+        ids=["indented", "tab-after-hash", "inline-comment", "leading-comment", "inline-html", "code", "image"],
+    )
+    def test_visible_title_is_accepted(self, tmp_path: Path, title: str):
+        """Indentation, a tab after the '#', inline HTML or an image still leave a visible title."""
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a visible title\n---\n\n"
+            f"{title}\n\n## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
         )
 
         result = SchemaValidator().validate(skill_dir)

@@ -159,3 +159,113 @@ def test_member_lint_verdict_follows_current_policy(tmp_path, severity):
         assert skills[labels[0]]["passed"]
         assert skills[labels[1]]["passed"] is (severity == "low")
         assert skills[labels[1]]["validators"]["SCRIPT_LINT"]["passed"] is (severity == "low")
+
+
+@pytest.mark.parametrize(
+    "root_path",
+    [
+        r"C:\work\collection",
+        "C:/work/collection",
+        r"\\server\share\collection",
+        r"\work\collection",
+        r"C:collection\SKILL.md",
+        "/work/collection",
+    ],
+)
+def test_unowned_absolute_paths_remain_evidence_without_creating_member_cards(root_path):
+    from skillevaluator.models.result import Finding, ValidationResult
+    from skillevaluator.reporting.html import HTMLReporter
+    from skillevaluator.reporting.json_reporter import JSONReporter
+
+    labels = {".agents/skills/sample", ".claude/skills/sample"}
+    member_path = r"C:\work\collection\.claude\skills\sample\SKILL.md"
+    schema = ValidationResult(validator_name="Schema & Repository Governance")
+    schema.add_success("skill_discovery", "Found two members", skill_count=2)
+    for label in sorted(labels):
+        schema.add_success(label, "Member schema checked")
+    schema.add_finding(
+        Finding(category="SCHEMA", severity="high", check_name="root_rule", message="Root finding", file_path=root_path)
+    )
+    schema.add_finding(
+        Finding(
+            category="SCHEMA",
+            severity="medium",
+            check_name="member_rule",
+            message="Member advisory",
+            file_path=f"[.claude/skills/sample] {member_path}",
+            metadata={"collection_skill": ".claude/skills/sample"},
+        )
+    )
+    block = {
+        member_path: [
+            {
+                "harness": "codex",
+                "display_name": "Codex",
+                "status": "degraded",
+                "artifact_type": "skill",
+                "source_path": member_path,
+                "coverage": "assessed",
+                "discovery_complete": True,
+                "findings": [{"id": "CX-ADVISORY", "effect": "advisory", "message": "Harness advisory"}],
+                "listed": {},
+                "catalog": {},
+            }
+        ]
+    }
+    harness = ValidationResult(validator_name="Harness Compatibility", metadata={"harness_compatibility": block})
+    harness.add_success("harness_profile_evaluation", "Evaluated members")
+    harness.add_finding(
+        Finding(
+            category="HARNESS",
+            severity="low",
+            check_name="loader_rule",
+            message="Harness advisory",
+            file_path=member_path,
+        )
+    )
+    results = [schema, harness]
+    payload = json.loads(JSONReporter(include_timestamp=False).render_all(results))
+    assert not payload["overall_passed"]
+    expected = {finding.finding_id: finding.file_path for result in results for finding in result.findings}
+    documents = [
+        HTMLReporter(explicit_skill_name="collection").render_all(results),
+        render_retained_report(payload, skill_name="collection"),
+    ]
+    for html in documents:
+        embedded = _embedded(html)
+        assert set(embedded["skills"]) == labels
+        assert embedded["harness_compatibility"] == block
+        assert {
+            finding["finding_id"]: finding["file_path"]
+            for result in embedded["results"]
+            for finding in result["findings"]
+        } == expected
+        owned = embedded["skills"][".claude/skills/sample"]["validators"][schema.validator_name]["findings"]
+        assert [finding["check_name"] for finding in owned] == ["member_rule"]
+
+
+@pytest.mark.parametrize("relative_path", ["sample/scripts/example.py", r"sample\scripts\example.py"])
+def test_relative_finding_paths_keep_portable_member_ownership(relative_path):
+    from skillevaluator.models.result import Finding, ValidationResult
+    from skillevaluator.reporting.html import HTMLReporter
+    from skillevaluator.reporting.json_reporter import JSONReporter
+
+    result = ValidationResult(validator_name="Schema & Repository Governance")
+    result.add_success("skill_discovery", "Found one member", skill_count=1)
+    result.add_finding(
+        Finding(
+            category="SCHEMA",
+            severity="high",
+            check_name="member_rule",
+            message="Member finding",
+            file_path=relative_path,
+        )
+    )
+    payload = json.loads(JSONReporter(include_timestamp=False).render_all([result]))
+    documents = [
+        HTMLReporter(explicit_skill_name="collection").render_all([result]),
+        render_retained_report(payload, skill_name="collection"),
+    ]
+    for html in documents:
+        assert set(_embedded(html)["skills"]) == {"sample"}
+        assert not _embedded(html)["skills"]["sample"]["passed"]

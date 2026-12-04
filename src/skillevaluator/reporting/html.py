@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import unquote, urlparse
 
@@ -2524,11 +2524,10 @@ class HTMLReporter(ReporterBase):
                 skill_name = None
                 if file_path.startswith("[") and "]" in file_path:
                     skill_name = file_path[1 : file_path.index("]")]
-                else:
-                    # Try to extract from path
-                    parts = file_path.split("/")
-                    if len(parts) > 0:
-                        skill_name = parts[0]
+                elif not PureWindowsPath(file_path).anchor:
+                    # Only relative paths imply an owner; rooted paths remain
+                    # global evidence on both POSIX and Windows.
+                    skill_name = file_path.replace("\\", "/").split("/", 1)[0]
 
                 if skill_name:
                     if skill_name not in skills:

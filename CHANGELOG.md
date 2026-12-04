@@ -27,6 +27,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Context deduplication stops expanding nested shell functions when the skill or
+  aggregate bundle chunk limit is exceeded, before creating embeddings. Oversized
+  scans retain their incomplete status without first allocating every overlapping body.
+  Saved report counts (`work_limit.actual`, `actual_chunks`, and `chunks_collected`)
+  now record the first excess chunk (limit + 1), rather than the offending file's
+  complete chunk count.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

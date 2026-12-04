@@ -644,7 +644,7 @@ def _call_validated_json_judge(
     reply cut off by the output-token cap; it is tried only after both attempts.
     """
     call_kwargs.setdefault("max_tokens", STRUCTURED_JUDGE_MAX_TOKENS)
-    unparsed_replies: list[str] = []
+    unparsed_replies: list[tuple[str, dict[str, Any]]] = []
 
     def invoke(call_prompt: str) -> tuple[Any, str | None, dict[str, Any], str | None]:
         content, error, *metadata = call(call_prompt, **call_kwargs)
@@ -654,7 +654,7 @@ def _call_validated_json_judge(
         if not error:
             problem = "the reply was empty" if not content else validate(parsed)
             if content and parsed is None:
-                unparsed_replies.append(content)
+                unparsed_replies.append((content, provenance))
         return parsed, error, provenance, problem
 
     parsed, error, provenance, problem = invoke(prompt)
@@ -668,10 +668,10 @@ def _call_validated_json_judge(
         return parsed, None, provenance
     if salvage is not None:
         # Newest first: only text that never parsed can be a reply cut off mid-object.
-        for text in reversed(unparsed_replies):
+        for text, reply_provenance in reversed(unparsed_replies):
             candidate = salvage(text)
             if candidate is not None:
-                return candidate, None, provenance
+                return candidate, None, reply_provenance
     if error:
         return None, f"LLM judge retry error: {error}", provenance
     return None, f"Judge response was unparseable or invalid after retry: {problem}", provenance

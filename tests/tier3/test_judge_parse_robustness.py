@@ -867,6 +867,68 @@ def test_template_required_judge_records_the_model_that_answered(judge_env, repl
     assert result["judge_fallback_used"] is True
 
 
+@pytest.mark.parametrize(
+    ("first_fallback", "retry_fallback", "retry_reply", "expected_fallback"),
+    [
+        pytest.param(True, False, "No JSON.", True, id="salvage-older-fallback"),
+        pytest.param(False, True, "No JSON.", False, id="salvage-older-primary"),
+        pytest.param(False, True, TRUNCATED_RESULTS_RESPONSE, True, id="salvage-latest-fallback"),
+        pytest.param(True, False, VALID_BEHAVIOR_RESPONSE, False, id="valid-primary-retry"),
+    ],
+)
+def test_salvaged_judge_model_controls_lift_pairing(
+    judge_env, first_fallback, retry_fallback, retry_reply, expected_fallback
+):
+    from skillevaluator.tier3.harbor.collector import _compute_lift
+    from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
+
+    models = {False: "claude-opus-5-5", True: "claude-opus-4-8"}
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "anthropic")
+    judge_env.setenv("ANTHROPIC_API_KEY", "test-key")
+    judge_env.setenv("LLM_JUDGE_MODEL", models[False])
+    requests = _replay(
+        judge_env,
+        [
+            _anthropic_body(TRUNCATED_RESULTS_RESPONSE, stop_reason="max_tokens", model=models[first_fallback]),
+            _anthropic_body(retry_reply, model=models[retry_fallback]),
+        ],
+    )
+    result = eval_template._call_required_judge(
+        "behavior_check", eval_template.judge_behavior_check, "Observed evidence.", ["One", "Two"]
+    )
+    scores = dict.fromkeys(DEFAULT_METRICS, 1.0)
+    treatment = {
+        **scores,
+        "entry_id": "case-1",
+        "behavior_check": result["score"],
+        "details": {"behavior_check": result},
+    }
+    control = {**scores, "entry_id": "case-1", "details": {"behavior_check": {"judge_model_used": models[False]}}}
+    lift = _compute_lift({}, {}, [treatment], [control], ["case-1"])
+
+    assert ("behavior_check" not in lift) is expected_fallback
+    assert lift.get("judge_mixed_cases", {}) == ({"behavior_check": 1} if expected_fallback else {})
+    assert result["judge_model_used"] == models[expected_fallback]
+    assert result["score"] == (1.0 if retry_reply == VALID_BEHAVIOR_RESPONSE else 0.5)
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("module", [llm_judge, eval_template], ids=["shared", "standalone"])
+def test_salvage_keeps_its_reply_provenance(module):
+    source = {"provider": "anthropic", "model": "source-model"}
+    replies = iter([(TRUNCATED_RESULTS_RESPONSE, None, source), ("No JSON.", None, {"model": "retry-model"})])
+    extract = llm_judge._extract_json if module is llm_judge else eval_template.extract_json
+    parsed, error, provenance = module._call_validated_json_judge(
+        "prompt",
+        lambda payload: module._behavior_payload_error(payload, 3),
+        lambda *_args, **_kwargs: next(replies),
+        extract,
+        salvage=lambda text: {"results": rows} if (rows := module._salvage_behavior_results(text)) else None,
+    )
+    assert error is None and len(parsed["results"]) == 2
+    assert provenance == source
+
+
 def test_template_anthropic_reply_model_is_ignored_without_server_side_fallback(judge_env):
     judge_env.setenv("ANTHROPIC_API_KEY", "test-key")
     judge_env.setenv("ANTHROPIC_BASE_URL", "https://gateway.example")

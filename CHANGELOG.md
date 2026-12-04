@@ -27,6 +27,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Attribute salvaged Tier 3 behavior scores to the model that supplied the
+  recovered verdicts, so a later unusable reply cannot change mixed-judge
+  exclusions from skill lift comparisons.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

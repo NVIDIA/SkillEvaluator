@@ -10,6 +10,8 @@ All notable changes to SkillEvaluator are documented in this file.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
   retain child skills' parent-plugin loading prerequisites, and expose assessed,
   partial and unassessed compatibility in JSON, HTML and SARIF reports.
+  Standalone JSON keys now identify source paths; group package rows by
+  `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.

@@ -1612,14 +1612,14 @@ class _Tier3PreviewBudget:
     omitted_items: int = 0
 
 
-def _compact_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+def _compact_json(value: object, *, ensure_ascii: bool = False) -> str:
+    return json.dumps(value, ensure_ascii=ensure_ascii, separators=(",", ":"), allow_nan=False)
 
 
-def _script_safe_json(value: object) -> str:
+def _script_safe_json(value: object, *, ensure_ascii: bool = False) -> str:
     """Serialize JSON for an HTML raw-text script element without expansion attacks."""
     return (
-        _compact_json(value)
+        _compact_json(value, ensure_ascii=ensure_ascii)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
@@ -3950,12 +3950,7 @@ class HTMLReporter(ReporterBase):
         # nothing on them reads an embedded copy. Only standalone reports embed it.
         report_json = None
         if not self.ci_context.get("canonical_json_url"):
-            report_json = (
-                json.dumps(report_data, separators=(",", ":"), allow_nan=False)
-                .replace("<", "\\u003c")
-                .replace(">", "\\u003e")
-                .replace("&", "\\u0026")
-            )
+            report_json = _script_safe_json(report_data, ensure_ascii=True)
 
         # Dynamically add Tier 3 tab when agent eval data is present
         active_tabs = list(self.tabs)

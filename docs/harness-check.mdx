@@ -358,10 +358,12 @@ skillevaluator validate ./my-plugin --tiers 1 --checks harness \
 
 Use `--tiers 1` when checking a collection containing plugins or a native
 package format outside the public bundle workflow. Static validation keeps
-the package context when you select additional checks. With HarnessCheck
-enabled, these targets cannot use the per-skill Tier 2/Tier 3 catalog workflow,
-which would discard parent plugin prerequisites. Validate supported public
-plugin packages individually for live bundle evaluation.
+the package context when you select additional checks. Native packages cannot
+use the per-skill Tier 2/Tier 3 workflow; collections containing plugins are
+also refused when HarnessCheck is enabled. Splitting those packages into loose
+skills would discard parent plugin prerequisites. Validate supported public
+plugin packages individually for live bundle evaluation. To deliberately check
+only a root skill, pass its `SKILL.md` or select `--type skill`.
 
 Plugin discovery reads the manifest's component declarations as well as the
 format's default locations. Custom paths and inline components are included;
@@ -373,6 +375,13 @@ the skill rules while its parent package cannot load in that harness; the result
 keeps that parent prerequisite visible. Unassessed formats and incomplete
 discovery are reported explicitly. A favorable static result is not evidence
 that a hook executed, an MCP connection succeeded, or an agent completed a task.
+
+In the current GitHub source, JSON compatibility keys are source paths rather
+than the older synthetic `<root> (plugin)` key. Package rows can use different
+manifest paths for different harnesses. Consumers should select rows with
+`artifact_type: "plugin"` and group them by `plugin_root`; use `source_path`
+to locate the evidence. Child-skill rows identify their package with
+`parent_plugin`. These fields are preserved in JSON, HTML downloads and SARIF.
 
 Select the harnesses you intend to support. A native plugin does not have to
 work in every other plugin ecosystem. The existing profile versions still bound

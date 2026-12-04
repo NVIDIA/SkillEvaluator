@@ -17,7 +17,7 @@ from skillevaluator.constants import (
     SKILL_MANIFEST_VARIANTS,
     SKILL_NOT_SHIPPED_DIRS,
 )
-from skillevaluator.harness.overlay import Catalog, evaluate_profile, facts_for, skill_facts
+from skillevaluator.harness.overlay import Catalog, _install_root, evaluate_profile, facts_for, skill_facts
 from skillevaluator.harness.plugin import evaluate_plugin, plugin_facts
 from skillevaluator.harness.plugin_discovery import MANIFESTS, resolve_plugin_root
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot, discover_secure_files
@@ -41,18 +41,27 @@ def discover_targets(target: Path) -> HarnessTargets:
         target = target.parent
     if any((target / name).is_file() for name in SKILL_MANIFEST_VARIANTS):
         return HarnessTargets(skills=[target])
-    names = {Path(value).name for value in MANIFESTS.values()} | set(SKILL_MANIFEST_VARIANTS)
+    names = {Path(value).name.casefold() for value in MANIFESTS.values()} | {
+        name.casefold() for name in SKILL_MANIFEST_VARIANTS
+    }
     try:
         files = discover_secure_files(
             target,
-            selected=lambda relative: relative.name in names,
+            selected=lambda relative: relative.name.casefold() in names,
             excluded_dirs=SCAN_EXCLUDED_DIRS,
             max_paths=PLUGIN_TREE_MAX_DISCOVERED_PATHS,
-            allow_context_alias=False,
+            allow_context_alias=True,
         )
     except (SecurePathError, OSError) as exc:
         return HarnessTargets(problem=f"Target discovery is incomplete: {exc}")
-    plugins = sorted({root for file in files if (root := resolve_plugin_root(target / file.relative_path)) is not None})
+    plugins = sorted(
+        {
+            root
+            for file in files
+            if (root := resolve_plugin_root(target / file.relative_path)) is not None
+            and resolve_plugin_root(root) is not None
+        }
+    )
     skill_dirs = {
         (target / file.relative_path).parent for file in files if file.relative_path.name in SKILL_MANIFEST_VARIANTS
     }
@@ -61,12 +70,17 @@ def discover_targets(target: Path) -> HarnessTargets:
     # Conventional manifest resolution may canonicalize trusted system aliases
     # such as /var. Compare identities while preserving the source spelling.
     owners = {root.resolve() for root in set(plugins) | skill_dirs}
-    plugins = [root for root in plugins if not any(parent in owners for parent in root.resolve().parents)]
     plugin_roots = {root.resolve() for root in plugins}
+    # Installed roots may load nested skills as separate entries. Preserve all
+    # such candidates for each profile's depth and discovery rules, while
+    # distributed skills and plugin trees retain their package boundaries.
+    skill_boundaries = plugin_roots | {root.resolve() for root in skill_dirs if _install_root(root)[0] is None}
+    plugins = [root for root in plugins if not any(parent in owners for parent in root.resolve().parents)]
     skills = sorted(
         root
         for root in skill_dirs
-        if root.resolve() not in plugin_roots and not any(parent in owners for parent in root.resolve().parents)
+        if root.resolve() not in plugin_roots
+        and not any(parent in skill_boundaries for parent in root.resolve().parents)
     )
     return HarnessTargets(plugins=plugins, skills=skills)
 

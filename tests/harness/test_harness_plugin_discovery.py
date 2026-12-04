@@ -178,14 +178,16 @@ def test_collection_preserves_native_plugin_coverage_and_child_ownership(
     assert collection == direct
     parents = [row for rows in collection.values() for row in rows if row["artifact_type"] == "plugin"]
     assert len(parents) == len(profiles)
-    assert all(row["coverage"] == "unassessed" for row in parents)
+    native_harness = "openclaw" if relative == "openclaw.plugin.json" else "hermes"
+    assert next(row for row in parents if row["harness"] == native_harness)["coverage"] == "unassessed"
     children = [row for rows in collection.values() for row in rows if row["artifact_type"] == "skill"]
     if relative == "openclaw.plugin.json" and has_child:
         assert children
     for row in children:
         assert row["parent_plugin"] == str(root)
         assert row["requires_plugin_load"]
-        assert row["status"] != "loads"
+        if row["parent_plugin_coverage"] != "assessed" or row["parent_plugin_status"] != "loads":
+            assert row["status"] != "loads"
 
 
 @pytest.mark.parametrize("relative", [".claude-plugin/plugin.json", "plugin.yaml", "openclaw.plugin.json"])
@@ -221,16 +223,54 @@ def test_collection_plugin_wins_over_skill_at_same_root(tmp_path: Path, relative
 
 
 def test_collection_ownership_compares_trusted_system_aliases():
-    # macOS returns /var here, while conventional plugin manifests resolve to
-    # /private/var. Keep the original root spelling to exercise that boundary.
+    # Select an existing OS alias explicitly even when the runner canonicalizes
+    # TMPDIR. Arbitrary user-created symlinks remain forbidden by discovery.
     with TemporaryDirectory() as directory:
         collection = Path(directory)
+        canonical = collection.resolve()
+        for alias, physical in ((Path("/var"), Path("/private/var")), (Path("/tmp"), Path("/private/tmp"))):
+            if canonical.is_relative_to(physical):
+                candidate = alias / canonical.relative_to(physical)
+                if candidate.is_dir() and candidate.samefile(canonical):
+                    collection = candidate
+                    break
+        if collection == collection.resolve():
+            pytest.skip("temporary directory has no distinct trusted system alias spelling")
+        assert collection != collection.resolve()
         skill = _skill(collection, "demo").parent
         _manifest(skill / "templates", ".claude-plugin/plugin.json")
 
         targets = discover_targets(collection)
         assert targets.skills == [skill]
         assert not targets.plugins
+
+
+@pytest.mark.parametrize("installed_root", [".agents/skills", ".codex/skills"])
+@pytest.mark.parametrize("collection_scope", ["installed-root", "repository"])
+def test_collection_assesses_nested_installed_skills(tmp_path: Path, installed_root: str, collection_scope: str):
+    repository = tmp_path.resolve()
+    installed = repository / installed_root
+    writer = _skill(installed, "writer").parent
+    reviewer = _skill(writer, "reviewer")
+    reviewer.write_text("---\nname: reviewer\ndescription: First.\ndescription: Duplicate.\n---\n# Reviewer\n")
+    # A plugin template remains owned by the installed skill, including its
+    # own member skills; it is not a separately installed package.
+    template = writer / "templates/package"
+    _manifest(template, ".claude-plugin/plugin.json")
+    _skill(template, "skills/example")
+    target = installed if collection_scope == "installed-root" else repository
+
+    targets = discover_targets(target)
+    assert targets.skills == [writer, reviewer.parent]
+    assert not targets.plugins
+    block = evaluate_target(target, load_profiles("codex,claude-code"))
+    codex_child = next(row for row in block[str(reviewer.parent)] if row["harness"] == "codex")
+    assert codex_child["status"] == "not_loaded"
+    assert "CX-STRICT-YAML" in {finding["id"] for finding in codex_child["findings"]}
+    assert codex_child["artifact_type"] == "skill" and "parent_plugin" not in codex_child
+    claude_child = next(row for row in block[str(reviewer.parent)] if row["harness"] == "claude-code")
+    assert claude_child["status"] == "not_loaded"
+    assert "CC-ROOT" in {finding["id"] for finding in claude_child["findings"]}
 
 
 def test_symlink_component_is_incomplete_not_empty_success(tmp_path: Path):
@@ -490,3 +530,132 @@ def test_dangling_claude_manifest_remains_unassessed_not_known_empty(tmp_path: P
     result = _result(tmp_path, "claude-code")
     assert result.status == "degraded"
     assert [finding["id"] for finding in result.findings] == ["PLUGIN-MANIFEST-UNCHECKED"]
+
+
+@pytest.mark.parametrize("payload", [{"name": "unrelated"}, {"description": "not a plugin"}, {}])
+def test_unrelated_root_json_does_not_override_directory_skill(tmp_path: Path, payload: dict):
+    root = _skill(tmp_path.resolve(), "demo").parent
+    manifest = _manifest(root, "plugin.json", **payload)
+    assert resolve_plugin_root(root) is None
+    assert resolve_plugin_root(manifest) == root
+    for target in (root, root.parent):
+        targets = discover_targets(target)
+        assert targets.skills == [root]
+        assert not targets.plugins
+        rows = [row for group in evaluate_target(target, load_profiles()).values() for row in group]
+        assert rows and all(row["artifact_type"] == "skill" for row in rows)
+    assert discover_targets(manifest).plugins == [root]
+
+
+def test_opted_in_root_json_still_owns_root_skill(tmp_path: Path):
+    root = _skill(tmp_path.resolve(), "demo").parent
+    _manifest(root, "plugin.json", **{"$schema": SCHEMA})
+    assert resolve_plugin_root(root) == root
+    assert discover_targets(root.parent).plugins == [root]
+    assert not discover_targets(root.parent).skills
+
+
+@pytest.mark.parametrize("relative", ["plugin.yaml", "plugin.yml"])
+@pytest.mark.parametrize("harness", ["claude-code", "openclaw"])
+def test_foreign_native_manifest_does_not_hide_default_loader_skills(tmp_path: Path, relative: str, harness: str):
+    root = tmp_path.resolve()
+    native = _manifest(root, relative, skills=["./ignored"])
+    child = _skill(root, "skills/demo")
+    _skill(root, "ignored/not-selected")
+    facts = plugin_facts(root, harness=harness)
+    assert facts["manifest_format"] is None
+    assert facts["manifest_path"] is None
+    assert facts["package_manifest_path"] == str(native)
+    assert facts["child_skill_paths"] == [str(child)]
+    assert facts["coverage"] == "assessed"
+    result = _result(root, harness)
+    assert result.status == "loads"
+    assert not any(finding["id"] == "PLUGIN-FORMAT-UNASSESSED" for finding in result.findings)
+
+
+@pytest.mark.parametrize(
+    "harness,prefix", [("codex", "CX"), ("copilot-cli", "CP"), ("openclaw", "OW"), ("hermes", "HM")]
+)
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_mcp_inventory_shape_limits_compatibility_counts(tmp_path: Path, harness: str, prefix: str, wrapped: bool):
+    root = tmp_path.resolve()
+    if harness == "hermes":
+        _manifest(root, "plugin.json", **{"$schema": SCHEMA})
+    else:
+        _manifest(root, ".codex-plugin/plugin.json" if harness == "openclaw" else ".claude-plugin/plugin.json")
+    servers = {"db": {"command": "node", "args": ["server.js"]}}
+    config_path = root / ("mcp.json" if harness == "hermes" else ".mcp.json")
+    config_path.write_text(json.dumps({"mcpServers": servers} if wrapped else servers))
+    facts = plugin_facts(root, harness=harness)
+    members = [member for member in facts["component_inventory"] if member["type"] == "mcp"]
+    assert len(members) == 1
+    assert members[0]["source_shape"] == ("wrapped" if wrapped else "flat")
+    assert members[0]["effective"]
+    assert members[0]["compatibility_counted"] is wrapped
+    assert facts["components"]["mcp"] == int(wrapped)
+    findings = {finding["id"] for finding in _result(root, harness).findings}
+    if not wrapped:
+        assert f"{prefix}-PLUGIN-MCP-FLAT" in findings
+        assert not {"OW-PLUGIN-CODEX-MCP", "CP-PLUGIN-MCP-NAMES", f"{prefix}-PLUGIN-MCP"} & findings
+
+
+@pytest.mark.parametrize("alias_target", ["AGENTS.md", "./AGENTS.md", "../outside.md"])
+def test_collection_context_alias_is_verified_without_following(tmp_path: Path, alias_target: str):
+    collection = tmp_path.resolve() / "collection"
+    root = _skill(collection, "demo").parent
+    (collection / "AGENTS.md").write_text("Context.")
+    (collection.parent / "outside.md").write_text("Outside.")
+    (collection / "CLAUDE.md").symlink_to(alias_target)
+    targets = discover_targets(collection)
+    if alias_target != "AGENTS.md":
+        assert targets.problem
+        assert not targets.skills
+    else:
+        assert not targets.problem
+        assert targets.skills == [root]
+        assert not targets.plugins
+
+
+@pytest.mark.parametrize(
+    "relative", [".claude-plugin/Plugin.json", ".Claude-Plugin/plugin.json", ".codex-plugin/PLUGIN.JSON"]
+)
+def test_case_variant_manifest_retains_physical_source_and_unknown_loader_coverage(tmp_path: Path, relative: str):
+    root = tmp_path.resolve() / "package"
+    manifest = _manifest(root, relative)
+    commands = root / "commands"
+    commands.mkdir()
+    (commands / "hello.md").write_text("Say hello.")
+    for target in (root, manifest, root.parent):
+        targets = discover_targets(target)
+        assert targets.plugins == [root]
+        assert not targets.skills
+        block = evaluate_target(target, load_profiles("claude-code,codex"))
+        rows = [row for group in block.values() for row in group]
+        assert len(rows) == 2
+        assert all(row["source_path"] == str(manifest) for row in rows)
+        assert all(row["coverage"] == "unassessed" and row["status"] == "degraded" for row in rows)
+        assert all("PLUGIN-MANIFEST-CASE-UNASSESSED" in {f["id"] for f in row["findings"]} for row in rows)
+
+
+@pytest.mark.parametrize("parent_coverage", ["degraded", "unassessed"])
+def test_degraded_child_delivery_is_conditional_for_limited_parent(tmp_path: Path, parent_coverage: str):
+    from skillevaluator.harness.report import harness_note
+
+    root = tmp_path.resolve()
+    _manifest(root, ".claude-plugin/plugin.json")
+    child = _skill(root, "skills/demo").parent
+    profile = {
+        "harness": "claude-code",
+        "rules": [{"id": "CHILD-DEGRADED", "when": "always", "effect": "degraded", "message": "Child limitation."}],
+    }
+    if parent_coverage == "degraded":
+        profile["plugin"] = {"components": {"skills": "not_observed"}}
+    block = evaluate_target(root, [profile])
+    row = block[str(child)][0]
+    assert row["status"] == row["skill_content_status"] == "degraded"
+    assert row["delivery_status"] == "conditional"
+    assert row["parent_plugin_status"] == "degraded"
+    assert any(finding["id"] == "HARNESS-PLUGIN-PREREQUISITE" for finding in row["findings"])
+    note = harness_note({str(child): [row]})
+    assert "further assessment" in note
+    assert "loads" not in note

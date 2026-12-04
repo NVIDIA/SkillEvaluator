@@ -1,0 +1,266 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Package intent, catalog dispatch, and member boundaries must stay independent."""
+
+import json
+from importlib import import_module
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from skillevaluator.cli import cli
+from skillevaluator.cli_validation_scope import plan_validation_scope, select_validation_target
+from skillevaluator.models.result import ValidationResult
+from skillevaluator.reporting.html import HTMLReporter
+from skillevaluator.tier1.commands import run_validation
+from skillevaluator.validators.quality_score import QualityScoreValidator
+
+
+def _skill(path: Path, *, rich: bool = True) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    text = (Path(__file__).parents[1] / "fixtures/skills/simple/SKILL.md").read_text()
+    text = text.replace("name: simple", f"name: {path.name}")
+    if not rich:
+        text = text.split("## Instructions")[0] + "## Instructions\n\nAct.\n"
+    (path / "SKILL.md").write_text(text)
+    return path
+
+
+def _native(path: Path, layout: str = "root-skill") -> Path:
+    path.mkdir(parents=True)
+    (path / "plugin.yaml").write_text("name: example\n")
+    if layout == "root-skill":
+        _skill(path)
+    elif layout == "workflows":
+        (path / "workflows").mkdir()
+    elif layout == "workflow-rules.mdc":
+        (path / layout).write_text("# Workflows\n")
+    elif layout == "rules.mdc":
+        (path / layout).write_text("# Rules\n")
+    return path
+
+
+def _report(output: Path) -> dict:
+    return json.loads(next(output.glob("*.json")).read_text())
+
+
+def _capture_live(monkeypatch) -> list[Path]:
+    module = import_module("skillevaluator.cli")
+    targets = []
+
+    def capture(target, **_kwargs):
+        targets.append(target)
+        return ValidationResult(validator_name="AGENT_EVAL", metadata={"skipped": True, "skip_reason": "routing test"})
+
+    monkeypatch.setattr(module, "_run_agent_eval_or_skip", capture)
+    return targets
+
+
+def test_harness_only_catalog_still_dispatches_later_tiers_per_skill(tmp_path, monkeypatch):
+    catalog = tmp_path / "catalog"
+    skills = [_skill(catalog / name) for name in ("first", "second")]
+    targets = _capture_live(monkeypatch)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(catalog),
+            "--checks",
+            "harness",
+            "--tiers",
+            "1,3",
+            "--no-autopilot",
+            "-r",
+            "json",
+            "-o",
+            str(tmp_path / "reports"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert targets == [skill.resolve() for skill in skills]
+    assert not (catalog / "evals").exists()
+
+
+@pytest.mark.parametrize("layout", ["root-skill", "workflows", "workflow-rules.mdc", "rules.mdc"])
+@pytest.mark.parametrize("as_manifest", [False, True])
+@pytest.mark.parametrize("skip_harness", [False, True])
+def test_native_package_guard_precedes_dataset_work(tmp_path, monkeypatch, layout, as_manifest, skip_harness):
+    root = _native(tmp_path / "example", layout)
+    target = root / "plugin.yaml" if as_manifest else root
+    targets = _capture_live(monkeypatch)
+    module = import_module("skillevaluator.cli")
+    prepared = []
+    monkeypatch.setattr(module, "_ensure_autopilot_dataset", lambda *args, **_kwargs: prepared.append(args))
+    options = ["--skip", "harness"] if skip_harness else []
+    result = CliRunner().invoke(
+        cli, ["validate", str(target), "--checks", "harness", "--tiers", "1,3", "-r", "cli", *options]
+    )
+    assert result.exit_code == 1
+    assert "cannot preserve the parent plugin context" in result.output
+    assert not prepared and not targets and not (root / "evals").exists()
+
+
+@pytest.mark.parametrize("explicit", ["manifest", "type"])
+def test_explicit_skill_scope_beside_native_manifest_keeps_skill_workflow(tmp_path, monkeypatch, explicit):
+    root = _native(tmp_path / "example")
+    target = root / "SKILL.md" if explicit == "manifest" else root
+    options = ["--type", "skill"] if explicit == "type" else []
+    targets = _capture_live(monkeypatch)
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(target),
+            "--checks",
+            "harness",
+            "--tiers",
+            "1,3",
+            "--no-autopilot",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+            *options,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert targets == [root.resolve()]
+    rows = [row for rows in _report(output)["harness_compatibility"].values() for row in rows]
+    assert rows and all(row["artifact_type"] == "skill" for row in rows)
+
+
+@pytest.mark.parametrize("layout", ["workflows", "workflow-rules.mdc", "rules.mdc"])
+@pytest.mark.parametrize("as_manifest", [False, True])
+def test_native_package_schedules_harness_with_other_schema_types(tmp_path, layout, as_manifest):
+    root = _native(tmp_path / "example", layout)
+    target = root / "plugin.yaml" if as_manifest else root
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(target),
+            "--checks",
+            "harness",
+            "--tiers",
+            "1",
+            "--harness",
+            "hermes",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    rows = [row for rows in _report(output)["harness_compatibility"].values() for row in rows]
+    assert len(rows) == 1 and rows[0]["artifact_type"] == "plugin"
+    assert rows[0]["coverage"] == "unassessed"
+
+
+def test_refused_harness_discovery_preserves_member_checks_and_discovery_failures(tmp_path):
+    collection = tmp_path / "collection"
+    member = _skill(collection / "broken")
+    (member / "SKILL.md").write_text("---\nname: [broken\n---\n# Broken\n")
+    outside = _skill(tmp_path / "outside")
+    (collection / "linked").symlink_to(outside, target_is_directory=True)
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(collection),
+            "--checks",
+            "schema,version,quality,harness",
+            "--tiers",
+            "1",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    report = _report(output)
+    schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
+    assert not schema["passed"] and any(f["check_name"] == "yaml_syntax" for f in schema["findings"])
+    discovery = next(row for row in report["results"] if row["validator"] == "Skill Discovery")
+    assert not discovery["passed"] and discovery["incomplete_scans"] == ["skill-discovery"]
+    assert not any(row.get("skipped") for row in report["results"])
+    assert all(row["coverage"] == "unassessed" for rows in report["harness_compatibility"].values() for row in rows)
+
+
+def test_aggregate_member_checks_keep_boundaries_and_unequal_quality_scores(tmp_path):
+    collection = tmp_path / "collection"
+    package = collection / "plugin"
+    (package / ".claude-plugin").mkdir(parents=True)
+    (package / ".claude-plugin/plugin.json").write_text('{"name":"plugin"}')
+    members = [_skill(package / "skills/strong"), _skill(package / "skills/weak", rich=False)]
+    template = members[0] / "templates/example"
+    template.mkdir(parents=True)
+    (template / "SKILL.md").write_text("---\nname: [template\n---\n")
+    selection = select_validation_target(collection, "auto")
+    scope = plan_validation_scope(
+        selection,
+        checks="schema,version,quality,lint,harness",
+        skip=None,
+        dedup=False,
+        agent_eval=False,
+        previous_version=None,
+    )
+    assert scope.member_scope.members == members
+    results = run_validation(
+        collection,
+        checks="schema,version,quality,lint,harness",
+        content_type=selection.content_type,
+        skill_member_scope=scope.member_scope,
+        min_score=0,
+    )
+    assert all(result.passed for result in results)
+    assert not any(
+        "templates/example" in finding.file_path and finding.check_name == "yaml_syntax"
+        for result in results
+        if result.validator_name != "Harness Compatibility"
+        for finding in result.findings
+    )
+    quality = next(result for result in results if "quality_scores_all" in result.metadata)
+    expected = [QualityScoreValidator(min_score=0).validate(path).metadata["quality_scores"] for path in members]
+    assert expected[0]["overall_score"] != expected[1]["overall_score"]
+    assert quality.metadata["quality_scores_all"] == expected
+    assert quality.metadata["quality_scores"]["overall_score"] == round(
+        sum(q["overall_score"] for q in expected) / 2, 1
+    )
+    html = HTMLReporter().render_all(results)
+    assert "strong" in html and "weak" in html
+
+
+@pytest.mark.parametrize("kind", ["skills", "plugins", "native"])
+def test_aggregate_catalog_refuses_shared_previous_version(tmp_path, kind):
+    collection = tmp_path / "collection"
+    member = _skill(collection / "member")
+    if kind == "plugins":
+        (collection / ".claude-plugin").mkdir()
+        # Keep the outer directory a collection, not a direct public package.
+        (member / ".claude-plugin").mkdir()
+        (member / ".claude-plugin/plugin.json").write_text('{"name":"member"}')
+    elif kind == "native":
+        (collection / "plugin.yaml").write_text("name: native\n")
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(collection),
+            "--checks",
+            "harness",
+            "--tiers",
+            "1",
+            "--previous-version",
+            "1.0.0",
+            "-r",
+            "cli",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "--previous-version applies to one skill" in result.output

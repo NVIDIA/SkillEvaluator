@@ -27,7 +27,12 @@ from skillevaluator.plugin_formats import (
     agent_plugins_schema_version,
     declares_agent_plugins_schema,
 )
-from skillevaluator.plugin_manifest import agent_plugins_opt_in, manifest_root_for
+from skillevaluator.plugin_manifest import (
+    agent_plugins_opt_in,
+    canonical_manifest_relative,
+    locate_plugin_manifest,
+    manifest_root_for,
+)
 from skillevaluator.plugin_paths import PluginRootReader
 from skillevaluator.utils.secure_fs import SecurePathError, lstat_walk
 from skillevaluator.utils.structured_data import (
@@ -78,13 +83,43 @@ def _absolute(path: Path) -> Path:
     return Path(os.path.abspath(os.fspath(path.expanduser())))  # noqa: PTH100
 
 
+def _manifest_paths(root: Path) -> dict[str, str]:
+    """Reuse public admission's physical spelling without asserting loader acceptance."""
+    paths = dict(MANIFESTS)
+    try:
+        location = locate_plugin_manifest(root)
+    except (SecurePathError, OSError) as exc:
+        # A refused case-variant declaration must also reach coverage reporting.
+        relative = Path(getattr(exc, "relative_path", None) or ".")
+        canonical = canonical_manifest_relative(relative)
+        if canonical is not None:
+            for fmt, expected in MANIFESTS.items():
+                if canonical.as_posix() == expected:
+                    paths[fmt] = relative.as_posix()
+        return paths
+    if location is not None:
+        for candidate in (location, *location.additional):
+            canonical = canonical_manifest_relative(candidate.manifest_filename)
+            for fmt, expected in MANIFESTS.items():
+                if canonical is not None and canonical.as_posix() == expected:
+                    paths[fmt] = candidate.manifest_filename
+    return paths
+
+
 def resolve_plugin_root(path: Path) -> Path | None:
     """Recognize a package directory or any supported manifest, including unsafe ones.
 
-    Detection does not read manifests. Refused symlinks and special files must
-    still reach the evaluator so they cannot silently become an empty pass.
+    Directory skill ownership respects the portable root-JSON opt-in. Refused
+    symlinks and special files still reach explicit coverage reporting.
     """
     path = _absolute(Path(path))
+    explicit_manifest = not path.is_dir()
+    declared_root = manifest_root_for(path) if explicit_manifest else None
+    if declared_root is not None:
+        physical = path.relative_to(declared_root)
+        canonical = canonical_manifest_relative(physical)
+        if canonical is not None and physical != canonical:
+            path = declared_root
     # Preserve the current standalone command's manifest-folder ownership,
     # including aliases and filesystem case spelling, before recognizing new
     # reference manifests and refused special files.
@@ -114,7 +149,23 @@ def resolve_plugin_root(path: Path) -> Path | None:
         if root is None:
             return None
     reader = PluginRootReader(root)
-    return root if any(reader.kind(PurePosixPath(rel)) != "missing" for rel in MANIFESTS.values()) else None
+    paths = _manifest_paths(root)
+    present = {fmt for fmt, rel in paths.items() if reader.kind(PurePosixPath(rel)) != "missing"}
+    if not present:
+        return None
+    if (
+        not explicit_manifest
+        and present == {"root_json"}
+        and any((root / name).is_file() for name in SKILL_MANIFEST_VARIANTS)
+    ):
+        try:
+            raw = reader.read_text(PurePosixPath(paths["root_json"]), PLUGIN_CONFIG_MAX_BYTES, config=True)
+        except (SecurePathError, OSError, ValueError):
+            pass  # Refused declarations remain explicitly unassessed.
+        else:
+            if not agent_plugins_opt_in(raw.encode("utf-8")):
+                return None
+    return root
 
 
 def is_plugin_root(path: Path) -> bool:
@@ -136,7 +187,7 @@ def _finding(
 
 def _manifest_records(reader: PluginRootReader) -> dict[str, dict[str, Any]]:
     records = {}
-    for fmt, relative in MANIFESTS.items():
+    for fmt, relative in _manifest_paths(reader.root).items():
         rel = PurePosixPath(relative)
         kind = reader.kind(rel)
         if kind == "missing":
@@ -147,6 +198,7 @@ def _manifest_records(reader: PluginRootReader) -> dict[str, dict[str, Any]]:
             "problem": None,
             "problem_kind": None,
             "portable": False,
+            "case_variant": relative != MANIFESTS[fmt],
         }
         records[fmt] = record
         if kind != "file":
@@ -222,6 +274,7 @@ def plugin_facts(
     reader = PluginRootReader(root)
     records = _manifest_records(reader)
     selected = _select(records, harness)
+    package_record = records.get(selected, {})
     compatibility = compatibility or {}
     if harness == "openclaw":
         selected_path = compatibility.get("openclaw_selected_manifest")
@@ -231,9 +284,15 @@ def plugin_facts(
             selected = "openclaw_native"
         elif compatibility.get("openclaw_agent_manifest") or records.get("root_json", {}).get("portable"):
             selected = "root_json"
-        elif selected not in _NATIVE_UNASSESSED and not compatibility.get("openclaw_manifest_unchecked"):
+        elif compatibility.get("openclaw_default_layout") or (
+            selected not in _NATIVE_UNASSESSED and not compatibility.get("openclaw_manifest_unchecked")
+        ):
             selected = None
-    if harness == "claude-code" and selected != "claude" and selected not in _NATIVE_UNASSESSED:
+    if (
+        harness == "claude-code"
+        and selected != "claude"
+        and (selected not in _NATIVE_UNASSESSED or compatibility.get("default_layout"))
+    ):
         # The default-folder path does not read another ecosystem's manifest.
         selected = None
     record = records.get(selected, {})
@@ -271,6 +330,7 @@ def plugin_facts(
         "harness": harness,
         "manifest_path": source if selected else None,
         "manifest_format": "agent_plugins_v1" if portable else selected,
+        "package_manifest_path": reader.display(package_record["path"]) if package_record else None,
         "plugin_name": root.name,
         "manifest_invalid": bool(record.get("problem")),
         "schema_unassessed": False,
@@ -300,6 +360,24 @@ def plugin_facts(
     version = agent_plugins_schema_version(data.get("$schema")) if portable else None
     facts["fmt_agent_v1"] = portable and version == "1.0.0"
     issues = facts["discovery_findings"]
+    if record.get("case_variant") or (selected is None and package_record.get("case_variant")):
+        physical = record if selected is not None else package_record
+        facts.update(
+            manifest_path=reader.display(physical["path"]),
+            manifest_invalid=False,
+            manifest_unchecked=True,
+            coverage="unassessed",
+            discovery_complete=False,
+        )
+        issues.append(
+            _finding(
+                "MANIFEST-CASE-UNASSESSED",
+                "The manifest uses a non-canonical filename. Target discovery preserves its physical path; "
+                "loader acceptance on case-sensitive filesystems is outside the pinned compatibility coverage.",
+                facts["manifest_path"],
+            )
+        )
+        return facts
     if harness == "claude-code":
         facts["manifest_invalid"] = bool(compatibility.get("unparsed_claude") or compatibility.get("nameless_claude"))
         if compatibility.get("unchecked_claude"):
@@ -463,9 +541,27 @@ def plugin_facts(
                 scope="component",
             )
         )
+    mcp_shapes: dict[str, str] = {}
+    flat_mcp_count = 0
     for member in discovery.components:
         selected_member = member.effective and not member.problem
+        mcp_shape = None
         if member.type == "mcp" and member.effective and not member.problem:
+            if member.mcp is not None and member.mcp.source == "inline":
+                mcp_shape = "inline"
+            elif member.path:
+                if member.path not in mcp_shapes:
+                    try:
+                        payload = load_bounded_json(
+                            reader.read_text(PurePosixPath(member.path), PLUGIN_CONFIG_MAX_BYTES, config=True)
+                        )
+                    except (SecurePathError, OSError, ValueError, StructuredDataLimitError, StructuredDataSyntaxError):
+                        mcp_shapes[member.path] = "unassessed"
+                    else:
+                        mcp_shapes[member.path] = (
+                            "wrapped" if isinstance(payload, dict) and "mcpServers" in payload else "flat"
+                        )
+                mcp_shape = mcp_shapes[member.path]
             config = member.config
             runnable = isinstance(config, dict) and any(
                 isinstance(config.get(key), str) and config[key] for key in ("command", "url")
@@ -483,6 +579,16 @@ def plugin_facts(
                         scope="component",
                     )
                 )
+            elif mcp_shape == "flat":
+                flat_mcp_count += 1
+                # The inventory accepts bare maps, but only Claude's pinned
+                # compatibility profile covers delivery from that shape.
+                if harness != "claude-code":
+                    selected_member = False
+            elif mcp_shape == "unassessed":
+                selected_member = False
+                facts["coverage"] = "partial"
+                issues.append(_finding("MCP-UNASSESSED", "MCP source shape could not be safely assessed.", source))
         ignored = portable and member.type in {"command", "agent", "hook"}
         inventory = {
             "type": member.type,
@@ -495,6 +601,9 @@ def plugin_facts(
             "discovery_role": "ignored" if ignored else "selected",
         }
         facts["component_inventory"].append(inventory)
+        if member.type == "mcp":
+            inventory["source_shape"] = mcp_shape
+            inventory["compatibility_counted"] = selected_member
         if not selected_member:
             continue
         if member.type in _COMPONENT_KEYS:
@@ -522,6 +631,7 @@ def plugin_facts(
                     scope="component",
                 )
             )
+    facts["mcp_flat"] = max(facts.get("mcp_flat", 0), flat_mcp_count)
     facts["child_skill_paths"] = sorted(set(facts["child_skill_paths"]))
     facts["discovery_complete"] = discovery.complete and not facts["manifest_invalid"]
     if not facts["discovery_complete"] and facts["coverage"] == "assessed":

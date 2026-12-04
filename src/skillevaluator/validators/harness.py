@@ -47,7 +47,13 @@ class HarnessValidator(ValidatorBase):
             pass
         # A missing input or empty profile selection performs no evaluation.
         # lstat preserves existing dangling references for bounded assessment.
-        block = evaluate_target(skill_path, profiles, self.config) if profiles and not missing_target else {}
+        manifest = skill_path.absolute() if skill_path.name.casefold() == "skill.md" and skill_path.is_file() else None
+        target = manifest.parent if manifest is not None else skill_path
+        block = (
+            evaluate_target(target, profiles, self.config, skill_manifest=manifest)
+            if profiles and not missing_target
+            else {}
+        )
         if not block:
             result.metadata.update(
                 skipped=True,

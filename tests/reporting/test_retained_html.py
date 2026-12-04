@@ -262,6 +262,7 @@ def test_reporters_share_one_environment_and_compile_each_template_once(payload,
         "report_ui.css.j2",
         "report_ui.js.j2",
         "telemetry.html.j2",
+        "tier1_statistics.html.j2",
     ]
 
 

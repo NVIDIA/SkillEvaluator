@@ -2937,7 +2937,8 @@ def validate(
 
     # Retain the path as supplied for passive plugin admission. Resolving a
     # package alias first would bypass its no-follow filesystem checks.
-    harness_target = requested_path.absolute() if resolve_plugin_root(requested_path) is not None else None
+    harness_root = resolve_plugin_root(requested_path)
+    harness_target = requested_path.absolute() if harness_root is not None else None
     if harness or harness_profiles:
         from skillevaluator.harness import load_profiles
 
@@ -2965,6 +2966,7 @@ def validate(
     from skillevaluator.constants import (
         CONTENT_TYPE_RULES,
         CONTENT_TYPE_SKILL,
+        CONTENT_TYPE_UNKNOWN,
         CONTENT_TYPE_WORKFLOWS,
         SKILL_MANIFEST_FILE,
         WORKFLOWS_MANIFEST_FILE,
@@ -2994,12 +2996,18 @@ def validate(
             manifest_type = CONTENT_TYPE_SKILL
         elif requested_path.name == WORKFLOWS_MANIFEST_FILE:
             manifest_type = CONTENT_TYPE_WORKFLOWS
+    plugin_scan_source = requested_path.absolute()
     if content_type != "auto":
         resolved_type = content_type
     elif manifest_type is not None:
         resolved_type = manifest_type
     else:
-        resolved_type = detect_content_type(requested_path.absolute())
+        resolved_type = detect_content_type(plugin_scan_source)
+        if resolved_type != CONTENT_TYPE_PLUGIN and harness_root is not None:
+            # A native manifest and its directory need the same tier defaults.
+            # The owning root may also contain a supported public manifest.
+            plugin_scan_source = harness_root
+            resolved_type = detect_content_type(plugin_scan_source)
         if requested_path.is_symlink() and resolved_type != CONTENT_TYPE_PLUGIN:
             resolved_type = detect_content_type(target_path)
 
@@ -3049,12 +3057,18 @@ def validate(
             _reject_linked_tier2_root(requested_path.absolute().parent)
         target_path = requested_path.absolute().parent.resolve()
         publication_name = publication_target_name(target_path) or target_path.name
+    if resolved_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN) and harness_root is not None:
+        # Native/reference manifest inputs stand for their package, just as
+        # public bundle manifests do. Preserve the original harness_target
+        # above so normalization cannot bypass passive admission checks.
+        target_path = harness_root.resolve()
+        publication_name = publication_target_name(target_path) or target_path.name
     scan_source = target_path
     tier3_target = target_path
     static_options = {}
     tier2_options = {}
     if plugin_scan:
-        scan_source = requested_path.absolute()
+        scan_source = plugin_scan_source
         target_path = resolve_plugin_path(scan_source)
         if dedup:
             _reject_linked_tier2_root(target_path)
@@ -3109,7 +3123,7 @@ def validate(
         policy=policy,
     )
 
-    from skillevaluator.constants import CONTENT_TYPE_UNKNOWN, SKILL_MANIFEST_VARIANTS
+    from skillevaluator.constants import SKILL_MANIFEST_VARIANTS
     from skillevaluator.utils.helpers import find_skills_in_directory
 
     catalog_skill_dirs: list[Path] = []

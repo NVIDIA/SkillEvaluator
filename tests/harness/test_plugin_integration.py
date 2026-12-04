@@ -564,3 +564,75 @@ def test_static_plugin_collection_still_validates_malformed_member_schema(tmp_pa
     finding = next(finding for finding in schema["findings"] if finding["check_name"] == "yaml_syntax")
     assert finding["file_path"].endswith("skills/demo/SKILL.md")
     assert finding["metadata"]["artifact_path"] == str(root.resolve() / "skills/demo/SKILL.md")
+
+
+@pytest.mark.parametrize("manifest", ["plugin.yaml", "plugin.yml"])
+def test_native_manifest_file_keeps_package_checks(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "example", manifest)
+    (root / "skills/demo/SKILL.md").write_text("---\nname: [invalid\n---\n# Example\n")
+    reports = []
+    for name, target in (("directory", root), ("manifest", root / manifest)):
+        output = tmp_path / name
+        result = CliRunner().invoke(
+            cli,
+            [
+                "validate",
+                str(target),
+                "--tiers",
+                "1",
+                "--checks",
+                "schema,quality,version,harness",
+                "--harness",
+                "hermes",
+                "-r",
+                "json",
+                "-o",
+                str(output),
+            ],
+        )
+        assert result.exit_code == 1, result.output
+        report = json.loads(next(output.glob("*.json")).read_text())
+        schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
+        assert schema["passed"] is False
+        assert any(finding["check_name"] == "yaml_syntax" for finding in schema["findings"])
+        assert not any(row.get("skipped") for row in report["results"])
+        reports.append(report)
+    assert reports[0]["harness_compatibility"] == reports[1]["harness_compatibility"]
+    assert [(row["validator"], row["passed"]) for row in reports[0]["results"]] == [
+        (row["validator"], row["passed"]) for row in reports[1]["results"]
+    ]
+
+
+@pytest.mark.parametrize("manifest", ["plugin.yaml", "plugin.yml"])
+@pytest.mark.parametrize("tiers", ["1,2", "1,3"])
+def test_native_manifest_file_obeys_mixed_tier_guard(tmp_path: Path, manifest: str, tiers: str):
+    root = _plugin(tmp_path / "example", manifest)
+    result = CliRunner().invoke(
+        cli, ["validate", str(root / manifest), "--tiers", tiers, "--checks", "schema,harness", "-r", "cli"]
+    )
+    assert result.exit_code == 1
+    assert "cannot preserve the parent plugin context" in result.output
+
+
+@pytest.mark.parametrize("manifest", ["plugin.yaml", "plugin.yml"])
+def test_native_manifest_and_directory_share_implicit_tier_defaults(tmp_path: Path, manifest: str):
+    root = _plugin(tmp_path / "example", manifest)
+    for target in (root, root / manifest):
+        result = CliRunner().invoke(cli, ["validate", str(target), "--no-dedup", "--checks", "harness", "-r", "cli"])
+        assert result.exit_code == 1, result.output
+        assert "cannot preserve the parent plugin context" in result.output
+
+
+def test_native_manifest_beside_public_manifest_uses_public_package_checks(tmp_path: Path):
+    root = _plugin(tmp_path / "example", skills=False)
+    (root / "plugin.yaml").write_text("name: example\n")
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        ["validate", str(root / "plugin.yaml"), "--tiers", "1", "--checks", "harness", "-r", "json", "-o", str(output)],
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(next(output.glob("*.json")).read_text())
+    schema = next(row for row in report["results"] if row["validator"] == "Plugin Schema & Component Checks")
+    assert schema["passed"] is True
+    assert report["harness_compatibility"] == HarnessValidator().validate(root).metadata["harness_compatibility"]

@@ -582,6 +582,8 @@ def run_validation(
             results.append(_not_applicable_result(check_name))
     with continue_on_failure_scope(continue_on_failure):
         for step_number, (check_name, builder) in enumerate(active, 1):
+            if fail_fast and not continue_on_failure and any(not r.passed for r in results):
+                break
             if on_check is not None:
                 on_check(check_name)
             else:
@@ -605,13 +607,6 @@ def run_validation(
                     markup=False,
                     highlight=False,
                 )
-
-            if fail_fast and not continue_on_failure and any(not r.passed for r in results):
-                if manifest_not_applicable:
-                    _stamp_tier1_applicability(results)
-                _stamp_tier1_scan_scope(results, target_path)
-                finalize_publication_target(results, target_path, initial_target)
-                return results
 
     unknown = (enabled - RECOGNIZED_CHECKS) | (skipped - SKIPPABLE_CHECKS)
     if unknown:

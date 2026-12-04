@@ -58,7 +58,6 @@ class ValidationTarget:
     tier3_target: Path
     harness_target: Path | None
     native_package: bool
-    discover_packages: bool
     tier2_roots: tuple[Path, ...] = ()
 
 
@@ -77,7 +76,14 @@ def select_validation_target(requested: Path, content_type: str) -> ValidationTa
         elif requested.name == WORKFLOWS_MANIFEST_FILE:
             manifest_type = CONTENT_TYPE_WORKFLOWS
     implicit = content_type == "auto" and manifest_type is None
-    package_root = resolve_plugin_root(lexical) if implicit or content_type == CONTENT_TYPE_PLUGIN else None
+    forced_skill_package = (
+        content_type == CONTENT_TYPE_SKILL and manifest_type != CONTENT_TYPE_SKILL and _skill_manifest(resolved) is None
+    )
+    package_root = (
+        resolve_plugin_root(lexical)
+        if implicit or content_type == CONTENT_TYPE_PLUGIN or forced_skill_package
+        else None
+    )
     scan_source = lexical
     if content_type != "auto":
         detected = content_type
@@ -112,7 +118,7 @@ def select_validation_target(requested: Path, content_type: str) -> ValidationTa
     else:
         scan_source = target
     return ValidationTarget(
-        target, detected, scan_source, tier3_target, harness_target, native_package, implicit, tuple(tier2_roots)
+        target, detected, scan_source, tier3_target, harness_target, native_package, tuple(tier2_roots)
     )
 
 
@@ -147,9 +153,9 @@ def plan_validation_scope(
     catalog_candidate = selection.content_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN) and root_manifest is None
     effective = set(enabled_check_lineup(checks)) - skipped_checks(skip)
     harness_active = "harness" in effective
-    inspect_packages = (
-        selection.discover_packages and harness_active and (catalog_candidate or selection.native_package)
-    )
+    # --type skill selects a root skill when one exists; a rootless collection
+    # still needs its package and installed-skill boundaries before fanout.
+    inspect_packages = harness_active and (catalog_candidate or selection.native_package)
     harness_targets = discover_targets(selection.harness_target or target) if inspect_packages else None
     package_collection = bool(harness_targets and harness_targets.plugins)
     refused_harness = bool(harness_targets and harness_targets.problem)

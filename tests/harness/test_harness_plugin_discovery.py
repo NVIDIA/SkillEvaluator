@@ -599,6 +599,35 @@ def test_mcp_inventory_shape_limits_compatibility_counts(tmp_path: Path, harness
         assert not {"OW-PLUGIN-CODEX-MCP", "CP-PLUGIN-MCP-NAMES", f"{prefix}-PLUGIN-MCP"} & findings
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("file_count", [32, 33])
+def test_mcp_shape_reuses_discovery_parse_at_config_budget(tmp_path: Path, wrapped: bool, file_count: int):
+    root = tmp_path.resolve()
+    paths = []
+    for index in range(file_count):
+        path = root / f"mcp-{index:02}.json"
+        servers = {f"db-{index:02}": {"command": "node", "args": ["server.js"]}}
+        # 32 valid files fit below the 8 MiB shared budget, but a reread does not.
+        path.write_text(json.dumps({"mcpServers": servers} if wrapped else servers).ljust(260_000))
+        paths.append(f"./{path.name}")
+    _manifest(root, ".codex-plugin/plugin.json", mcpServers=paths)
+    facts = plugin_facts(root, harness="codex")
+    members = [member for member in facts["component_inventory"] if member["type"] == "mcp"]
+    parsed = [member for member in members if not member["problem"]]
+    assert len(members) == file_count
+    assert len(parsed) == 32
+    assert all(member["source_shape"] == ("wrapped" if wrapped else "flat") for member in parsed)
+    assert all(member["compatibility_counted"] is wrapped for member in parsed)
+    assert facts["components"]["mcp"] == (32 if wrapped else 0)
+    assert facts["discovery_complete"] is (file_count == 32)
+    assert facts["coverage"] == ("assessed" if file_count == 32 else "partial")
+    findings = {finding["id"] for finding in facts["discovery_findings"]}
+    assert "PLUGIN-MCP-UNASSESSED" not in findings
+    if file_count == 33:
+        assert "PLUGIN-MCP-CONFIG-FILE-TOO-LARGE" in findings
+        assert "PLUGIN-DISCOVERY-INCOMPLETE" in findings
+
+
 @pytest.mark.parametrize("alias_target", ["AGENTS.md", "./AGENTS.md", "../outside.md"])
 def test_collection_context_alias_is_verified_without_following(tmp_path: Path, alias_target: str):
     collection = tmp_path.resolve() / "collection"

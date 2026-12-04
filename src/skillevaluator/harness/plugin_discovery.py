@@ -541,27 +541,12 @@ def plugin_facts(
                 scope="component",
             )
         )
-    mcp_shapes: dict[str, str] = {}
     flat_mcp_count = 0
     for member in discovery.components:
         selected_member = member.effective and not member.problem
         mcp_shape = None
         if member.type == "mcp" and member.effective and not member.problem:
-            if member.mcp is not None and member.mcp.source == "inline":
-                mcp_shape = "inline"
-            elif member.path:
-                if member.path not in mcp_shapes:
-                    try:
-                        payload = load_bounded_json(
-                            reader.read_text(PurePosixPath(member.path), PLUGIN_CONFIG_MAX_BYTES, config=True)
-                        )
-                    except (SecurePathError, OSError, ValueError, StructuredDataLimitError, StructuredDataSyntaxError):
-                        mcp_shapes[member.path] = "unassessed"
-                    else:
-                        mcp_shapes[member.path] = (
-                            "wrapped" if isinstance(payload, dict) and "mcpServers" in payload else "flat"
-                        )
-                mcp_shape = mcp_shapes[member.path]
+            mcp_shape = (member.mcp.source_shape if member.mcp is not None else None) or "unassessed"
             config = member.config
             runnable = isinstance(config, dict) and any(
                 isinstance(config.get(key), str) and config[key] for key in ("command", "url")

@@ -287,7 +287,8 @@ def test_explicit_manifest_identity_survives_cli_normalization(tmp_path, target_
         assert all(Path(row["source_path"]).parent == root.resolve() for row in rows)
 
 
-def test_combined_static_checks_preserve_nested_installed_harness_inventory(tmp_path):
+@pytest.mark.parametrize("content_type", ["auto", "skill"])
+def test_combined_static_checks_preserve_nested_installed_harness_inventory(tmp_path, content_type):
     collection = tmp_path / "collection"
     writer = _skill(collection / ".agents/skills/writer")
     reviewer = _skill(writer / "reviewer")
@@ -301,6 +302,8 @@ def test_combined_static_checks_preserve_nested_installed_harness_inventory(tmp_
             [
                 "validate",
                 str(collection),
+                "--type",
+                content_type,
                 "--tiers",
                 "1",
                 "--checks",
@@ -325,3 +328,169 @@ def test_combined_static_checks_preserve_nested_installed_harness_inventory(tmp_
             schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
             assert schema["passed"]
     assert blocks[0] == blocks[1]
+
+
+@pytest.mark.parametrize("content_type", ["auto", "skill"])
+@pytest.mark.parametrize("later_tiers", [False, True])
+@pytest.mark.parametrize("skip_harness", [False, True])
+def test_rootless_collection_scope_preserves_package_intent(
+    tmp_path, monkeypatch, content_type, later_tiers, skip_harness
+):
+    collection = tmp_path / "collection"
+    package = collection / "plugin"
+    (package / ".claude-plugin").mkdir(parents=True)
+    (package / ".claude-plugin/plugin.json").write_text('{"name":"plugin"}')
+    member = _skill(package / "skills/member")
+    targets = _capture_live(monkeypatch)
+    prepared = []
+    monkeypatch.setattr(
+        import_module("skillevaluator.cli"), "_ensure_autopilot_dataset", lambda *args, **_: prepared.append(args)
+    )
+    output = tmp_path / "reports"
+    options = ["--skip", "harness"] if skip_harness else []
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(collection),
+            "--type",
+            content_type,
+            "--checks",
+            "schema,harness",
+            "--tiers",
+            "1,3" if later_tiers else "1",
+            "--no-autopilot",
+            "--harness",
+            "claude-code",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+            *options,
+        ],
+    )
+    assert not prepared
+    if later_tiers and not skip_harness:
+        assert result.exit_code == 1
+        assert "cannot preserve the parent plugin context" in result.output
+        assert not targets
+        return
+    assert result.exit_code == 0, result.output
+    assert targets == ([member.resolve()] if later_tiers else [])
+    reports = [json.loads(path.read_text()) for path in output.rglob("*.json")]
+    rows = [row for report in reports for group in report.get("harness_compatibility", {}).values() for row in group]
+    if skip_harness:
+        assert not rows
+    else:
+        assert {row["artifact_type"] for row in rows} == {"plugin", "skill"}
+        assert any(row["plugin_root"] == str(package.resolve()) for row in rows)
+
+
+@pytest.mark.parametrize("content_type", ["auto", "skill"])
+@pytest.mark.parametrize("mode", ["fail-fast", "continue", "default"])
+def test_discovery_failure_respects_fail_fast_before_first_check(tmp_path, content_type, mode):
+    collection = tmp_path / "collection"
+    member = _skill(collection / "broken")
+    (member / "SKILL.md").write_text("---\nname: [broken\n---\n# Broken\n")
+    outside = _skill(tmp_path / "outside")
+    (collection / "linked").symlink_to(outside, target_is_directory=True)
+    options = [] if mode == "default" else ["--fail-fast"]
+    if mode == "continue":
+        options.append("--continue-on-failure")
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(collection),
+            "--type",
+            content_type,
+            "--checks",
+            "schema,harness",
+            "--tiers",
+            "1",
+            "--harness",
+            "codex",
+            "-r",
+            "json,html",
+            "-o",
+            str(output),
+            *options,
+        ],
+    )
+    assert result.exit_code == 1, result.output
+    report = _report(output)
+    results = report["results"]
+    assert results[0]["validator"] == "Skill Discovery"
+    assert results[0]["incomplete_scans"] == ["skill-discovery"]
+    if mode == "fail-fast":
+        assert len(results) == 1
+        assert not report.get("harness_compatibility")
+    else:
+        assert {row["validator"] for row in results} == {
+            "Skill Discovery",
+            "Schema & Repository Governance",
+            "Harness Compatibility",
+        }
+        schema = next(row for row in results if row["validator"] == "Schema & Repository Governance")
+        assert any(finding["check_name"] == "yaml_syntax" for finding in schema["findings"])
+        assert report["harness_compatibility"]
+    assert next(output.glob("*.html")).is_file()
+    # The refused link prevents certifying a source digest, but finalization
+    # still records that limitation and the scan scope on every result.
+    assert all("publication_target_conflict" in row and "tier1_unscanned_paths" in row for row in results)
+    assert results[0]["publication_evidence"]["check_id"] == "schema"
+
+
+@pytest.mark.parametrize("as_manifest", [False, True])
+@pytest.mark.parametrize("skip_harness", [False, True])
+def test_forced_skill_native_package_without_root_skill_keeps_guard(tmp_path, monkeypatch, as_manifest, skip_harness):
+    root = _native(tmp_path / "package", "workflows")
+    _skill(root / "skills/member")
+    target = root / "plugin.yaml" if as_manifest else root
+    targets = _capture_live(monkeypatch)
+    prepared = []
+    monkeypatch.setattr(
+        import_module("skillevaluator.cli"), "_ensure_autopilot_dataset", lambda *args, **_: prepared.append(args)
+    )
+    options = ["--skip", "harness"] if skip_harness else []
+    result = CliRunner().invoke(
+        cli,
+        ["validate", str(target), "--type", "skill", "--tiers", "1,3", "--checks", "harness", "-r", "cli", *options],
+    )
+    assert result.exit_code == 1
+    assert "cannot preserve the parent plugin context" in result.output
+    assert not targets and not prepared
+
+
+def test_forced_skill_package_preserves_content_type_and_package_inventory(tmp_path):
+    root = tmp_path / "package"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin/plugin.json").write_text('{"name":"package"}')
+    _skill(root / "skills/member")
+    selection = select_validation_target(root, "skill")
+    assert selection.content_type == "skill" and selection.native_package
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(root),
+            "--type",
+            "skill",
+            "--tiers",
+            "1",
+            "--checks",
+            "harness",
+            "--harness",
+            "claude-code",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    report = _report(output)
+    assert [row["validator"] for row in report["results"]] == ["Harness Compatibility"]
+    assert any(row["artifact_type"] == "plugin" for group in report["harness_compatibility"].values() for row in group)

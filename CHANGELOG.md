@@ -65,6 +65,9 @@ All notable changes to SkillEvaluator are documented in this file.
   `validate` on a folder of skills checks each skill as its own job and is
   unchanged, as is a folder of rules files without `SKILL.md`.
 
+- Preserve literal backslashes in POSIX file names in SARIF and JUnit report
+  locations, matching GitHub annotations while retaining Windows-style input support.
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

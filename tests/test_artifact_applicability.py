@@ -518,14 +518,18 @@ def test_explicit_skill_type_still_reports_no_skills_found(tmp_path: Path) -> No
     assert "No skills found" in output
 
 
-def test_agent_config_skill_roots_still_validate_as_a_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("skip_harness", [True, False], ids=["catalog-without-harness", "combined-harness"])
+def test_agent_config_skill_roots_respect_harness_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skip_harness: bool
+) -> None:
     repository = _ordinary_repository(tmp_path / "repository")
+    manifest = (Path(__file__).parent / "fixtures/skills/simple/SKILL.md").read_text(encoding="utf-8")
     skill_dirs = []
     for root in (".agents", ".claude"):
         skill = repository / root / "skills" / "sample"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text(
-            "---\nname: sample\ndescription: A sample skill kept under an agent config directory.\n---\n\n# Sample\n",
+            manifest.replace("name: simple", "name: sample"),
             encoding="utf-8",
         )
         skill_dirs.append(skill)
@@ -536,7 +540,34 @@ def test_agent_config_skill_roots_still_validate_as_a_catalog(tmp_path: Path, mo
 
     monkeypatch.setattr("skillevaluator.cli._validate_catalog", fake_catalog)
 
-    exit_code, output = _validate(str(repository), "--tiers", "1", "--output-dir", str(tmp_path / "reports"))
+    reports = tmp_path / "reports"
+    options = ("--skip", "harness") if skip_harness else ()
+    exit_code, output = _validate(
+        str(repository),
+        "--tiers",
+        "1",
+        "--checks",
+        "schema,harness",
+        "--harness",
+        "codex",
+        "-r",
+        "json",
+        "--output-dir",
+        str(reports),
+        *options,
+    )
 
     assert exit_code == 0, output
-    assert [[path.resolve() for path in catalog] for catalog in catalogs] == [sorted(p.resolve() for p in skill_dirs)]
+    expected = {skill.resolve() for skill in skill_dirs}
+    if skip_harness:
+        assert [[path.resolve() for path in catalog] for catalog in catalogs] == [sorted(expected)]
+    else:
+        assert not catalogs
+        payload = _json_report(reports)
+        schema = next(row for row in payload["results"] if row["validator"] == "Schema & Repository Governance")
+        assert schema["passed"] and not schema["skipped"]
+        assert schema["summary"]["files_scanned"] == 2
+        assert "tier1_applicability" not in payload
+        block = payload["harness_compatibility"]
+        assert set(block) == {str(skill) for skill in expected}
+        assert all(len(rows) == 1 and rows[0]["artifact_type"] == "skill" for rows in block.values())

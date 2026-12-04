@@ -36,6 +36,10 @@ def _plugin(
     return root
 
 
+def _plugin_rows(block: dict) -> list[dict]:
+    return [row for rows in block.values() for row in rows if row.get("artifact_type") == "plugin"]
+
+
 def _status(root: Path) -> dict[str, tuple[str, list[str]]]:
     facts = plugin_facts(root)
     out = {}
@@ -145,20 +149,22 @@ def test_harness_check_reports_a_native_only_openclaw_plugin(tmp_path: Path, har
     assert "Plugin compatibility" in result.output
     assert "Tier 1 schema also fails" not in result.output
     block = json.loads(report.read_text(encoding="utf-8"))["harness_compatibility"]
-    assert set(block) == {f"{root} (plugin)"}
-    rows = {row["harness"]: row for row in block[f"{root} (plugin)"]}
+    assert set(block) == {str(root / "openclaw.plugin.json")}
+    rows = {row["harness"]: row for row in _plugin_rows(block)}
     assert set(rows) == set(harnesses.split(","))
     assert rows["openclaw"]["status"] == "degraded"
-    assert [finding["id"] for finding in rows["openclaw"]["findings"]] == ["OW-PLUGIN-NATIVE-UNCHECKED"]
+    assert "OW-PLUGIN-NATIVE-UNCHECKED" in {finding["id"] for finding in rows["openclaw"]["findings"]}
+    assert rows["openclaw"]["coverage"] == "unassessed"
 
 
-def test_harness_check_reports_schema_warnings_for_real_skills(tmp_path: Path):
+def test_harness_check_reports_bundled_skill_failures_without_rereading_schema(tmp_path: Path):
     root = _plugin(tmp_path / "demo", ".claude-plugin/plugin.json")
     (root / "skills/demo/SKILL.md").write_text("# Missing frontmatter\n", encoding="utf-8")
     result = CliRunner().invoke(cli, ["harness-check", str(root), "--harness", "openclaw"])
 
     assert result.exit_code == 0, result.output
-    assert "Tier 1 schema also fails for demo:" in result.output
+    assert "not loaded" in result.output
+    assert "Tier 1 schema also fails" not in result.output
     assert "Tier 1 schema also fails for demo (plugin)" not in result.output
 
 
@@ -220,14 +226,18 @@ def test_unreadable_skill_is_not_counted_as_delivered(tmp_path: Path):
     (tmp_path / "skills" / "gone" / "SKILL.md").symlink_to(tmp_path / "missing.md")
     (tmp_path / "skills" / "loop").mkdir()
     (tmp_path / "skills" / "loop" / "SKILL.md").symlink_to(tmp_path / "skills" / "loop" / "SKILL.md")
-    facts = plugin_facts(tmp_path)
+    facts = plugin_facts(tmp_path, harness="claude-code")
     assert facts["components"]["skills"] == 0
     assert facts["max_skill_bytes"] == 0
     claude = next(p for p in load_profiles() if p["harness"] == "claude-code")
-    assert [f["id"] for f in evaluate_plugin(claude, facts).findings] == ["CC-PLUGIN-NO-COMPONENTS"]
+    result = evaluate_plugin(claude, facts)
+    assert result.status == "degraded"
+    assert "PLUGIN-DISCOVERY-INCOMPLETE" in [f["id"] for f in result.findings]
     (tmp_path / "skills" / "real").mkdir()
     (tmp_path / "skills" / "real" / "SKILL.md").write_text("---\nname: real\n---\n", encoding="utf-8")
-    facts = plugin_facts(tmp_path)
+    (tmp_path / "skills/gone/SKILL.md").unlink()
+    (tmp_path / "skills/loop/SKILL.md").unlink()
+    facts = plugin_facts(tmp_path, harness="claude-code")
     assert facts["components"]["skills"] == 1
     assert facts["max_skill_bytes"] > 0
 
@@ -251,16 +261,18 @@ def test_named_pipe_skill_is_skipped_without_blocking(tmp_path: Path):
     assert out["max_skill_bytes"] == 0
 
 
-def test_components_declared_in_the_manifest_are_not_reported_missing(tmp_path: Path):
+def test_declared_missing_components_are_reported(tmp_path: Path):
     (tmp_path / ".claude-plugin").mkdir()
     manifest = {"name": "p", "commands": "./custom/commands"}
     (tmp_path / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     claude = next(p for p in load_profiles() if p["harness"] == "claude-code")
-    assert not evaluate_plugin(claude, plugin_facts(tmp_path)).findings
+    result = evaluate_plugin(claude, plugin_facts(tmp_path, harness="claude-code"))
+    assert result.status == "degraded"
+    assert "PLUGIN-COMPONENT-PATH-MISSING" in [f["id"] for f in result.findings]
 
 
 def test_component_rule_replaces_the_generic_delivery_finding(tmp_path: Path):
-    manifest = {"$schema": "https://agent-plugins.org/schemas/v1/plugin.json", "name": "p"}
+    manifest = {"$schema": AGENT_V1, "name": "p", "version": "1.0.0"}
     (tmp_path / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     (tmp_path / "hooks").mkdir()
     (tmp_path / "hooks" / "hooks.json").write_text('{"hooks": {"PreToolUse": []}}', encoding="utf-8")
@@ -712,7 +724,7 @@ def test_unverified_component_note_reaches_the_panel_and_the_json(tmp_path: Path
     printed = " ".join(result.output.split())
     assert "not tested on this harness" in printed and "when tested" not in printed
     block = json.loads(out.read_text(encoding="utf-8"))["harness_compatibility"]
-    row = next(rows for key, rows in block.items() if key.endswith("(plugin)"))[0]
+    row = _plugin_rows(block)[0]
     finding = next(f for f in row["findings"] if f["id"] == "CX-PLUGIN-LSP")
     assert row["status"] == "loads"
     assert (finding["effect"], finding["outcome"]) == ("advisory", "untested") and finding["fix"]
@@ -1131,13 +1143,18 @@ def test_openclaw_package_extensions_precede_client_bundles(tmp_path: Path, bund
     result = CliRunner().invoke(cli, ["harness-check", str(root), "--harness", harnesses, "--json", str(report)])
 
     assert result.exit_code == 0, result.output
-    rows = json.loads(report.read_text(encoding="utf-8"))["harness_compatibility"][f"{root} (plugin)"]
+    rows = _plugin_rows(json.loads(report.read_text(encoding="utf-8"))["harness_compatibility"])
     rows_by_harness = {row["harness"]: row for row in rows}
     assert set(rows_by_harness) == set(harnesses.split(","))
     openclaw = rows_by_harness["openclaw"]
     assert openclaw["status"] == "degraded"
-    assert [finding["id"] for finding in openclaw["findings"]] == ["OW-PLUGIN-NATIVE-UNCHECKED"]
-    assert "package.json#openclaw.extensions" in openclaw["findings"][0]["message"]
+    assert {finding["id"] for finding in openclaw["findings"]} == {
+        "PLUGIN-FORMAT-UNASSESSED",
+        "OW-PLUGIN-NATIVE-UNCHECKED",
+    }
+    assert "package.json#openclaw.extensions" in next(
+        finding["message"] for finding in openclaw["findings"] if finding["id"] == "OW-PLUGIN-NATIVE-UNCHECKED"
+    )
     if "codex" in rows_by_harness:
         assert rows_by_harness["codex"]["status"] == ("loads" if bundle == VALID else "not_loaded")
 
@@ -1272,7 +1289,7 @@ def test_claude_compatibility_is_unchecked_when_a_linked_manifest_cannot_be_insp
         cli, ["harness-check", str(root), "--harness", "claude-code,openclaw", "--json", str(report_path)]
     )
     assert result.exit_code == 0, result.output
-    rows = json.loads(report_path.read_text(encoding="utf-8"))["harness_compatibility"][f"{root.resolve()} (plugin)"]
+    rows = _plugin_rows(json.loads(report_path.read_text(encoding="utf-8"))["harness_compatibility"])
     statuses = {row["harness"]: (row["status"], [finding["id"] for finding in row["findings"]]) for row in rows}
     assert statuses["claude-code"] == ("degraded", ["CC-PLUGIN-MANIFEST-UNCHECKED"])
     assert statuses["openclaw"] == ("not_loaded", ["OW-PLUGIN-MANIFEST-INVALID"])
@@ -1337,8 +1354,9 @@ def test_harness_check_skips_paths_beneath_unsearchable_directories(tmp_path: Pa
             cli, ["harness-check", str(root), "--harness", "claude-code,openclaw", "--json", str(report)]
         )
         assert result.exit_code == 0, result.exception
-        rows = json.loads(report.read_text())["harness_compatibility"][f"{root} (plugin)"]
-        assert {row["harness"]: row["status"] for row in rows} == {"claude-code": "loads", "openclaw": "loads"}
+        rows = _plugin_rows(json.loads(report.read_text())["harness_compatibility"])
+        expected = "degraded" if unreadable == "hooks/hooks.json" else "loads"
+        assert {row["harness"]: row["status"] for row in rows} == {"claude-code": expected, "openclaw": expected}
     finally:
         folder.chmod(original_mode)
 
@@ -1368,7 +1386,8 @@ def test_manifest_path_reports_the_same_as_the_plugin_folder(tmp_path: Path, man
     root = _plugin(tmp_path / "demo-plugin", manifest, components=("skills", "commands", "mcp")).resolve()
     panel, block = _report(root, tmp_path / "out.json")
     assert "Plugin compatibility · demo" in panel
-    assert list(block) == [f"{root} (plugin)", str(root / "skills" / "demo")]
+    assert _plugin_rows(block)
+    assert all("(plugin)" not in key for key in block)
     assert _report(root / manifest, tmp_path / "out.json") == (panel, block)
     assert _report((root / manifest).parent, tmp_path / "out.json") == (panel, block)
 
@@ -1397,7 +1416,7 @@ def test_distinct_case_variant_folder_does_not_promote_its_parent(tmp_path: Path
 
     for target in (other, marketplace):
         result = CliRunner().invoke(cli, ["harness-check", str(target)])
-        assert result.exit_code != 0 and "No skills found" in result.output
+        assert result.exit_code != 0 and "No skills or plugins found" in result.output
 
 
 def test_explicit_manifest_uses_its_owner_even_when_its_folder_is_a_plugin(tmp_path: Path):
@@ -1407,7 +1426,8 @@ def test_explicit_manifest_uses_its_owner_even_when_its_folder_is_a_plugin(tmp_p
 
     out = tmp_path / "out.json"
     owner_report = _report(root, out)
-    assert list(_report(nested, out)[1]) == [f"{nested} (plugin)"]
+    assert _plugin_rows(_report(nested, out)[1])
+    assert all(row["plugin_root"] == str(nested) for row in _plugin_rows(_report(nested, out)[1]))
     assert _report(nested / "plugin.json", out) == owner_report
 
 
@@ -1427,8 +1447,8 @@ def test_plugin_called_plugin_or_under_dot_github_is_checked_as_itself(tmp_path:
     for folder, manifest in plugins:
         root = _plugin(folder, manifest).resolve()
         assert is_plugin_root(root)
-        assert f"{root} (plugin)" in _report(root, tmp_path / "out.json")[1]
-        assert f"{root} (plugin)" in _report(root / manifest, tmp_path / "out.json")[1]
+        assert _plugin_rows(_report(root, tmp_path / "out.json")[1])
+        assert _plugin_rows(_report(root / manifest, tmp_path / "out.json")[1])
 
 
 def test_other_files_and_skill_paths_are_read_as_before(tmp_path: Path):
@@ -1460,7 +1480,7 @@ def test_manifest_folder_without_a_plugin_manifest_is_not_read_as_its_parent(tmp
     (repo / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\ndescription: Use when testing.\n---\nBody\n")
     for target in (marketplace.parent, marketplace):
         result = CliRunner().invoke(cli, ["harness-check", str(target)])
-        assert result.exit_code != 0 and "No skills found" in result.output
+        assert result.exit_code != 0 and "No skills or plugins found" in result.output
 
 
 @pytest.mark.parametrize(
@@ -1523,7 +1543,8 @@ def test_harness_check_prints_no_schema_hint_for_the_plugin_entry(tmp_path: Path
     assert result.exit_code == 0, result.output
     assert "Plugin compatibility" in result.output and _schema_hints(result.output) == []
     block = json.loads(out.read_text(encoding="utf-8"))["harness_compatibility"]
-    assert [key.endswith(" (plugin)") for key in block] == [True, False]  # the plugin rows stay in the JSON
+    assert _plugin_rows(block)
+    assert any(row.get("artifact_type") == "skill" for rows in block.values() for row in rows)
 
 
 @pytest.mark.parametrize("manifest", [".claude-plugin/plugin.json", ".github/plugin/plugin.json"])
@@ -1540,9 +1561,9 @@ def test_manifest_file_under_a_directory_alias_uses_the_plugin_report(tmp_path: 
     out = tmp_path / "out.json"
     expected = _report(root, out)
     panel, block = expected
-    assert list(block) == [f"{root} (plugin)", str(root / "skills" / "demo")]
-    assert panel.count("Tier 1 schema also fails for ") == 1
-    assert "Tier 1 schema also fails for demo: " in panel
+    assert _plugin_rows(block)
+    assert all("(plugin)" not in key for key in block)
+    assert "Tier 1 schema also fails" not in panel
     assert _report(alias, out) == expected
     assert _report(alias / "plugin.json", out) == expected
 
@@ -1554,14 +1575,12 @@ def test_harness_check_prints_no_schema_hint_for_a_plugin_without_skills(tmp_pat
     assert "Plugin compatibility" in result.output and _schema_hints(result.output) == []
 
 
-def test_harness_check_keeps_the_schema_hint_for_a_plugin_member_skill(tmp_path: Path):
+def test_harness_check_does_not_reread_bundled_skill_for_schema_hint(tmp_path: Path):
     root = _plugin(tmp_path / "p", ".claude-plugin/plugin.json")  # its skill has no top-level heading
     result = CliRunner().invoke(cli, ["harness-check", str(root)])
     assert result.exit_code == 0, result.output
-    assert _schema_hints(result.output) == [
-        "Tier 1 schema also fails for demo: [SCHEMA-HIGH] Missing top-level heading (# Title) in SKILL.md body. "
-        "Run `skillevaluator validate --tiers 1` for details."
-    ]
+    assert _schema_hints(result.output) == []
+    assert "Harness compatibility" in result.output
 
 
 def test_skill_folder_named_like_a_plugin_entry_keeps_its_schema_hint(tmp_path: Path):

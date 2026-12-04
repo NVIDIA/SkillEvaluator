@@ -27,6 +27,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Concurrent Tier 2 verdict requests initialize one shared provider SDK
+  client and connection pool. Initialization failures remain retryable, and
+  completion requests continue to run concurrently.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

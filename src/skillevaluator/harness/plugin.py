@@ -786,15 +786,13 @@ def evaluate_plugin(
         )
         facts = {**facts, "coverage": "unassessed", "discovery_complete": False}
     worst = max((_EFFECT_RANK[f["effect"]] for f in findings), default=-1)
-    reference_unassessed = facts.get("manifest_format") in {"bundle_yaml", "bundle_yml"}
-    rules = (
-        []
-        if reference_unassessed
+    evaluation_performed = bool(section) and not (
+        facts.get("manifest_format") in {"bundle_yaml", "bundle_yml"}
         or facts.get("schema_unassessed")
         or facts.get("unsafe_root")
         or facts.get("manifest_unchecked")
-        else section.get("rules", [])
     )
+    rules = section.get("rules", []) if evaluation_performed else []
     for rule in rules:
         try:
             fires = _Rule.evaluate(str(rule["when"]), {**facts, "always": True})
@@ -906,7 +904,7 @@ def evaluate_plugin(
         findings=findings,
         catalog={
             "scope": "plugin",
-            "evaluation_performed": not facts.get("unsafe_root", False),
+            "evaluation_performed": evaluation_performed,
             "coverage": facts.get("coverage", "assessed"),
             "discovery_complete": facts.get("discovery_complete", True),
             "manifest_path": facts.get("manifest_path"),

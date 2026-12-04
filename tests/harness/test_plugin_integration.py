@@ -75,6 +75,21 @@ def test_harness_note_separates_assessed_degradation_and_conditional_delivery():
     )
 
 
+def test_harness_note_counts_manifest_and_default_layout_as_one_package(tmp_path: Path):
+    plugin = _plugin(tmp_path / "example", ".codex-plugin/plugin.json", skills=False)
+    manifest = plugin / ".codex-plugin/plugin.json"
+    manifest.write_text(json.dumps({"name": "example", "skills": "./alternate"}))
+    child = _skill(plugin / "alternate" / "demo")
+    loose = _skill(tmp_path / "loose", "loose")
+
+    block = evaluate_target(tmp_path, load_profiles("claude-code,pi"))
+    assert block[str(plugin)][0]["status"] == "not_loaded"
+    assert block[str(manifest)][0]["status"] == "not_loaded"
+    assert block[str(child)][0]["delivery_status"] == "blocked"
+    assert all(row["status"] == "loads" for row in block[str(loose)])
+    assert harness_note(block) == "2 artifacts won't load in claude-code, pi"
+
+
 @pytest.mark.parametrize("as_manifest", [False, True])
 def test_standalone_validator_and_tier1_have_identical_plugin_records(tmp_path: Path, as_manifest: bool):
     root = _plugin(tmp_path / "example")

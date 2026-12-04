@@ -16,7 +16,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from skillevaluator.harness.evaluation import evaluate_target
+from skillevaluator.harness.evaluation import artifact_identity, evaluate_target
 from skillevaluator.harness.overlay import load_profiles
 from skillevaluator.reporting.console_ui import AMBER, BRIGHT, FAINT, GREEN, MUTED, RED, SPIN, TEXT, WIDTH
 from skillevaluator.validators.harness import HARNESS_METADATA_KEY
@@ -51,7 +51,7 @@ def harness_block(results: Iterable[ValidationResult]) -> Block:
 
 
 def harness_note(block: Block) -> str | None:
-    """One-line verdict note naming the harnesses that drop or degrade the skill(s)."""
+    """Summarize affected artifacts and harnesses by verdict."""
     parts = []
     for status, limited, verb in (
         ("not_loaded", None, "won't load in"),
@@ -69,13 +69,13 @@ def harness_note(block: Block) -> str | None:
                 == limited
             )
         ]
-        skills = {source for source, _ in matched}
+        artifacts = {artifact_identity(source, row) for source, row in matched}
         names = sorted({row["harness"] for _, row in matched})
         if names:
-            kinds = {row.get("artifact_type", "skill") for _, row in matched}
+            kinds = {kind for kind, _ in artifacts}
             noun = "skill" if kinds == {"skill"} else "plugin" if kinds == {"plugin"} else "artifact"
-            subject = noun if len(skills) == 1 else f"{len(skills)} {noun}s"
-            if limited and len(skills) > 1:
+            subject = noun if len(artifacts) == 1 else f"{len(artifacts)} {noun}s"
+            if limited and len(artifacts) > 1:
                 verb = "need further assessment in"
             parts.append(f"{subject} {verb} {', '.join(names)}")
     return " · ".join(parts) or None

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skillevaluator.harness.evaluation import evaluate_target
+from skillevaluator.harness.evaluation import artifact_identity, evaluate_target
 from skillevaluator.harness.overlay import load_profiles
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.validators.base import ValidatorBase
@@ -108,13 +108,7 @@ class HarnessValidator(ValidatorBase):
             evaluations = len(evaluated)
             # A target profile can select a different manifest (or the default
             # layout) of the same plugin. Source rows are evidence, not units.
-            artifacts = {
-                (
-                    row.get("artifact_type", "skill"),
-                    (row.get("plugin_root") or source) if row.get("artifact_type") == "plugin" else source,
-                )
-                for source, row in evaluated
-            }
+            artifacts = {artifact_identity(source, row) for source, row in evaluated}
             plugins_evaluated = sum(kind == "plugin" for kind, _ in artifacts)
             artifact_metadata = (
                 {"plugins_evaluated": plugins_evaluated, "artifacts_evaluated": len(artifacts)}

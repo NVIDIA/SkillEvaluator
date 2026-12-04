@@ -111,7 +111,11 @@ def test_existing_plugin_references_retain_coverage_evidence(tmp_path: Path, man
     assert rows[0]["artifact_type"] == "plugin"
     assert rows[0]["coverage"] == coverage
     assert rows[0]["status"] == "degraded"
-    assert result.success_details[0].metadata["plugins_evaluated"] == 1
+    if coverage == "unassessed":
+        assert rows[0]["catalog"]["evaluation_performed"] is False
+        assert not result.success_details
+    else:
+        assert result.success_details[0].metadata["plugins_evaluated"] == 1
     assert result_has_execution_evidence(result)
 
 

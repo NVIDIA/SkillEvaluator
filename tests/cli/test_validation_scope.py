@@ -236,6 +236,95 @@ def test_aggregate_member_checks_keep_boundaries_and_unequal_quality_scores(tmp_
     assert "strong" in html and "weak" in html
 
 
+@pytest.mark.parametrize("member_root", ["skills", "custom"])
+def test_aggregate_checks_include_public_plugin_members_beside_root_skill(tmp_path, member_root):
+    collection = tmp_path / "collection"
+    package = _skill(collection / "plugin")
+    (package / ".claude-plugin").mkdir()
+    manifest = {"name": "plugin"}
+    if member_root != "skills":
+        manifest["skills"] = f"./{member_root}"
+    (package / ".claude-plugin/plugin.json").write_text(json.dumps(manifest))
+    member = _skill(package / member_root / "demo") / "SKILL.md"
+    member.write_text("---\nname: demo\n---\n# Demo\n\nSummarize the lesson.\n")
+    template = member.parent / "templates/example"
+    template.mkdir(parents=True)
+    (template / "SKILL.md").write_text("---\nname: [template\n---\n")
+    output = tmp_path / "reports"
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(collection),
+            "--checks",
+            "schema,harness",
+            "--tiers",
+            "1",
+            "--harness",
+            "codex",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    report = _report(output)
+    schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
+    assert schema["summary"]["files_scanned"] == 2
+    assert any(
+        finding["check_name"] == "frontmatter_field"
+        and finding["file_path"].endswith(str(member.relative_to(collection)))
+        for finding in schema["findings"]
+    )
+    assert not any(
+        finding["check_name"] == "yaml_syntax" and "templates/example" in finding["file_path"]
+        for finding in schema["findings"]
+    )
+
+
+def test_aggregate_discovery_reports_a_packaged_skill_that_cannot_be_read(tmp_path):
+    collection = tmp_path / "catalog"
+    package = _skill(collection / "plugin")
+    (package / ".claude-plugin").mkdir()
+    (package / ".claude-plugin/plugin.json").write_text('{"name":"plugin"}')
+    member = _skill(package / "skills/oversized")
+    manifest = member / "SKILL.md"
+    with manifest.open("a", encoding="utf-8") as stream:
+        stream.write("Additional sample content.\n" * 41_000)
+    output = tmp_path / "reports"
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            str(collection),
+            "--checks",
+            "schema,harness",
+            "--tiers",
+            "1",
+            "--harness",
+            "codex",
+            "-r",
+            "json",
+            "-o",
+            str(output),
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    discovery = next(row for row in _report(output)["results"] if row["validator"] == "Skill Discovery")
+    assert discovery["incomplete_scans"] == ["skill-discovery"]
+    assert any(
+        finding["check_name"] == "skill_discovery"
+        and Path(finding["file_path"]) == member
+        and "unreadable" in finding["message"]
+        for finding in discovery["findings"]
+    )
+
+
 @pytest.mark.parametrize("kind", ["skills", "plugins", "native"])
 def test_aggregate_catalog_refuses_shared_previous_version(tmp_path, kind):
     collection = tmp_path / "collection"

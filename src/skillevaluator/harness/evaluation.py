@@ -25,6 +25,14 @@ from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot, discover
 Block = dict[str, list[dict[str, Any]]]
 
 
+def artifact_identity(source: str, row: dict[str, Any]) -> tuple[str, str]:
+    """Count one package even when profiles select different source paths."""
+    kind = row.get("artifact_type", "skill")
+    if kind == "plugin":
+        source = row.get("plugin_root") or source
+    return kind, source
+
+
 @dataclass
 class HarnessTargets:
     plugins: list[Path] = field(default_factory=list)

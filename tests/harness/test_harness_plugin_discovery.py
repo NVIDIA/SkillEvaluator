@@ -147,6 +147,8 @@ def test_native_or_reference_manifest_is_explicitly_unassessed(tmp_path: Path, r
         # while native runtime registration itself remains unassessed.
         assert result.status in {"degraded", "not_loaded"}
         assert any(f["id"] == "PLUGIN-FORMAT-UNASSESSED" for f in result.findings)
+        if relative.startswith("agent_plugin."):
+            assert result.catalog["evaluation_performed"] is False
 
 
 def test_native_openclaw_reads_only_declared_skills_with_runtime_gap(tmp_path: Path):
@@ -403,6 +405,7 @@ def test_valid_unmodeled_schema_is_unknown_not_rejected(tmp_path: Path, version:
     result = _result(tmp_path, target)
     assert result.status == "degraded"
     assert [finding["id"] for finding in result.findings] == ["PLUGIN-SCHEMA-UNASSESSED"]
+    assert result.catalog["evaluation_performed"] is False
     assert "no acceptance or rejection is predicted" in result.findings[0]["message"]
 
 

@@ -129,6 +129,33 @@ class ValidationScope:
     member_scope: SkillMemberScope | None = None
 
 
+def _plugin_members_below_root_skill(package: Path, problems: dict[Path, str]) -> set[Path]:
+    """Recover packaged members hidden by the generic walk's root-skill boundary."""
+    from skillevaluator.plugin_discovery import discover_plugin_members
+
+    if detect_content_type(package) != CONTENT_TYPE_PLUGIN:
+        return set()
+    inventory = discover_plugin_members(package)
+    if inventory is None:
+        return set()
+    candidates = [
+        (package / member.path, member.problem)
+        for member in inventory.components
+        if member.type == "skill" and member.path and member.path != "." and member.effective
+    ]
+    paths = {path for path, _ in candidates}
+    members = set()
+    # An individual member still owns its nested templates.
+    for path, problem in candidates:
+        if not paths.isdisjoint(path.parents):
+            continue
+        if problem:
+            problems.setdefault(path, f"Packaged skill could not be assessed ({problem}): {path}")
+        else:
+            members.add(path)
+    return members
+
+
 def plan_validation_scope(
     selection: ValidationTarget,
     *,
@@ -174,7 +201,11 @@ def plan_validation_scope(
     if previous_version and discovered and root_manifest is None:
         raise click.ClickException(_PREVIOUS_VERSION_ERROR)
     if aggregate:
-        return ValidationScope(member_scope=SkillMemberScope([p for p in discovered if p not in problems], problems))
+        members = set(discovered) - problems.keys()
+        if harness_targets is not None:
+            for package in sorted(members.intersection(harness_targets.plugins)):
+                members.update(_plugin_members_below_root_skill(package, problems))
+        return ValidationScope(member_scope=SkillMemberScope(sorted(members - problems.keys()), problems))
     return ValidationScope(catalog_skills=discovered, discovery_problems=problems)
 
 

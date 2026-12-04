@@ -134,6 +134,7 @@ def plan_validation_scope(
 ) -> ValidationScope:
     """Choose per-skill jobs or one static scope before any dataset work."""
     from skillevaluator.harness.evaluation import discover_targets
+    from skillevaluator.harness.overlay import _install_root
     from skillevaluator.tier1.commands import enabled_check_lineup, skipped_checks
 
     target = selection.path
@@ -152,10 +153,13 @@ def plan_validation_scope(
     harness_targets = discover_targets(selection.harness_target or target) if inspect_packages else None
     package_collection = bool(harness_targets and harness_targets.plugins)
     refused_harness = bool(harness_targets and harness_targets.problem)
+    installed_collection = bool(
+        harness_targets and any(_install_root(skill)[0] is not None for skill in harness_targets.skills)
+    )
     if later_tiers and (package_collection or refused_harness):
         raise click.ClickException(harness_targets.problem or _PACKAGE_TIERS_ERROR)
     aggregate = selection.native_package or (
-        not later_tiers and (package_collection or refused_harness or effective == {"harness"})
+        not later_tiers and (package_collection or refused_harness or installed_collection or effective == {"harness"})
     )
     if not catalog_candidate and not selection.native_package:
         return ValidationScope()
@@ -176,4 +180,10 @@ def standalone_harness_target(path: Path) -> tuple[Path, Path | None]:
         if resolved.name.casefold() == "skill.md":
             manifest = resolved
     root = resolve_plugin_root(path.absolute())
-    return (manifest.parent if manifest is not None else root or plugin_root_for(path, resolve_path=True)), manifest
+    if manifest is not None:
+        return manifest.parent, manifest
+    if root is not None:
+        # An explicit plugin.json owns this request even beside a standalone
+        # SKILL.md that would own a directory request instead.
+        return (root if path.is_dir() else path.absolute()), None
+    return plugin_root_for(path, resolve_path=True), None

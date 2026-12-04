@@ -264,3 +264,64 @@ def test_aggregate_catalog_refuses_shared_previous_version(tmp_path, kind):
     )
     assert result.exit_code == 1
     assert "--previous-version applies to one skill" in result.output
+
+
+@pytest.mark.parametrize("target_kind", ["directory", "plugin.json", "SKILL.md"])
+@pytest.mark.parametrize("command", ["harness-check", "validate"])
+def test_explicit_manifest_identity_survives_cli_normalization(tmp_path, target_kind, command):
+    root = _skill(tmp_path / "example")
+    (root / "plugin.json").write_text('{"name":"unrelated"}')
+    target = root if target_kind == "directory" else root / target_kind
+    output = tmp_path / "reports"
+    if command == "harness-check":
+        output.mkdir()
+        options = ["--json", str(output / "harness.json")]
+    else:
+        options = ["--tiers", "1", "--checks", "harness", "-r", "json", "-o", str(output)]
+    result = CliRunner().invoke(cli, [command, str(target), "--harness", "all", *options])
+    assert result.exit_code == 0, result.output
+    rows = [row for group in _report(output)["harness_compatibility"].values() for row in group]
+    expected = "plugin" if target_kind == "plugin.json" else "skill"
+    assert len(rows) == 7 and all(row["artifact_type"] == expected for row in rows)
+    if expected == "skill":
+        assert all(Path(row["source_path"]).parent == root.resolve() for row in rows)
+
+
+def test_combined_static_checks_preserve_nested_installed_harness_inventory(tmp_path):
+    collection = tmp_path / "collection"
+    writer = _skill(collection / ".agents/skills/writer")
+    reviewer = _skill(writer / "reviewer")
+    manifest = reviewer / "SKILL.md"
+    manifest.write_text(manifest.read_text().replace("description:", "description: First.\ndescription:", 1))
+    blocks = []
+    for checks in ("harness", "schema,harness"):
+        output = tmp_path / checks
+        result = CliRunner().invoke(
+            cli,
+            [
+                "validate",
+                str(collection),
+                "--tiers",
+                "1",
+                "--checks",
+                checks,
+                "--harness",
+                "codex",
+                "-r",
+                "json",
+                "-o",
+                str(output),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        report = _report(output)
+        block = report["harness_compatibility"]
+        assert set(block) == {str(writer.resolve()), str(reviewer.resolve())}
+        child = block[str(reviewer.resolve())][0]
+        assert child["status"] == "not_loaded"
+        assert "CX-STRICT-YAML" in {finding["id"] for finding in child["findings"]}
+        blocks.append(block)
+        if checks == "schema,harness":
+            schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
+            assert schema["passed"]
+    assert blocks[0] == blocks[1]

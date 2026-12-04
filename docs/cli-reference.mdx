@@ -464,7 +464,7 @@ skillevaluator security-scan ./my-skill
 | `--skillspector-baseline FILE` | unset | Audited SkillSpector suppression baseline; never discovered from the skill. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
 
-Plus the standard report options.
+Plus the standard report options. A folder of skills gets one merged report, laid out as for [`pii-scan`](#pii-scan).
 
 ## pii-scan
 
@@ -479,7 +479,7 @@ skillevaluator pii-scan ./my-skill
 | `--llm-verify` | off | Use LLM verification to reduce false positives. |
 | `--pii-waivers PATH` | none | Apply reviewed, expiring PII waivers from this YAML file. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 
-Plus the standard report options.
+Plus the standard report options. A folder of skills gets one merged report. A skill that passes is one summary row: `All checks passed`, or `No blocking findings before policy (N advisory finding(s) listed separately)` when it has non-blocking findings. `pii-scan` applies no policy, but `validate --type rules` applies one afterwards that can raise those findings to blocking. Those findings and the skill's warnings are listed with the skill's name in brackets before the path, such as `[my-skill] SKILL.md`, and counted in the severity totals. SARIF and JUnit reports and GitHub annotations place each of those findings at the skill's own file, such as `my-skill/SKILL.md`, so skills that share a name stay apart. In the JSON finding, `metadata.collection_skill_path` holds the skill's folder, relative to the scanned folder, and `metadata.artifact_path` holds the file's path inside that folder.
 
 ## lint-scripts
 

@@ -78,10 +78,13 @@ def _identity() -> dict:
         ("attempt_policy", {"max_attempts": 3}, "attempt policy changed"),
         ("score_policy", "custom", "score policy changed"),
         ("evaluator_version", "2", "evaluator version changed"),
+        ("baseline_task_tree_digest", "sha256:new", "staged baseline task tree changed"),
+        ("baseline_task_tree_digest", "sha256-v2:new", "source run predates the current task-tree identity format"),
     ],
 )
 def test_identity_reasons(field: str, value: object, reason: str) -> None:
     old = _identity()
+    old["baseline_task_tree_digest"] = "sha256:old"
     current = copy.deepcopy(old)
     current[field] = value
     assert any(reason in item for item in baseline_store.comparison_mismatches(current, old))
@@ -258,6 +261,7 @@ def test_unplanted_baselines_hash_authored_canary_named_context_and_settings(tmp
         ("reused", {"mode": "reused"}, "source run reused a baseline"),
         ("skipped", {"mode": "skipped"}, "source run skipped its baseline"),
         ("missing", None, "source run predates baseline provenance"),
+        ("format", {"mode": "fresh"}, "source run predates the current task-tree identity format"),
     ],
 )
 def test_baseline_eligibility_explains_source_mode(tmp_path: Path, monkeypatch, mode, baseline, message) -> None:
@@ -285,10 +289,23 @@ def test_baseline_eligibility_explains_source_mode(tmp_path: Path, monkeypatch, 
     if baseline is not None:
         result["baseline"] = baseline
         config["baseline"] = baseline
+    if mode == "format":
+        identity["baseline_task_tree_digest"] = result["baseline_task_tree_digest"] = "sha256:old"
     _write(run_dir / "result.json", result)
     _write(run_dir / "run_config.json", config)
+    if mode == "format":
+        identity["baseline_task_tree_digest"] = "sha256-v2:new"
     reasons, _ = baseline_store.baseline_eligibility(run_dir, [], identity)
     assert any(message in reason for reason in reasons), (mode, reasons)
+    if mode == "format":
+        assert reasons == [message]
+        assert baseline_store.condition_eligibility(run_dir, [], identity, "with_skill")[0] == [message]
+        with pytest.raises(ValueError, match=message):
+            baseline_store.select_baseline(tmp_path, "run", [], identity)
+        monkeypatch.setattr(baseline_store, "ordered_run_directories", lambda *_args, **_kwargs: [run_dir])
+        selected = baseline_store.select_baseline(tmp_path, "latest", [], identity)
+        assert selected["mode"] == "fresh"
+        assert selected["rejected_candidates"] == [{"run_id": "run", "reasons": [message]}]
 
 
 @pytest.mark.parametrize(

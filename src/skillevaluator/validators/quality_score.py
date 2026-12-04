@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from unicodedata import normalize
@@ -399,11 +400,15 @@ class QualityScoreValidator(ValidatorBase):
 
         result = ValidationResult(validator_name="QUALITY", validator_description=self.description)
         all_quality: list[dict] = []
+        names = Counter(path.name for path in skill_dirs)
         for skill_dir in skill_dirs:
             sub = self._validate_single_skill(skill_dir)
-            result.merge_with_prefix(sub, skill_dir.name)
+            name = skill_dir.name
+            if names[name] > 1:
+                name = skill_dir.resolve().relative_to(root.resolve()).as_posix()
+            result.merge_with_prefix(sub, name)
             if sub.metadata.get("quality_scores"):
-                all_quality.append(sub.metadata["quality_scores"])
+                all_quality.append({**sub.metadata["quality_scores"], "skill_name": name})
 
         if all_quality:
             result.metadata["quality_scores_all"] = all_quality

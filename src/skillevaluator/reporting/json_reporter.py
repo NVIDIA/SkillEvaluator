@@ -475,6 +475,8 @@ class JSONReporter(ReporterBase):
         qs = result.metadata.get("quality_scores")
         if qs:
             data["quality"] = qs
+        if "quality_scores_all" in result.metadata:
+            data["quality_all"] = result.metadata["quality_scores_all"]
 
         # Whether an explicitly requested SkillSpector baseline was applied, so
         # CI can tell an inert baseline from one that matched nothing.

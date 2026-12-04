@@ -2315,16 +2315,13 @@ class HTMLReporter(ReporterBase):
         return "Standalone HTML reports for archiving/sharing"
 
     def _is_single_skill_mode(self, results: list[ValidationResult]) -> str | None:
-        """Detect if results are from a single-skill run (not folder-of-skills).
+        """Return a single skill name, or None for member-oriented results.
 
-        In folder mode, findings have ``[skill-name] path`` prefixes from
-        ``merge_with_prefix`` and success_details use the skill name as
-        ``check_name``.  In single-skill mode neither of these holds; instead
-        success_detail check_names are validator-internal IDs like
-        ``manifest_exists``.
-
-        Returns the inferred skill name if single-skill mode, else None.
+        Aggregate quality and prefixed findings preserve folder mode; otherwise
+        use the explicit name or infer it from manifests and metadata.
         """
+        if any("skill_count" in result.metadata.get("quality_scores", {}) for result in results):
+            return None
         if self.explicit_skill_name is not None:
             return self.explicit_skill_name
 
@@ -2464,19 +2461,7 @@ class HTMLReporter(ReporterBase):
         return scopes
 
     def _reorganize_by_skill(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
-        """Reorganize validation results by skill instead of by validator.
-
-        Returns a dict like:
-        {
-            "skill-name": {
-                "passed": True/False,
-                "validators": {
-                    "SCHEMA": {"passed": True, "details": [...], "findings": [...]},
-                    "SECURITY": {"passed": True, "details": [...], "findings": [...]},
-                }
-            }
-        }
-        """
+        """Group member outcomes, findings and check details under each skill."""
         # Detect single-skill mode and use the dedicated path
         single_skill = self._is_single_skill_mode(results)
         if single_skill:
@@ -2498,8 +2483,11 @@ class HTMLReporter(ReporterBase):
                     "team_skills_directory",
                     "pii_scan_start",
                     "pii_detection",
+                    "harness_profile_evaluation",
                 ):
                     continue
+                if skill_name.startswith("[") and "]" in skill_name:
+                    skill_name = skill_name[1 : skill_name.index("]")]
 
                 if skill_name not in skills:
                     skills[skill_name] = {"passed": True, "validators": {}}

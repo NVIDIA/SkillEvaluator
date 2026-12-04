@@ -631,6 +631,38 @@ def test_mcp_shape_reuses_discovery_parse_at_config_budget(tmp_path: Path, wrapp
         assert "PLUGIN-DISCOVERY-INCOMPLETE" in findings
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+def test_collection_quality_distinguishes_duplicate_skill_basenames(tmp_path: Path, scoped: bool):
+    from skillevaluator.tier1.member_scope import SkillMemberScope, member_validator
+    from skillevaluator.validators.quality_score import QualityScoreValidator
+
+    root = tmp_path.resolve()
+    first = _skill(root, "first/skills/demo").parent
+    second = _skill(root, "second/skills/demo").parent
+    unique = _skill(root, "unique").parent
+    (first / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Use when planning a release.\n---\n# Demo\n\n"
+        "## Instructions\n1. Read the release notes.\n2. List changes.\n\n"
+        "## Examples\nInput: release notes.\nOutput: a summary.\n\n"
+        "## Prerequisites\nRead access to the repository.\n\n"
+        "## Troubleshooting\nIf notes are missing, ask the user to supply them.\n"
+    )
+    (second / "SKILL.md").write_text("---\nname: demo\n---\n# Demo\nDo something.\n")
+    expected = {}
+    for label, path in (("first/skills/demo", first), ("second/skills/demo", second), ("unique", unique)):
+        singleton = QualityScoreValidator().validate(path).metadata["quality_scores"]
+        assert singleton["skill_name"] == path.name
+        expected[label] = {**singleton, "skill_name": label}
+    assert expected["first/skills/demo"]["dimensions"] != expected["second/skills/demo"]["dimensions"]
+    scope = SkillMemberScope([first, second, unique]) if scoped else None
+    result = member_validator(QualityScoreValidator, scope).validate(root)
+    actual = {record["skill_name"]: record for record in result.metadata["quality_scores_all"]}
+    assert actual == expected
+    assert result.metadata["quality_scores"]["skill_count"] == 3
+    assert {finding.file_path.split("]", 1)[0][1:] for finding in result.findings} <= expected.keys()
+    assert {detail.check_name.split("]", 1)[0][1:] for detail in result.success_details} <= expected.keys()
+
+
 @pytest.mark.parametrize("alias_target", ["AGENTS.md", "./AGENTS.md", "../outside.md"])
 def test_collection_context_alias_is_verified_without_following(tmp_path: Path, alias_target: str):
     collection = tmp_path.resolve() / "collection"

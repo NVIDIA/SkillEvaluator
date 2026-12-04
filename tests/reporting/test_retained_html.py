@@ -56,6 +56,141 @@ def test_roundtrip_preserves_verdict_findings_quality_and_unknown_line(payload):
     assert "Match the directory and frontmatter names" in html
 
 
+@pytest.fixture
+def aggregate_payload(tmp_path):
+    from skillevaluator.validators.quality_score import QualityScoreValidator
+
+    fixture = (Path(__file__).parents[1] / "fixtures/skills/simple/SKILL.md").read_text()
+    root = tmp_path / "collection"
+    for name in ("strong", "weak"):
+        member = root / name
+        member.mkdir(parents=True)
+        text = fixture.replace("name: simple", f"name: {name}")
+        if name == "weak":
+            text = text.split("## Instructions")[0] + "## Instructions\n\nAct.\n"
+        (member / "SKILL.md").write_text(text)
+    result = QualityScoreValidator(min_score=0).validate(root)
+    return json.loads(JSONReporter(include_timestamp=False).render_all([result]))
+
+
+def test_aggregate_quality_preserves_unequal_members_in_json_and_retained_html(aggregate_payload):
+    quality = aggregate_payload["results"][0]
+    members = quality["quality_all"]
+    assert [member["skill_name"] for member in members] == ["strong", "weak"]
+    assert members[0]["dimensions"] != members[1]["dimensions"]
+    assert members[0]["metrics"] != members[1]["metrics"]
+    assert quality["quality"]["skill_count"] == 2
+    assert not {"skill_name", "metrics"} & quality["quality"].keys()
+    rows = retained_results(aggregate_payload)
+    exported = json.loads(JSONReporter(include_timestamp=False).render_all(rows))
+    assert exported["results"] == aggregate_payload["results"]
+    assert exported["quality_summary"] == aggregate_payload["quality_summary"]
+    harness = ValidationResult(validator_name="Harness Compatibility")
+    harness.add_success("harness_profile_evaluation", "Checked the collection")
+    rows.append(harness)
+    render_payload = json.loads(JSONReporter(include_timestamp=False).render_all(rows))
+    # The collection display name must not turn all members into one skill or
+    # trigger filesystem inspection while reconstructing member panels.
+    with patch.object(Path, "exists", side_effect=AssertionError("Artifact path IO")):
+        documents = [
+            HTMLReporter(explicit_skill_name="collection").render_all(rows),
+            render_retained_report(render_payload, skill_name="collection"),
+        ]
+    for html in documents:
+        embedded = json.loads(
+            html.split('<script id="report-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+        )
+        assert embedded["quality_scores"] == {member["skill_name"]: member for member in members}
+        assert set(embedded["skills"]) == {"strong", "weak"}
+        assert 'data-quality-skill-name="strong"' in html and 'data-quality-skill-name="weak"' in html
+
+
+def test_legacy_aggregate_quality_summary_is_accepted_without_inventing_members(aggregate_payload):
+    del aggregate_payload["results"][0]["quality_all"]
+    rows = retained_results(aggregate_payload)
+    assert "quality_scores_all" not in rows[0].metadata
+    assert rows[0].metadata["quality_scores"] == aggregate_payload["results"][0]["quality"]
+    assert "collection" in render_retained_report(aggregate_payload, skill_name="collection")
+
+
+@pytest.mark.parametrize("copy_metadata", [False, True])
+def test_retained_member_quality_respects_copy_contract(aggregate_payload, copy_metadata):
+    members = aggregate_payload["results"][0]["quality_all"]
+    rows = retained_results(aggregate_payload, copy_metadata=copy_metadata)
+    restored = rows[0].metadata["quality_scores_all"]
+    assert restored == members
+    assert (restored is members) is not copy_metadata
+
+
+def test_colliding_member_names_keep_both_quality_panels_after_retention(tmp_path):
+    from skillevaluator.validators.quality_score import QualityScoreValidator
+
+    fixture = (
+        (Path(__file__).parents[1] / "fixtures/skills/simple/SKILL.md")
+        .read_text()
+        .replace("name: simple", "name: demo")
+    )
+    for package in ("first", "second"):
+        member = tmp_path / package / "skills/demo"
+        member.mkdir(parents=True)
+        text = fixture if package == "first" else fixture.split("## Instructions")[0] + "## Instructions\n\nAct.\n"
+        (member / "SKILL.md").write_text(text)
+    source = QualityScoreValidator(min_score=0).validate(tmp_path)
+    payload = json.loads(JSONReporter(include_timestamp=False).render_all([source]))
+    members = payload["results"][0]["quality_all"]
+    assert {member["skill_name"] for member in members} == {"first/skills/demo", "second/skills/demo"}
+    assert members[0]["dimensions"] != members[1]["dimensions"]
+    with patch.object(Path, "exists", side_effect=AssertionError("Artifact path IO")):
+        documents = [
+            HTMLReporter(explicit_skill_name="collection").render_all([source]),
+            render_retained_report(payload, skill_name="collection"),
+        ]
+    for html in documents:
+        embedded = json.loads(
+            html.split('<script id="report-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+        )
+        assert embedded["quality_scores"] == {member["skill_name"]: member for member in members}
+        assert set(embedded["skills"]) == {"first/skills/demo", "second/skills/demo"}
+        for member in members:
+            assert f'data-quality-skill-name="{member["skill_name"]}"' in html
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda q: q.update(quality_all=None),
+        lambda q: q.update(quality_all={}),
+        lambda q: q.update(quality_all=[]),
+        lambda q: q["quality_all"].append(q["quality_all"][0]),
+        lambda q: q["quality_all"].__setitem__(0, []),
+        lambda q: q["quality_all"][0].update(skill_count=1),
+        lambda q: q["quality_all"][0].update(skill_name=[]),
+        lambda q: q["quality_all"][0].update(overall_score=True),
+        lambda q: q["quality_all"][0].update(metrics=[]),
+        lambda q: q["quality_all"][0]["metrics"].update(total_tokens=[]),
+        lambda q: q["quality_all"][0]["metrics"].update(has_examples="yes"),
+        lambda q: q["quality_all"][0]["dimensions"].update(correctness=[]),
+        lambda q: q["quality_all"][0]["dimensions"]["correctness"].update(score=float("nan")),
+        lambda q: q["quality_all"][0]["dimensions"]["correctness"].update(weight=True),
+        lambda q: q["quality_all"][0]["dimensions"]["correctness"].update(issues_count=-1),
+        lambda q: q["quality_all"][0]["dimensions"]["correctness"].update(issues=[None]),
+        lambda q: q["quality_all"][0]["dimensions"]["correctness"]["issues"][0].update(message=[]),
+        lambda q: q["quality_all"][0]["dimensions"]["correctness"]["issues"][0].update(deduction="5"),
+        lambda q: q["quality"].update(skill_count=True),
+        lambda q: q["quality"].update(skill_count=0),
+        lambda q: q["quality"].update(skill_count=3),
+        lambda q: q["quality"].update(skill_name="fabricated"),
+        lambda q: q["quality"].update(metrics={}),
+        lambda q: q["quality"]["dimensions"]["correctness"].update(score=101),
+        lambda q: q.pop("quality"),
+    ],
+)
+def test_malformed_aggregate_or_member_quality_is_rejected(aggregate_payload, mutate):
+    mutate(aggregate_payload["results"][0])
+    with pytest.raises(RetainedReportError):
+        retained_results(aggregate_payload)
+
+
 def test_roundtrip_preserves_upstream_quality_configuration_provenance(payload):
     provenance = {
         "source": "file",

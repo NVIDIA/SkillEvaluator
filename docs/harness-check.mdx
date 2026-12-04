@@ -365,6 +365,19 @@ skills would discard parent plugin prerequisites. Validate supported public
 plugin packages individually for live bundle evaluation. To deliberately check
 only a root skill, pass its `SKILL.md` or select `--type skill`.
 
+Static collections containing plugins or installed harness skills produce one
+combined report per requested format when HarnessCheck is enabled. This also
+applies to `--type skill` collections without a root `SKILL.md`. The report
+keeps package prerequisites and nested skill findings together. It replaces
+the per-skill reports and catalog summary for those requests. Ordinary skill
+catalogs keep their existing per-skill reports; skipping HarnessCheck preserves
+that catalog workflow for collections.
+
+Aggregate quality results store individual skill breakdowns in JSON
+`quality_all` and their summary in `quality`. Retained HTML preserves both
+levels of detail. Repeated skill names are qualified with paths relative to
+the collection so each member remains identifiable.
+
 Plugin discovery reads the manifest's component declarations as well as the
 format's default locations. Custom paths and inline components are included;
 missing or unsafe declared paths produce findings. A commands-only or MCP-only

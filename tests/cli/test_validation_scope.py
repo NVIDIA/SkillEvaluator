@@ -237,7 +237,8 @@ def test_aggregate_member_checks_keep_boundaries_and_unequal_quality_scores(tmp_
 
 
 @pytest.mark.parametrize("member_root", ["skills", "custom"])
-def test_aggregate_checks_include_public_plugin_members_beside_root_skill(tmp_path, member_root):
+@pytest.mark.parametrize("refused_alias", [False, True])
+def test_aggregate_checks_include_public_plugin_members_beside_root_skill(tmp_path, member_root, refused_alias):
     collection = tmp_path / "collection"
     package = _skill(collection / "plugin")
     (package / ".claude-plugin").mkdir()
@@ -250,6 +251,8 @@ def test_aggregate_checks_include_public_plugin_members_beside_root_skill(tmp_pa
     template = member.parent / "templates/example"
     template.mkdir(parents=True)
     (template / "SKILL.md").write_text("---\nname: [template\n---\n")
+    if refused_alias:
+        (package / "linked").symlink_to(member_root, target_is_directory=True)
     output = tmp_path / "reports"
 
     result = CliRunner().invoke(
@@ -285,15 +288,20 @@ def test_aggregate_checks_include_public_plugin_members_beside_root_skill(tmp_pa
     )
 
 
-def test_aggregate_discovery_reports_a_packaged_skill_that_cannot_be_read(tmp_path):
+@pytest.mark.parametrize("problem_kind", ["unreadable", "unsafe"])
+def test_aggregate_discovery_reports_a_packaged_skill_that_cannot_be_read(tmp_path, problem_kind):
     collection = tmp_path / "catalog"
     package = _skill(collection / "plugin")
     (package / ".claude-plugin").mkdir()
-    (package / ".claude-plugin/plugin.json").write_text('{"name":"plugin"}')
+    (package / ".claude-plugin/plugin.json").write_text('{"name":"plugin","skills":"./custom"}')
+    assessed = _skill(package / "custom/assessed")
     member = _skill(package / "skills/oversized")
     manifest = member / "SKILL.md"
-    with manifest.open("a", encoding="utf-8") as stream:
-        stream.write("Additional sample content.\n" * 41_000)
+    if problem_kind == "unreadable":
+        with manifest.open("a", encoding="utf-8") as stream:
+            stream.write("Additional sample content.\n" * 41_000)
+    else:
+        (package / "skills/linked").symlink_to(member.name, target_is_directory=True)
     output = tmp_path / "reports"
 
     result = CliRunner().invoke(
@@ -315,14 +323,23 @@ def test_aggregate_discovery_reports_a_packaged_skill_that_cannot_be_read(tmp_pa
     )
 
     assert result.exit_code == 1, result.output
-    discovery = next(row for row in _report(output)["results"] if row["validator"] == "Skill Discovery")
+    report = _report(output)
+    schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
+    assert schema["summary"]["files_scanned"] == 2
+    assert any(str(assessed / "SKILL.md") in finding["file_path"] for finding in schema["findings"])
+    discovery = next(row for row in report["results"] if row["validator"] == "Skill Discovery")
     assert discovery["incomplete_scans"] == ["skill-discovery"]
     assert any(
         finding["check_name"] == "skill_discovery"
-        and Path(finding["file_path"]) == member
-        and "unreadable" in finding["message"]
+        and Path(finding["file_path"]) == package
+        and "did not complete" in finding["message"]
         for finding in discovery["findings"]
     )
+    if problem_kind == "unreadable":
+        assert any(
+            Path(finding["file_path"]) == member and "unreadable" in finding["message"]
+            for finding in discovery["findings"]
+        )
 
 
 @pytest.mark.parametrize("kind", ["skills", "plugins", "native"])

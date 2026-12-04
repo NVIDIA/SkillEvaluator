@@ -136,6 +136,8 @@ def _plugin_members_below_root_skill(package: Path, problems: dict[Path, str]) -
     if detect_content_type(package) != CONTENT_TYPE_PLUGIN:
         return set()
     inventory = discover_plugin_members(package)
+    if inventory is None or not inventory.complete:
+        problems.setdefault(package, f"Packaged skill discovery did not complete: {package}")
     if inventory is None:
         return set()
     candidates = [
@@ -153,7 +155,7 @@ def _plugin_members_below_root_skill(package: Path, problems: dict[Path, str]) -
             problems.setdefault(path, f"Packaged skill could not be assessed ({problem}): {path}")
         else:
             members.add(path)
-    return members
+    return members - problems.keys()
 
 
 def plan_validation_scope(
@@ -203,9 +205,9 @@ def plan_validation_scope(
     if aggregate:
         members = set(discovered) - problems.keys()
         if harness_targets is not None:
-            for package in sorted(members.intersection(harness_targets.plugins)):
+            for package in sorted(members):
                 members.update(_plugin_members_below_root_skill(package, problems))
-        return ValidationScope(member_scope=SkillMemberScope(sorted(members - problems.keys()), problems))
+        return ValidationScope(member_scope=SkillMemberScope(sorted(members), problems))
     return ValidationScope(catalog_skills=discovered, discovery_problems=problems)
 
 

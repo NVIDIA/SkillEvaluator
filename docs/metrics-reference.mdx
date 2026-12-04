@@ -45,6 +45,7 @@ Two things to know before reading further:
 | [Pass-rate difference, as displayed](#attempt-verdicts-and-passk) | HTML, CLI | −100 to +100 percentage points | The same difference, multiplied by 100 for display |
 | [Skill Lift](#skill-lift) | CLI, HTML, `lift.json` | −1.0 to +1.0, in Overall Score units | With-skill Overall minus baseline Overall |
 | [Paired-case lift interval](#skill-lift) | Lift Uncertainty table, `statistics.json` | −1.0 to +1.0, in Overall Score units | Paired case bootstrap of the per-case lift |
+| [Power plan](#skill-lift) | Power Analysis table, `statistics.json` | Lift ≥ 0 in Overall Score units; case count ≥ observed pairs | Normal approximation over the same paired differences |
 | [pass^k](#reliability-across-attempts) | Reliability table, `statistics.json` | 0.0–1.0 (shown as a percentage) | Counting cases where every one of the `k` attempts passed |
 | [Uplift in `BENCHMARK.md`](#percentages-and-points-in-benchmarkmd) | `BENCHMARK.md` | percentage points | Difference of the two displayed percentages |
 | [Quality Score](#tier-1-quality-score) | `quality-check`, `validate`, HTML | 0–100 points | Tier 1 static analysis of `SKILL.md` |
@@ -472,6 +473,23 @@ agent.
 Lift needs both arms. With `--skip-baseline` there is no lift to report, and the
 report says `no baseline` rather than `0.00`.
 
+The same paired differences feed an advisory **power plan**, written to
+`statistics.json` under `power_planning` and shown as the "Power Analysis
+(advisory)" table. It applies a two-sided normal approximation at `alpha = 0.05`
+and 80% power to the observed per-case spread: `minimum_detectable_lift` is the
+smallest mean lift this many pairs could resolve, and `required_cases` is how
+many pairs a `0.20` target lift would need at that spread — never below the
+pairs already observed. `minimum_detectable_lift` is `null` below two paired
+cases or when every difference is identical, and `required_cases.n` is `null`
+for the same inputs or a non-positive target; `insufficient` marks a missing
+minimum detectable lift. The whole block is `null` when the lift comparison is
+not reportable at all — no baseline, a never-activated skill, a staged-parts
+baseline, a failed arm with no paired case — but it is kept when the interval
+is only too imprecise to resolve the target lift, since that is what the plan
+sizes. The plan
+describes the noise this run happened to see, so a quiet or noisy run changes
+it; it is not a promise about a rerun and it changes no verdict.
+
 ## Percentages and points in `BENCHMARK.md`
 
 `BENCHMARK.md` shows dimension and Overall values as percentages — the 0.0–1.0
@@ -606,8 +624,10 @@ multiply by 100 to get the figure the HTML and CLI print.
 
 **Run statistics** — `<run>/<agent>/statistics.json`:
 `lift_uncertainty.effectiveness` (`estimate`, `ci_low`, `ci_high`, `n_cases`,
-`precision`, `ci_includes_zero`, `partial`) and `reliability.<arm>` (`pass_at_k`,
-`pass_hat_k`, `k`). The same two blocks are on each agent in `result.json` and
+`precision`, `ci_includes_zero`, `partial`), `power_planning` (`n_cases`,
+`minimum_detectable_lift`, `required_cases.target_lift`, `required_cases.n`,
+`insufficient`) and `reliability.<arm>` (`pass_at_k`,
+`pass_hat_k`, `k`). The same three blocks are on each agent in `result.json` and
 in the report JSON. They are absent from runs made before statistics existed.
 
 **The run configuration that produced them** — `run_config.json` records the
@@ -685,7 +705,10 @@ cases scored by both arms for the lift comparison. A check that cannot be
 assessed — a skipped baseline, for instance — keeps the result provisional. The
 status changes no verdict, score or exit code; it is there so a result from four
 cases stops looking as authoritative as one from forty. The thresholds are
-documented defaults, not derived from a power analysis.
+documented defaults. The advisory `power_planning` block reports what a run's
+own paired differences could detect and how many cases a 0.20 target lift would
+need, but the sufficiency minimums above are still chosen conventions, not
+values back-solved from it.
 
 **Removing one known judge failure mode (PR #242).** Setting
 `SKILL_EVAL_JUDGE_CHARACTER_FACTS=1` appends bounded Unicode metadata — code

@@ -57,7 +57,7 @@ from skillevaluator.constants import (
 )
 from skillevaluator.evaluation.tier3_report import LIFT_INTERVAL_WARNING_TITLE
 from skillevaluator.quality_config import load_quality_config, load_quality_config_with_provenance
-from skillevaluator.reporting.tier3_statistics import LIFT_TITLE, RELIABILITY_TITLE
+from skillevaluator.reporting.tier3_statistics import LIFT_TITLE, POWER_TITLE, RELIABILITY_TITLE
 from skillevaluator.tier3 import dataset_sufficiency
 from skillevaluator.tier3.eval_core.llm_judge import _ACCURACY_CRITERIA
 from skillevaluator.tier3.harbor.collector import (
@@ -340,6 +340,7 @@ def test_run_statistics_are_documented_where_the_reports_show_them() -> None:
         assert f"`{field}" in FLAT, f"the page no longer names the {field} block"
     # The page quotes the table titles and the warning the reports print.
     assert f'"{LIFT_TITLE}"' in FLAT
+    assert f'"{POWER_TITLE}"' in FLAT
     assert f'"{RELIABILITY_TITLE}"' in FLAT
     assert f'"{LIFT_INTERVAL_WARNING_TITLE}"' in FLAT
 

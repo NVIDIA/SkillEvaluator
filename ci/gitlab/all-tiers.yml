@@ -5,6 +5,7 @@ variables:
   SKILL_EVAL_SCAN_MODE: auto
   SKILL_EVAL_MIN_SCORE: '70'
   SKILL_EVAL_SECURITY_BASELINES: 'false'
+  SKILL_EVAL_PUBLISH_MR_FEEDBACK: 'true'
   SKILL_EVAL_RUNNER: docker
   SKILL_EVAL_ENVIRONMENT: skillevaluator
   SKILL_EVAL_TIERS: '1,2,3'
@@ -31,8 +32,6 @@ variables:
   # setup and the evidence copy fit; the CLI renders the same formula.
   SKILL_EVAL_TIMEOUT_SECONDS: '16800'
   SKILL_EVAL_TOOLS_REPOSITORY: NVIDIA/SkillEvaluator
-  GIT_DEPTH: '0'
-  PYTHON_DOTENV_DISABLED: '1'
 
 skill-evaluation:
   stage: test
@@ -41,6 +40,7 @@ skill-evaluation:
     entrypoint: [""]
   variables:
     GIT_DEPTH: "0"
+    PYTHON_DOTENV_DISABLED: "1"
     LLM_ENABLED: "false"
   script:
     - |
@@ -139,6 +139,9 @@ skill-evaluation:
 
 .skill-evaluation-tools:
   image: python:3.12.16-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+  variables:
+    GIT_DEPTH: '0'
+    PYTHON_DOTENV_DISABLED: '1'
   before_script:
     - |
       if ! command -v git >/dev/null 2>&1; then
@@ -522,4 +525,6 @@ skill-evaluation-request-feedback:
   script:
     - python -I "$SKILL_EVAL_TOOLS_DIR/ci/request_gitlab_feedback.py"
   rules:
+    - if: '$SKILL_EVAL_PUBLISH_MR_FEEDBACK != "true"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID'

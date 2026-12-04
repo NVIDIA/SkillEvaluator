@@ -282,6 +282,26 @@ def test_gitlab_bridge_rules_do_not_disable_their_own_feedback_flag():
     assert all("SKILL_EVAL_FEEDBACK" not in rule["if"] for rule in bridge["rules"])
 
 
+def test_gitlab_feedback_opt_out_precedes_same_project_mr_admission():
+    config = load("ci/gitlab/all-tiers.yml")
+    setting = "SKILL_EVAL_PUBLISH_MR_FEEDBACK"
+    assert config["variables"].get(setting) == "true"
+    assert config["skill-evaluation-request-feedback"]["rules"] == [
+        {"if": '$SKILL_EVAL_PUBLISH_MR_FEEDBACK != "true"', "when": "never"},
+        {"if": '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID'},
+    ]
+    for job in ("skill-evaluation", "skill-evaluation-native", "skill-evaluation-aggregate"):
+        assert all(setting not in rule["if"] for rule in config[job]["rules"])
+
+
+def test_gitlab_evaluator_defaults_do_not_apply_to_unrelated_jobs():
+    config = load("ci/gitlab/all-tiers.yml")
+    for key, value in {"GIT_DEPTH": "0", "PYTHON_DOTENV_DISABLED": "1"}.items():
+        assert key not in config["variables"]
+        assert config["skill-evaluation"]["variables"][key] == value
+        assert config[".skill-evaluation-tools"]["variables"][key] == value
+
+
 def test_gitlab_feedback_bootstrap_isolates_process_configuration():
     script = "\n".join(load("ci/gitlab/feedback.yml")["skill-evaluation-feedback"]["script"])
     assert "export PATH=/usr/local/bin:/usr/bin:/bin" in script

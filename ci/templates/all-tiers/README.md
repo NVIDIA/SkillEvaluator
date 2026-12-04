@@ -14,7 +14,7 @@ run. Inspect real provider-backed outputs before claiming all tiers passed.
 
 ## All-tier templates
 
-The all-tier setup uses two thin consumer files per platform:
+The all-tier setup with trusted feedback uses two thin consumer files per platform:
 
 | Platform | Evaluation | Trusted feedback |
 | --- | --- | --- |
@@ -28,14 +28,12 @@ Use `ci init --tiers 1,2,3` with the matching installed release to select its bu
 `ci-release-all-tiers.json`; use `--release` to review an alternate descriptor.
 The all-tier CLI renders these references and approves the exact GitHub caller blob. See
 [the onboarding guide](#opt-in-to-three-tier-ci).
-Merge the trusted feedback entrypoint onto the default branch before the
-first demo PR/MR. On GitLab, merging into an existing root `.gitlab-ci.yml`
-means replacing the Tier 1 include with exactly the two all-tier includes,
-keeping `test` in any `stages` list, and starting every other job's rules with
-`- if: '$SKILL_EVAL_FEEDBACK == "true"'` / `when: never`, because trusted
-feedback runs as a default-branch pipeline. Merge those guards to the default
-branch before the setup MR; see the
-[GitLab guide](#merge-into-an-existing-root-configuration).
+GitLab projects can run all three tiers alongside their existing includes and
+read the reports as job artifacts. To publish trusted MR comments, use the
+feedback configuration and merge its guards onto the default branch before
+the setup MR.
+[Checks with artifacts](#run-checks-with-existing-includes) ·
+[Trusted feedback setup](#merge-into-an-existing-root-configuration)
 Only Tier 1 gates CI; Tier 2 and Tier 3 remain advisory, including failed or
 incomplete outcomes, with their native evidence retained.
 The CLI's `--tier3-required`, GitHub's `tier3-required` input and GitLab's
@@ -452,10 +450,56 @@ different `.gitlab-ci.yml`, such as a released Tier 1 setup: `--mode preview`
 prints the rendered files and the merge steps, and `--mode save` and `--mode pr`
 stop with an error until you merge by hand.
 
+### Run checks with existing includes
+
+For a manual setup with report artifacts, use the pinned `all-tiers.yml`
+evaluation include and set `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` in the
+root `.gitlab-ci.yml`. Keep your other includes and workflow rules, including
+the rules that admit detached merge-request and default-branch pipelines. If your file
+lists `stages`, keep `test`. Replace any previous SkillEvaluator include that
+defines `skill-evaluation` and use the evaluation settings from the rendered
+all-tier configuration.
+
+You can copy `ci/gitlab/all-tiers.yml` from the release descriptor's immutable
+`gitlab_ref` into your repository and use an `include:local` entry:
+
+```yaml
+include:
+  - local: .gitlab/skillevaluator-all-tiers.yml
+variables:
+  SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"
+```
+
+Keep the template, `SKILL_EVAL_IMAGE`, and `SKILL_EVAL_TOOLS_REF` from the same
+reviewed release. If you use prebuilt Tier 2 or Tier 3 images, pin digests built
+from that tools commit. A local include lets GitLab create the pipeline without
+fetching this YAML from GitHub. Evaluation jobs still need access to their
+runtime images, tools, and configured providers.
+
+Leave out `.gitlab/skill-feedback.yml` and its token for this setup. The normal
+evaluation and aggregate jobs still run, with downloadable artifacts and the
+same Tier 1 gate. Existing jobs need no feedback guards. Provider-backed
+jobs still require current-source admission and may need the separate
+`SKILLEVALUATOR_GITLAB_READ_TOKEN`.
+
+GitLab applies your pipeline's `default` settings to the evaluation jobs too.
+If a shared `before_script` or service is incompatible with the evaluation
+image, override it on the affected job or select the defaults to inherit
+with `inherit:default`.
+
+Older pinned templates, including v1.4.0, can disable the request with this root
+job override:
+
+```yaml
+skill-evaluation-request-feedback:
+  rules:
+    - when: never
+```
+
 ### Merge into an existing root configuration
 
-The trusted feedback job validates the root `.gitlab-ci.yml` of the MR
-pipeline, so a merged file must keep this shape:
+For trusted MR comments, the feedback job validates the root `.gitlab-ci.yml`
+of the MR pipeline. A merged file must keep this shape:
 
 1. Make `include` exactly the two rendered entries: the pinned `all-tiers.yml`
    remote and the `.gitlab/skill-feedback.yml` local include with its rule.

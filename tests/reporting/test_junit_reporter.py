@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from skillevaluator.cli import cli
@@ -583,6 +585,49 @@ def test_paths_are_relative_to_scanned_root(tmp_path: Path) -> None:
     failure = case.find("failure")
     assert failure is not None
     assert "skills/demo/SKILL.md:2" in (failure.text or "")
+
+
+def test_paths_preserve_leading_spaces_in_filenames(tmp_path: Path) -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    for filename in (" notes.md", "notes.md"):
+        (tmp_path / filename).touch()
+        result.add_finding(
+            Finding(
+                category="QUALITY",
+                severity=Severity.HIGH,
+                check_name="spacing",
+                message="issue",
+                file_path=filename,
+                line_number=2,
+            )
+        )
+
+    reporter = JUnitReporter(workspace_root=tmp_path, scan_root=tmp_path)
+    cases = _cases(ET.fromstring(reporter.render(result)))
+    assert [case.attrib["file"] for case in cases] == ["%20notes.md", "notes.md"]
+    assert [case.attrib["name"] for case in cases] == ["spacing (%20notes.md:2)", "spacing (notes.md:2)"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not support whitespace-only filenames")
+def test_paths_preserve_whitespace_only_filenames(tmp_path: Path) -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    for filename in (" ", "  ", "\t", ""):
+        if filename:
+            (tmp_path / filename).touch()
+        result.add_finding(
+            Finding(
+                category="QUALITY",
+                severity=Severity.HIGH,
+                check_name="spacing",
+                message="issue",
+                file_path=filename,
+                line_number=2,
+            )
+        )
+
+    reporter = JUnitReporter(workspace_root=tmp_path, scan_root=tmp_path)
+    cases = _cases(ET.fromstring(reporter.render(result)))
+    assert [case.get("file") for case in cases] == ["%20", "%20%20", "%09", None]
 
 
 def test_emit_reports_writes_junit_file(tmp_path: Path) -> None:

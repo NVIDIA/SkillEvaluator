@@ -4,6 +4,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- SARIF reports resolve each finding's artifact path once per report, avoiding
+  repeated filesystem access when multiple validators report on the same file.
+
 ### Fixed
 
 - Full validation runs use distinct report basenames even when they finish at

@@ -15,6 +15,7 @@ import json
 import os
 import re
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -25,7 +26,12 @@ from skillevaluator.reporting.base import ReporterBase
 from skillevaluator.reporting.run_status import resolve_run_status
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from skillevaluator.models import Finding, ValidationResult
+
+    _ArtifactResolution = tuple[str | None, tuple[dict[str, Any], bool] | None]
+    _ArtifactResolver = Callable[[str | None, Path | None], _ArtifactResolution]
 
 _SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 _TOOL_URI = "https://github.com/NVIDIA/SkillEvaluator"
@@ -289,7 +295,7 @@ def _locating_path(finding: Finding, scan_root: Path | None) -> tuple[str, Path 
 
 def _physical_location(
     finding: Finding,
-    workspace_root: Path | None,
+    resolve_artifact: _ArtifactResolver,
     scan_root: Path | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Return the result location and whether it is a skill-manifest anchor.
@@ -300,13 +306,14 @@ def _physical_location(
     when that is known.
     """
     file_path, scan_root = _locating_path(finding, scan_root)
-    if scan_root is not None and (not file_path or _names_skill_root(file_path, scan_root)):
-        return _skill_wide_location(workspace_root, scan_root)
-    if not file_path:
+    artifact_uri, skill_wide_location = resolve_artifact(file_path, scan_root)
+    if skill_wide_location is not None:
+        return skill_wide_location
+    if artifact_uri is None:
         return None, False
     location: dict[str, Any] = {
         "artifactLocation": {
-            "uri": _normalize_artifact_uri(file_path, workspace_root, scan_root),
+            "uri": artifact_uri,
         },
     }
     start_line = _positive_start_line(finding.line_number)
@@ -321,11 +328,11 @@ def _physical_location(
 def _result_from_finding(
     finding: Finding,
     validator_name: str,
-    workspace_root: Path | None,
+    resolve_artifact: _ArtifactResolver,
     scan_root: Path | None = None,
 ) -> dict[str, Any]:
     severity = _finding_severity_value(finding)
-    location, skill_wide = _physical_location(finding, workspace_root, scan_root)
+    location, skill_wide = _physical_location(finding, resolve_artifact, scan_root)
     message = f"{finding.message} {_SKILL_WIDE_NOTE}" if skill_wide else finding.message
     result: dict[str, Any] = {
         "ruleId": _rule_id(validator_name, finding.check_name),
@@ -455,12 +462,20 @@ class SARIFReporter(ReporterBase):
         workspace_root = self.workspace_root
         scan_root = self.scan_root
 
+        @cache
+        def resolve_artifact(file_path: str | None, finding_scan_root: Path | None) -> _ArtifactResolution:
+            if finding_scan_root is not None and (not file_path or _names_skill_root(file_path, finding_scan_root)):
+                return None, _skill_wide_location(workspace_root, finding_scan_root)
+            if not file_path:
+                return None, None
+            return _normalize_artifact_uri(file_path, workspace_root, finding_scan_root), None
+
         for result in results:
             validator_name = result.validator_name or "UNKNOWN"
             for finding in result.findings:
                 rule = _rule_descriptor(finding, validator_name)
                 rules[rule["id"]] = rule
-                sarif_results.append(_result_from_finding(finding, validator_name, workspace_root, scan_root))
+                sarif_results.append(_result_from_finding(finding, validator_name, resolve_artifact, scan_root))
 
         run: dict[str, Any] = {
             "tool": {

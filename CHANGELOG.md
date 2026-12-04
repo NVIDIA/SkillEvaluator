@@ -92,10 +92,10 @@ All notable changes to SkillEvaluator are documented in this file.
   leave the directory unknown. Each other command of the sequence keeps
   its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
   or `sh -c`, and traces that create links keep the finding.
-- The Markdown report counts and marks each result by its status, as the HTML
-  report does. A completed Tier 3 run with a FAIL verdict is no longer counted
-  as both passed and failed or headed with ✅, and an INCONCLUSIVE one counts
-  as incomplete instead of passed.
+- The Markdown report's Passed count and result headings follow each result's
+  status, as the HTML report does. A completed Tier 3 run with a FAIL verdict
+  is no longer counted as both passed and failed or headed with ✅, and an
+  INCONCLUSIVE one counts as incomplete instead of passed.
 
 ## 1.4.0 - 2026-12-02
 

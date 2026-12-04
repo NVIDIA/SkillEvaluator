@@ -286,7 +286,9 @@ class MarkdownReporter(ReporterBase):
         lines.append(
             f"| ❌ Failed | {sum(1 for r in results if result_status(r) == Status.FAILED and not is_advisory_agent_eval_skip(r))} |"
         )
-        lines.append(f"| ⚠️ Incomplete | {sum(1 for r in results if result_status(r) == Status.INCOMPLETE)} |")
+        # A scan that did not finish is listed here even when a blocking finding fails its result.
+        incomplete_count = sum(1 for r in results if r.is_incomplete or result_status(r) == Status.INCOMPLETE)
+        lines.append(f"| ⚠️ Incomplete | {incomplete_count} |")
         if skip_count:
             lines.append(f"| ⏭️ Skipped | {skip_count} |")
         if advisory_skip_count:

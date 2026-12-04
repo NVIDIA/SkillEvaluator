@@ -272,6 +272,21 @@ def _skill_wide_location(
     return {"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": 1}}}, True
 
 
+def _locating_path(finding: Finding, scan_root: Path | None) -> tuple[str, Path | None]:
+    """Return the path and the scan root a finding's file is located from.
+
+    A finding carried from one skill of a folder names its file by a ``[skill]``
+    label. It also records the skill's folder under the scan root and its own
+    file under that skill, so it is located as if that skill had been scanned
+    alone.
+    """
+    metadata = finding.metadata if isinstance(finding.metadata, dict) else {}
+    skill_path = metadata.get("collection_skill_path")
+    if scan_root is None or not isinstance(skill_path, str):
+        return finding.file_path, scan_root
+    return metadata.get("artifact_path") or "", scan_root / skill_path
+
+
 def _physical_location(
     finding: Finding,
     workspace_root: Path | None,
@@ -284,13 +299,14 @@ def _physical_location(
     describes the scanned skill as a whole, so it is reported at the skill
     when that is known.
     """
-    if scan_root is not None and (not finding.file_path or _names_skill_root(finding.file_path, scan_root)):
+    file_path, scan_root = _locating_path(finding, scan_root)
+    if scan_root is not None and (not file_path or _names_skill_root(file_path, scan_root)):
         return _skill_wide_location(workspace_root, scan_root)
-    if not finding.file_path:
+    if not file_path:
         return None, False
     location: dict[str, Any] = {
         "artifactLocation": {
-            "uri": _normalize_artifact_uri(finding.file_path, workspace_root, scan_root),
+            "uri": _normalize_artifact_uri(file_path, workspace_root, scan_root),
         },
     }
     start_line = _positive_start_line(finding.line_number)

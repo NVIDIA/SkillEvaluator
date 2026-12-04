@@ -3,11 +3,12 @@
 """Table rows for the advisory Tier 3 run statistics, shared by every report.
 
 The terminal, the Markdown report and the HTML report render the same cells
-from these tables. The statistics are the per-agent ``lift_uncertainty`` and
-``reliability`` blocks. They are advisory: nothing here changes a score,
-verdict or exit code. Every value is read defensively, since a saved run's
-``statistics.json`` is untrusted input; a value that is missing or out of range
-shows as ``N/A``. Each renderer escapes agent names for its own format.
+from these tables. The statistics are the per-agent ``lift_uncertainty``,
+``power_planning`` and ``reliability`` blocks. They are advisory: nothing here
+changes a score, verdict or exit code. Every value is read defensively, since a
+saved run's ``statistics.json`` is untrusted input; a value that is missing or
+out of range shows as ``N/A``. Each renderer escapes agent names for its own
+format.
 """
 
 from __future__ import annotations
@@ -29,11 +30,15 @@ if TYPE_CHECKING:
 
 #: Title of the terminal, Markdown and HTML tables for the paired-case lift interval.
 LIFT_TITLE = "Lift Uncertainty (advisory)"
+#: The same for the advisory power plan derived from the same paired differences.
+POWER_TITLE = "Power Analysis (advisory)"
 #: The same for pass^k beside pass@k.
 RELIABILITY_TITLE = "Reliability (advisory)"
 #: The explanation printed with the statistics tables.
 STATISTICS_NOTE = (
     "Advisory statistics. Intervals resample whole cases and describe this run only. "
+    "The power plan derives a minimum detectable lift and a target-lift case count "
+    "from the same paired differences. "
     "The paired-case lift estimate can differ from the scored Skill Lift when cases are scored on different metrics."
 )
 LIFT_HEADERS = (
@@ -43,6 +48,7 @@ LIFT_HEADERS = (
     "Precision",
     "Paired cases",
 )
+POWER_HEADERS = ("Agent", "Paired cases", "Minimum detectable lift", "Cases for target lift")
 RELIABILITY_HEADERS = ("Agent", "Arm", "pass@k", "pass^k", "Attempts (k)")
 _ARMS = (("with_skill", "With skill"), ("without_skill", "Baseline"))
 _PRECISIONS = frozenset({"insufficient", "low", "adequate"})
@@ -119,6 +125,32 @@ def _lift_row(name: str, agent: Mapping[str, Any]) -> StatisticsRow | None:
     return StatisticsRow(name, cells, note)
 
 
+def _power_row(name: str, agent: Mapping[str, Any]) -> StatisticsRow | None:
+    """The advisory power plan: its paired cases, minimum detectable lift and target-lift case count."""
+    block = _mapping(agent.get("power_planning"))
+    if not block:
+        return None
+    cases = _count(block.get("n_cases"))
+    detectable = _number(block.get("minimum_detectable_lift"), 0.0, 10.0)
+    required = _mapping(block.get("required_cases"))
+    target = _number(required.get("target_lift"), 0.0, 1.0)
+    needed = _count(required.get("n"))
+    if cases is None:
+        detectable_text = needed_text = _NA
+    elif cases < 2:
+        detectable_text = needed_text = "insufficient paired cases (n<2)"
+    else:
+        detectable_text = "no spread in paired differences" if detectable is None else f"{detectable:+.2f}"
+        if needed is None:
+            needed_text = _NA
+        elif target is None:
+            needed_text = str(needed)
+        else:
+            needed_text = f"{needed} (target {target:+.2f})"
+    cells = (_NA if cases is None else str(cases), detectable_text, needed_text)
+    return StatisticsRow(name, cells)
+
+
 def _reliability_rows(name: str, agent: Mapping[str, Any]) -> list[StatisticsRow]:
     """One row per arm that made more than one attempt per case and has a pass^k.
 
@@ -138,17 +170,21 @@ def _reliability_rows(name: str, agent: Mapping[str, Any]) -> list[StatisticsRow
 
 
 def statistics_tables(agents: object) -> list[StatisticsTable]:
-    """Return the paired-case lift and reliability tables for agents with usable rows."""
+    """Return the paired-case lift, power plan and reliability tables for agents with usable rows."""
     lift: list[StatisticsRow] = []
+    power: list[StatisticsRow] = []
     reliability: list[StatisticsRow] = []
     for name, agent in _agent_items(agents):
         if row := _lift_row(name, agent):
             lift.append(row)
+        if row := _power_row(name, agent):
+            power.append(row)
         reliability.extend(_reliability_rows(name, agent))
     return [
         StatisticsTable(title, headers, rows, left_columns)
         for title, headers, rows, left_columns in (
             (LIFT_TITLE, LIFT_HEADERS, lift, 1),
+            (POWER_TITLE, POWER_HEADERS, power, 1),
             (RELIABILITY_TITLE, RELIABILITY_HEADERS, reliability, 2),
         )
         if rows

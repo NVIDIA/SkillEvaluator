@@ -602,6 +602,12 @@ LIFT_BOOTSTRAP_CONFIDENCE = 0.95
 LIFT_CI_MIN_PAIRED_CASES = 5
 LIFT_CI_LOW_PRECISION_WIDTH = 0.20
 
+# Advisory power planning for the paired lift. It derives what lift this run
+# could detect and how many paired cases a target lift would need from the
+# observed per-case differences; it changes no score or verdict.
+POWER_ANALYSIS_ALPHA = 0.05
+POWER_ANALYSIS_TARGET = 0.8
+
 AGENT_EVAL_DATASET_REQUIRED_FIELDS = [
     "id",
     "question",

@@ -4,8 +4,9 @@
 """Report-only statistics for an ordinary Tier 3 skill run.
 
 The collector hands this module the arms it has already scored. The module
-asks :mod:`skillevaluator.tier3.harbor.stats` for a paired-case lift interval and
-pass^k beside pass@k, and writes them to ``<agent>/statistics.json``.
+asks :mod:`skillevaluator.tier3.harbor.stats` for a paired-case lift interval, an
+advisory power plan and pass^k beside pass@k, and writes them to
+``<agent>/statistics.json``.
 
 Nothing here is scored. A failure never reaches the caller: :func:`attach`
 leaves every score, lift, pass@k, status and exit code as it was and adds one
@@ -79,28 +80,37 @@ def agent_statistics(
     the activation status permits lift. The bootstrap weights each case
     equally. The headline aggregates paired metric scores across attempts.
     The interval is withheld when an arm's cases made different numbers of
-    attempts, as after ``stop_on_pass``.
+    attempts, as after ``stop_on_pass``. The advisory power plan reads the same
+    paired per-case differences and is withheld with it: an ineligible
+    comparison has no plan, while a plan is kept when the interval is only too
+    imprecise to resolve the target lift.
     """
     if not arms:
         return {}
+    observed = {name: arm_observations(arm, expected_case_ids=expected_case_ids) for name, arm in arms.items()}
     interval = None
-    if lift_eligible:
-        observed = {name: arm_observations(arm, expected_case_ids=expected_case_ids) for name, arm in arms.items()}
-        if _same_attempts_per_case(observed.values()):
-            interval = stats.paired_lift(
-                observed.get(ARM_WITH),
-                observed.get(ARM_WITHOUT),
-                treatment_arm=ARM_WITH,
-                control_arm=ARM_WITHOUT,
-                expected_case_ids=expected_case_ids,
-            )
+    if lift_eligible and _same_attempts_per_case(observed.values()):
+        interval = stats.paired_lift(
+            observed.get(ARM_WITH),
+            observed.get(ARM_WITHOUT),
+            treatment_arm=ARM_WITH,
+            control_arm=ARM_WITHOUT,
+            expected_case_ids=expected_case_ids,
+        )
+    power = None
+    if interval is not None:
+        treatment, control = observed[ARM_WITH], observed[ARM_WITHOUT]
+        treatment_scores, control_scores, _dimensions = stats.shared_case_scores(
+            treatment.trials, control.trials, _arms=(ARM_WITH, ARM_WITHOUT)
+        )
+        power = stats.power_planning(treatment_scores, control_scores)
     reliability = {}
     for name, arm in arms.items():
         if arm.execution_status == "succeeded" and (
             summary := stats.reliability_summary(arm.pass_summary, stop_on_pass=stop_on_pass)
         ):
             reliability[name] = summary
-    return {"lift_uncertainty": {"effectiveness": interval}, "reliability": reliability}
+    return {"lift_uncertainty": {"effectiveness": interval}, "power_planning": power, "reliability": reliability}
 
 
 def attach(

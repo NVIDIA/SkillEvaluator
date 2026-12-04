@@ -356,6 +356,13 @@ skillevaluator validate ./my-plugin --tiers 1 --checks harness \
   --harness claude-code,codex -r json,html,sarif -o reports/plugin
 ```
 
+Use `--tiers 1` when checking a collection containing plugins or a native
+package format outside the public bundle workflow. Static validation keeps
+the package context when you select additional checks. With HarnessCheck
+enabled, these targets cannot use the per-skill Tier 2/Tier 3 catalog workflow,
+which would discard parent plugin prerequisites. Validate supported public
+plugin packages individually for live bundle evaluation.
+
 Plugin discovery reads the manifest's component declarations as well as the
 format's default locations. Custom paths and inline components are included;
 missing or unsafe declared paths produce findings. A commands-only or MCP-only

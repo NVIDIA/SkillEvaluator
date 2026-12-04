@@ -448,3 +448,119 @@ def test_public_plugin_forwards_custom_harness_profiles(tmp_path: Path):
     )
     assert any(finding.check_name == "CUSTOM-REFUSAL" for result in results for finding in result.findings)
     assert {row["harness"] for rows in harness_block(results).values() for row in rows} == {"claude-code"}
+
+
+@pytest.mark.parametrize("target_kind", ["native", "collection"])
+@pytest.mark.parametrize("selection", ["harness", "schema,harness", "default", "skipped-extra"])
+def test_tier1_selection_preserves_plugin_scope(tmp_path: Path, target_kind: str, selection: str):
+    root = _plugin(
+        tmp_path / "inputs/example", "plugin.yaml" if target_kind == "native" else ".claude-plugin/plugin.json"
+    )
+    target = root if target_kind == "native" else root.parent
+    output = tmp_path / "reports"
+    options = ["--checks", selection]
+    if selection == "default":
+        options = ["--skip", ",".join(check for check in DEFAULT_CHECKS if check not in {"schema", "harness"})]
+    elif selection == "skipped-extra":
+        options = ["--checks", "harness,version", "--skip", "version"]
+    result = CliRunner().invoke(
+        cli,
+        ["validate", str(target), "--tiers", "1", "--harness", "hermes", "-r", "json", "-o", str(output), *options],
+    )
+
+    assert result.exit_code == (1 if selection in {"schema,harness", "default"} else 0), result.output
+    reports = list(output.glob("*.json"))
+    assert len(reports) == 1, result.output
+    report = json.loads(reports[0].read_text())
+    block = report["harness_compatibility"]
+    if selection in {"schema,harness", "default"}:
+        schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
+        assert schema["passed"] is False
+        assert any(finding["check_name"] == "body_heading" for finding in schema["findings"])
+    assert block == HarnessValidator("hermes").validate(target.resolve()).metadata["harness_compatibility"]
+    assert _plugin_rows(block)
+    if target_kind == "collection":
+        child = block[str(root.resolve() / "skills/demo")][0]
+        assert child["parent_plugin_status"] == child["status"] == "not_loaded"
+        assert child["skill_content_status"] == "loads"
+
+
+@pytest.mark.parametrize("target_kind", ["native", "collection"])
+@pytest.mark.parametrize("tiers", ["1,2", "1,3"])
+def test_mixed_tiers_refuse_orphaned_plugin_skill_catalog(tmp_path: Path, target_kind: str, tiers: str):
+    root = _plugin(
+        tmp_path / "inputs/example", "plugin.yaml" if target_kind == "native" else ".claude-plugin/plugin.json"
+    )
+    target = root if target_kind == "native" else root.parent
+    result = CliRunner().invoke(
+        cli, ["validate", str(target), "--tiers", tiers, "--checks", "schema,harness", "-r", "cli"]
+    )
+    assert result.exit_code == 1
+    assert "cannot preserve the parent plugin context" in result.output
+    assert "--tiers 1" in result.output
+
+
+@pytest.mark.parametrize("selection", ["skip-harness", "without-harness", "plain-skills"])
+def test_plugin_scope_guard_preserves_other_catalog_routes(tmp_path: Path, monkeypatch, selection: str):
+    from importlib import import_module
+
+    cli_module = import_module("skillevaluator.cli")
+    root = _plugin(tmp_path / "inputs/example")
+    target = root.parent
+    options = ["--checks", "schema,harness"]
+    if selection == "skip-harness":
+        options += ["--skip", "harness"]
+    elif selection == "without-harness":
+        options = ["--checks", "schema"]
+    else:
+        (root / ".claude-plugin/plugin.json").unlink()
+    calls = []
+    monkeypatch.setattr(cli_module, "_validate_catalog", lambda *_args, **kwargs: calls.append(kwargs))
+    result = CliRunner().invoke(
+        cli, ["validate", str(target), "--tiers", "1,2", "-r", "cli", "-o", str(tmp_path / "reports"), *options]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1
+    assert calls[0]["skill_dirs"] == [root.resolve() / "skills/demo"]
+
+
+def test_refused_collection_discovery_does_not_fan_out_loose_skills(tmp_path: Path):
+    root = _plugin(tmp_path / "inputs/example")
+    (root.parent / "unsafe").symlink_to(root, target_is_directory=True)
+    result = CliRunner().invoke(
+        cli, ["validate", str(root.parent), "--tiers", "1,2", "--checks", "schema,harness", "-r", "cli"]
+    )
+    assert result.exit_code == 1
+    assert "Target discovery is incomplete" in result.output
+
+
+@pytest.mark.parametrize("checks", ["harness", "schema,harness"])
+def test_refused_static_collection_retains_unassessed_report(tmp_path: Path, checks: str):
+    root = _plugin(tmp_path / "inputs/example")
+    (root.parent / "unsafe").symlink_to(root, target_is_directory=True)
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        ["validate", str(root.parent), "--tiers", "1", "--checks", checks, "-r", "json", "-o", str(output)],
+    )
+    assert result.exit_code in (0, 1), result.output
+    report = json.loads(next(output.glob("*.json")).read_text())
+    rows = [row for rows in report["harness_compatibility"].values() for row in rows]
+    assert rows and all(row["artifact_type"] == "collection" and row["coverage"] == "unassessed" for row in rows)
+
+
+def test_static_plugin_collection_still_validates_malformed_member_schema(tmp_path: Path):
+    root = _plugin(tmp_path / "inputs/example")
+    (root / "skills/demo/SKILL.md").write_text("---\nname: [invalid\n---\n# Example\n")
+    output = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli,
+        ["validate", str(root.parent), "--tiers", "1", "--checks", "schema,harness", "-r", "json", "-o", str(output)],
+    )
+    assert result.exit_code == 1, result.output
+    report = json.loads(next(output.glob("*.json")).read_text())
+    schema = next(row for row in report["results"] if row["validator"] == "Schema & Repository Governance")
+    assert schema["passed"] is False
+    finding = next(finding for finding in schema["findings"] if finding["check_name"] == "yaml_syntax")
+    assert finding["file_path"].endswith("skills/demo/SKILL.md")
+    assert finding["metadata"]["artifact_path"] == str(root.resolve() / "skills/demo/SKILL.md")

@@ -93,6 +93,7 @@ from skillevaluator.tier1.commands import (
     run_security_scan,
     run_validation,
     runs_schema_check,
+    skipped_checks,
 )
 from skillevaluator.tier3_environments import all_env_modes
 from skillevaluator.tier_group import TierGroup
@@ -3002,7 +3003,8 @@ def validate(
         if requested_path.is_symlink() and resolved_type != CONTENT_TYPE_PLUGIN:
             resolved_type = detect_content_type(target_path)
 
-    harness_only = enabled_check_lineup(checks) == ["harness"]
+    effective_checks = set(enabled_check_lineup(checks)) - skipped_checks(skip)
+    harness_only = effective_checks == {"harness"}
     plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
     scoped_baselines = dict(skillspector_baseline_for)
     if scoped_baselines:
@@ -3112,15 +3114,38 @@ def validate(
 
     catalog_skill_dirs: list[Path] = []
     discovery_problems: dict[Path, str] = {}
+    tier1_content_type = resolved_type
     if (
-        not harness_only
-        and resolved_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
+        resolved_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
         and target_path.is_dir()
         and not any(
             (target_path / name).exists() or (target_path / name).is_symlink() for name in SKILL_MANIFEST_VARIANTS
         )
     ):
-        catalog_skill_dirs = find_skills_in_directory(target_path, problems=discovery_problems)
+        preserve_harness_scope = harness_only
+        if "harness" in effective_checks:
+            from skillevaluator.harness.evaluation import discover_targets
+
+            harness_targets = discover_targets(harness_target or target_path)
+            if harness_targets.problem and (dedup or agent_eval):
+                raise click.ClickException(harness_targets.problem)
+            if harness_target is not None or harness_targets.plugins or harness_targets.problem:
+                if dedup or agent_eval:
+                    raise click.ClickException(
+                        "Skill catalog validation cannot preserve the parent plugin context of this target. "
+                        "Use --tiers 1 for static plugin compatibility, or validate supported public plugin "
+                        "packages individually for live bundle evaluation."
+                    )
+                # Static checks can share the complete target; splitting it
+                # into loose skills would erase their plugin prerequisites.
+                preserve_harness_scope = True
+                if not harness_targets.problem and find_skills_in_directory(target_path, problems=discovery_problems):
+                    # The aggregate still owns real skill manifests. Keep
+                    # schema/quality/version checks applicable to them even
+                    # when the outer collection has no manifest of its own.
+                    tier1_content_type = CONTENT_TYPE_SKILL
+        if not preserve_harness_scope:
+            catalog_skill_dirs = find_skills_in_directory(target_path, problems=discovery_problems)
     is_catalog = bool(catalog_skill_dirs)
     # Quiet (default) swaps the implicit CLI reporter for HTML+JSON, while an
     # explicit -r cli normally writes no report files. Skill, catalog, and
@@ -3238,7 +3263,7 @@ def validate(
         pii_waivers=pii_waivers,
         previous_version=previous_version,
         policy=policy,
-        content_type=resolved_type,
+        content_type=tier1_content_type,
         target_root=catalog_root.resolve() if catalog_root is not None else None,
         fail_fast=fail_fast,
         continue_on_failure=continue_on_failure,

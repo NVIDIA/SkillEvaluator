@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.harness import evaluate_plugin, load_profiles, plugin_facts
+from skillevaluator.harness.evaluation import discover_targets, evaluate_target
 from skillevaluator.harness.plugin import MANIFESTS, is_plugin_root, resolve_plugin_root
 
 SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
@@ -154,6 +155,36 @@ def test_native_openclaw_reads_only_declared_skills_with_runtime_gap(tmp_path: P
     facts = plugin_facts(tmp_path, harness="openclaw")
     assert facts["child_skill_paths"] == [str(selected)]
     assert facts["coverage"] == "unassessed"
+
+
+@pytest.mark.parametrize("relative", ["plugin.yaml", "plugin.yml", "openclaw.plugin.json"])
+@pytest.mark.parametrize("has_child", [False, True])
+def test_collection_preserves_native_plugin_coverage_and_child_ownership(
+    tmp_path: Path, relative: str, has_child: bool
+):
+    root = tmp_path / "native"
+    _manifest(root, relative, id="native", configSchema={}, skills=["./skills"])
+    if has_child:
+        _skill(root, "skills/demo")
+
+    targets = discover_targets(tmp_path)
+    assert targets.plugins == [root]
+    assert not targets.skills
+
+    profiles = load_profiles()
+    direct = evaluate_target(root, profiles)
+    collection = evaluate_target(tmp_path, profiles)
+    assert collection == direct
+    parents = [row for rows in collection.values() for row in rows if row["artifact_type"] == "plugin"]
+    assert len(parents) == len(profiles)
+    assert all(row["coverage"] == "unassessed" for row in parents)
+    children = [row for rows in collection.values() for row in rows if row["artifact_type"] == "skill"]
+    if relative == "openclaw.plugin.json" and has_child:
+        assert children
+    for row in children:
+        assert row["parent_plugin"] == str(root)
+        assert row["requires_plugin_load"]
+        assert row["status"] != "loads"
 
 
 def test_symlink_component_is_incomplete_not_empty_success(tmp_path: Path):

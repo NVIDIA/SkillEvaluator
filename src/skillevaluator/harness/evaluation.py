@@ -18,7 +18,8 @@ from skillevaluator.constants import (
     SKILL_NOT_SHIPPED_DIRS,
 )
 from skillevaluator.harness.overlay import Catalog, evaluate_profile, facts_for, skill_facts
-from skillevaluator.harness.plugin import MANIFESTS, evaluate_plugin, plugin_facts, resolve_plugin_root
+from skillevaluator.harness.plugin import evaluate_plugin, plugin_facts
+from skillevaluator.harness.plugin_discovery import MANIFESTS, resolve_plugin_root
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot, discover_secure_files
 
 Block = dict[str, list[dict[str, Any]]]

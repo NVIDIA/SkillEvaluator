@@ -232,10 +232,10 @@ These are the findings you are most likely to meet:
     ```
   </Tab>
   <Tab title="Inside validate">
-    On skill targets, `validate` runs all packaged harness profiles as part
-    of Tier 1. On plugin targets, it records the harness check as not
-    applicable. See [Plugin compatibility](#plugin-compatibility) for bundles
-    that get the standalone panel.
+    On skill and plugin targets, `validate` runs the packaged harness profiles
+    as part of Tier 1. Use `--harness` to select the agents you support. Plugin
+    results retain package coverage and child-skill loading prerequisites; see
+    [Plugin compatibility](#plugin-compatibility) for supported formats.
 
     ```bash
     skillevaluator validate ./my-skill --tiers 1

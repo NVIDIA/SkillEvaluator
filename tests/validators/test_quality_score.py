@@ -1804,6 +1804,95 @@ def _long_description_issues(result) -> list[dict]:
     return [issue for issue in issues if "chars, maximum" in issue["message"]]
 
 
+def _write_named_skill(tmp_path: Path, folder: str, name: str | None = None) -> Path:
+    skill_dir = tmp_path / folder
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name or folder}\ndescription: Use for parsing application logs\n---\n\n"
+        "# Named Skill\n\n## Instructions\n\n1. Run the skill\n",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+def _name_short_issues(result, text: str = "very short") -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["discoverability"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _name_short_finding_ids(result, text: str = "very short") -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+class TestDiscoverabilityNameTooShortConfig:
+    def test_packaged_rule_fires_only_below_five_characters(self, tmp_path: Path):
+        at_minimum = _validate_with(_write_named_skill(tmp_path / "a", "abcde"), tmp_path)
+        below = _validate_with(_write_named_skill(tmp_path / "b", "abcd"), tmp_path)
+
+        assert _name_short_issues(at_minimum) == []
+        (issue,) = _name_short_issues(below)
+        assert issue["message"] == "Skill name very short: 'abcd'"
+        assert issue["suggestion"] == "Use descriptive names like 'crypto-utils' not 'crypto'"
+        assert issue["deduction"] == 10
+        assert issue["severity"] == "warning"
+
+    def test_packaged_finding_ids_match_the_former_hard_coded_rule(self, tmp_path: Path):
+        # Recorded from the hard-coded rule before it moved into the config.
+        two = _validate_with(_write_named_skill(tmp_path / "a", "ab"), tmp_path)
+        four = _validate_with(_write_named_skill(tmp_path / "b", "abcd"), tmp_path)
+
+        assert _name_short_finding_ids(two) == ["SEF-ae28b88377fc7294fabe"]
+        assert _name_short_finding_ids(four) == ["SEF-603662d2f9df37414afa"]
+
+    def test_the_folder_name_is_measured_not_the_frontmatter_name(self, tmp_path: Path):
+        short_folder = _validate_with(_write_named_skill(tmp_path / "a", "ab", "a-long-frontmatter-name"), tmp_path)
+        long_folder = _validate_with(_write_named_skill(tmp_path / "b", "long-folder", "ab"), tmp_path)
+
+        assert len(_name_short_issues(short_folder)) == 1
+        assert _name_short_issues(long_folder) == []
+
+    def test_custom_minimum_moves_the_threshold_in_both_directions(self, tmp_path: Path):
+        config = "discoverability:\n  name_too_short:\n    min_chars: {}\n"
+
+        lowered = _validate_with(_write_named_skill(tmp_path / "a", "abcd"), tmp_path, config.format(3))
+        raised = _validate_with(_write_named_skill(tmp_path / "b", "abcdef"), tmp_path, config.format(8))
+
+        assert _name_short_issues(lowered) == []
+        (issue,) = _name_short_issues(raised)
+        assert issue["message"] == "Skill name very short: 'abcdef'"
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "discoverability:\n  name_too_short:\n    points: 4\n"
+            "    message: Name is tiny\n    suggestion: Pick a longer name\n"
+        )
+        skill_dir = _write_named_skill(tmp_path, "ab")
+        default = _validate_with(skill_dir, tmp_path)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _name_short_issues(result, "Name is tiny")
+        assert issue["message"] == "Name is tiny: 'ab'"
+        assert issue["suggestion"] == "Pick a longer name"
+        assert issue["deduction"] == 4
+        assert _name_short_finding_ids(result, "Name is tiny") != _name_short_finding_ids(default)
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_named_skill(tmp_path, "ab")
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "discoverability:\n  name_too_short:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            issues = result.metadata["quality_scores"]["dimensions"]["discoverability"]["issues"]
+            return [issue["message"] for issue in issues if "very short" not in issue["message"]]
+
+        assert _name_short_issues(disabled) == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["discoverability"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 10
+
+
 class TestDiscoverabilityDescriptionTooLongConfig:
     def test_packaged_rule_fires_only_above_200_characters(self, tmp_path: Path):
         at_maximum = _validate_with(_write_described_skill(tmp_path / "at", "Use for logs. " + "x" * 186), tmp_path)

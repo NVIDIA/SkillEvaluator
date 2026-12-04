@@ -824,28 +824,11 @@ def _extract_json_reply(monkeypatch: pytest.MonkeyPatch, content: str) -> dict:
 
 class TestExtractJsonFromResponse:
     def test_parses_plain_json(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
-        monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
-        mock_openai = MagicMock()
-        mock_openai.chat.completions.create.return_value.choices = [
-            MagicMock(message=MagicMock(content='{"key": "value"}'))
-        ]
-        with patch("openai.OpenAI", return_value=mock_openai):
-            client = LLMClient()
-            result = client.extract_json_from_response("system", "user")
-        assert result == {"key": "value"}
+        assert _extract_json_reply(monkeypatch, '{"key": "value"}') == {"key": "value"}
 
-    def test_strips_markdown_fences(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
-        monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
-        mock_openai = MagicMock()
-        mock_openai.chat.completions.create.return_value.choices = [
-            MagicMock(message=MagicMock(content='```json\n{"key": "value"}\n```'))
-        ]
-        with patch("openai.OpenAI", return_value=mock_openai):
-            client = LLMClient()
-            result = client.extract_json_from_response("system", "user")
-        assert result == {"key": "value"}
+    @pytest.mark.parametrize("suffix", ["", "\nThe explanation refers to chunks [1] and [2]."])
+    def test_strips_markdown_fences(self, monkeypatch: pytest.MonkeyPatch, suffix: str) -> None:
+        assert _extract_json_reply(monkeypatch, '```json\n{"key": "value"}\n```' + suffix) == {"key": "value"}
 
     def test_recovers_one_object_surrounded_by_prose(self, monkeypatch: pytest.MonkeyPatch) -> None:
         content = (
@@ -883,9 +866,21 @@ class TestExtractJsonFromResponse:
 
         assert _extract_json_reply(monkeypatch, content) == {"key": "value"}
 
-    def test_multiple_embedded_objects_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param('First: {"key": "one"}\nSecond: {"key": "two"}', id="prose"),
+            pytest.param(
+                '```json\n{"verdict": "DUPLICATE"}\n```\nCorrection: {"verdict": "RELATED_BUT_DISTINCT"}',
+                id="object-after-json-fence",
+            ),
+            pytest.param('```\n{"key": "one"}\n```\n{"key": "two"}', id="object-after-plain-fence"),
+            pytest.param('```json\n{"key": "one"}\n```\n```json\n{"key": "two"}\n```', id="two-fences"),
+        ],
+    )
+    def test_multiple_embedded_objects_raise(self, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
         with pytest.raises(LLMClientError, match="found 2 JSON objects; expected exactly one"):
-            _extract_json_reply(monkeypatch, 'First: {"key": "one"}\nSecond: {"key": "two"}')
+            _extract_json_reply(monkeypatch, content)
 
     @pytest.mark.parametrize(
         "container",

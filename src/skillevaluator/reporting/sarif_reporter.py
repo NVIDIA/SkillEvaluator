@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from skillevaluator.models import Finding, ValidationResult
 
     _ArtifactResolution = tuple[str | None, tuple[dict[str, Any], bool] | None]
-    _ArtifactResolver = Callable[[str | None], _ArtifactResolution]
+    _ArtifactResolver = Callable[[str | None, Path | None], _ArtifactResolution]
 
 _SARIF_SCHEMA = "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 _TOOL_URI = "https://github.com/NVIDIA/SkillEvaluator"
@@ -278,9 +278,25 @@ def _skill_wide_location(
     return {"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": 1}}}, True
 
 
+def _locating_path(finding: Finding, scan_root: Path | None) -> tuple[str, Path | None]:
+    """Return the path and the scan root a finding's file is located from.
+
+    A finding carried from one skill of a folder names its file by a ``[skill]``
+    label. It also records the skill's folder under the scan root and its own
+    file under that skill, so it is located as if that skill had been scanned
+    alone.
+    """
+    metadata = finding.metadata if isinstance(finding.metadata, dict) else {}
+    skill_path = metadata.get("collection_skill_path")
+    if scan_root is None or not isinstance(skill_path, str):
+        return finding.file_path, scan_root
+    return metadata.get("artifact_path") or "", scan_root / skill_path
+
+
 def _physical_location(
     finding: Finding,
     resolve_artifact: _ArtifactResolver,
+    scan_root: Path | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Return the result location and whether it is a skill-manifest anchor.
 
@@ -289,7 +305,8 @@ def _physical_location(
     describes the scanned skill as a whole, so it is reported at the skill
     when that is known.
     """
-    artifact_uri, skill_wide_location = resolve_artifact(finding.file_path)
+    file_path, scan_root = _locating_path(finding, scan_root)
+    artifact_uri, skill_wide_location = resolve_artifact(file_path, scan_root)
     if skill_wide_location is not None:
         return skill_wide_location
     if artifact_uri is None:
@@ -312,9 +329,10 @@ def _result_from_finding(
     finding: Finding,
     validator_name: str,
     resolve_artifact: _ArtifactResolver,
+    scan_root: Path | None = None,
 ) -> dict[str, Any]:
     severity = _finding_severity_value(finding)
-    location, skill_wide = _physical_location(finding, resolve_artifact)
+    location, skill_wide = _physical_location(finding, resolve_artifact, scan_root)
     message = f"{finding.message} {_SKILL_WIDE_NOTE}" if skill_wide else finding.message
     result: dict[str, Any] = {
         "ruleId": _rule_id(validator_name, finding.check_name),
@@ -445,19 +463,19 @@ class SARIFReporter(ReporterBase):
         scan_root = self.scan_root
 
         @cache
-        def resolve_artifact(file_path: str | None) -> _ArtifactResolution:
-            if scan_root is not None and (not file_path or _names_skill_root(file_path, scan_root)):
-                return None, _skill_wide_location(workspace_root, scan_root)
+        def resolve_artifact(file_path: str | None, finding_scan_root: Path | None) -> _ArtifactResolution:
+            if finding_scan_root is not None and (not file_path or _names_skill_root(file_path, finding_scan_root)):
+                return None, _skill_wide_location(workspace_root, finding_scan_root)
             if not file_path:
                 return None, None
-            return _normalize_artifact_uri(file_path, workspace_root, scan_root), None
+            return _normalize_artifact_uri(file_path, workspace_root, finding_scan_root), None
 
         for result in results:
             validator_name = result.validator_name or "UNKNOWN"
             for finding in result.findings:
                 rule = _rule_descriptor(finding, validator_name)
                 rules[rule["id"]] = rule
-                sarif_results.append(_result_from_finding(finding, validator_name, resolve_artifact))
+                sarif_results.append(_result_from_finding(finding, validator_name, resolve_artifact, scan_root))
 
         run: dict[str, Any] = {
             "tool": {

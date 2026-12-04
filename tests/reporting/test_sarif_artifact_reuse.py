@@ -106,3 +106,43 @@ def test_reused_reporter_resolves_retargeted_symlink(tmp_path: Path) -> None:
     link.unlink()
     link.symlink_to("second.md")
     assert _locations(reporter, results)[0]["artifactLocation"]["uri"] == "second.md"
+
+
+@pytest.mark.parametrize("file_path", ["SKILL.md", ".", ""])
+def test_carried_findings_cache_each_member_location(tmp_path: Path, file_path: str) -> None:
+    members = ("alpha/shared", "beta/shared")
+    for member in members:
+        directory = tmp_path / member
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text("example\n", encoding="utf-8")
+    reporter = SARIFReporter(include_timestamp=False, workspace_root=tmp_path, scan_root=tmp_path)
+
+    def findings(lines: range) -> list[Finding]:
+        carried = []
+        for member in members:
+            for line in lines:
+                finding = _finding(f"[shared] {file_path}", line)
+                finding.metadata = {"collection_skill_path": member, "artifact_path": file_path}
+                carried.append(finding)
+        return carried
+
+    realpath = os.path.realpath
+    with patch("os.path.realpath", wraps=realpath) as resolve:
+        _locations(reporter, [ValidationResult(validator_name="TEST", findings=findings(range(1, 2)))])
+        unique_member_calls = resolve.call_count
+    assert unique_member_calls > 0
+    with patch("os.path.realpath", wraps=realpath) as resolve:
+        locations = _locations(reporter, [ValidationResult(validator_name="TEST", findings=findings(range(1, 11)))])
+        assert resolve.call_count == unique_member_calls
+    assert locations == [
+        {
+            "artifactLocation": {"uri": f"{member}/SKILL.md"},
+            "region": (
+                {"startLine": 1}
+                if not file_path or file_path == "."
+                else {"startLine": line, "snippet": {"text": f"source line {line}"}}
+            ),
+        }
+        for member in members
+        for line in range(1, 11)
+    ]

@@ -1887,6 +1887,7 @@
             {{ render_plugin_evidence(plugin_evidence, tab.id) }}
             {% if not (passive_preflight and tab.id == 'tier1') %}<section class="tier-empty"><h2>{{ tab.label }} · {{ presentation.tiers[tab.number].summary }}</h2><p>No check evidence was recorded for this tier.</p></section>{% endif %}
         {% elif tab.id == 'tier1' %}
+        {% if harness_compatibility %}{% include "harness_compatibility.html.j2" %}{% endif %}
         {% set results = tier1_display_results %}
         {% set skills = tier1_skills %}
         {% set top_issues = tier1_top_issues %}

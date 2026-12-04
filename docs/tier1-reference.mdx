@@ -362,6 +362,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Gate rules: Hermes `platforms` and OpenClaw `metadata.openclaw.requires` hide the skill on hosts that don't match.
 
+    Plugins also receive the `harness` check in Tier 1, including when selected explicitly with `--checks harness`. The standalone `harness-check` command uses the same evaluation. Package rows cover format acceptance and component discovery; child-skill rows preserve the parent loading prerequisite. Manifest-declared paths and inline components are checked alongside the format's defaults. Missing, unsafe or unreadable components and unassessed formats produce explicit findings; they are not evidence of successful loading. See [Check a plugin](/skills/skillevaluator/harness-check#plugin-compatibility) for commands and report examples.
+
     `harness-check` shows a plugin compatibility panel when the target folder has a recognized plugin manifest. A folder containing only default components such as `.mcp.json` does not trigger the panel. The panel provides static compatibility estimates for each harness and runs separately from the Tier 1 schema check. It flags bundles with no declared or discovered components.
 
     The Claude Code row checks its JSON manifest and requires a usable `name` without spaces or other forbidden characters. The panel reports compatibility as unchecked if it cannot safely read that manifest. When a recognized plugin has no Claude Code manifest, the row checks `skills/`, `commands/`, `agents/`, `hooks/`, `.mcp.json`, and `.lsp.json`.

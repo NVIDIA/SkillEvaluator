@@ -72,6 +72,13 @@ def _strings(value: Any, field: str) -> list[str]:
 
 def _typed_metadata(metadata: dict) -> None:
     """Validate nested containers dereferenced by native report templates."""
+    compatibility = metadata.get("harness_compatibility", {})
+    for rows in compatibility.values():
+        _require(isinstance(rows, list), "Invalid harness_compatibility rows")
+        for row in rows:
+            _require(isinstance(row, dict), "Invalid harness_compatibility row")
+            _text(row.get("harness"), "harness_compatibility.harness")
+            _require(row.get("status") in ("loads", "degraded", "not_loaded"), "Invalid harness_compatibility.status")
     workflow = metadata.get("workflow")
     if workflow is not None:
         stages = workflow.get("stages", {})
@@ -196,6 +203,7 @@ def retained_results(
         "llm_analysis": "llm_analysis",
         "work_limit": "work_limit",
         "plugin_context_budget": "plugin_context_budget",
+        "harness_compatibility": "harness_compatibility",
         "tier3": "agent_eval",
         "skillspector_applicability": "skillspector_applicability",
         "skillspector_baseline": "skillspector_baseline",

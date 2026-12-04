@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from skillevaluator.harness.overlay import evaluate_profile, facts_for, load_profiles
+from skillevaluator.harness.evaluation import evaluate_target
+from skillevaluator.harness.overlay import load_profiles
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.validators.base import ValidatorBase
 
@@ -16,7 +17,7 @@ _SEVERITY = {"not_loaded": Severity.MEDIUM, "degraded": Severity.LOW, "advisory"
 
 
 class HarnessValidator(ValidatorBase):
-    """Evaluate each skill against the selected harness profiles."""
+    """Evaluate skills and plugins against the selected harness profiles."""
 
     def __init__(
         self, harnesses: str | None = None, profiles_dir: Path | None = None, config: dict | None = None
@@ -31,45 +32,69 @@ class HarnessValidator(ValidatorBase):
 
     @property
     def description(self) -> str:
-        return "Advisory: whether each agent harness loads, degrades or drops the skill"
+        return "Advisory: whether each agent harness loads, degrades or drops skills and plugins"
 
     def validate(self, skill_path: Path) -> ValidationResult:
-        skill_path = skill_path.parent if skill_path.is_file() else skill_path
         profiles = load_profiles(self.harnesses, self.profiles_dir)
-        skills = [skill_path] if self._is_skill_directory(skill_path) else self._find_all_skills(skill_path)
         result = ValidationResult(validator_name=self.name, validator_description=self.description)
-        block: dict[str, list[dict]] = {}
-        for skill, facts in facts_for(skills, profiles).items():
-            rows = [evaluate_profile(profile, facts, self.config) for profile in profiles]
-            block[str(skill)] = [row.to_dict() for row in rows]
+        block = evaluate_target(skill_path, profiles, self.config)
+        if not block:
+            result.metadata.update(skipped=True, skip_reason="No supported skills or plugins found")
+        for source, rows in block.items():
             for row in rows:
-                for finding in row.findings:
+                for finding in row["findings"]:
                     result.add_finding(
                         Finding(
                             category="HARNESS",
                             severity=_SEVERITY[finding["effect"]],
                             check_name=finding["id"],
-                            message=f"{row.harness}: {finding['message']}",
+                            message=f"{row['harness']}: {finding['message']}",
                             suggestion=finding.get("fix"),
-                            file_path=str(skill / "SKILL.md"),
+                            file_path=finding.get("source_path") or row.get("source_path", source),
                             metadata={
-                                "harness": row.harness,
+                                "harness": row["harness"],
                                 "effect": finding["effect"],
-                                "verified_version": row.version,
-                                "verified_date": row.verified_date,
+                                "verified_version": row["verified_version"],
+                                "verified_date": row["verified_date"],
+                                **{
+                                    key: row[key]
+                                    for key in (
+                                        "artifact_type",
+                                        "coverage",
+                                        "parent_plugin",
+                                        "parent_plugin_status",
+                                        "parent_plugin_coverage",
+                                        "skill_content_status",
+                                        "requires_plugin_load",
+                                        "delivery_status",
+                                    )
+                                    if key in row
+                                },
                             },
                         )
                     )
         result.metadata[HARNESS_METADATA_KEY] = block
-        harnesses = [row["harness"] for row in next(iter(block.values()), [])]
+        harnesses = list(dict.fromkeys(row["harness"] for rows in block.values() for row in rows))
         if harnesses:
             evaluations = sum(len(rows) for rows in block.values())
+            # A target profile can select a different manifest (or the default
+            # layout) of the same plugin. Source rows are evidence, not units.
+            artifacts = {
+                (
+                    row.get("artifact_type", "skill"),
+                    (row.get("plugin_root") or source) if row.get("artifact_type") == "plugin" else source,
+                )
+                for source, rows in block.items()
+                for row in rows
+            }
             result.add_success(
                 "harness_profile_evaluation",
-                f"Completed {evaluations} harness profile evaluation(s) across {len(block)} skill(s).",
+                f"Completed {evaluations} harness profile evaluation(s) across {len(artifacts)} artifact(s).",
                 harnesses=harnesses,
                 profiles_evaluated=len(harnesses),
-                skills_evaluated=len(block),
+                skills_evaluated=sum(kind == "skill" for kind, _ in artifacts),
+                plugins_evaluated=sum(kind == "plugin" for kind, _ in artifacts),
+                artifacts_evaluated=len(artifacts),
                 evaluations_performed=evaluations,
             )
         return result

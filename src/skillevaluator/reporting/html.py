@@ -97,6 +97,7 @@ from skillevaluator.reporting.finding_summary import (
 )
 from skillevaluator.reporting.finding_verification import finding_verification
 from skillevaluator.reporting.harbor_viewer import harbor_job_display_links, normalize_agent_eval_harbor_links
+from skillevaluator.reporting.harness_compatibility import harness_compatibility
 from skillevaluator.reporting.insights_view import build_insights_view
 from skillevaluator.reporting.native_evidence import build_native_evidence
 from skillevaluator.reporting.plugin_evidence import build_plugin_evidence
@@ -3878,6 +3879,7 @@ class HTMLReporter(ReporterBase):
             "",
         )
 
+        compatibility = harness_compatibility(results)
         report_data = {
             "title": self.title,
             "timestamp": timestamp,
@@ -3938,6 +3940,8 @@ class HTMLReporter(ReporterBase):
         }
         if bundle_report and _BUNDLE_ROOT_SCOPE in skills_by_name:
             report_data["bundle_checks"] = skills_by_name[_BUNDLE_ROOT_SCOPE]
+        if compatibility:
+            report_data["harness_compatibility"] = compatibility
         if plugin_evidence["static"] is not None:
             report_data["plugin_static"] = plugin_evidence["static"]
         if plugin_evidence["runtime"] is not None:
@@ -3992,6 +3996,7 @@ class HTMLReporter(ReporterBase):
         if publication.tier3.status == "inconclusive" and tier3_status_reason:
             tier3_status_reason = reword(tier3_status_reason)
         return template.render(
+            harness_compatibility=compatibility,
             report_scope=self.report_scope,
             presentation=context,
             completed_agent=completed_agent,

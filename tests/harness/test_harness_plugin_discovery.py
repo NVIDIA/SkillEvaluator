@@ -1,0 +1,367 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Target-specific, bounded plugin discovery and coverage regression cases."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from skillevaluator.harness import evaluate_plugin, load_profiles, plugin_facts
+from skillevaluator.harness.plugin import MANIFESTS, is_plugin_root, resolve_plugin_root
+
+SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+
+
+def _manifest(root: Path, relative: str, **data) -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"name": "example", "version": "1.0.0", **data}), encoding="utf-8")
+    return path
+
+
+def _skill(root: Path, relative: str) -> Path:
+    path = root / relative / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\nname: example\ndescription: Use when testing.\n---\n# Example\nBody.\n", encoding="utf-8")
+    return path
+
+
+def _result(root: Path, harness: str):
+    profile = next(p for p in load_profiles() if p["harness"] == harness)
+    return evaluate_plugin(profile, plugin_facts(root, harness=harness))
+
+
+@pytest.mark.parametrize("relative", MANIFESTS.values())
+def test_root_and_manifest_file_are_equivalent(tmp_path: Path, relative: str):
+    manifest = _manifest(tmp_path, relative)
+    assert resolve_plugin_root(manifest) == tmp_path
+    assert is_plugin_root(manifest)
+    assert plugin_facts(manifest) == plugin_facts(tmp_path)
+
+
+def test_custom_paths_and_inline_components_use_shared_inventory(tmp_path: Path):
+    _manifest(
+        tmp_path,
+        MANIFESTS["claude"],
+        skills="./library",
+        commands="./actions",
+        mcpServers={"local": {"command": "test", "env": {"TOKEN": "not-for-output"}}},
+    )
+    child = _skill(tmp_path, "library/demo")
+    (tmp_path / "actions").mkdir()
+    (tmp_path / "actions/run.md").write_text("Run this.", encoding="utf-8")
+    facts = plugin_facts(tmp_path, harness="claude-code")
+    assert facts["child_skill_paths"] == [str(child)]
+    assert facts["components"]["skills"] == facts["components"]["commands"] == facts["components"]["mcp"] == 1
+    assert "not-for-output" not in json.dumps(facts)
+    assert facts["coverage"] == "assessed"
+
+
+def test_target_default_merge_and_replacement(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["claude"], skills="./custom")
+    default = _skill(tmp_path, "skills/default")
+    custom = _skill(tmp_path, "custom/selected")
+    assert plugin_facts(tmp_path, harness="claude-code")["child_skill_paths"] == sorted([str(default), str(custom)])
+    assert plugin_facts(tmp_path, harness="codex")["child_skill_paths"] == [str(custom)]
+
+
+def test_codex_dropped_invalid_path_falls_back_but_claude_rejects(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["claude"], skills="custom")
+    default = _skill(tmp_path, "skills/default")
+    _skill(tmp_path, "custom/ignored")
+    codex = plugin_facts(tmp_path, harness="codex")
+    assert codex["child_skill_paths"] == [str(default)]
+    assert _result(tmp_path, "claude-code").status == "not_loaded"
+
+
+def test_mixed_formats_select_target_identity_and_paths(tmp_path: Path):
+    claude_manifest = _manifest(tmp_path, MANIFESTS["claude"], name="claude-name", skills="./claude-skills")
+    codex_manifest = _manifest(tmp_path, MANIFESTS["codex"], name="codex-name", skills="./codex-skills")
+    claude = _skill(tmp_path, "claude-skills/a")
+    codex = _skill(tmp_path, "codex-skills/b")
+    for harness, name, manifest, child in (
+        ("claude-code", "claude-name", claude_manifest, claude),
+        ("codex", "codex-name", codex_manifest, codex),
+    ):
+        facts = plugin_facts(tmp_path, harness=harness)
+        assert facts["plugin_name"] == facts["skill_namespace"] == name
+        assert facts["manifest_path"] == str(manifest)
+        assert facts["child_skill_paths"] == [str(child)]
+
+
+@pytest.mark.parametrize("payload", ["[]", "null", "{", '{"name":false}', '{"name":"p","agents":4}'])
+def test_invalid_selected_manifest_never_claims_loads(tmp_path: Path, payload: str):
+    manifest = _manifest(tmp_path, MANIFESTS["claude"])
+    manifest.write_text(payload, encoding="utf-8")
+    _skill(tmp_path, "skills/valid")
+    assert _result(tmp_path, "claude-code").status == "not_loaded"
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        "https://agent-plugins.org/schemas/99.0.0/plugin.schema.json",
+        "https://agent-plugins.org/schemas/v1/plugin.json",
+        f" {SCHEMA}",
+        "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+    ],
+)
+def test_unmodeled_schema_is_not_accepted(tmp_path: Path, schema: str):
+    _manifest(tmp_path, "plugin.json", **{"$schema": schema})
+    for target in ("codex", "copilot-cli", "hermes", "openclaw"):
+        facts = plugin_facts(tmp_path, harness=target)
+        assert not facts["fmt_agent_v1"]
+        assert facts["coverage"] == "unassessed"
+        assert _result(tmp_path, target).status != "loads"
+
+
+def test_portable_skill_depth_and_client_namespace_are_scoped(tmp_path: Path):
+    _manifest(tmp_path, "plugin.json", **{"$schema": SCHEMA})
+    direct = _skill(tmp_path, "skills/direct")
+    _skill(tmp_path, "skills/group/deep")
+    other = tmp_path / "com.github.copilot/commands"
+    other.mkdir(parents=True)
+    (other / "run.md").write_text("Run.", encoding="utf-8")
+    codex = plugin_facts(tmp_path, harness="codex")
+    copilot = plugin_facts(tmp_path, harness="copilot-cli")
+    assert codex["child_skill_paths"] == [str(direct)]
+    assert codex["coverage"] == "assessed"
+    assert not any("com.github.copilot" in str(member["path"]) for member in codex["component_inventory"])
+    assert copilot["coverage"] == "partial"
+    assert _result(tmp_path, "copilot-cli").status == "degraded"
+
+
+@pytest.mark.parametrize(
+    "relative", ["plugin.yaml", "plugin.yml", "openclaw.plugin.json", "agent_plugin.yaml", "agent_plugin.yml"]
+)
+def test_native_or_reference_manifest_is_explicitly_unassessed(tmp_path: Path, relative: str):
+    _manifest(tmp_path, relative, id="native", configSchema={"type": "object"})
+    for target in ("claude-code", "codex", "copilot-cli", "hermes", "openclaw", "opencode"):
+        facts = plugin_facts(tmp_path, harness=target)
+        assert facts["coverage"] == "unassessed"
+        result = _result(tmp_path, target)
+        # Current pinned profiles can reject an unsupported native format,
+        # while native runtime registration itself remains unassessed.
+        assert result.status in {"degraded", "not_loaded"}
+        assert any(f["id"] == "PLUGIN-FORMAT-UNASSESSED" for f in result.findings)
+
+
+def test_native_openclaw_reads_only_declared_skills_with_runtime_gap(tmp_path: Path):
+    _manifest(tmp_path, "openclaw.plugin.json", id="native", configSchema={}, skills=["./included"])
+    selected = _skill(tmp_path, "included/a")
+    _skill(tmp_path, "skills/ignored")
+    facts = plugin_facts(tmp_path, harness="openclaw")
+    assert facts["child_skill_paths"] == [str(selected)]
+    assert facts["coverage"] == "unassessed"
+
+
+def test_symlink_component_is_incomplete_not_empty_success(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["claude"], commands="./outside")
+    (tmp_path / "outside").symlink_to(tmp_path.parent, target_is_directory=True)
+    facts = plugin_facts(tmp_path, harness="claude-code")
+    assert not facts["discovery_complete"]
+    assert facts["coverage"] == "partial"
+    assert _result(tmp_path, "claude-code").status == "degraded"
+    assert not any(f["id"].endswith("NO-COMPONENTS") for f in _result(tmp_path, "claude-code").findings)
+
+
+def test_oversized_manifest_refused_with_no_content_leak(tmp_path: Path):
+    manifest = _manifest(tmp_path, MANIFESTS["claude"])
+    manifest.write_text('{"name":"example","secret":"' + "a" * 1_100_000 + '"}', encoding="utf-8")
+    facts = plugin_facts(tmp_path, harness="claude-code")
+    assert facts["unchecked_claude"] and not facts["manifest_invalid"]
+    assert facts["coverage"] == "unassessed" and not facts["discovery_complete"]
+    assert len(json.dumps(facts)) < 6000
+    assert _result(tmp_path, "claude-code").status == "degraded"
+
+
+def test_claude_manifest_alias_within_plugin_preserves_loader_semantics(tmp_path: Path):
+    source = tmp_path / "source.json"
+    source.write_text('{"name":"example"}', encoding="utf-8")
+    manifest = tmp_path / MANIFESTS["claude"]
+    manifest.parent.mkdir()
+    manifest.symlink_to(source)
+    assert resolve_plugin_root(manifest) == tmp_path
+    assert _result(tmp_path, "claude-code").status == "loads"
+
+
+def test_unknown_profile_has_no_favorable_plugin_default(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["claude"])
+    result = evaluate_plugin({"harness": "custom", "rules": []}, plugin_facts(tmp_path))
+    assert result.status == "degraded"
+    assert result.catalog["coverage"] == "unassessed"
+
+
+def test_portable_manifest_precedes_codex_native_without_falling_back_on_unknown_schema(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["codex"], name="native-name", skills="./custom")
+    _skill(tmp_path, "custom/native")
+    portable_skill = _skill(tmp_path, "skills/portable")
+    manifest = _manifest(tmp_path, "plugin.json", name="portable-name", **{"$schema": SCHEMA})
+    facts = plugin_facts(tmp_path, harness="codex")
+    assert facts["manifest_path"] == str(manifest)
+    assert facts["plugin_name"] == "portable-name"
+    assert facts["child_skill_paths"] == [str(portable_skill)]
+    assert facts["fmt_agent_v1"] and not facts["fmt_codex"]
+    manifest.write_text(
+        json.dumps({"name": "portable-name", "$schema": "https://agent-plugins.org/schemas/99.0.0/plugin.schema.json"}),
+        encoding="utf-8",
+    )
+    assert _result(tmp_path, "codex").status == "degraded"
+    assert plugin_facts(tmp_path, harness="codex")["manifest_path"] == str(manifest)
+
+
+def test_plain_root_manifest_does_not_shadow_codex_native(tmp_path: Path):
+    _manifest(tmp_path, "plugin.json", name="plain-name")
+    native = _manifest(tmp_path, MANIFESTS["codex"], name="native-name")
+    facts = plugin_facts(tmp_path, harness="codex")
+    assert facts["manifest_path"] == str(native)
+    assert facts["plugin_name"] == "native-name"
+
+
+@pytest.mark.parametrize(
+    "payload", ["{", '{"name":"p","$schema":"https://agent-plugins.org/schemas/99.0.0/plugin.schema.json"}']
+)
+def test_claude_defaults_do_not_read_foreign_manifest(tmp_path: Path, payload: str):
+    (tmp_path / "plugin.json").write_text(payload, encoding="utf-8")
+    child = _skill(tmp_path, "skills/a")
+    facts = plugin_facts(tmp_path, harness="claude-code")
+    assert facts["manifest_path"] is None
+    assert facts["child_skill_paths"] == [str(child)]
+    assert _result(tmp_path, "claude-code").status == "loads"
+
+
+def test_malformed_nonportable_root_does_not_shadow_codex_native(tmp_path: Path):
+    (tmp_path / "plugin.json").write_text("{", encoding="utf-8")
+    native = _manifest(tmp_path, MANIFESTS["codex"])
+    facts = plugin_facts(tmp_path, harness="codex")
+    assert facts["manifest_path"] == str(native)
+    assert not facts["manifest_invalid"]
+
+
+def test_plugin_only_profile_does_not_need_skill_rules(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["claude"])
+    _skill(tmp_path, "skills/a")
+    result = evaluate_plugin(
+        {"harness": "claude-code", "rules": [], "plugin": {"components": {"skills": "not_observed"}}},
+        plugin_facts(tmp_path),
+    )
+    assert result.status == "degraded"
+    assert result.findings[0]["id"] == "claude-PLUGIN-SKILLS"
+
+
+def test_mcp_provider_or_invalid_server_is_not_counted_as_delivered(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["codex"], mcpServers={"bad": {"command": 42}})
+    facts = plugin_facts(tmp_path, harness="codex")
+    assert facts["components"]["mcp"] == 0
+    assert facts["coverage"] == "partial"
+    assert _result(tmp_path, "codex").status == "degraded"
+
+
+def test_broken_inline_declaration_does_not_echo_values(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["claude"], skills={"password": "private-config-canary"}, hooks=3)
+    facts = plugin_facts(tmp_path, harness="claude-code")
+    assert "private-config-canary" not in json.dumps(facts)
+    assert facts["manifest_invalid"]
+
+
+def test_max_skill_bytes_includes_utf8_bom(tmp_path: Path):
+    _manifest(tmp_path, "plugin.json", **{"$schema": SCHEMA})
+    child = _skill(tmp_path, "skills/a")
+    child.write_bytes(b"\xef\xbb\xbf" + child.read_bytes())
+    assert plugin_facts(tmp_path, harness="codex")["max_skill_bytes"] == child.stat().st_size
+
+
+@pytest.mark.parametrize("version", ["1.1.0", "2.0.0", "99.0.0"])
+@pytest.mark.parametrize("target", ["codex", "copilot-cli", "hermes", "openclaw"])
+def test_valid_unmodeled_schema_is_unknown_not_rejected(tmp_path: Path, version: str, target: str):
+    _manifest(tmp_path, "plugin.json", **{"$schema": f"https://agent-plugins.org/schemas/{version}/plugin.schema.json"})
+    _skill(tmp_path, "skills/a")
+    facts = plugin_facts(tmp_path, harness=target)
+    assert facts["schema_unassessed"]
+    assert not facts["manifest_invalid"]
+    assert facts["coverage"] == "unassessed"
+    assert not facts["discovery_complete"]
+    assert not facts["child_skill_paths"]
+    result = _result(tmp_path, target)
+    assert result.status == "degraded"
+    assert [finding["id"] for finding in result.findings] == ["PLUGIN-SCHEMA-UNASSESSED"]
+    assert "no acceptance or rejection is predicted" in result.findings[0]["message"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"$schema": "https://agent-plugins.org/schemas/99.0.0/plugin.schema.json",',
+        '{"$schema": "https://agent-plugins.org/schemas/v1/plugin.json"}',
+    ],
+)
+def test_malformed_portable_manifest_remains_invalid(tmp_path: Path, payload: str):
+    (tmp_path / "plugin.json").write_text(payload, encoding="utf-8")
+    for target in ("codex", "hermes"):
+        facts = plugin_facts(tmp_path, harness=target)
+        assert facts["manifest_invalid"]
+        assert not facts["schema_unassessed"]
+        assert _result(tmp_path, target).status == "not_loaded"
+
+
+def test_target_specific_root_alias_is_refused_before_any_content_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from skillevaluator.harness import plugin
+
+    real = tmp_path / "real"
+    _manifest(real, MANIFESTS["claude"])
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("A refused plugin root must not reach compatibility manifest or MCP reads")
+
+    monkeypatch.setattr(plugin, "_compatibility_facts", unexpected_read)
+    facts = plugin_facts(alias, harness="claude-code")
+    assert facts["root"] == str(alias)
+    assert facts["coverage"] == "unassessed" and not facts["child_skill_paths"]
+    assert _result(alias, "claude-code").status == "degraded"
+
+
+def test_target_specific_mcp_config_parse_error_keeps_usable_default(tmp_path: Path):
+    _manifest(tmp_path, MANIFESTS["claude"], mcpServers="./broken.json")
+    (tmp_path / "broken.json").write_text("{", encoding="utf-8")
+    (tmp_path / ".mcp.json").write_text(json.dumps({"demo": {"command": "demo"}}), encoding="utf-8")
+    facts = plugin_facts(tmp_path, harness="claude-code")
+    assert not facts["mcp_claude_manifest_invalid"]
+    assert facts["mcp_claude"] == 1 and facts["coverage"] == "partial"
+    result = _result(tmp_path, "claude-code")
+    assert result.status == "loads"
+    assert [finding["id"] for finding in result.findings] == ["CC-PLUGIN-MCP"]
+
+
+def test_target_specific_invalid_hermes_yaml_keeps_known_rejection(tmp_path: Path):
+    (tmp_path / "plugin.yml").write_text("[unterminated", encoding="utf-8")
+    facts = plugin_facts(tmp_path, harness="hermes")
+    assert facts["manifest_format"] == "hermes_native"
+    assert facts["coverage"] == "unassessed"
+    assert facts["hermes_manifest_status"] == "invalid"
+    result = _result(tmp_path, "hermes")
+    assert result.status == "not_loaded"
+    assert "HM-PLUGIN-NATIVE-MANIFEST-INVALID" in {finding["id"] for finding in result.findings}
+
+
+@pytest.mark.parametrize(
+    "harness, relative", [("codex", ".codex-plugin/plugin.json"), ("copilot-cli", ".github/plugin/plugin.json")]
+)
+def test_manifest_inspection_limit_is_unknown_but_malformed_json_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: str, relative: str
+):
+    from skillevaluator.harness import plugin_discovery
+
+    manifest = _manifest(tmp_path, relative, description="x" * 100)
+    monkeypatch.setattr(plugin_discovery, "PLUGIN_CONFIG_MAX_BYTES", 80)
+    facts = plugin_facts(tmp_path, harness=harness)
+    assert facts["manifest_unchecked"] and not facts["manifest_invalid"]
+    assert facts["coverage"] == "unassessed" and not facts["discovery_complete"]
+    assert _result(tmp_path, harness).status == "degraded"
+
+    manifest.write_text("{", encoding="utf-8")
+    facts = plugin_facts(tmp_path, harness=harness)
+    assert facts["manifest_invalid"] and not facts.get("manifest_unchecked")
+    assert _result(tmp_path, harness).status == "not_loaded"

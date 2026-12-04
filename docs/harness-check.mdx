@@ -83,7 +83,7 @@ Each harness gets one of three verdicts:
 | Mark | Verdict | What it means |
 | --- | --- | --- |
 | `✓` | `loads` | No loading or degradation rule matched. Read any notes: another installed copy may take precedence. |
-| `!` | `degraded` | The skill loads, but something is cut, hidden or ignored. |
+| `!` | `degraded` | A profiled limitation affects loading or delivery, or coverage is incomplete. Read the finding and coverage field. |
 | `✗` | `not_loaded` | The harness drops the skill. The model never sees it. |
 
 The compact view labels a finding with its outcome when the rule names one, such
@@ -336,11 +336,40 @@ the expected manifest file, such as `.claude-plugin/plugin.json`. A folder
 containing only `marketplace.json` remains the scan target, even if its parent
 has a Codex manifest.
 
-Bundles with only `agent_plugin.yaml` or `agent_plugin.yml` receive skill-level
-results for any discoverable skills.
-When the command finds neither a supported plugin manifest nor skills, it
-exits `1`. Use [Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
-to check component inventory for those manifests.
+Bundle-reference manifests (`agent_plugin.yaml` or `agent_plugin.yml`) receive
+an explicit unassessed package result; this check does not resolve remote
+dependencies. Native loading claims remain limited to the pinned profiles.
+When the command finds neither a recognized plugin nor skills, it exits `1`.
+
+Check the package and its bundled skills before testing them in an agent:
+
+```bash
+skillevaluator harness-check ./my-plugin --harness claude-code,codex --json harness.json
+```
+
+The same check runs in Tier 1 for plugins. To select HarnessCheck and the
+mandatory schema check for supported public bundle formats, and save the
+standard reports:
+
+```bash
+skillevaluator validate ./my-plugin --tiers 1 --checks harness \
+  --harness claude-code,codex -r json,html,sarif -o reports/plugin
+```
+
+Plugin discovery reads the manifest's component declarations as well as the
+format's default locations. Custom paths and inline components are included;
+missing or unsafe declared paths produce findings. A commands-only or MCP-only
+plugin can be checked without a `SKILL.md`.
+
+Plugin and child-skill rows have separate scopes. A child's content can satisfy
+the skill rules while its parent package cannot load in that harness; the result
+keeps that parent prerequisite visible. Unassessed formats and incomplete
+discovery are reported explicitly. A favorable static result is not evidence
+that a hook executed, an MCP connection succeeded, or an agent completed a task.
+
+Select the harnesses you intend to support. A native plugin does not have to
+work in every other plugin ecosystem. The existing profile versions still bound
+the compatibility claims; this check does not install or execute the plugin.
 
 ## What it checks
 
@@ -420,12 +449,10 @@ model that opens the skill by itself, and an interactive session. See the
 
 ## JSON output
 
-`--json FILE` writes a `harness_compatibility` block keyed by skill folder, with
-one row per harness. `validate` includes per-skill rows in its JSON report.
-When `harness-check` checks a plugin, the block also contains
-`<plugin folder> (plugin)` for the plugin panel. The key uses the resolved root
-of the plugin selected by the [target path](#plugin-compatibility). Any member
-skills have their own entries.
+`--json FILE` writes a `harness_compatibility` block with entries for skills and
+recognized plugin packages. Plugin entries identify their artifact type and real
+source path; child entries retain their parent package and content-only outcome.
+`validate` puts the same block in its JSON report.
 
 ```json title="harness.json (one harness shown)"
 {

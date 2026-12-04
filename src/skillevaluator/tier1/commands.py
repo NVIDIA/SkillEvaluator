@@ -338,6 +338,7 @@ def run_validation(
     on_check: Callable[[str], None] | None = None,
     harness: str | None = None,
     harness_profiles: Path | None = None,
+    harness_target: Path | None = None,
     skillspector_baseline: Path | None = None,
     skillspector_baselines: Mapping[str, Path] | None = None,
     hook_waivers: Path | None = None,
@@ -407,6 +408,9 @@ def run_validation(
             fail_fast=fail_fast,
             continue_on_failure=continue_on_failure,
             on_check=on_check,
+            harness=harness,
+            harness_profiles=harness_profiles,
+            harness_target=harness_target,
             skillspector_baseline=skillspector_baseline,
             skillspector_baselines=skillspector_baselines,
             hook_waivers=hook_waivers,
@@ -514,7 +518,7 @@ def run_validation(
 
     def _harness_results() -> list[ValidationResult]:
         v = HarnessValidator(harness, harness_profiles)
-        return [_run_result("harness", v.name, v.description, v.validate)]
+        return [_run_result("harness", v.name, v.description, lambda path: v.validate(harness_target or path))]
 
     def _dependency_results() -> list[ValidationResult]:
         v = DependencySecurityValidator()

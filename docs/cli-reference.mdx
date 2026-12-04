@@ -491,11 +491,12 @@ skillevaluator lint-scripts ./my-skill
 
 ## harness-check
 
-Show whether each agent harness loads, degrades or drops a skill. This runs the
-static, keyless Tier 1 `harness` check on its own. `TARGET_PATH` can be a skill
-folder, a folder of skills, or a plugin folder with a
+Show versioned static compatibility findings for skills and plugins. This runs
+the keyless Tier 1 `harness` check on its own, without agent execution or inference.
+`TARGET_PATH` can be a skill folder, a collection of skills and plugins, or a plugin folder with a
 [supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
-A plugin gets its own compatibility panel. Passing an explicit manifest file
+A plugin gets its own compatibility panel; child-skill rows retain the package
+loading prerequisite. Passing an explicit manifest file
 such as `.claude-plugin/plugin.json` checks the owning plugin even when the
 manifest folder is itself a plugin. Passing the folder checks the nested plugin
 if the folder has an independent manifest. Without an independent manifest,

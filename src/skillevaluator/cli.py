@@ -2932,11 +2932,17 @@ def validate(
     _record_validate_json_report(None)
     require_probe_for_grants(click.get_current_context(), bundle_run)
     requested_path = target_path
-    if harness:
+    from skillevaluator.harness.plugin import resolve_plugin_root
+
+    # Retain the path as supplied for passive plugin admission. Resolving a
+    # package alias first would bypass its no-follow filesystem checks.
+    harness_target = requested_path.absolute() if resolve_plugin_root(requested_path) is not None else None
+    if harness or harness_profiles:
         from skillevaluator.harness import load_profiles
 
         try:
-            load_profiles(harness, harness_profiles)
+            if not load_profiles(harness or "all", harness_profiles):
+                raise ValueError("No harness profiles found in the selected profiles directory")
         except ValueError as exc:
             raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if dedup:
@@ -2996,6 +3002,7 @@ def validate(
         if requested_path.is_symlink() and resolved_type != CONTENT_TYPE_PLUGIN:
             resolved_type = detect_content_type(target_path)
 
+    harness_only = enabled_check_lineup(checks) == ["harness"]
     plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
     scoped_baselines = dict(skillspector_baseline_for)
     if scoped_baselines:
@@ -3106,7 +3113,8 @@ def validate(
     catalog_skill_dirs: list[Path] = []
     discovery_problems: dict[Path, str] = {}
     if (
-        resolved_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
+        not harness_only
+        and resolved_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
         and target_path.is_dir()
         and not any(
             (target_path / name).exists() or (target_path / name).is_symlink() for name in SKILL_MANIFEST_VARIANTS
@@ -3237,6 +3245,7 @@ def validate(
         on_check=_on_check if quiet else None,
         harness=harness,
         harness_profiles=harness_profiles,
+        harness_target=harness_target,
         skip=skip,
         **static_options,
     )
@@ -3648,7 +3657,7 @@ def harness_check(
     headless: bool,
     harness_versions: tuple[str, ...],
 ) -> None:
-    """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
+    """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
     from skillevaluator.harness.overlay import profile_names
     from skillevaluator.harness.plugin import ROOT_MANIFESTS, plugin_root_for
     from skillevaluator.harness.report import run_harness_check, schema_hints
@@ -3675,8 +3684,15 @@ def harness_check(
             resolved = target_path.resolve()
             if resolved.name.casefold() == "skill.md":
                 skill_manifest = resolved
+        # Preserve a lexical plugin root for bounded admission while retaining
+        # manifest-folder and explicit skill-file normalization.
+        from skillevaluator.harness.plugin import resolve_plugin_root
+
+        lexical_root = resolve_plugin_root(target_path.absolute())
         target = (
-            skill_manifest.parent if skill_manifest is not None else plugin_root_for(target_path, resolve_path=True)
+            skill_manifest.parent
+            if skill_manifest is not None
+            else lexical_root or plugin_root_for(target_path, resolve_path=True)
         )
         block = run_harness_check(
             target,
@@ -3690,7 +3706,7 @@ def harness_check(
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
-        raise click.ClickException(f"No skills found in {target_path.resolve()}")
+        raise click.ClickException(f"No skills or plugins found in {target_path.resolve()}")
     for hint in schema_hints(block, target, skill_manifest):
         click.echo(hint)
     if json_path is not None:

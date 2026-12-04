@@ -2534,18 +2534,18 @@ class HTMLReporter(ReporterBase):
 
                 if skill_name:
                     if skill_name not in skills:
-                        skills[skill_name] = {"passed": False, "validators": {}, "issue_count": 0}
+                        skills[skill_name] = {"passed": True, "validators": {}, "issue_count": 0}
 
                     if validator_name not in skills[skill_name]["validators"]:
                         skills[skill_name]["validators"][validator_name] = {
-                            "passed": False,
+                            "passed": True,
                             "description": result.validator_description,
                             "details": [],
                             "findings": [],
                         }
 
-                    skills[skill_name]["validators"][validator_name]["passed"] = False
-                    skills[skill_name]["passed"] = False
+                    skills[skill_name]["validators"][validator_name]["passed"] &= finding.is_passing_advisory
+                    skills[skill_name]["passed"] &= finding.is_passing_advisory
 
                     # Clean file_path: strip redundant [skill-name] prefix
                     clean_path = file_path

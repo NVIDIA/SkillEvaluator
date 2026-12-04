@@ -848,7 +848,7 @@ class LLMClient:
         """
         self._call_state.model_used = None
         system_prompt, turns = _split_chat_history(messages)
-        return self._complete_messages(system_prompt, turns)
+        return self._complete_messages(system_prompt, turns, cache_system_prompt=True)
 
     def _complete_messages(
         self,
@@ -857,8 +857,13 @@ class LLMClient:
         *,
         response_schema: dict[str, Any] | None = None,
         schema_name: str = "judge_response",
+        cache_system_prompt: bool = False,
     ) -> str:
-        """Send ``turns`` after an optional system prompt and return the response text."""
+        """Send ``turns`` after an optional system prompt and return the response text.
+
+        With *cache_system_prompt*, the native Anthropic endpoint gets a prompt
+        cache breakpoint on the system text, which every turn of a chat resends.
+        """
         self._call_state.model_used = None
         config = self._resolved_config()
         client = self._get_client()
@@ -879,12 +884,15 @@ class LLMClient:
                     else None
                 )
                 requests_fallback = fallback_model is not None
+                system: str | list[dict[str, Any]] | None = system_prompt
+                if cache_system_prompt and system_prompt and _is_native_anthropic_endpoint(config):
+                    system = [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
 
                 def _anthropic_kwargs(include_schema: bool) -> dict[str, Any]:
                     call_kwargs: dict[str, Any] = {
                         "model": config.model,
                         "max_tokens": _anthropic_max_tokens(config.model, max_tokens or MAX_COMPLETION_TOKENS),
-                        **({"system": system_prompt} if system_prompt is not None else {}),
+                        **({"system": system} if system is not None else {}),
                         "messages": [dict(turn) for turn in turns],
                         **_temperature_kwargs(config.model, self._temperature),
                     }

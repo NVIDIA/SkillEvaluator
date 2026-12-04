@@ -38,6 +38,10 @@ All notable changes to SkillEvaluator are documented in this file.
   that fails or never completes, still makes the trial an agent runtime failure,
   and a failure Harbor recorded for the trial still excludes it. Other agents'
   logs are read as before.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
+  property, or a property with a null `description`. It stopped with a
+  traceback instead, so no operations were listed.
 
 ## 1.4.0 - 2026-12-02
 

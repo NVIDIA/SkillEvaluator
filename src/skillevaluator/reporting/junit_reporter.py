@@ -94,7 +94,7 @@ def _junit_file_path(
     scan_root: Path | None,
 ) -> str:
     """Return a percent-encoded POSIX path relative to the scanned workspace, matching SARIF."""
-    if not isinstance(file_path, str) or not file_path.strip():
+    if not isinstance(file_path, str) or not file_path:
         return ""
     path = _resolve_artifact_path(file_path, scan_root)
     if workspace_root is not None and (path.is_absolute() or path.root):

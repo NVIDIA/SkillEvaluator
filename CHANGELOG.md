@@ -16,8 +16,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- JUnit reports preserve leading whitespace in filenames, so CI findings point
-  to the correct file when names differ only by that whitespace.
+- JUnit reports preserve leading whitespace and whitespace-only filenames, so
+  CI findings point to the correct file when names differ only by whitespace.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

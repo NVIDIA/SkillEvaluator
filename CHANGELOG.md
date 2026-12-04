@@ -6,6 +6,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- The Stable CI channel offers an opt-in GitHub workflow and GitLab include
+  that pin verified Docker images for all three tiers.
+
 - Installed Python distributions can declare plugin dependency source names through
   `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
   and canonical references. Sources without a checkout resolver remain unresolved.

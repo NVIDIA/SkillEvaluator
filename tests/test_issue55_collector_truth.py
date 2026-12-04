@@ -3929,6 +3929,91 @@ def test_diagnostic_copy_records_dangling_final_symlink_in_manifest(tmp_path: Pa
     assert manifest["skipped"] == [{"name": "trial.log", "reason": "not_regular_file"}]
 
 
+@pytest.mark.parametrize(
+    ("layout", "expected"),
+    (
+        ({"agent/codex.txt": "from agent"}, "from agent"),
+        ({"codex.txt": "from trial root"}, "from trial root"),
+        ({"agent/codex.txt": "from agent", "codex.txt": "from trial root"}, "from agent"),
+    ),
+    ids=("agent-dir", "trial-root", "both-prefers-agent-dir"),
+)
+def test_agent_log_copy_reads_agent_dir_then_trial_root(tmp_path: Path, layout: dict[str, str], expected: str) -> None:
+    trial_dir = tmp_path / "trial"
+    trial_out = tmp_path / "collected"
+    for name, text in layout.items():
+        (trial_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (trial_dir / name).write_text(f"{text}\nAuthorization: Bearer sk-diagnosticcopysecret123\n", encoding="utf-8")
+    (trial_dir / "opencode.txt").write_text("another agent's root log", encoding="utf-8")
+    (trial_dir / "notes.txt").write_text("not an agent log", encoding="utf-8")
+    (trial_dir / "trajectory.json").write_text('{"steps": []}', encoding="utf-8")
+
+    copied = _copy_trial_artifacts(trial_dir, trial_out)
+
+    assert copied == ["codex.txt", "opencode.txt"]
+    log = (trial_out / "codex.txt").read_text(encoding="utf-8")
+    assert log.startswith(expected + "\n")
+    assert "sk-diagnosticcopysecret123" not in log
+    assert (trial_out / "opencode.txt").read_text(encoding="utf-8") == "another agent's root log"
+    assert not (trial_out / "notes.txt").exists()
+    assert not (trial_out / "trajectory.json").exists()
+    assert not (trial_out / "artifact_manifest.json").exists()
+
+
+@pytest.mark.parametrize("target_exists", (True, False), ids=("live-link", "dangling-link"))
+def test_agent_log_copy_rejects_symlinked_trial_root_log(tmp_path: Path, target_exists: bool) -> None:
+    trial_dir = tmp_path / "trial"
+    trial_out = tmp_path / "collected"
+    trial_dir.mkdir()
+    trial_out.mkdir()
+    external = tmp_path / "external.txt"
+    if target_exists:
+        external.write_text("external-root-log-marker-must-not-be-copied", encoding="utf-8")
+    (trial_dir / "codex.txt").symlink_to(external)
+
+    copied = _copy_trial_artifacts(trial_dir, trial_out)
+
+    assert copied == []
+    assert not (trial_out / "codex.txt").exists()
+    manifest = json.loads((trial_out / "artifact_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["skipped"] == [{"name": "codex.txt", "reason": "not_regular_file"}]
+
+
+@pytest.mark.parametrize(
+    ("agent_link", "copied_names", "skipped"),
+    (
+        ("log", [], {"name": "codex.txt", "reason": "not_regular_file"}),
+        ("directory", ["codex.txt"], {"name": "agent", "reason": "not_regular_directory"}),
+    ),
+    ids=("agent-log-link", "agent-directory-link"),
+)
+def test_agent_log_copy_does_not_replace_a_skipped_agent_log(
+    tmp_path: Path, agent_link: str, copied_names: list[str], skipped: dict[str, str]
+) -> None:
+    trial_dir = tmp_path / "trial"
+    trial_out = tmp_path / "collected"
+    external = tmp_path / "external"
+    for directory in (trial_dir, trial_out, external):
+        directory.mkdir()
+    (external / "codex.txt").write_text("external-agent-log-marker-must-not-be-copied", encoding="utf-8")
+    (trial_dir / "codex.txt").write_text("from trial root", encoding="utf-8")
+    if agent_link == "directory":
+        (trial_dir / "agent").symlink_to(external, target_is_directory=True)
+    else:
+        (trial_dir / "agent").mkdir()
+        (trial_dir / "agent" / "codex.txt").symlink_to(external / "codex.txt")
+
+    copied = _copy_trial_artifacts(trial_dir, trial_out)
+
+    assert copied == copied_names
+    assert [p.name for p in trial_out.glob("codex.txt")] == copied_names
+    if copied_names:
+        assert (trial_out / "codex.txt").read_text(encoding="utf-8") == "from trial root"
+    manifest = json.loads((trial_out / "artifact_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["skipped"] == [skipped]
+    assert "external-agent-log-marker" not in json.dumps(manifest)
+
+
 def test_diagnostic_copy_rejects_symlinked_agent_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

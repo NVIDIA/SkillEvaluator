@@ -25,6 +25,7 @@ from skillevaluator.evaluation.tier3_report import agent_eval_result_from_direct
 from skillevaluator.reporting import BenchmarkReporter, CLIReporter, HTMLReporter, MarkdownReporter
 from skillevaluator.reporting.tier3_statistics import (
     LIFT_TITLE,
+    POWER_TITLE,
     RELIABILITY_TITLE,
     STATISTICS_NOTE,
     statistics_markdown_lines,
@@ -275,6 +276,25 @@ def test_markdown_report_has_no_reliability_table_for_one_attempt(tmp_path: Path
     assert RELIABILITY_TITLE not in section
 
 
+def test_markdown_and_html_report_the_power_plan(tmp_path: Path) -> None:
+    _collected, run = _good_run(tmp_path)
+    result = _result(run)
+    power = result.metadata["agent_eval"]["agents"][AGENT]["power_planning"]
+
+    assert power["n_cases"] == 6
+    assert power["insufficient"] is False
+    markdown = MarkdownReporter().render_all([result])
+    section = markdown[markdown.index("### Run Statistics (advisory)") :].split("\n### ", 1)[0]
+    assert f"**{POWER_TITLE}**" in section
+    assert "Minimum detectable lift" in section
+    assert f"{power['minimum_detectable_lift']:+.2f}" in section
+    assert f"{power['required_cases']['n']} (target {power['required_cases']['target_lift']:+.2f})" in section
+
+    block = _statistics_block(HTMLReporter(include_timestamp=False).render_all([result]))
+    assert POWER_TITLE in block
+    assert "Minimum detectable lift" in block
+
+
 def _hostile(payload: dict[str, Any]) -> dict[str, Any]:
     name = "<img src=x onerror=alert(1)>|agent"
     agent = payload["agents"][AGENT]
@@ -298,9 +318,9 @@ def test_markdown_tables_escape_hostile_text(tmp_path: Path) -> None:
     assert "<img" not in text
     assert "&lt;img" in text
     rows = [line for line in lines if line.startswith("| &lt;img")]
-    assert len(rows) == 3
-    for line in rows:
-        assert len(line.split(" | ")) == 5
+    assert len(rows) == 4
+    # Lift and reliability rows carry four cells after the name; the power row three.
+    assert sorted(len(line.split(" | ")) for line in rows) == [4, 5, 5, 5]
 
 
 def test_html_report_tables_escape_hostile_agent_names(tmp_path: Path) -> None:
@@ -323,19 +343,21 @@ def test_html_report_tables(tmp_path: Path) -> None:
     block = _statistics_block(html)
     assert html.index('id="tier3-run-statistics"') < html.index('id="tier3-agent-resources"')
     assert STATISTICS_NOTE in block.replace("&#39;", "'")
-    for text in (LIFT_TITLE, RELIABILITY_TITLE, "pass^k", "Baseline"):
+    for text in (LIFT_TITLE, POWER_TITLE, RELIABILITY_TITLE, "pass^k", "Baseline"):
         assert text in block
-    assert block.count("<table") == 2
+    assert block.count("<table") == 3
 
 
-def test_html_report_has_only_the_lift_table_for_one_attempt(tmp_path: Path) -> None:
+def test_html_report_keeps_the_power_row_for_one_attempt(tmp_path: Path) -> None:
     _collected, run = _good_run(tmp_path)
 
     block = _statistics_block(HTMLReporter(include_timestamp=False).render_all([_result(run)]))
 
     assert "[+0.21, +0.59]" in block
     assert RELIABILITY_TITLE not in block
-    assert block.count("<table") == 1
+    # The lift table and the power plan; pass^k would repeat pass@k, so reliability is absent.
+    assert POWER_TITLE in block
+    assert block.count("<table") == 2
 
 
 def test_statistics_never_reach_the_publication_card(tmp_path: Path) -> None:
@@ -360,9 +382,35 @@ def test_row_builders_read_nothing_they_cannot_trust() -> None:
         "ok": {"lift_uncertainty": {"effectiveness": {"estimate": 0.2, "ci_low": -0.1, "ci_high": 0.5}}},
         "weird": {
             "lift_uncertainty": {"effectiveness": {"estimate": True}},
+            "power_planning": {
+                "n_cases": True,
+                "minimum_detectable_lift": float("nan"),
+                "required_cases": {"target_lift": 5, "n": -1},
+            },
             "reliability": {"with_skill": {"pass_at_k": float("nan"), "pass_hat_k": 7, "k": True}},
         },
         "repeated": {"reliability": {"without_skill": {"pass_at_k": 0.5, "pass_hat_k": 0.25, "k": 2}}},
+        "powerful": {
+            "power_planning": {
+                "n_cases": 4,
+                "minimum_detectable_lift": 0.5,
+                "required_cases": {"target_lift": 0.2, "n": 12},
+            }
+        },
+        "flat": {
+            "power_planning": {
+                "n_cases": 3,
+                "minimum_detectable_lift": None,
+                "required_cases": {"target_lift": 0.2, "n": None},
+            }
+        },
+        "thin": {
+            "power_planning": {
+                "n_cases": 1,
+                "minimum_detectable_lift": None,
+                "required_cases": {"target_lift": 0.2, "n": None},
+            }
+        },
         7: {"lift_uncertainty": {}},
         "text": "not a mapping",
     }
@@ -371,6 +419,12 @@ def test_row_builders_read_nothing_they_cannot_trust() -> None:
 
     assert tables == {
         LIFT_TITLE: [("ok", ("+0.20", "[-0.10, +0.50]", "N/A", "N/A"))],
+        POWER_TITLE: [
+            ("weird", ("N/A", "N/A", "N/A")),
+            ("powerful", ("4", "+0.50", "12 (target +0.20)")),
+            ("flat", ("3", "no spread in paired differences", "N/A")),
+            ("thin", ("1", "insufficient paired cases (n<2)", "insufficient paired cases (n<2)")),
+        ],
         RELIABILITY_TITLE: [("repeated", ("Baseline", "50%", "25%", "2"))],
     }
     assert statistics_tables(None) == []

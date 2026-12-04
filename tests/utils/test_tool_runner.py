@@ -415,7 +415,7 @@ class TestExternalTool:
 
         assert (
             tool.get_install_hint() == "Install with: uv tool install "
-            "https://github.com/NVIDIA/SkillSpector/releases/download/v2.13.7/skillspector-2.13.7-py3-none-any.whl"
+            "https://github.com/NVIDIA/SkillSpector/releases/download/v2.13.8/skillspector-2.13.8-py3-none-any.whl"
         )
         assert "[security]" not in tool.get_install_hint()
 
@@ -498,16 +498,17 @@ class TestAutomaticSkillSpectorVersion:
             ("SkillSpector v2.11.2", 0),
             ("SkillSpector v2.13.4", 0),
             ("SkillSpector v2.13.6", 0),
+            ("SkillSpector v2.13.7", 0),
             ("SkillSpector v2.14.0rc1", 0),
             ("SkillSpector v2.14.0-invalid", 0),
             ("version unavailable", 0),
-            ("SkillSpector v2.13.7", 2),
-            ("SkillSpector v2.13.7rc1", 0),
-            ("SkillSpector v2.13.7_rc1", 0),
-            ("SkillSpector v2.13.7.post1", 0),
-            ("SkillSpector v2.13.7+local", 0),
-            ("Dependency foo 2.13.7 initialized; scanner version unavailable", 0),
-            ("SkillSpector v2.13.7\nSkillSpector v2.11.2", 0),
+            ("SkillSpector v2.13.8", 2),
+            ("SkillSpector v2.13.8rc1", 0),
+            ("SkillSpector v2.13.8_rc1", 0),
+            ("SkillSpector v2.13.8.post1", 0),
+            ("SkillSpector v2.13.8+local", 0),
+            ("Dependency foo 2.13.8 initialized; scanner version unavailable", 0),
+            ("SkillSpector v2.13.8\nSkillSpector v2.11.2", 0),
         ],
     )
     def test_unsupported_or_unverified_version_runs_pinned_wheel(
@@ -526,20 +527,20 @@ class TestAutomaticSkillSpectorVersion:
             "run",
             "--quiet",
             "--from",
-            str(scanner_bin.parent / "runtime/skillspector/2.13.7/skillspector-2.13.7-py3-none-any.whl"),
+            str(scanner_bin.parent / "runtime/skillspector/2.13.8/skillspector-2.13.8-py3-none-any.whl"),
             "skillspector",
             "scan",
             "target",
         ]
         assert tool.path == str(scanner_bin / "uv")
-        assert tool.version == "2.13.7"
+        assert tool.version == "2.13.8"
         assert tool.resolution_source == "uv tool run"
         assert str(scanner) in caplog.text
-        assert "2.13.7" in caplog.text
+        assert "2.13.8" in caplog.text
         assert "plain X.Y.Z release" in caplog.text
 
     def test_constructor_refresh_and_path_lookup_do_not_launch_scanner(self, scanner_bin):
-        scanner = self._scanner(scanner_bin, "SkillSpector v2.13.7")
+        scanner = self._scanner(scanner_bin, "SkillSpector v2.13.8")
         marker = scanner_bin / "launched"
         scanner.write_text(scanner.read_text().replace("#!/bin/sh\n", f"#!/bin/sh\n: > '{marker}'\n"))
 
@@ -553,12 +554,12 @@ class TestAutomaticSkillSpectorVersion:
         assert marker.exists()
 
     def test_fresh_module_import_does_not_launch_scanner(self, scanner_bin, monkeypatch):
-        self._scanner(scanner_bin, "SkillSpector v2.13.7")
+        self._scanner(scanner_bin, "SkillSpector v2.13.8")
         calls = []
 
         def run(argv, **kwargs):
             calls.append(argv)
-            return CompletedProcess(argv, 0, "SkillSpector v2.13.7", "")
+            return CompletedProcess(argv, 0, "SkillSpector v2.13.8", "")
 
         monkeypatch.setattr(tool_runner.subprocess, "run", run)
         name = "skillevaluator.utils._tool_runner_import_test"
@@ -572,7 +573,7 @@ class TestAutomaticSkillSpectorVersion:
         assert calls == []
 
     def test_lazy_probe_uses_sanitized_environment_and_caller_timeout(self, scanner_bin, monkeypatch):
-        self._scanner(scanner_bin, "SkillSpector v2.13.7")
+        self._scanner(scanner_bin, "SkillSpector v2.13.8")
         monkeypatch.setenv("NVIDIA_API_KEY", "ambient-secret")
         real_run = tool_runner.subprocess.run
         calls = []
@@ -597,7 +598,7 @@ class TestAutomaticSkillSpectorVersion:
         assert calls[0][1]["env"] == {"PATH": str(scanner_bin)}
         assert calls[-1][1]["env"]["NVIDIA_API_KEY"] == "requested-scan-secret"
 
-    @pytest.mark.parametrize("version", ["2.13.7", "2.13.10", "2.14.0"])
+    @pytest.mark.parametrize("version", ["2.13.8", "2.13.10", "2.14.0"])
     def test_supported_version_uses_installed_scanner(self, scanner_bin, version):
         scanner = self._scanner(scanner_bin, f"SkillSpector v{version}")
 
@@ -620,7 +621,7 @@ class TestAutomaticSkillSpectorVersion:
         assert result.success
         assert result.exit_code == 0
         assert result.stdout.splitlines()[:4] == ["tool", "run", "--quiet", "--from"]
-        assert result.stdout.splitlines()[4].endswith("/2.13.7/skillspector-2.13.7-py3-none-any.whl")
+        assert result.stdout.splitlines()[4].endswith("/2.13.8/skillspector-2.13.8-py3-none-any.whl")
         assert tool.path == str(packaged_uv)
         assert tool.resolution_source == "uv tool run"
 
@@ -660,7 +661,7 @@ class TestAutomaticSkillSpectorVersion:
         assert result.error_message == tool.configuration_error
         assert str(scanner) in tool.configuration_error
         assert "2.11.2" in tool.configuration_error
-        assert "2.13.7" in tool.configuration_error
+        assert "2.13.8" in tool.configuration_error
         assert "plain X.Y.Z release" in tool.configuration_error
         assert "uv" in tool.get_install_hint()
         assert "SKILLEVALUATOR_SKILLSPECTOR_PATH" in tool.get_install_hint()

@@ -69,7 +69,7 @@ license is retained at `/usr/local/share/licenses/gitleaks/LICENSE`.
 | Tool | Pinned source | License |
 | --- | --- | --- |
 | Semgrep | [v1.182.0](https://github.com/semgrep/semgrep/tree/v1.182.0) | LGPL-2.1 |
-| SkillSpector | [c323ad4](https://github.com/NVIDIA/SkillSpector/tree/c323ad4c43e3c8f2de051572cc25b2711d11e648) | Apache-2.0 |
+| SkillSpector | [d695bf0](https://github.com/NVIDIA/SkillSpector/tree/d695bf06922eabf07ba2c4bc0c91d4af932c512a) | Apache-2.0 |
 | Gitleaks | [v8.30.0](https://github.com/gitleaks/gitleaks/tree/v8.30.0) | MIT |
 
 ## Tier 3 CI container

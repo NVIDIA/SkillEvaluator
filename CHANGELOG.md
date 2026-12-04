@@ -16,6 +16,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 uses SkillSpector 2.13.8 for managed scans and CI images. Linked Markdown
+  guides can now display a literal code fence without triggering an incomplete
+  security scan. Automatically discovered scanners older than 2.13.8 fall back
+  to the managed version.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

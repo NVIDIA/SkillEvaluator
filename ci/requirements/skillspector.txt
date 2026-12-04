@@ -1109,8 +1109,8 @@ shellingham==1.5.4 \
 six==1.17.0 \
     --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274 \
     --hash=sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81
-skillspector @ https://github.com/NVIDIA/SkillSpector/archive/c323ad4c43e3c8f2de051572cc25b2711d11e648.tar.gz \
-    --hash=sha256:ba6db55083e904cd7d44d8b060977eedca5c6463bdb4b0d68681c10a367f5c7d
+skillspector @ https://github.com/NVIDIA/SkillSpector/archive/d695bf06922eabf07ba2c4bc0c91d4af932c512a.tar.gz \
+    --hash=sha256:61a26fa6ce8a4e25a90b380d3e74f8aaa638872d352f80bfe9295b238ebf5b89
 sniffio==1.3.1 \
     --hash=sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2 \
     --hash=sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc

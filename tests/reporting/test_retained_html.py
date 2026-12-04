@@ -57,9 +57,7 @@ def test_roundtrip_preserves_verdict_findings_quality_and_unknown_line(payload):
 
 
 @pytest.fixture
-def aggregate_payload(tmp_path):
-    from skillevaluator.validators.quality_score import QualityScoreValidator
-
+def quality_collection(tmp_path):
     fixture = (Path(__file__).parents[1] / "fixtures/skills/simple/SKILL.md").read_text()
     root = tmp_path / "collection"
     for name in ("strong", "weak"):
@@ -69,8 +67,64 @@ def aggregate_payload(tmp_path):
         if name == "weak":
             text = text.split("## Instructions")[0] + "## Instructions\n\nAct.\n"
         (member / "SKILL.md").write_text(text)
-    result = QualityScoreValidator(min_score=0).validate(root)
+    return root
+
+
+@pytest.fixture
+def aggregate_payload(quality_collection):
+    from skillevaluator.validators.quality_score import QualityScoreValidator
+
+    result = QualityScoreValidator(min_score=0).validate(quality_collection)
     return json.loads(JSONReporter(include_timestamp=False).render_all([result]))
+
+
+@pytest.mark.parametrize(
+    "min_score,severity,initial_high,expected",
+    [
+        (70, None, False, {"strong": True, "weak": True}),
+        (80, None, False, {"strong": True, "weak": False}),
+        (70, "high", False, {"strong": False, "weak": False}),
+        (0, "low", True, {"strong": True, "weak": True}),
+        (80, "low", False, {"strong": True, "weak": False}),
+    ],
+)
+def test_member_quality_verdicts_follow_threshold_and_policy(
+    quality_collection, min_score, severity, initial_high, expected
+):
+    from skillevaluator.models.result import Severity
+    from skillevaluator.validators.policy import ValidationPolicy, apply_policy
+    from skillevaluator.validators.quality_score import QualityScoreValidator
+
+    if initial_high:
+        manifest = quality_collection / "strong/SKILL.md"
+        manifest.write_text(manifest.read_text().replace("name: strong\n", "name: INVALID_NAME\n"))
+    result = QualityScoreValidator(min_score=min_score).validate(quality_collection)
+    if initial_high:
+        assert any(finding.is_blocking for finding in result.findings)
+        assert not result.gate_failures and not result.passed
+    if severity:
+        apply_policy(
+            [result],
+            ValidationPolicy(
+                source=quality_collection / "policy.yaml", severity_overrides={"QUALITY.*": Severity(severity)}
+            ),
+        )
+    assert result.passed is all(expected.values())
+    payload = json.loads(JSONReporter(include_timestamp=False).render_all([result]))
+    documents = [
+        HTMLReporter(explicit_skill_name="collection").render_all([result]),
+        render_retained_report(payload, skill_name="collection"),
+    ]
+    for html in documents:
+        embedded = json.loads(
+            html.split('<script id="report-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+        )
+        assert {name: skill["passed"] for name, skill in embedded["skills"].items()} == expected
+        assert {
+            name: skill["validators"]["QUALITY"]["passed"] for name, skill in embedded["skills"].items()
+        } == expected
+    restored = retained_results(payload)[0]
+    assert restored.passed is result.passed and restored.gate_failures == result.gate_failures
 
 
 def test_aggregate_quality_preserves_unequal_members_in_json_and_retained_html(aggregate_payload):

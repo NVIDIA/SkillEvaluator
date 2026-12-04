@@ -406,6 +406,14 @@ class QualityScoreValidator(ValidatorBase):
             name = skill_dir.name
             if names[name] > 1:
                 name = skill_dir.resolve().relative_to(root.resolve()).as_posix()
+            if not sub.gate_failures:
+                # Policy can raise or lower these findings after aggregation.
+                # Independent score/parse gates must keep their failing member.
+                for finding in sub.findings:
+                    finding.metadata.update(
+                        collection_skill=name,
+                        collection_skill_path=skill_dir.resolve().relative_to(root.resolve()).as_posix(),
+                    )
             result.merge_with_prefix(sub, name)
             if sub.metadata.get("quality_scores"):
                 all_quality.append({**sub.metadata["quality_scores"], "skill_name": name})

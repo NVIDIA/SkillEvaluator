@@ -29,7 +29,7 @@ from rich.text import Text
 from skillevaluator import __version__
 from skillevaluator.evaluation.results import DatasetGenerationError, DatasetGenerationResult
 from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
-from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
+from skillevaluator.provider_config import AIMLAPI_BASE_URL, ProviderConfigurationError, resolve_llm_provider
 from skillevaluator.tier3.case_ids import safe_child, validate_case_id, validate_case_ids
 from skillevaluator.tier3.dataset_coverage import dataset_coverage_result
 from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS, load_dataset_entries_with_format
@@ -919,12 +919,23 @@ def doctor(
     provider = None
     model_resolution: dict[str, tuple[str, str]] = {}
     runtime_plans: dict[str, Any] = {}
+    agent_selection_error: str | None = None
     try:
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
         rows.append(("Public LLM provider", "fail", str(exc)))
     else:
-        agent_list = resolve_agents(agents, provider=provider.provider)
+        try:
+            agent_list = resolve_agents(agents, provider=provider.provider)
+        except ValueError as exc:
+            agent_list = []
+            agent_selection_error = str(exc)
+            if provider.provider == "aimlapi":
+                agent_selection_error = (
+                    "aimlapi does not support live agents yet. For Tier 3 use "
+                    "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
+                    f"{AIMLAPI_BASE_URL} and SKILL_EVAL_LLM_API_KEY set to your AI/ML API key."
+                )
         rows.append(("Public LLM provider", "pass", f"{provider.provider} / {provider.model}"))
         try:
             overrides = parse_agent_model_overrides(agent_model)
@@ -979,7 +990,9 @@ def doctor(
             rows.append(("Agent runtime credential", "fail", plan_error))
 
     unknown = validate_agents(agent_list)
-    if unknown:
+    if agent_selection_error is not None:
+        rows.append(("Harbor agents", "fail", agent_selection_error))
+    elif unknown:
         rows.append(("Harbor agents", "fail", f"Unknown: {', '.join(unknown)}"))
     elif agents is not None and not agent_list:
         rows.append(("Harbor agents", "fail", "Select at least one agent with --agents."))

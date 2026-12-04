@@ -487,6 +487,47 @@ def test_llm_fix_follows_a_skillspector_adapter_chosen_directly(monkeypatch):
     assert item.actions[0] == "check your AWS credentials and SKILLSPECTOR_MODEL for SKILLSPECTOR_PROVIDER=bedrock"
 
 
+def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypatch):
+    from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.validators import security as security_validator
+
+    for name in ("SKILL_EVAL_LLM_PROVIDER", "SKILL_EVAL_LLM_API_KEY", "NVIDIA_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in security_validator._CI_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: "/agent-clis/claude")
+    security = _security_without_llm()
+    security.metadata["incomplete_scans"] = ["skillspector-llm"]
+
+    item = _llm_fix([security])
+    assert item.problem == "security LLM review didn't run: SkillSpector's claude_cli provider call failed"
+    assert item.actions == [
+        "check the claude login (claude auth login) and SKILLSPECTOR_MODEL for SKILLSPECTOR_PROVIDER=claude_cli",
+        "or rerun without --llm",
+    ]
+    assert "API_KEY" not in " ".join([item.problem, *item.actions])
+
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: None)
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: the claude CLI for SKILLSPECTOR_PROVIDER=claude_cli is not on PATH"
+    )
+    assert item.actions == ["install claude, then log in with: claude auth login", "or rerun without --llm"]
+
+    monkeypatch.setenv("GITLAB_CI", "true")
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: SKILLSPECTOR_PROVIDER=claude_cli runs on a local claude login "
+        "and is refused in CI (GITLAB_CI is set)"
+    )
+    assert item.actions == [
+        "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key",
+        "or rerun without --llm",
+    ]
+
+
 def test_llm_fix_for_bedrock_set_through_skillspector_gives_no_public_provider_advice(monkeypatch):
     from skillevaluator.reporting.console_ui import _llm_fix
 

@@ -1584,9 +1584,27 @@ def _skillspector_adapter_fix() -> tuple[str, list[str]] | None:
 
     ``None`` when it does not: SkillSpector then runs on the provider bridged from ``SKILL_EVAL_LLM_*``.
     """
-    from skillevaluator.validators.security import _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV
+    from skillevaluator.validators.security import (
+        _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV,
+        _skillspector_cli_provider_status,
+    )
 
     adapter = os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
+    cli = _skillspector_cli_provider_status()
+    if cli is not None:
+        # A local CLI provider has no key to export: name the CLI and its login instead.
+        selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
+        if cli.ci_marker is not None:
+            return f"{selected} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set)", [
+                "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key"
+            ]
+        if cli.binary_path is None:
+            return f"the {cli.binary} CLI for {selected} is not on PATH", [
+                f"install {cli.binary}, then log in with: {cli.login_command}"
+            ]
+        return f"SkillSpector's {cli.provider} provider call failed", [
+            f"check the {cli.binary} login ({cli.login_command}) and SKILLSPECTOR_MODEL for {selected}"
+        ]
     if adapter not in _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV:
         return None
     key = next(

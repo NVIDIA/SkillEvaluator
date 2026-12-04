@@ -427,7 +427,9 @@ The subprocess environment is isolated. Only the selected provider settings and 
 
 SkillSpector sends its own structured-output requests, so it has its own default model per provider instead of following the chat default. On Anthropic and Bedrock the default is Claude Opus 5.5, the same as the chat default; SkillSpector 2.13.4 returns structured output for Claude 5.5 models. An explicit `SKILL_EVAL_LLM_MODEL` still reaches SkillSpector, and `SKILLSPECTOR_MODEL` overrides both. See [SkillSpector bridge](/skills/skillevaluator/environment-variables#skillspector-bridge) for the defaults.
 
-Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping); anything else fails closed and the subprocess receives no credential.
+Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping) or a local CLI provider; anything else fails closed and the subprocess receives no credential.
+
+The local CLI providers (`claude_cli`, `gemini_cli`, and `opencode_cli`) run the analysis through an agent CLI you are already logged in to, with no API key and no credential forwarded. They are for local use on your own account: SkillEvaluator never selects one on its own and refuses them in CI, where an API-key provider belongs. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
 
 ## Troubleshooting
 

@@ -43,6 +43,18 @@ _PROVIDER_ENV = (
     "OPENAI_BASE_URL",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
+    "SKILLSPECTOR_PROVIDER",
+)
+# Runner markers that make a local CLI provider refuse to run.
+_CI_ENV = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "TF_BUILD",
+    "BUILDKITE",
+    "TEAMCITY_VERSION",
+    "CODEBUILD_BUILD_ID",
 )
 
 
@@ -123,6 +135,86 @@ def test_tier1_version_probes_keep_credentials_out_of_skillspector(scanners, mon
     # The semgrep probe skips Semgrep's network update check, as the scan does.
     assert environments["semgrep"]["SEMGREP_ENABLE_VERSION_CHECK"] == "0"
     assert environments["bandit"] is None
+
+
+@pytest.fixture
+def agent_clis(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Outside CI, resolve every agent CLI the tests ask for; return the names looked up."""
+    from skillevaluator.validators import security
+
+    for name in _CI_ENV:
+        monkeypatch.delenv(name, raising=False)
+    lookups: list[str] = []
+
+    def which(name: str, path: str | None = None) -> str:
+        lookups.append(name)
+        return f"/agent-clis/{name}"
+
+    monkeypatch.setattr(security.shutil, "which", which)
+    return lookups
+
+
+@pytest.mark.parametrize(
+    ("provider", "binary"), [("claude_cli", "claude"), ("gemini_cli", "gemini"), ("opencode_cli", "opencode")]
+)
+def test_tier1_reports_a_local_cli_provider_without_claiming_a_login(
+    scanners, agent_clis, monkeypatch, provider, binary
+) -> None:
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+
+    assert readiness.doctor(tier="1", checks="security") == 0
+
+    status, detail = _rows(tier="1", checks="security")["SkillSpector LLM provider"]
+    assert status == "pass"
+    assert detail == (
+        f"{provider}: {binary} at /agent-clis/{binary}; uses that CLI's own login (not checked here), "
+        "no API key is forwarded"
+    )
+    assert set(agent_clis) == {binary}
+    # The agent CLI is located, never started: only the scanner's version probe runs.
+    assert {call[0][0] for call in scanners.calls} == {"/doctor-tools/skillspector"}
+
+
+def test_tier1_warns_when_the_local_cli_is_not_installed(scanners, agent_clis, monkeypatch) -> None:
+    from skillevaluator.validators import security
+
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    monkeypatch.setattr(security.shutil, "which", lambda *_args, **_kwargs: None)
+
+    # The static scan does not use the provider, so readiness still passes.
+    assert readiness.doctor(tier="1", checks="security") == 0
+    assert _rows(tier="1", checks="security")["SkillSpector LLM provider"] == (
+        "warn",
+        "claude_cli: claude not found on PATH; --llm security analysis cannot run",
+    )
+
+
+def test_tier1_warns_that_a_local_cli_provider_is_refused_in_ci(scanners, agent_clis, monkeypatch) -> None:
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    assert readiness.doctor(tier="1", checks="security") == 0
+    assert _rows(tier="1", checks="security")["SkillSpector LLM provider"] == (
+        "warn",
+        "claude_cli runs on a local claude login and is refused in CI (GITHUB_ACTIONS is set); "
+        "--llm needs an API-key provider here",
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "checks"),
+    [(None, "security"), ("anthropic", "security"), ("codex_cli", "security"), ("claude_cli", "code")],
+)
+def test_tier1_adds_no_provider_row_without_a_local_cli_provider_for_security(
+    scanners, agent_clis, monkeypatch, provider, checks
+) -> None:
+    """An API-key adapter with no key is not probed, so it cannot fail readiness for a missing key."""
+    if provider is not None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+
+    assert readiness.doctor(tier="1", checks=checks) == 0
+    assert "SkillSpector LLM provider" not in _rows(tier="1", checks=checks)
+    assert agent_clis == []
 
 
 def test_tier1_reports_an_explicit_executable_override(scanners, monkeypatch, tmp_path) -> None:

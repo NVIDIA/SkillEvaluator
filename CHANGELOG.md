@@ -24,6 +24,17 @@ All notable changes to SkillEvaluator are documented in this file.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 
+- The `--llm` security analysis can run on a local agent CLI login instead of
+  an API key: set `SKILLSPECTOR_PROVIDER` to `claude_cli`, `gemini_cli`, or
+  `opencode_cli`. The provider is used only when named, no provider credential
+  reaches SkillSpector, `SKILLSPECTOR_MODEL` is forwarded when set, and the
+  report records the CLI provider as `skillspector_provider_id`. These
+  providers are for local use on your own account: the LLM stage is refused
+  when a CI variable such as `CI` or `GITHUB_ACTIONS` is set, and
+  `--llm-verify` still needs an API-key provider. `doctor --tier 1` reports
+  whether the selected CLI is on `PATH`. See
+  [Local CLI providers](docs/environment-variables.mdx#local-cli-providers).
+
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.
 

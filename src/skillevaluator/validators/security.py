@@ -303,6 +303,41 @@ _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV = {
     "openai": frozenset({"OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_PROJECT_ID"}),
 }
 
+
+@dataclass(frozen=True)
+class _SkillSpectorCliProvider:
+    """A SkillSpector provider that runs the LLM analysis through a logged-in agent CLI."""
+
+    binary: str
+    # Variables that locate the CLI's own login. None of them holds a credential.
+    login_env: frozenset[str]
+    login_command: str
+
+
+# Explicit opt-ins only: no credential exists for the bridge to detect, so it
+# never selects one of these on its own. No provider credential is forwarded.
+# ``claude`` looks up its macOS Keychain entry by ``USER`` and moves its login
+# with ``CLAUDE_CONFIG_DIR``; ``opencode`` keeps ``auth.json`` under
+# ``XDG_DATA_HOME``; ``gemini`` needs only ``HOME``.
+_SKILLSPECTOR_CLI_PROVIDERS = {
+    "claude_cli": _SkillSpectorCliProvider("claude", frozenset({"CLAUDE_CONFIG_DIR", "USER"}), "claude auth login"),
+    "gemini_cli": _SkillSpectorCliProvider("gemini", frozenset(), "gemini"),
+    "opencode_cli": _SkillSpectorCliProvider("opencode", frozenset({"XDG_DATA_HOME"}), "opencode auth login"),
+}
+# Set by CI systems on their runners. A local CLI provider is refused there:
+# the analysis would run on a personal login instead of an API key.
+_CI_ENV_NAMES = (
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
+    "TF_BUILD",
+    "BUILDKITE",
+    "TEAMCITY_VERSION",
+    "CODEBUILD_BUILD_ID",
+)
+_CI_ENV_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
 _SKILLSPECTOR_LLM_FAILURE_MARKERS = (
     "authorization failed",
     "authentication failed",
@@ -711,12 +746,90 @@ def _skillspector_operator_env(environ: Mapping[str, str]) -> dict[str, str]:
     )
 
 
+def _ci_environment_marker(environ: Mapping[str, str] | None = None) -> str | None:
+    """Return the first variable that marks a CI runner, or ``None`` outside CI."""
+    source = os.environ if environ is None else environ
+    for name in _CI_ENV_NAMES:
+        value = source.get(name, "").strip().lower()
+        if value and value not in _CI_ENV_FALSE_VALUES:
+            return name
+    return None
+
+
+@dataclass(frozen=True)
+class _SkillSpectorCliProviderStatus:
+    """The local CLI provider ``SKILLSPECTOR_PROVIDER`` names and whether it can run here."""
+
+    provider: str
+    binary: str
+    login_command: str
+    ci_marker: str | None
+    binary_path: str | None
+
+
+def _skillspector_cli_provider_status(
+    environ: Mapping[str, str] | None = None,
+) -> _SkillSpectorCliProviderStatus | None:
+    """Describe the selected local CLI provider, or ``None`` when another provider is selected.
+
+    Only the binary is located. Its login is not probed: that would start the
+    agent CLI, and SkillSpector checks the login itself when the stage runs.
+    """
+    source = os.environ if environ is None else environ
+    provider = source.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
+    spec = _SKILLSPECTOR_CLI_PROVIDERS.get(provider)
+    if spec is None:
+        return None
+    return _SkillSpectorCliProviderStatus(
+        provider=provider,
+        binary=spec.binary,
+        login_command=spec.login_command,
+        ci_marker=_ci_environment_marker(source),
+        binary_path=shutil.which(spec.binary, path=source.get("PATH")),
+    )
+
+
+def _skillspector_cli_provider_refusal(status: _SkillSpectorCliProviderStatus | None) -> str | None:
+    """Why the LLM stage must not start on the selected local CLI provider, or ``None``."""
+    if status is None:
+        return None
+    if status.ci_marker is not None:
+        return (
+            f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER={status.provider} runs on a local "
+            f"{status.binary} login and is refused in CI ({status.ci_marker} is set). "
+            "Use an API-key provider in CI, or rerun without --llm."
+        )
+    if status.binary_path is None:
+        return (
+            f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER={status.provider} needs the "
+            f"{status.binary} CLI, which was not found on PATH. Install it and log in with "
+            f"`{status.login_command}`, or use an API-key provider."
+        )
+    return None
+
+
+def _with_cli_provider_hint(message: str, status: _SkillSpectorCliProviderStatus | None) -> str:
+    """Append fixed login advice when a failed LLM stage ran on a local CLI provider.
+
+    SkillSpector's diagnostics stay redacted, so the advice names the usual
+    causes instead of the one that occurred.
+    """
+    if status is None:
+        return message
+    return (
+        f"{message}. SKILLSPECTOR_PROVIDER={status.provider} runs on your local {status.binary} login: "
+        f"check that {status.binary} is logged in (`{status.login_command}`) and that SKILLSPECTOR_MODEL, "
+        "when set, names a model that login can use"
+    )
+
+
 def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
     """Map public provider settings into an invocation-scoped SkillSpector environment.
 
-    Also returns the SkillEvaluator provider the bridge resolved. It is ``None``
-    when ``SKILLSPECTOR_PROVIDER`` selects a SkillSpector adapter directly or
-    names an unsupported provider, and when no provider resolves.
+    Also returns the provider the bridge resolved: the SkillEvaluator provider,
+    or the local CLI provider ``SKILLSPECTOR_PROVIDER`` names. It is ``None``
+    when ``SKILLSPECTOR_PROVIDER`` selects an API-key SkillSpector adapter
+    directly or names an unsupported provider, and when no provider resolves.
     ``SKILLSPECTOR_PROVIDER=nv_build`` is bridged and returns ``nv_build``.
     """
     source = os.environ
@@ -726,6 +839,20 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
     skillspector_model = source.get("SKILLSPECTOR_MODEL", "").strip()
 
     if skillspector_provider:
+        cli_provider = _SKILLSPECTOR_CLI_PROVIDERS.get(skillspector_provider)
+        if cli_provider is not None and _ci_environment_marker(source) is None:
+            # The CLI authenticates with its own login, so no provider
+            # credential is forwarded: only what locates that login.
+            child_env["SKILLSPECTOR_PROVIDER"] = skillspector_provider
+            if skillspector_model:
+                child_env["SKILLSPECTOR_MODEL"] = skillspector_model
+            child_env.update(_copy_selected_environment(source, cli_provider.login_env))
+            return child_env, skillspector_provider
+        if cli_provider is not None:
+            # Refused in CI. The stage is not started; should it be, this
+            # environment selects no CLI and carries no credential.
+            child_env["SKILLSPECTOR_PROVIDER"] = "openai"
+            return child_env, skillspector_provider
         if skillspector_provider in _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV:
             child_env["SKILLSPECTOR_PROVIDER"] = skillspector_provider
             if skillspector_model:
@@ -805,11 +932,13 @@ def _skillspector_default_reasoning_effort(child_env: Mapping[str, str]) -> str 
 
 
 def _skillspector_llm_env() -> tuple[dict[str, str], str | None]:
-    """Return the LLM-stage SkillSpector environment and the bridged SkillEvaluator provider."""
+    """Return the LLM-stage SkillSpector environment and the provider the bridge resolved."""
     child_env, provider_id = _skillspector_provider_env()
-    effort = _skillspector_default_reasoning_effort(child_env)
-    if effort is not None:
-        child_env.setdefault("SKILLSPECTOR_REASONING_EFFORT", effort)
+    # An agent CLI takes no reasoning-effort setting, so none is defaulted for it.
+    if provider_id not in _SKILLSPECTOR_CLI_PROVIDERS:
+        effort = _skillspector_default_reasoning_effort(child_env)
+        if effort is not None:
+            child_env.setdefault("SKILLSPECTOR_REASONING_EFFORT", effort)
     return child_env, provider_id
 
 
@@ -3880,6 +4009,7 @@ class SecurityValidator(ValidatorBase):
             args.append("--no-llm")
 
         logger.info("Running %s on %s", stage_name, scan_root)
+        cli_provider = None
         if use_llm:
             child_env, provider_id = _skillspector_llm_env()
             # Requested LLM configuration; None leaves the choice to SkillSpector.
@@ -3887,6 +4017,13 @@ class SecurityValidator(ValidatorBase):
             result.metadata["skillspector_reasoning_effort"] = child_env.get("SKILLSPECTOR_REASONING_EFFORT")
             if provider_id is not None:
                 result.metadata["skillspector_provider_id"] = provider_id
+            cli_provider = _skillspector_cli_provider_status()
+            refusal = _skillspector_cli_provider_refusal(cli_provider)
+            if refusal is not None:
+                # SkillSpector is not started; the static stage's findings are kept.
+                result.add_error(refusal)
+                result.mark_scan_incomplete(stage_name)
+                return result
         else:
             child_env = _skillspector_process_env()
         # Read from the parent environment: the isolated child environment omits it.
@@ -3914,9 +4051,11 @@ class SecurityValidator(ValidatorBase):
             detail = (
                 f"{error_message}. {hint}".rstrip(". ")
                 if error_message
-                else (
+                else _with_cli_provider_hint(
+                    # A logged-out CLI ends the stage this way, like any failed provider call.
                     f"{stage_name} failed with unexpected exit code {tool_result.exit_code}: "
-                    "scanner diagnostics were redacted"
+                    "scanner diagnostics were redacted",
+                    cli_provider,
                 )
             )
             if (
@@ -3945,7 +4084,10 @@ class SecurityValidator(ValidatorBase):
 
         if use_llm and _skillspector_llm_stderr_failed(tool_result.stderr):
             result.add_error(
-                "skillspector-llm reported failed LLM analysis; provider or model diagnostics were redacted"
+                _with_cli_provider_hint(
+                    "skillspector-llm reported failed LLM analysis; provider or model diagnostics were redacted",
+                    cli_provider,
+                )
             )
             result.mark_scan_incomplete(stage_name)
             return result
@@ -4016,7 +4158,11 @@ class SecurityValidator(ValidatorBase):
 
         if use_llm and not _skillspector_report_confirms_llm(data):
             result.add_error(
-                "skillspector-llm did not confirm available LLM analysis; provider or model diagnostics were redacted"
+                _with_cli_provider_hint(
+                    "skillspector-llm did not confirm available LLM analysis; "
+                    "provider or model diagnostics were redacted",
+                    cli_provider,
+                )
             )
             result.mark_scan_incomplete(stage_name)
             return result

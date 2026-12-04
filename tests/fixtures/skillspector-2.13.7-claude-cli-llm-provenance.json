@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "provider": {
+    "configured_adapter": "claude_cli",
+    "resolved_adapter": "claude_cli",
+    "effective_adapter": "claude_cli",
+    "effective_adapters": [
+      "claude_cli"
+    ],
+    "service": "unknown",
+    "routing": {
+      "deployment_override": null,
+      "deployment_source": "not_applicable",
+      "api_version": null,
+      "api_version_source": "not_applicable"
+    }
+  },
+  "analyzers": [
+    {
+      "analyzer_id": "mcp_tool_poisoning",
+      "model": "sonnet",
+      "model_source": "resolved_configuration",
+      "analyzer_revision": {
+        "value": "2.13.7",
+        "source": "skillspector_package",
+        "source_revision": {
+          "value": "unknown",
+          "source": "unknown"
+        }
+      }
+    },
+    {
+      "analyzer_id": "semantic_developer_intent",
+      "model": "sonnet",
+      "model_source": "resolved_configuration",
+      "analyzer_revision": {
+        "value": "2.13.7",
+        "source": "skillspector_package",
+        "source_revision": {
+          "value": "unknown",
+          "source": "unknown"
+        }
+      }
+    },
+    {
+      "analyzer_id": "semantic_quality_policy",
+      "model": "sonnet",
+      "model_source": "resolved_configuration",
+      "analyzer_revision": {
+        "value": "2.13.7",
+        "source": "skillspector_package",
+        "source_revision": {
+          "value": "unknown",
+          "source": "unknown"
+        }
+      }
+    },
+    {
+      "analyzer_id": "semantic_security_discovery",
+      "model": "sonnet",
+      "model_source": "resolved_configuration",
+      "analyzer_revision": {
+        "value": "2.13.7",
+        "source": "skillspector_package",
+        "source_revision": {
+          "value": "unknown",
+          "source": "unknown"
+        }
+      }
+    },
+    {
+      "analyzer_id": "meta_analyzer",
+      "model": "sonnet",
+      "model_source": "resolved_configuration",
+      "analyzer_revision": {
+        "value": "2.13.7",
+        "source": "skillspector_package",
+        "source_revision": {
+          "value": "unknown",
+          "source": "unknown"
+        }
+      }
+    }
+  ],
+  "sampling": {
+    "temperature": {
+      "requested": null,
+      "source": "provider_default",
+      "forwarded_to_client": null,
+      "adapter_support": false,
+      "provider_support": "unknown"
+    },
+    "seed": {
+      "requested": null,
+      "source": "unset",
+      "forwarded_to_client": null,
+      "adapter_support": false,
+      "provider_support": "unknown"
+    },
+    "reasoning_effort": {
+      "requested": null,
+      "source": "provider_default",
+      "forwarded_to_client": null,
+      "adapter_support": false,
+      "provider_support": "unknown"
+    }
+  },
+  "determinism": {
+    "classification": "nondeterministic",
+    "control_status": "provider_defaults",
+    "provider_guarantee": false,
+    "reason": "Optional controls do not guarantee identical provider output."
+  }
+}

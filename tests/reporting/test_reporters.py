@@ -889,7 +889,7 @@ def test_finding_identity_is_semantic_and_occurrence_identity_is_location_bound(
     assert first.finding_id == second.finding_id
     assert re.fullmatch(r"SEF-[0-9a-f]{20}", first.finding_id)
     assert first.occurrence_id != second.occurrence_id
-    assert re.fullmatch(r"SEO-[0-9a-f]{20}", first.occurrence_id)
+    assert first.occurrence_id == "SEO-dd42ab6b8b6eac9b0bff"
     # IDs are part of the serialized finding and stable across processes.
     assert first.to_dict()["finding_id"] == first.finding_id
     assert first.to_dict()["occurrence_id"] == first.occurrence_id

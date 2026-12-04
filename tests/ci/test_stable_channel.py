@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlencode
 from zipfile import ZipFile
 
 import pytest
@@ -84,6 +85,63 @@ def test_stable_workflows_pair_the_release_with_delegated_provenance(bundle):
     assert set(inputs) == {"run-id", "run-attempt", "trusted-caller-blobs", "scan-workflow"}
 
 
+def test_render_pins_all_tier_images_without_changing_tier1(bundle):
+    from ci.stable_channel import render
+
+    pins = {
+        "tools_ref": "e" * 40,
+        "tier2_image": "ghcr.io/nvidia/skillevaluator-tier2@sha256:" + "a" * 64,
+        "tier3_image": "ghcr.io/nvidia/skillevaluator-tier3@sha256:" + "b" * 64,
+    }
+    tier1 = render(bundle)
+    files = render(bundle, all_tier_pins=json.dumps(pins).encode())
+    assert {name: files[name] for name in tier1} == tier1
+    scan = yaml.load(files["skill-checks-all-tiers-stable.yml"], Loader=yaml.BaseLoader)
+    assert "workflow_call" in scan["on"]
+    assert scan["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "id-token": "write",
+        "pull-requests": "read",
+    }
+    (job,) = scan["jobs"].values()
+    assert job["uses"] == f"NVIDIA/SkillEvaluator/.github/workflows/evaluate-all-tiers.yml@{SCAN_REF}"
+    assert job["with"]["env-mode"] == "docker"
+    assert {key: job["with"][key] for key in ("image", "tier2-image", "tier3-image", "tools-ref")} == {
+        "image": IMAGE,
+        "tier2-image": pins["tier2_image"],
+        "tier3-image": pins["tier3_image"],
+        "tools-ref": pins["tools_ref"],
+    }
+    gitlab = yaml.load(files["stable-all-tiers.yml"], Loader=yaml.BaseLoader)
+    assert gitlab["include"] == [
+        {"remote": f"https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/{SCAN_REF}/ci/gitlab/all-tiers.yml"}
+    ]
+    assert gitlab["skill-evaluation-request-feedback"]["rules"] == [{"when": "never"}]
+    assert {
+        key: gitlab["variables"][key]
+        for key in (
+            "SKILL_EVAL_IMAGE",
+            "SKILL_EVAL_TIER2_IMAGE",
+            "SKILL_EVAL_TIER3_IMAGE",
+            "SKILL_EVAL_TOOLS_REF",
+        )
+    } == {
+        "SKILL_EVAL_IMAGE": IMAGE,
+        "SKILL_EVAL_TIER2_IMAGE": pins["tier2_image"],
+        "SKILL_EVAL_TIER3_IMAGE": pins["tier3_image"],
+        "SKILL_EVAL_TOOLS_REF": pins["tools_ref"],
+    }
+
+    for update in (
+        {"tools_ref": "main"},
+        {"tier3_image": pins["tier2_image"]},
+        {"tier2_image": "ghcr.io/nvidia/skillevaluator-tier2:latest"},
+    ):
+        with pytest.raises(ValueError, match="all-tier"):
+            render(bundle, all_tier_pins=json.dumps({**pins, **update}).encode())
+
+
 def test_manual_stable_comment_template_matches_the_callable_workflow(bundle):
     from ci.stable_channel import COMMENTS_WORKFLOW, render
 
@@ -111,6 +169,15 @@ def test_manual_stable_comment_template_matches_the_callable_workflow(bundle):
         "run-attempt": "${{ format('{0}', github.event.workflow_run.run_attempt || inputs.run-attempt) }}",
         "trusted-caller-blobs": "APPROVED_SCAN_FILE_BLOB",
     }
+
+
+def test_release_pins_are_required_when_all_tier_templates_exist(tmp_path):
+    from ci.stable_channel import TEMPLATES, read_all_tier_pins
+
+    pins_path = tmp_path / "missing.json"
+    with pytest.raises(ValueError, match="all-tier Stable pins and both templates"):
+        read_all_tier_pins(pins_path, TEMPLATES)
+    assert read_all_tier_pins(pins_path, tmp_path) is None
 
 
 @pytest.mark.parametrize(
@@ -186,7 +253,7 @@ from pathlib import Path
 
 def open_fixture(self, request, *, timeout):
     url = request.full_url
-    paths = json.loads(os.environ["TEST_INDEX_RESPONSES"])
+    paths = json.loads(os.environ["TEST_HTTP_RESPONSES"])
     response = io.BytesIO(Path(paths[url]).read_bytes())
     response.geturl = lambda: url
     response.headers = {}
@@ -227,13 +294,36 @@ def index_responses(directory, version, artifacts, problem):
     pypi_listing.write_text(json.dumps({"info": {"version": version}, "urls": pypi}), encoding="utf-8")
     devzone_listing = directory / "devzone.html"
     devzone_listing.write_text("\n".join(devzone), encoding="utf-8")
-    return json.dumps(
-        {
-            **downloads,
-            f"https://pypi.org/pypi/skillevaluator/{version}/json": str(pypi_listing),
-            DEVZONE_URL: str(devzone_listing),
-        }
+    return {
+        **downloads,
+        f"https://pypi.org/pypi/skillevaluator/{version}/json": str(pypi_listing),
+        DEVZONE_URL: str(devzone_listing),
+    }
+
+
+def registry_responses(directory, revision):
+    def document(name, value):
+        path = directory / name
+        raw = json.dumps(value).encode()
+        path.write_bytes(raw)
+        return str(path), "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    config, config_digest = document(
+        "container-config.json",
+        {"os": "linux", "architecture": "amd64", "config": {"Labels": {"org.opencontainers.image.revision": revision}}},
     )
+    manifest, digest = document("container-manifest.json", {"schemaVersion": 2, "config": {"digest": config_digest}})
+    token, _ = document("registry-token.json", {"token": "test-pull-token"})
+    responses = {}
+    pins = {"tools_ref": revision}
+    for tier in (2, 3):
+        repository = f"nvidia/skillevaluator-tier{tier}"
+        pins[f"tier{tier}_image"] = f"ghcr.io/{repository}@{digest}"
+        scope = urlencode({"service": "ghcr.io", "scope": f"repository:{repository}:pull"})
+        responses[f"https://ghcr.io/token?{scope}"] = token
+        responses[f"https://ghcr.io/v2/{repository}/manifests/{digest}"] = manifest
+        responses[f"https://ghcr.io/v2/{repository}/blobs/{config_digest}"] = config
+    return pins, responses
 
 
 @pytest.mark.skipif(os.name != "posix", reason="The release promotion workflow runs Bash on Linux.")
@@ -256,9 +346,17 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
     workflows.mkdir(parents=True)
     (repo / "ci/gitlab").mkdir(parents=True)
     (repo / "ci/gitlab/skill-evaluation.yml").write_text("skill-evaluation: {}\n", encoding="utf-8")
-    for name in ("evaluate-skills.yml", "publish-skill-reports.yml", "comment-skill-checks.yml"):
+    for name in (
+        "evaluate-skills.yml",
+        "publish-skill-reports.yml",
+        "comment-skill-checks.yml",
+        "evaluate-all-tiers.yml",
+    ):
         (workflows / name).write_text("name: Released workflow\n", encoding="utf-8")
-    (repo / "ci/Dockerfile.tier1").write_text("FROM scratch\n", encoding="utf-8")
+    for tier in (1, 2, 3):
+        (repo / f"ci/Dockerfile.tier{tier}").write_text("FROM scratch\n", encoding="utf-8")
+    for name in ("ci/gitlab/all-tiers.yml", "ci/run_tier2_image.py", "ci/install_tier3_image.py"):
+        (repo / name).write_text("# Reviewed runtime source\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "Reviewed workflow and image source")
     source = git("rev-parse", "HEAD")
@@ -285,13 +383,17 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
 
     for name in (
         "github_api.py",
+        "release_image.py",
         "stable_channel.py",
         "product_release.py",
         "render_templates.py",
         "promote_stable.sh",
     ):
         shutil.copyfile(ROOT / "ci" / name, repo / "ci" / name)
-    shutil.copytree(ROOT / "ci/templates/stable", repo / "ci/templates/stable")
+    templates = repo / "ci/templates/stable"
+    templates.mkdir(parents=True)
+    for name in ("skill-checks-stable.yml", "publish-skill-reports-stable.yml"):
+        shutil.copyfile(ROOT / "ci/templates/stable" / name, templates / name)
 
     gitlab_include = repo / "ci/gitlab/stable-tier1.yml"
     gitlab_template = repo / "ci/templates/stable/stable-tier1.yml"
@@ -362,6 +464,7 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
 
     assets = tmp_path / "assets"
     assets.mkdir()
+    pins, registry = registry_responses(assets, source)
 
     def promote(
         tag,
@@ -424,7 +527,9 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
                     f"{tag}\tsha256:{manifest_digest}\t{len(body)}\tsha256:{archive_digest}\t{archive_size}"
                 ),
                 "TEST_ASSETS": str(assets),
-                "TEST_INDEX_RESPONSES": index_responses(assets, version, artifacts, index_problem),
+                "TEST_HTTP_RESPONSES": json.dumps(
+                    {**index_responses(assets, version, artifacts, index_problem), **registry}
+                ),
                 "RELEASE_DEVZONE_INDEX_URL": DEVZONE_URL,
                 "STABLE_PUSH_TOKEN": "" if mode else "synthetic-test-token",
                 "STABLE_BOOTSTRAP_SHA": bootstrap_sha,
@@ -439,6 +544,11 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
         )
 
     first = prepare_release(initial, include_gitlab=not existing_github_only, include_comments=False)
+    all_tier_pins = repo / "ci/stable-images.json"
+    all_tier_pins.write_text(json.dumps(pins), encoding="utf-8")
+    all_tier_templates = ("skill-checks-all-tiers-stable.yml", "stable-all-tiers.yml")
+    for name in all_tier_templates:
+        shutil.copyfile(ROOT / "ci/templates/stable" / name, templates / name)
     next_bundle = prepare_bundle("1.0.2", first)
     second = prepare_release(next_bundle)
     git("push", "origin", "main", "v1.0.1")
@@ -519,6 +629,9 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
     assert rechecked.returncode == 0 and published_ref() == second, rechecked.stderr
     assert "Verified SkillEvaluator 1.0.2 wheel and source distribution on PyPI and DevZone" in rechecked.stdout
 
+    assert pins["tier2_image"] in git("show", f"{second}:.github/workflows/skill-checks-all-tiers-stable.yml")
+    assert pins["tier3_image"] in git("show", f"{second}:ci/gitlab/stable-all-tiers.yml")
+
     git("checkout", "--detach", first)
     stale = promote("v1.0.1")
     assert stale.returncode != 0
@@ -560,3 +673,20 @@ def test_promotion_bootstraps_or_preserves_an_existing_release(tmp_path, bundle,
     assert dropped.returncode != 0
     assert "The next stable release must retain the comments-only workflow" in dropped.stderr
     assert published_ref() == second
+
+    prepare_release(prepare_bundle("1.0.7", second))
+    git("rm", "ci/gitlab/stable-all-tiers.yml")
+    git("commit", "-m", "Drop a generated all-tier include")
+    git("tag", "v1.0.7")
+    git("push", "origin", "main", "v1.0.7")
+    missing_include = promote("v1.0.7")
+    assert missing_include.returncode != 0 and published_ref() == second
+    assert "must retain ci/gitlab/stable-all-tiers.yml" in missing_include.stderr
+
+    all_tier_pins.write_text(json.dumps({**pins, "tools_ref": first}), encoding="utf-8")
+    prepare_release(prepare_bundle("1.0.8", second))
+    git("tag", "v1.0.8")
+    git("push", "origin", "main", "v1.0.8")
+    bad_revision = promote("v1.0.8")
+    assert bad_revision.returncode != 0 and published_ref() == second
+    assert "Tier 2 Stable image verification failed. The public image revision" in bad_revision.stderr

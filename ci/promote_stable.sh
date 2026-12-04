@@ -10,6 +10,9 @@ commenter=.github/workflows/comment-skill-checks-stable.yml
 commenter_template=ci/templates/stable/${commenter##*/}
 gitlab=ci/gitlab/stable-tier1.yml
 gitlab_template=ci/templates/stable/${gitlab##*/}
+all_tier_pins=ci/stable-images.json
+all_tier_scanner=.github/workflows/skill-checks-all-tiers-stable.yml
+all_tier_gitlab=ci/gitlab/stable-all-tiers.yml
 event=${GITHUB_EVENT_NAME:-}
 expected_release=${STABLE_EXPECTED_RELEASE:-}
 manual=false
@@ -145,6 +148,19 @@ for file in "$gitlab_template" "$gitlab" "$commenter_template" "$commenter"; do
         git cat-file blob "$candidate:$file" > "$scratch/$file"
     fi
 done
+for file in "$all_tier_pins" "$all_tier_scanner" "$all_tier_gitlab" \
+    "ci/templates/stable/${all_tier_scanner##*/}" "ci/templates/stable/${all_tier_gitlab##*/}"; do
+    if git cat-file -e "$candidate:$file" 2>/dev/null; then
+        git cat-file blob "$candidate:$file" > "$scratch/$file"
+    elif [[ $previous ]] && git cat-file -e "$previous_commit:$file" 2>/dev/null; then
+        echo "The next stable release must retain $file." >&2
+        exit 1
+    fi
+done
+all_tier_args=()
+if [[ -f "$scratch/$all_tier_pins" ]]; then
+    all_tier_args=(--all-tier-pins "$scratch/$all_tier_pins")
+fi
 if [[ ! -f "$scratch/$commenter" && $previous ]] && git cat-file -e "$previous_commit:$commenter" 2>/dev/null; then
     echo "The next stable release must retain the comments-only workflow." >&2
     exit 1
@@ -163,6 +179,7 @@ gh release download "$release" --repo NVIDIA/SkillEvaluator --pattern artifact-m
 python3 ci/stable_channel.py "$scratch/$bundle" --check \
     --templates "$scratch/ci/templates/stable" --output "$scratch/.github/workflows" \
     --gitlab-output "$scratch/$gitlab" \
+    ${all_tier_args[@]+"${all_tier_args[@]}"} \
     --publication "$assets/artifact-manifest.json" "$release_commit" "$manifest_digest" "$manifest_size" \
     "$zip_digest" "$zip_size"
 

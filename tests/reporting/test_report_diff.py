@@ -21,6 +21,7 @@ from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.reporting import JSONReporter
 from skillevaluator.reporting.report_diff import (
     ReportDiffError,
+    _finding_occurrence_ids,
     diff_reports,
     load_report,
     reaches_threshold,
@@ -1212,6 +1213,64 @@ def test_folded_occurrences_preserve_per_validator_severity(tmp_path: Path) -> N
     [group] = new["finding_groups"]
     assert group["severity"] == "high"
     assert len(group["occurrences"]) == 3
+
+    diff = diff_reports(base, new)
+    assert [(item.line_number, item.severity) for item in diff.new] == [(4, "low"), (10, "low")]
+    assert diff.coverage_warning is not None
+    assert "base report did not run OPTIONAL_PII" in diff.coverage_warning
+
+    base_file = tmp_path / "base.json"
+    new_file = tmp_path / "new.json"
+    _write(base_file, base)
+    _write(new_file, new)
+    result = CliRunner().invoke(cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new=high"])
+    assert result.exit_code == 0, result.output
+
+
+def test_folded_occurrences_of_a_folder_report_keep_per_validator_severity(tmp_path: Path) -> None:
+    # A folder report records each skill's folder path on its findings, and the
+    # occurrence ID includes it; folded locations must use the same identity.
+    skill_path = "skills/my-skill"
+    metadata = {
+        "collection_skill_path": skill_path,
+        "occurrences": [{"file": _SKILL, "line": 4}, {"file": _SKILL, "line": 10}],
+    }
+    base = json.loads(JSONReporter(include_timestamp=False).render_all([ValidationResult(validator_name="PII")]))
+
+    folded = Finding(
+        category="PII",
+        severity=Severity.LOW,
+        check_name="email_address",
+        message="Email address found",
+        file_path=_SKILL,
+        line_number=4,
+        metadata=metadata,
+    )
+    pii = ValidationResult(validator_name="PII")
+    pii.add_finding(folded)
+    optional = ValidationResult(validator_name="OPTIONAL_PII")
+    optional.add_finding(
+        Finding(
+            category="PII",
+            severity=Severity.HIGH,
+            check_name="email_address",
+            message="Email address found",
+            file_path=_SKILL,
+            line_number=20,
+            metadata={"collection_skill_path": skill_path},
+        )
+    )
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([pii, optional]))
+
+    [raw] = next(result for result in new["results"] if result["validator"] == "PII")["findings"]
+    folded_ids = _finding_occurrence_ids(raw, raw["finding_id"])
+    assert folded_ids[1:] == [folded.location_occurrence_id(_SKILL, 10)]
+    assert folded.location_occurrence_id(_SKILL, 10) != Finding.occurrence_id_for(raw["finding_id"], _SKILL, 10)
+
+    [group] = new["finding_groups"]
+    assert group["severity"] == "high"
+    assert len(group["occurrences"]) == 3
+    assert folded.location_occurrence_id(_SKILL, 10) in {occ["occurrence_id"] for occ in group["occurrences"]}
 
     diff = diff_reports(base, new)
     assert [(item.line_number, item.severity) for item in diff.new] == [(4, "low"), (10, "low")]

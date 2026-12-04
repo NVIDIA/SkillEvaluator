@@ -376,7 +376,7 @@ The policy overlays the default rules, and the resulting profile name is stamped
 
 ## Parse the JSON
 
-When the exit code is not enough — dashboards, custom thresholds, badge generation — read `reports/skillevaluator-output-<timestamp>.json`. The fields CI cares about sit at the top level:
+When the exit code is not enough — dashboards, custom thresholds, badge generation — read `reports/skillevaluator-output-<timestamp>-<run-id>.json`. The fields CI cares about sit at the top level:
 
 | Field | Type | Contents |
 | --- | --- | --- |
@@ -397,7 +397,7 @@ When the exit code is not enough — dashboards, custom thresholds, badge genera
 | `finding_groups` | array | One entry per unique finding: `finding_id`, highest `severity`, `message`, `validators`, and every location in `occurrences[]` with its `occurrence_id`, including each location a finding lists in `metadata.occurrences` when its check folds repeats of one value into it (the PII scan does) |
 | `message_counts` | object | `independent_errors` and `independent_warnings`: error and warning strings with no finding behind them, such as `gate_failures` and scanner or execution errors (strings that mirror a finding, and the `Workflow scope:` note for a stage that configuration skips, are not counted); `informational`: informational messages, not counting the `[OK]` line recorded for each passed check |
 | `results[].findings[].finding_id`, `results[].findings[].occurrence_id` | string | Stable finding and location identities (see below) |
-| `skills` | array | Per-skill `{ name, passed, issue_count }`; `issue_count` counts raw finding records. `validate`, `tier1` and `tier2` on one skill folder list that skill once, under its folder name, also when a narrowed run such as `--checks schema` reports no finding |
+| `skills` | array | Per-skill `{ name, passed, issue_count }`; `passed` is false for a skill that failed or has a blocking finding, and an advisory finding alone leaves it true; `issue_count` counts raw finding records. `validate`, `tier1` and `tier2` on one skill folder list that skill once, under its folder name, also when a narrowed run such as `--checks schema` reports no finding |
 | `top_issues` | array | Top issues across every tier in the report, most severe first: `message` (a security finding is grouped under the text before its first `: `), highest `severity`, `total_count` of raw finding records (the unit of `skills[].issue_count`, so a PII finding that folds repeats of one value counts once although `finding_groups` lists each of its locations), `skills_affected`, `category` and `suggestion`. The HTML report data carries the same rows; the HTML summary panel lists the Tier 1 rows only |
 | `gating.tiers` | object | `validate`, `tier1` and `tier2` runs: one entry per tier that ran (`"1"`, `"2"`, `"3"`). `blocking` is `true` when any of the tier's checks gates the exit code, `validators` lists the checks, and `validator_policies` gives each check's own `{ validator, blocking }` |
 | `quality_summary` | array | Quality details with `overall_score` (0–100) and `grade` (A–F); a folder target reports the collection average plus a `skill_count` |
@@ -414,8 +414,9 @@ PII scan appends when it folds repeats of one value into one finding. Other
 message and suggestion text stays part of the ID: script lint names the script
 in its messages and secret detection names the file in its suggestion, so the
 same problem in two files has two `finding_id` values. `occurrence_id`
-(`SEO-…`) adds the file path, line number, and line content, so it identifies
-one location; the source line itself stays on the finding in
+(`SEO-…`) adds the file path, line number, and line content, and the skill's
+folder when the finding records it in `metadata.collection_skill_path`, so it
+identifies one location; the source line itself stays on the finding in
 `results[].findings[]` and is not repeated in `finding_groups`.
 `finding_groups` groups findings by `finding_id` across validators, and each
 result in `results[]` carries its own `finding_counts`. Identical findings in

@@ -2,7 +2,7 @@
 
 ## JSON fields to read
 
-From `skillevaluator-output-<timestamp>.json` (or `skillevaluator-tier1.json`):
+From `skillevaluator-output-<timestamp>-<run-id>.json` (or `skillevaluator-tier1.json`):
 
 | Field | Meaning |
 | --- | --- |
@@ -39,7 +39,7 @@ Compare two saved JSON reports with `skillevaluator report-diff BASE NEW`; add `
 Add `junit` to `-r` when the CI system shows native test reports (GitLab
 `artifacts:reports:junit`, Jenkins, Azure Pipelines). `tier1` writes
 `skillevaluator-tier1.junit.xml`; `validate` on a skills folder writes
-`<skill>/skillevaluator-output-<timestamp>.junit.xml` per skill. JUnit
+`<skill>/skillevaluator-output-<timestamp>-<run-id>.junit.xml` per skill. JUnit
 failures follow the same gate as the exit code.
 
 Add `github` to `-r` when a GitHub Actions job runs the CLI itself and needs

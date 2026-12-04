@@ -132,6 +132,25 @@ class Finding:
             return f"[{self.category}-{self.severity.value.upper()}]"
         return f"[{self.category}-{str(self.severity).upper()}]"
 
+    @property
+    def is_blocking(self) -> bool:
+        """Whether this finding fails a result.
+
+        HIGH and CRITICAL do, and so does a MEDIUM whose metadata sets ``fail_on_medium``.
+        """
+        severity = self.severity if isinstance(self.severity, Severity) else Severity(str(self.severity).lower())
+        fail_on_medium = isinstance(self.metadata, dict) and self.metadata.get("fail_on_medium") is True
+        return severity.is_error(fail_on_medium=fail_on_medium)
+
+    @property
+    def is_passing_advisory(self) -> bool:
+        """Whether a skill that passed carried this finding into a folder report and it still blocks nothing.
+
+        Only ``merge_advisories_with_prefix`` records ``collection_skill``. Any other finding of a folder report is
+        from a skill that failed, and a policy that raises a carried advisory to a blocking severity ends this.
+        """
+        return isinstance(self.metadata, dict) and "collection_skill" in self.metadata and not self.is_blocking
+
     @staticmethod
     def _normalize_identity_text(value: object) -> str:
         """Normalize human text without coupling identity to formatting."""
@@ -208,15 +227,27 @@ class Finding:
 
     @classmethod
     def occurrence_id_for(
-        cls, finding_id: str, file_path: object, line_number: object, line_content: object = None
+        cls,
+        finding_id: str,
+        file_path: object,
+        line_number: object,
+        line_content: object = None,
+        *,
+        collection_skill_path: object = None,
     ) -> str:
-        """Return the occurrence ID for ``finding_id`` at one location."""
+        """Return the occurrence ID for ``finding_id`` at one location.
+
+        ``collection_skill_path`` is the finding's ``metadata["collection_skill_path"]``
+        when it records one; skills of a folder can share a name, so it is part
+        of the identity.
+        """
         identity = "\x1f".join(
             (
                 finding_id,
                 ("" if file_path is None else str(file_path)).replace("\\", "/"),
                 str(line_number) if line_number is not None else "",
                 cls._normalize_identity_text(line_content),
+                *([str(collection_skill_path)] if collection_skill_path else []),
             )
         )
         digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
@@ -230,7 +261,12 @@ class Finding:
         give each of them an ID this way. At the finding's own location and
         line content it equals ``occurrence_id``.
         """
-        return self.occurrence_id_for(self.finding_id, file_path, line_number, line_content)
+        # Skills of a folder can share a name, so the skill's folder path is part
+        # of the location when a finding records it.
+        skill_path = self.metadata.get("collection_skill_path") if isinstance(self.metadata, dict) else None
+        return self.occurrence_id_for(
+            self.finding_id, file_path, line_number, line_content, collection_skill_path=skill_path
+        )
 
     @property
     def occurrence_id(self) -> str:
@@ -601,10 +637,8 @@ class ValidationResult:
             )
             self.summary.tally_severity(sev)
 
-            fail_on_medium = isinstance(finding.metadata, dict) and finding.metadata.get("fail_on_medium") is True
-            is_error = sev.is_error(fail_on_medium=fail_on_medium)
             legacy_msg = finding.to_legacy_string()
-            if is_error:
+            if finding.is_blocking:
                 self.errors.append(legacy_msg)
                 self.passed = False
                 self.summary.errors += 1
@@ -844,7 +878,7 @@ class ValidationResult:
         self.summary.medium_count += other.summary.medium_count
         self.summary.low_count += other.summary.low_count
 
-    def merge_advisories_with_prefix(self, other: ValidationResult, prefix: str) -> None:
+    def merge_advisories_with_prefix(self, other: ValidationResult, prefix: str, skill_path: str = "") -> None:
         """Carry a *passing* sub-result's nonblocking findings into this one.
 
         ``merge_with_prefix`` is for a sub-result that failed. A member can
@@ -856,10 +890,15 @@ class ValidationResult:
         advisory and cannot fail the collection. The member is named both in
         the finding's location and in ``metadata.collection_skill``, so a
         consumer does not have to parse the ``[prefix]`` location to tell
-        where the finding came from.
+        where the finding came from. A caller that knows the member's folder
+        under this result's root passes it as *skill_path*, recorded as
+        ``metadata.collection_skill_path``. With ``metadata.artifact_path``,
+        the file relative to the member, it names the real file, which the
+        ``[prefix]`` label does not, and it keeps members of one name apart.
         """
+        extra = {"collection_skill": prefix, **({"collection_skill_path": skill_path} if skill_path else {})}
         for finding in other.findings:
-            self.findings.append(prefix_finding(finding, prefix, {"collection_skill": prefix}))
+            self.findings.append(prefix_finding(finding, prefix, extra))
             self.summary.tally_severity(finding.severity)
         for warning in other.warnings:
             self.warnings.append(f"[{prefix}] {warning}")

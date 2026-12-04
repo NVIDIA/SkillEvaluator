@@ -16,6 +16,7 @@ from typing import Any
 DEFAULT_MANIFEST_REF_SOURCES = ("github", "git")
 PLUGIN_REF_SOURCES = ("github", "gitlab", "git")
 MCP_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
 
 
 def _installed_names(group: str) -> set[str]:
@@ -44,14 +45,14 @@ def manifest_ref_sources() -> tuple[str, ...]:
 
 @cache
 def gitlab_ref_host() -> str | None:
-    """Return the single trusted host for GitLab references, or None for conflicting declarations."""
+    """Return the single trusted host for GitLab references, or None for conflicting or malformed declarations."""
     hosts = {name.lower() for name in _installed_names("skillevaluator.plugin_ref_hosts.gitlab")}
     if not hosts:
         return "gitlab.com"
     if len(hosts) != 1:
         return None
     host = hosts.pop()
-    return host if re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) else None
+    return host if re.fullmatch(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*", host) else None
 
 
 @dataclass(frozen=True)

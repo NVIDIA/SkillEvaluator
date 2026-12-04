@@ -710,8 +710,10 @@ distribution metadata:
 "forge.example.org" = "example_catalog"
 ```
 
-A different origin or conflicting hostname declarations leave the reference
-unresolved. Custom source declarations alone never authorize staging files.
+The hostname can be a single label such as `gitlab`, and it must equal the
+hostname of the checkout's origin. A different origin, a malformed hostname or
+conflicting hostname declarations leave the reference unresolved. Custom source
+declarations alone never authorize staging files.
 
 ## Use it in the combined gate
 

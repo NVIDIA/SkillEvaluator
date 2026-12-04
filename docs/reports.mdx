@@ -426,7 +426,7 @@ Report filenames follow two patterns, both under the output directory:
 
 | Command | Basename | Overwrites? |
 | --- | --- | --- |
-| `validate` (full run) | `skillevaluator-output-<timestamp>` | Possible when reports share an output directory and UTC timestamp |
+| `validate` (full run) | `skillevaluator-output-<timestamp>-<run-id>` | Distinct basename per run |
 | `quality-check` | `skillevaluator-quality` | Yes — fixed name per format |
 | `rubric-eval` | `skillevaluator-rubric` | Yes |
 | `security-scan` | `skillevaluator-security` | Yes |
@@ -440,12 +440,13 @@ The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.juni
 The `cli` and `github` formats write to the terminal. The `github` format
 has no catalog-collision check because it has no report path.
 
-A full `validate` run uses a UTC timestamp with one-second resolution
-(`YYYYMMDDHHMMSS`). For example, `-r json` can write
-`skillevaluator-output-20260709141530.json`. Two runs that generate reports
-of the same format in the same second and use the same output directory can
-replace the earlier file. Use a separate `--output-dir` per concurrent run
-to retain each report.
+A full `validate` run's basename includes a UTC timestamp with microseconds
+(`YYYYMMDDHHMMSSffffff`) and a 12-character random hexadecimal run identifier. For example, `-r json`
+can write
+`skillevaluator-output-20260709141530123456-5e4a1670b53b.json`.
+The identifier keeps simultaneous runs distinct even when their clock readings match.
+All formats from one run share the same basename. Existing
+`skillevaluator-output-*.json` glob patterns still find these reports.
 
 ## JUnit report
 
@@ -517,7 +518,7 @@ the checkout. On POSIX, GitHub preserves a backslash in an existing file name.
 For a tracked `alpha/design\notes.md`, GitHub emits
 `file=alpha/design\notes.md` and SARIF and JUnit use `alpha/design%5Cnotes.md`.
 `line=` (and `endLine=` when recorded) is included when the finding has a location.
-`file` is omitted when the path is outside the repository. In a catalog run,
+`file` is omitted when the path is outside the repository. In a report on a folder of skills, a non-blocking finding of a skill that passed is annotated at that skill's own file and line, such as `file=skills/my-skill/SKILL.md,line=6`, so skills that share a name stay apart. In a catalog run,
 member skill annotations resolve paths against the catalog's repository root
 (including across nested Git repositories), or omit `file` and prefix the
 message with the catalog-relative skill path when outside that workspace. `title=` is the
@@ -2015,7 +2016,7 @@ For CI and tooling, two JSON entry points matter:
   Unscored metrics stay unscored rather than defaulting to 0.0, so
   `overall_score` can be `null`.
 - **`validate --tier3` runs** — the combined
-  `skillevaluator-output-<timestamp>.json` report embeds the Tier 3 payload
+  `skillevaluator-output-<timestamp>-<run-id>.json` report embeds the Tier 3 payload
   alongside the Tier 1 and Tier 2 results, so one file covers all three
   tiers. A bundle's run adds its `plugin_runtime` evidence. Each built-in Tier 1 or Tier 2 result carries its validated
   `publication_evidence` producer marker alongside finalized gating metadata,

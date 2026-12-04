@@ -13,6 +13,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `validate`, `quality-check`, `rubric-eval` and the pre-commit hooks reject a
+  `--min-score` outside 0 to 100 with a usage error (exit `2`), as `tier1` already
+  did. A negative value previously turned the quality gate off and still passed.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

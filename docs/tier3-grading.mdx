@@ -138,6 +138,10 @@ clipped first:
 | `goal_accuracy` | Final response, end-state file changes, the twelve most recent tool results | `SKILL_EVAL_GOAL_ACCURACY_BUDGET` |
 | `behavior_check` | File changes, final response (capped by `SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT`), the user request, and a compact tool history | `SKILL_EVAL_BEHAVIOR_CHECK_BUDGET` |
 
+The tool results of `accuracy` and `goal_accuracy` go in newest first. When
+they do not all fit, the judge gets the most recent ones that do and the older
+ones are dropped. The budget never cuts a tool result.
+
 When the case's expected output or assertions contain a backtick-quoted
 snippet of four or more characters, or an output path under
 `/workspace/output`, `/output`, or `/logs/agent`, every bundle starts with a

@@ -395,11 +395,16 @@ def _split_label(path: str | None) -> tuple[str, str | None]:
     slashed = _slashed(path)
     if slashed is None:
         return "", None
-    rest = slashed
-    while rest.startswith("[") and "] " in rest:
-        rest = rest.split("] ", 1)[1]
-    if rest != slashed and _is_absolute(rest):
-        return slashed[: len(slashed) - len(rest)], rest
+    # Walk the labels with an index so a path with many labels stays linear.
+    end = 0
+    while slashed.startswith("[", end):
+        close = slashed.find("] ", end)
+        if close < 0:
+            break
+        end = close + 2
+    rest = slashed[end:]
+    if end and _is_absolute(rest):
+        return slashed[:end], rest
     return "", slashed
 
 

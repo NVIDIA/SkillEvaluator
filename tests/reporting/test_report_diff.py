@@ -22,6 +22,7 @@ from skillevaluator.reporting import JSONReporter
 from skillevaluator.reporting.report_diff import (
     ReportDiffError,
     _finding_occurrence_ids,
+    _split_label,
     diff_reports,
     load_report,
     reaches_threshold,
@@ -1533,3 +1534,12 @@ def test_standalone_tier1_commands_record_absolute_target_path(
     assert invocation.exit_code == 0, invocation.output
     payload = json.loads((reports / report_file).read_text(encoding="utf-8"))
     assert payload["target_path"] == str(skill.resolve())
+
+
+def test_split_label_handles_stacked_and_many_labels() -> None:
+    assert _split_label("[alpha] [beta] /work/alpha/SKILL.md") == ("[alpha] [beta] ", "/work/alpha/SKILL.md")
+    assert _split_label("[alpha] relative/SKILL.md") == ("", "[alpha] relative/SKILL.md")
+    assert _split_label("[alpha /work/SKILL.md") == ("", "[alpha /work/SKILL.md")
+    # Many labels must not cost quadratic time; this ran for seconds before.
+    labels = "[] " * 600_000
+    assert _split_label(labels + "/work/SKILL.md") == (labels, "/work/SKILL.md")

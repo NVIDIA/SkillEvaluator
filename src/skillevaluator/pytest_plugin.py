@@ -52,12 +52,15 @@ def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
         return None
     if cli:
         base = config.invocation_params.dir
-        selected: list[Path] = []
-        for raw in cli:
-            path = Path(raw)
-            selected.append(path if path.is_absolute() else base / path)
-        return tuple(selected)
-    return ini_paths
+        selected = tuple(path if path.is_absolute() else base / path for path in map(Path, cli))
+    elif ini_paths:
+        selected = ini_paths
+    else:
+        raise pytest.UsageError("--skillevaluator needs at least one PATH, or set skillevaluator_paths.")
+    missing = [str(path) for path in selected if not path.exists()]
+    if missing:
+        raise pytest.UsageError(f"--skillevaluator: path not found: {', '.join(missing)}")
+    return selected
 
 
 def _min_score(config: pytest.Config) -> int:
@@ -96,6 +99,13 @@ def _item_names(roots: list[Path], rootdir: Path) -> list[str]:
     return names
 
 
+def _failure_message(lines: list[str]) -> str:
+    """Lead with the failing checks so pytest's one-line summary names them."""
+    failing = [line.split()[2] for line in lines if line.startswith("FAIL") and len(line.split()) > 2]
+    header = f"skill checks failed: {', '.join(dict.fromkeys(failing))}" if failing else "skill checks failed"
+    return "\n".join([header, *lines])
+
+
 class SkillCheckFailure(Exception):
     """Offline skill checks failed. The message is the pre-commit output."""
 
@@ -121,7 +131,7 @@ class SkillCheckItem(pytest.Item):
 
         failed, lines = offline_check_lines(self.skill_root, min_score=self.min_score)
         if failed:
-            raise SkillCheckFailure("\n".join(lines))
+            raise SkillCheckFailure(_failure_message(lines))
 
     def repr_failure(self, excinfo: pytest.ExceptionInfo[BaseException], style: object = None) -> object:
         if isinstance(excinfo.value, SkillCheckFailure):
@@ -154,6 +164,9 @@ class SkillCheckCollector(pytest.Collector):
         from skillevaluator.testing import skill_manifest, skill_roots_from_paths
 
         roots = skill_roots_from_paths(self.paths, cwd=self.rootdir)
+        if not roots:
+            shown = ", ".join(str(path) for path in self.paths)
+            raise pytest.UsageError(f"--skillevaluator: no skills found under {shown}")
         names = _item_names(roots, self.rootdir)
         for skill_root, name in zip(roots, names, strict=True):
             yield SkillCheckItem.from_parent(

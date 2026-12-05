@@ -96,6 +96,43 @@ def test_broken_skill_fails_with_the_precommit_message(pytester: pytest.Pytester
     assert expected in output
 
 
+def test_failure_summary_names_the_failing_checks(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+
+    result = _run(pytester, "--skillevaluator", "skills", "-rf")
+
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["FAILED *skill::broken-skill - skill checks failed: *schema*"])
+
+
+def test_missing_path_is_a_usage_error(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+
+    result = _run(pytester, "--skillevaluator", "skilz")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "path not found" in result.stderr.str()
+
+
+def test_flag_without_paths_or_ini_is_a_usage_error(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+
+    result = _run(pytester, "--skillevaluator")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "needs at least one PATH" in result.stderr.str()
+
+
+def test_path_without_skills_is_not_a_silent_pass(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+    (pytester.path / "empty").mkdir()
+
+    result = _run(pytester, "--skillevaluator", "empty")
+
+    assert result.ret != pytest.ExitCode.OK
+    assert "no skills found" in result.stdout.str() + result.stderr.str()
+
+
 def test_ini_paths_enable_the_plugin_without_the_flag(pytester: pytest.Pytester) -> None:
     _write_skill(pytester.path / "skills", "sample-skill")
     pytester.makepyprojecttoml(

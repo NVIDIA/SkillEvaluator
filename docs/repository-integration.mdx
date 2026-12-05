@@ -294,6 +294,9 @@ pytest --skillevaluator skills/ --skillevaluator-min-score 70
 Put other pytest arguments before `--skillevaluator`. Paths after the flag are
 skill paths, not test files. `--skillevaluator-min-score` is the quality bar.
 The default is 70, the same bar as `quality-check` and the quality hook.
+A path that does not exist, or a path with no skills under it, is a usage
+error rather than an empty run. To rerun one skill, select it with
+`-k <name>`; `skill::<name>` ids are not file paths.
 
 You can enable the checks for an ordinary pytest run by setting
 `skillevaluator_paths`. Without that key and without the flag, collection is

@@ -20,7 +20,8 @@ Severity on a location comes from the report's covered per-validator findings
 (falling back to the group severity when per-validator findings are absent), so
 an uncovered validator cannot raise a comparable location's severity. Findings
 whose validators did not run (or were cleanly skipped) in the other report are
-excluded from comparison with a coverage warning.
+excluded from comparison with a coverage warning. When no validator ran in both
+reports, nothing is comparable and ``comparable`` is false.
 """
 
 from __future__ import annotations
@@ -91,6 +92,9 @@ class ReportDiff:
     version_warning: str | None
     score_warning: str | None = None
     coverage_warning: str | None = None
+    # False when both reports list the validators they ran and none ran in
+    # both, so every finding was excluded and nothing was compared.
+    comparable: bool = True
 
 
 def load_report(path: Path | str) -> dict[str, Any]:
@@ -181,6 +185,7 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
         version_warning=_version_warning(base, new),
         score_warning=score_warning,
         coverage_warning=_coverage_warning(base_coverage, new_coverage),
+        comparable=base_coverage is None or new_coverage is None or bool(base_coverage & new_coverage),
     )
 
 

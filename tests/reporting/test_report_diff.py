@@ -1171,12 +1171,14 @@ def test_mismatched_checks_exclude_uncovered_findings_and_warn(tmp_path: Path) -
     assert add_payload["warnings"][0] in add_quality.output
     assert "New" not in add_quality.output
 
-    # quality -> schema: neither quality findings (fixed) nor schema findings (new) are reported.
+    # quality -> schema: neither quality findings (fixed) nor schema findings (new) are reported,
+    # and --fail-on-new exits 2 because no validator ran in both reports.
     disjoint_json = tmp_path / "disjoint.json"
     disjoint = runner.invoke(
         cli, ["report-diff", str(quality_report), str(schema_report), "--fail-on-new", "--json", str(disjoint_json)]
     )
-    assert disjoint.exit_code == 0, disjoint.output
+    assert disjoint.exit_code == 2, disjoint.output
+    assert "no validator ran in both reports" in disjoint.output
     disjoint_payload = json.loads(disjoint_json.read_text(encoding="utf-8"))
     assert disjoint_payload["new"] == []
     assert disjoint_payload["fixed"] == []
@@ -1386,6 +1388,17 @@ def test_uncovered_occurrence_does_not_steal_pairing_from_moved_covered_occurren
     assert disjoint.coverage_warning is not None
     assert "base report did not run CODE_RISK" in disjoint.coverage_warning
     assert "new report did not run SECURITY" in disjoint.coverage_warning
+    assert disjoint.comparable is False
+    assert diff.comparable is True
+
+    disjoint_file = tmp_path / "code_risk_only.json"
+    _write(disjoint_file, code_risk_only)
+    gated = CliRunner().invoke(cli, ["report-diff", str(base_file), str(disjoint_file), "--fail-on-new"])
+    assert gated.exit_code == 2, gated.output
+    assert "no validator ran in both reports" in gated.output
+    ungated = CliRunner().invoke(cli, ["report-diff", str(base_file), str(disjoint_file)])
+    assert ungated.exit_code == 0, ungated.output
+    assert "Findings: 0 new, 0 fixed, 0 unchanged" in ungated.output
 
 
 def test_uncovered_high_sibling_does_not_raise_covered_low_severity_gate(tmp_path: Path) -> None:

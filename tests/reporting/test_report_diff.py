@@ -888,6 +888,26 @@ def test_deep_relative_target_path_tries_only_suffixes_the_finding_paths_can_hol
     assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
 
 
+def test_repeated_folder_names_locate_roots_in_linear_work() -> None:
+    """Every suffix size is tried, and each matches at thousands of places, without cubic work or memory."""
+    depth = 3_000
+    target = "a/" * depth + "skill"
+
+    def scan(root: str) -> dict:
+        findings = [
+            _stable_at(f"{root}/one/{'a/' * depth}skill/scripts/run.py", 3),
+            _stable_at(f"{root}/two/{'a/' * depth}skill/scripts/run.py", 4),
+        ]
+        document = _document(findings)
+        document["target_path"] = target
+        return document
+
+    started = time.perf_counter()
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert time.perf_counter() - started < 2.0
+    assert diff.unchanged_count + len(diff.new) == 2
+
+
 def test_parent_relative_target_path_sets_no_checkout_prefix() -> None:
     def scan(root: str) -> dict:
         document = _document([_stable_at(f"{root}/skills/my-skill/scripts/run.py", 3)])

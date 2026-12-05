@@ -521,7 +521,9 @@ def _located_roots(
     gives that report's root, returned even when the two are equal; with no
     such run in either report, no root.
     Runs longer than the shallowest finding path less two are skipped, so a
-    deep ``target_path`` costs no more than the finding paths allow.
+    deep ``target_path`` costs no more than the finding paths allow, and the
+    whole search is linear in the total number of path parts (see
+    ``_RootSearch``).
     """
     if "://" in target:
         try:
@@ -536,27 +538,87 @@ def _located_roots(
     # A match needs a part before and after the suffix in every finding path,
     # so a suffix longer than the shallowest path less two can never match.
     longest = min(len(PurePosixPath(path).parts) for path in base_paths | new_paths) - 2
-    for size in range(min(len(parts), longest), 0, -1):
-        suffix = parts[-size:]
-        old_root, new_root = _shared_root(suffix, base_paths), _shared_root(suffix, new_paths)
+    largest = min(len(parts), longest)
+    if largest < 1:
+        return None
+    suffix = parts[-largest:]
+    prefixes: dict[tuple[int, str], int] = {}
+    old, new = _RootSearch(suffix, base_paths, prefixes), _RootSearch(suffix, new_paths, prefixes)
+    for size in range(largest, 0, -1):
+        old.grow(size)
+        new.grow(size)
+        old_root, new_root = old.root(), new.root()
         if old_root is not None and new_root is not None:
             return old_root, new_root
     return None
 
 
-def _shared_root(suffix: tuple[str, ...], paths: set[str]) -> tuple[str, ...] | None:
-    roots: set[tuple[str, ...]] | None = None
-    for path in paths:
-        parts = PurePosixPath(path).parts
-        found = {
-            parts[: start + len(suffix)]
-            for start in range(1, len(parts) - len(suffix))
-            if parts[start : start + len(suffix)] == suffix
-        }
-        roots = found if roots is None else roots & found
-        if not roots:
+class _RootSearch:
+    """The roots that every path of one report shares for a shrinking suffix.
+
+    A root for a suffix of ``size`` parts is the prefix of a path that ends
+    where the suffix does, with at least one part before the suffix and one
+    after it. ``ends[e]``, from a Z-function over the reversed parts, is how
+    many trailing parts of ``suffix`` the path matches ending at part ``e``, so
+    that end serves every size up to ``min(ends[e], e - 1)``. Prefixes are
+    numbered through ``prefixes``, a trie shared by both reports, so equal
+    roots compare as equal numbers and none is copied until one is returned.
+    Each ``grow`` to a smaller size adds only the ends that size opens.
+    """
+
+    def __init__(self, suffix: tuple[str, ...], paths: set[str], prefixes: dict[tuple[int, str], int]) -> None:
+        self._parts = [PurePosixPath(path).parts for path in paths]
+        self._by_size: dict[int, list[tuple[int, int, int]]] = {}
+        for index, parts in enumerate(self._parts):
+            node, ids = 0, [0]
+            for part in parts:
+                node = prefixes.setdefault((node, part), len(prefixes) + 1)
+                ids.append(node)
+            matched = _suffix_matches(suffix, parts)
+            for end in range(2, len(parts)):
+                size = min(matched[end], end - 1)
+                if size:
+                    self._by_size.setdefault(size, []).append((index, end, ids[end]))
+        self._seen: list[set[int]] = [set() for _ in self._parts]
+        self._count: dict[int, int] = {}
+        self._where: dict[int, tuple[int, int]] = {}
+        self._full: set[int] = set()
+
+    def grow(self, size: int) -> None:
+        for index, end, node in self._by_size.get(size, ()):
+            if node in self._seen[index]:
+                continue
+            self._seen[index].add(node)
+            self._where.setdefault(node, (index, end))
+            self._count[node] = self._count.get(node, 0) + 1
+            if self._count[node] == len(self._parts):
+                self._full.add(node)
+
+    def root(self) -> tuple[str, ...] | None:
+        if len(self._full) != 1:
             return None
-    return next(iter(roots)) if roots is not None and len(roots) == 1 else None
+        index, end = self._where[next(iter(self._full))]
+        return self._parts[index][:end]
+
+
+def _suffix_matches(suffix: tuple[str, ...], parts: tuple[str, ...]) -> list[int]:
+    """``result[e]``: how many trailing parts of ``suffix`` ``parts[:e]`` ends with.
+
+    A Z-function over the reversed suffix, a separator and the reversed parts,
+    so the cost is linear in both lengths.
+    """
+    text: list[object] = [*reversed(suffix), None, *reversed(parts)]
+    z = [0] * len(text)
+    left = right = 0
+    for i in range(1, len(text)):
+        if i < right:
+            z[i] = min(right - i, z[i - left])
+        while i + z[i] < len(text) and text[z[i]] == text[i + z[i]] and text[z[i]] is not None:
+            z[i] += 1
+        if i + z[i] > right:
+            left, right = i, i + z[i]
+    offset, count = len(suffix) + 1, len(parts)
+    return [0] + [z[offset + count - end] for end in range(1, count + 1)]
 
 
 def _is_skill_file(path: str) -> bool:

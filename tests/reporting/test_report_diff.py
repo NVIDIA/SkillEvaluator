@@ -674,6 +674,62 @@ def test_target_path_sets_the_checkout_prefix() -> None:
     assert (len(same_root.new), len(same_root.fixed), same_root.unchanged_count) == (1, 1, 1)
 
 
+@pytest.mark.parametrize("target", ["skills/my-skill", "https://github.com/org/repo/tree/main/skills/my-skill"])
+def test_shared_relative_target_path_locates_the_checkout_prefix(target: str) -> None:
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(f"{root}/skills/my-skill/scripts/run.py", 3)])
+        document["target_path"] = target
+        return document
+
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
+
+    other = dict(scan("/work/new"), target_path="skills/other-skill")
+    assert (
+        len(diff_reports(scan("/work/base"), other).new),
+        diff_reports(scan("/work/base"), other).unchanged_count,
+    ) == (
+        1,
+        0,
+    )
+
+
+def test_ambiguous_relative_target_path_sets_no_checkout_prefix() -> None:
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(f"{root}/alpha/alpha/scripts/run.py", 3)])
+        document["target_path"] = "alpha"
+        return document
+
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 1, 0)
+
+
+def test_tier1_from_two_directories_pairs_by_relative_target_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = Path(__file__).parents[1] / "fixtures/skills/lookup-code"
+    runner = CliRunner()
+    paths = []
+    for name in ("checkout-a", "checkout-b"):
+        shutil.copytree(fixture, tmp_path / name / "lookup-code")
+        monkeypatch.chdir(tmp_path / name)
+        reports = tmp_path / f"reports-{name}"
+        scan = runner.invoke(cli, ["tier1", "lookup-code", "--checks", "lint", "-r", "json", "-o", str(reports)])
+        assert scan.exit_code in (0, 1), scan.output
+        (path,) = reports.glob("*.json")
+        paths.append(path)
+
+    base_report, new_report = load_report(paths[0]), load_report(paths[1])
+    assert base_report["target_path"] == new_report["target_path"] == "lookup-code"
+    occurrences = [occ for group in base_report["finding_groups"] for occ in group["occurrences"]]
+    assert occurrences
+    assert not any(Path(occ["file_path"]).name == "SKILL.md" for occ in occurrences)
+
+    cli_diff = runner.invoke(cli, ["report-diff", str(paths[0]), str(paths[1]), "--fail-on-new"])
+    assert cli_diff.exit_code == 0, cli_diff.output
+    assert f"Findings: 0 new, 0 fixed, {len(occurrences)} unchanged" in cli_diff.output
+
+
 def _catalog(root: str, members: dict[str, list[Finding]]) -> dict:
     """A catalog report: one result per member folded in with ``merge_with_prefix``."""
     quality = ValidationResult(validator_name="QUALITY")

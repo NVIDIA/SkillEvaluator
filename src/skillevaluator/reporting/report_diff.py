@@ -10,7 +10,8 @@ already was. Locations left over after that pair by file within the same
 finding, first on the same line and then in line order, so a finding whose
 line moved stays unchanged and an extra location in that file is new. Absolute paths written from two
 different checkout directories pair after the checkout prefix is removed;
-that prefix comes from the reports' absolute ``target_path`` values, or else
+that prefix comes from the reports' absolute ``target_path`` values, from
+where a shared relative ``target_path`` sits in each report's paths, or else
 from where ``SKILL.md`` sits in each report, and paths stay as written when
 neither establishes it. A catalog member label such as ``[alpha] `` is kept
 and only the path after it is rewritten.
@@ -30,6 +31,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from skillevaluator.models.result import Finding
 from skillevaluator.reporting.finding_summary import _SEVERITY_ORDER
@@ -246,8 +248,9 @@ def _checkout_rewrite(
 
     ``quality-check`` writes absolute paths, so the same skill scanned from
     ``/work/base`` and ``/work/new`` shares no path. When both reports record
-    an absolute ``target_path``, those are the two scan roots. Otherwise the
-    change is read from ``SKILL.md`` paths only: ``SKILL.md`` marks a skill
+    an absolute ``target_path``, those are the two scan roots. When both record
+    the same relative path or URL, it is located in the finding paths (see
+    ``_located_roots``). Otherwise the change is read from ``SKILL.md`` paths only: ``SKILL.md`` marks a skill
     root, while any other file can move inside the skill between two scans.
     When the two reports share no absolute path, each base ``SKILL.md`` path
     votes for the one new ``SKILL.md`` path that shares its longest trailing
@@ -265,6 +268,10 @@ def _checkout_rewrite(
     new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
     if not base_paths or not new_paths or base_paths & new_paths:
         return None
+    if base_root and base_root == new_root and not _is_absolute(base_root):
+        located = _located_roots(base_root, base_paths, new_paths)
+        if located is not None:
+            return located
     by_suffix: dict[tuple[str, ...], list[tuple[str, ...]]] = defaultdict(list)
     for path in new_paths:
         if not _is_skill_file(path):
@@ -287,6 +294,45 @@ def _checkout_rewrite(
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return None
     return ranked[0][0]
+
+
+def _located_roots(
+    target: str, base_paths: set[str], new_paths: set[str]
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Scan roots found by locating a shared relative ``target_path`` in finding paths.
+
+    ``validate`` in a Git clone records a remote URL, and ``tier1`` and
+    ``tier2`` record the path as typed, so two scans of one skill from two
+    directories carry the same non-absolute ``target_path``. Its trailing parts
+    (the URL path for a URL) name the scanned folder. The longest trailing run
+    that every finding path of a report contains at exactly one shared prefix
+    gives that report's root; with no such run in either report, no root.
+    """
+    text = urlsplit(target).path if "://" in target else target
+    parts = tuple(part for part in PurePosixPath(text).parts if part not in ("/", "."))
+    if not parts or ".." in parts:
+        return None
+    for size in range(len(parts), 0, -1):
+        suffix = parts[-size:]
+        old_root, new_root = _shared_root(suffix, base_paths), _shared_root(suffix, new_paths)
+        if old_root is not None and new_root is not None:
+            return None if old_root == new_root else (old_root, new_root)
+    return None
+
+
+def _shared_root(suffix: tuple[str, ...], paths: set[str]) -> tuple[str, ...] | None:
+    roots: set[tuple[str, ...]] | None = None
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        found = {
+            parts[: start + len(suffix)]
+            for start in range(1, len(parts) - len(suffix))
+            if parts[start : start + len(suffix)] == suffix
+        }
+        roots = found if roots is None else roots & found
+        if not roots:
+            return None
+    return next(iter(roots)) if roots is not None and len(roots) == 1 else None
 
 
 def _is_skill_file(path: str) -> bool:

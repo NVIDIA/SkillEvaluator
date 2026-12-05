@@ -532,7 +532,7 @@ def _result_severities(
             continue
         validator = _text(row.get("validator")).strip()
         row_validators = frozenset({validator}) if validator else frozenset()
-        skipped = bool(row.get("skipped") or row.get("status") in {"skipped", "not_run"})
+        skipped = _is_skipped_result(row)
         covered = not skipped and _is_covered(row_validators, other_coverage)
         for finding in _list(row.get("findings")):
             if not isinstance(finding, dict):
@@ -623,12 +623,24 @@ def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        if row.get("skipped") or row.get("status") in {"skipped", "not_run"}:
+        if _is_skipped_result(row):
             continue
         validator = row.get("validator")
         if isinstance(validator, str) and validator.strip():
             covered.add(validator.strip())
     return frozenset(covered)
+
+
+def _is_skipped_result(row: dict[str, Any]) -> bool:
+    """Whether one ``results[]`` row was cleanly skipped.
+
+    A non-string ``status`` (for example a list) is malformed input, so it
+    raises ``ReportDiffError`` instead of a ``TypeError`` from set membership.
+    """
+    status = row.get("status")
+    if status is not None and not isinstance(status, str):
+        raise ReportDiffError("not a SkillEvaluator JSON report: result status must be a string")
+    return bool(row.get("skipped") or status in {"skipped", "not_run"})
 
 
 def _is_covered(validators: frozenset[str], coverage: frozenset[str] | None) -> bool:

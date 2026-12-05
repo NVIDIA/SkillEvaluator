@@ -33,13 +33,12 @@ All notable changes to SkillEvaluator are documented in this file.
   compares. A finding whose line moved, or a scan from another checkout
   directory, stays unchanged. Findings from validators that only one report ran
   (or that the other report cleanly skipped) are excluded from `new` and `fixed`
-  with a warning. Standalone Tier 1 check commands (`quality-check`,
-  `rubric-eval`, `security-scan`, `pii-scan`, and `lint-scripts`) now record the
-  resolved absolute scan root in `target_path` so their JSON reports pair across
-  checkout directories. `validate` (which records a Git remote URL inside a
-  clone with a remote), `tier1`, and `tier2` reports pair across checkout
-  directories when both record the same `target_path` and it appears once in
-  each finding path, or through their `SKILL.md` finding paths.
+  with a warning. Standalone Tier 1 check reports pair across checkout
+  directories through their absolute `target_path` (see Changed). `validate`
+  (which records a Git remote URL inside a clone with a remote), `tier1`, and
+  `tier2` reports pair across checkout directories when both record the same
+  `target_path` and it appears once in each finding path, or through their
+  `SKILL.md` finding paths.
 - Catalog `quality-check` JSON records each member's folder relative to the
   scanned root as `results[].quality_all[].collection_skill_path`.
   `report-diff` pairs catalog quality scores on that path when both reports
@@ -53,7 +52,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
   `lint-scripts` on one skill folder list that skill once in the JSON `skills`
   and `contributors` arrays, under its folder name, also when the run reports
-  no finding. A clean single-skill run used to write `[]` for both.
+  no finding. A clean single-skill run used to write `[]` for `pii-scan`, one
+  entry named `skillspector` for `security-scan`, and one entry named `lint`
+  for `lint-scripts` on a skill without scripts. Their JSON `target_path` is
+  now the resolved absolute scan root instead of `null`, so `report-diff` pairs
+  their reports across checkout directories.
 
 ### Fixed
 

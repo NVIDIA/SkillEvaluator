@@ -59,6 +59,8 @@ def parse_request_body(body: dict) -> dict:
     content = body.get("content", {})
     json_content = content.get("application/json", {})
     schema = json_content.get("schema", {})
+    if isinstance(schema, bool):
+        return {"schema": schema}
     if not isinstance(schema, dict):
         schema = {}
 
@@ -69,17 +71,17 @@ def parse_request_body(body: dict) -> dict:
     if properties:
         fields = []
         for name, prop in properties.items():
-            if not isinstance(prop, dict):
+            if isinstance(prop, bool):
+                field = {"name": name, "schema": prop}
                 prop = {}
+            else:
+                if not isinstance(prop, dict):
+                    prop = {}
+                field = {"name": name, "type": prop.get("type", "string")}
             description = prop.get("description")
-            fields.append(
-                {
-                    "name": name,
-                    "type": prop.get("type", "string"),
-                    "required": name in required,
-                    "description": description[:50] if isinstance(description, str) else "",
-                }
-            )
+            field["required"] = name in required
+            field["description"] = description[:50] if isinstance(description, str) else ""
+            fields.append(field)
         return {"fields": fields}
 
     return {"type": schema.get("type", "object")}

@@ -178,7 +178,7 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
     if report.get("overall_status") == "incomplete" or any(row.get("status") == "incomplete" for row in rows):
         return "a result is incomplete"
     for row in rows:
-        if row.get("validator") == "QUALITY" and not row.get("skipped") and not _has_score(row.get("quality")):
+        if row.get("validator") in _QUALITY_VALIDATORS and not row.get("skipped") and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"
     return None
 
@@ -188,6 +188,9 @@ def _rubric_failed(item: dict[str, Any]) -> bool:
     return isinstance(rubric, dict) and rubric.get("execution_status") == "failed"
 
 
+# ``QualityScoreValidator`` names its results ``QUALITY``; plugin validation
+# renames them to the validator's display name.
+_QUALITY_VALIDATORS = frozenset({"QUALITY", "Quality Score (4-Dimension Analysis)"})
 _TIER3_FINISHED_STATUSES = frozenset({"succeeded", "skipped", "not_applicable"})
 # A missing or unusable task source is a deterministic finding: the same skill
 # gives the same finding on every run, so it is a complete result whatever the

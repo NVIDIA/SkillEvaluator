@@ -31,6 +31,7 @@ from skillevaluator.reporting.report_diff import (
     render_json,
     render_text,
 )
+from skillevaluator.utils.structured_data import MAX_STRUCTURED_COLLECTION_ITEMS, load_bounded_json
 
 _SKILL = "skills/my-skill/SKILL.md"
 
@@ -403,6 +404,43 @@ def test_report_string_longer_than_the_manifest_scalar_cap_still_loads(tmp_path:
     assert load_report(path)["note"] == note
 
 
+def test_report_past_the_manifest_parse_defaults_still_loads_and_diffs(tmp_path: Path) -> None:
+    """A report too large for the manifest defaults still loads and diffs.
+
+    ``load_report`` raises the token, collection-item, and node limits to the
+    16 MiB byte cap; the manifest defaults would reject this report three
+    times over: more than 20,000 JSON tokens, more than 20,000 graph nodes,
+    and a ``finding_groups`` list longer than 1,024 items.
+    """
+    count = 1_700
+    assert count > MAX_STRUCTURED_COLLECTION_ITEMS
+    report = {
+        "version": "1",
+        "finding_groups": [
+            {
+                "finding_id": f"SEF-{index:04d}",
+                "severity": "low",
+                "category": "schema",
+                "check_name": "generated_check",
+                "message": "generated finding",
+                "occurrences": [],
+            }
+            for index in range(count)
+        ],
+    }
+    path = tmp_path / "large.json"
+    _write(path, report)
+
+    with pytest.raises(ValueError):
+        load_bounded_json(path.read_text(encoding="utf-8"))
+
+    loaded = load_report(path)
+
+    assert len(loaded["finding_groups"]) == count
+    diff = diff_reports(loaded, loaded)
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), count)
+
+
 def test_duplicate_json_keys_are_rejected(tmp_path: Path) -> None:
     path = tmp_path / "dup.json"
     path.write_text('{"version": "1", "version": "2", "finding_groups": []}', encoding="utf-8")
@@ -597,6 +635,35 @@ def test_checkout_rewrite_is_not_inferred_when_the_reports_share_a_path() -> Non
     assert [item.file_path for item in diff.fixed] == ["/repo/skills/b/SKILL.md"]
 
 
+def test_shared_absolute_path_on_any_file_cancels_the_checkout_vote() -> None:
+    """One shared path cancels the vote, even when only the skill file moved root.
+
+    The SKILL.md paths alone would carry a winning vote for the prefix change
+    ``/work/base`` to ``/work/new``, but the two reports also share the same
+    absolute ``notes.md`` path, so no rewrite is inferred and the skill file's
+    finding is new in one report and fixed in the other.
+    """
+    shared = "/work/base/shared/notes.md"
+    base = _document(
+        [
+            _stable_at("/work/base/my-skill/SKILL.md", 2),
+            _finding("description_length", "Short", severity=Severity.LOW, path=shared, line=5),
+        ]
+    )
+    new = _document(
+        [
+            _stable_at("/work/new/my-skill/SKILL.md", 2),
+            _finding("description_length", "Short", severity=Severity.LOW, path=shared, line=5),
+        ]
+    )
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.new] == ["/work/new/my-skill/SKILL.md"]
+    assert [item.file_path for item in diff.fixed] == ["/work/base/my-skill/SKILL.md"]
+    assert diff.unchanged_count == 1
+
+
 def test_large_cross_checkout_diff_indexes_skill_suffixes() -> None:
     def scan(root: str, tag: str) -> dict:
         return {
@@ -650,6 +717,28 @@ def test_unmatched_or_ambiguous_skill_folder_casts_no_checkout_vote() -> None:
         "/work/new/team-b/helper/SKILL.md",
     ]
     assert ambiguous.unchanged_count == 1
+
+
+def test_tied_checkout_votes_infer_no_rewrite() -> None:
+    """Two skill folders carry two different prefix changes, one vote each.
+
+    Neither prefix pair outranks the other, so the tie means no rewrite and
+    every location is new in one report and fixed in the other.
+    """
+    base = _document([_stable_at("/work/one/a/SKILL.md", 2), _stable_at("/work/two/b/SKILL.md", 2)])
+    new = _document([_stable_at("/work/one/x/a/SKILL.md", 2), _stable_at("/work/two/y/b/SKILL.md", 2)])
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.new] == [
+        "/work/one/x/a/SKILL.md",
+        "/work/two/y/b/SKILL.md",
+    ]
+    assert [item.file_path for item in diff.fixed] == [
+        "/work/one/a/SKILL.md",
+        "/work/two/b/SKILL.md",
+    ]
+    assert diff.unchanged_count == 0
 
 
 def test_finding_moved_between_two_files_of_one_checkout_is_new_and_fixed() -> None:
@@ -821,6 +910,18 @@ def _catalog(root: str, members: dict[str, list[Finding]]) -> dict:
     return json.loads(JSONReporter(include_timestamp=False).render_all([quality]))
 
 
+def _nested_catalog(catalog: str, member: str, findings: list[Finding]) -> dict:
+    """A member of a nested catalog: two stacked member labels on each path."""
+    result = ValidationResult(validator_name="QUALITY")
+    for finding in findings:
+        result.add_finding(finding)
+    inner = ValidationResult(validator_name="QUALITY")
+    inner.merge_with_prefix(result, member)
+    outer = ValidationResult(validator_name="QUALITY")
+    outer.merge_with_prefix(inner, catalog)
+    return json.loads(JSONReporter(include_timestamp=False).render_all([outer]))
+
+
 def test_catalog_scanned_from_two_checkout_directories_is_unchanged() -> None:
     def scan(root: str) -> dict:
         return _catalog(
@@ -906,6 +1007,44 @@ def test_catalog_duplicate_name_member_with_findings_is_new_only_for_itself() ->
     assert [item.file_path for item in diff.new] == ["[team-b/helper] /work/team-b/helper/SKILL.md"]
     assert diff.fixed == ()
     assert diff.unchanged_count == 1
+
+
+def test_nested_catalog_labels_pair_by_short_name_and_exact_label_first() -> None:
+    """The pairing key keeps the member label as written, then falls back to its short names.
+
+    Each check runs three ways over stacked labels: a relabelled member still
+    pairs by the short names of its labels, another member's label on the same
+    path never pairs, and a report carrying both the short and the qualified
+    form of one label pairs the exact label before the short-name fallback.
+    """
+    skill = "/work/team-a/helper/SKILL.md"
+    helper = _nested_catalog("alpha", "helper", [_stable_at(skill, 2)])
+    assert helper["finding_groups"][0]["occurrences"][0]["file_path"] == f"[alpha] [helper] {skill}"
+
+    relabelled = diff_reports(helper, _nested_catalog("alpha", "team-a/helper", [_stable_at(skill, 2)]))
+
+    assert (relabelled.new, relabelled.fixed, relabelled.unchanged_count) == ((), (), 1)
+
+    unrelated = diff_reports(helper, _nested_catalog("alpha", "beta", [_stable_at(skill, 2)]))
+
+    assert [item.file_path for item in unrelated.new] == [f"[alpha] [beta] {skill}"]
+    assert [item.file_path for item in unrelated.fixed] == [f"[alpha] [helper] {skill}"]
+    assert unrelated.unchanged_count == 0
+
+    both_forms = _catalog(
+        "/work",
+        {
+            "helper": [_stable_at("/work/x/SKILL.md", 9)],
+            "team-a/helper": [_stable_at("/work/x/SKILL.md", 2)],
+        },
+    )
+    only_qualified = _catalog("/work", {"team-a/helper": [_stable_at("/work/x/SKILL.md", 9)]})
+
+    exact_first = diff_reports(both_forms, only_qualified)
+
+    assert exact_first.new == ()
+    assert [item.file_path for item in exact_first.fixed] == ["[helper] /work/x/SKILL.md"]
+    assert exact_first.unchanged_count == 1
 
 
 def _other_at(path: str) -> Finding:
@@ -1019,6 +1158,24 @@ def test_single_skill_mirrored_in_quality_summary_is_still_compared() -> None:
     }
 
 
+def test_scores_pair_when_only_quality_summary_carries_them() -> None:
+    """A report whose result rows carry no score dicts still compares by ``quality_summary``."""
+    base = _document([_stable()])
+    new = _document([_stable()], score=84)
+    for document in (base, new):
+        for row in document["results"]:
+            del row["quality"]
+        assert {item["skill_name"] for item in document["quality_summary"]} == {"my-skill", "other-skill"}
+
+    diff = diff_reports(base, new)
+
+    assert diff.skills == (
+        SkillScoreDelta("my-skill", 78, 84),
+        SkillScoreDelta("other-skill", 90, 90),
+    )
+    assert "Quality: my-skill 78 -> 84 (+6)" in _text(diff)
+
+
 def test_huge_integer_score_is_ignored() -> None:
     base = _catalog_document(70, 80)
     new = _catalog_document(74, 80)
@@ -1079,6 +1236,20 @@ def test_incomplete_report_error_strips_terminal_controls(tmp_path: Path) -> Non
     assert "\x1b" not in result.output
     assert "\x07" not in result.output
     assert "scan did not finish: quality, sec urity" in result.output
+
+
+def test_incomplete_scan_listed_on_one_result_row_refuses_the_report(tmp_path: Path) -> None:
+    """A scan that did not finish can be listed on the ``results[]`` row alone."""
+    report = _document([_stable()])
+    assert report["incomplete_scans"] == []
+    for row in report["results"]:
+        if row["validator"] == "Schema":
+            row["incomplete_scans"] = ["schema"]
+    row_scan = tmp_path / "row-scan.json"
+    _write(row_scan, report)
+
+    with pytest.raises(ReportDiffError, match="scan did not finish: schema"):
+        load_report(row_scan)
 
 
 def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Path) -> None:
@@ -1233,6 +1404,35 @@ def test_cleanly_skipped_validator_does_not_count_as_coverage_while_covered_find
     assert reverse.unchanged_count == 1
     assert reverse.coverage_warning is not None
     assert "base report did not run QUALITY" in reverse.coverage_warning
+
+
+@pytest.mark.parametrize("status", ["skipped", "not_run"])
+def test_result_row_skipped_by_status_alone_is_not_coverage(status: str) -> None:
+    """A result row can record its clean skip in ``status`` with no ``skipped`` bool.
+
+    The QUALITY row below is rendered from a skipped result, then its
+    ``skipped`` bool is removed so only the status marks the skip; the
+    validator must still not count as coverage, or the baseline's QUALITY
+    findings would show up as fixed.
+    """
+    schema = ValidationResult(validator_name="Schema")
+    schema.add_finding(_stable())
+    quality = ValidationResult(validator_name="QUALITY")
+    quality.metadata["skipped"] = True
+    quality.metadata["skip_reason"] = "skipped with --skip"
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([schema, quality]))
+    [row] = [item for item in new["results"] if item["validator"] == "QUALITY"]
+    assert row["status"] == "skipped"
+    assert row.pop("skipped") is True
+    row["status"] = status
+
+    diff = diff_reports(_document([_stable(), _other(line=4), _extra()]), new)
+
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+    assert diff.coverage_warning is not None
+    assert "new report did not run QUALITY" in diff.coverage_warning
 
 
 def test_mixed_validator_group_keeps_covered_occurrence_and_deduplicated_contributors(tmp_path: Path) -> None:

@@ -14,7 +14,8 @@ that prefix comes from the reports' absolute ``target_path`` values, from
 where a shared relative ``target_path`` sits in each report's paths, or else
 from where ``SKILL.md`` sits in each report, and paths stay as written when
 neither establishes it. A catalog member label such as ``[alpha] `` is kept
-and only the path after it is rewritten.
+and only the path after it is rewritten. A member whose label is qualified
+because another member now shares its folder name still pairs by that path.
 Severity on a location comes from the report's covered per-validator findings
 (falling back to the group severity when per-validator findings are absent), so
 an uncovered validator cannot raise a comparable location's severity. Findings
@@ -39,6 +40,8 @@ from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.structured_data import load_bounded_json, read_bounded_file
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from rich.console import Console
 
 # Same byte cap as the dashboard's JSON reader. The parse limits follow that
@@ -190,26 +193,63 @@ def _pair_by_file(
 ) -> tuple[list[DiffOccurrence], list[DiffOccurrence], int]:
     """Pair locations that did not match by ID on finding and file, in line order.
 
-    ``rewrite`` maps the base checkout prefix onto the new one. Returns the
-    new locations, the fixed locations, and the number paired.
+    ``rewrite`` maps the base checkout prefix onto the new one. Locations pair
+    first with their catalog member label, then by path alone: a catalog
+    qualifies a member's label (``[helper]`` becomes ``[team-a/helper]``) once
+    another member shares its folder name, and the absolute path after the
+    label still names the same member. Returns the new locations, the fixed
+    locations, and the number paired.
     """
-    base_by_file: dict[tuple[str, str, str | None], list[DiffOccurrence]] = defaultdict(list)
-    new_by_file: dict[tuple[str, str, str | None], list[DiffOccurrence]] = defaultdict(list)
+    base_keys: dict[int, tuple[str, str, str | None]] = {}
     for item in base:
         label, path = _split_label(item.file_path)
-        base_by_file[(item.finding_id, label, _rewritten(path, rewrite))].append(item)
+        base_keys[id(item)] = (item.finding_id, label, _rewritten(path, rewrite))
+    new_keys = {id(item): (item.finding_id, *_split_label(item.file_path)) for item in new}
+    left_base, left_new, labelled = _pair_on(
+        base, new, lambda item: base_keys[id(item)], lambda item: new_keys[id(item)]
+    )
+    removed, added, relabelled = _pair_on(
+        left_base,
+        left_new,
+        lambda item: _unlabelled(base_keys[id(item)]),
+        lambda item: _unlabelled(new_keys[id(item)]),
+    )
+    return added, removed, labelled + relabelled
+
+
+def _unlabelled(key: tuple[str, str, str | None]) -> tuple[str, ...]:
+    """The pairing key without its member label, when an absolute path follows it."""
+    finding_id, label, path = key
+    return (finding_id, path) if label else key
+
+
+def _pair_on(
+    base: list[DiffOccurrence],
+    new: list[DiffOccurrence],
+    base_key: Callable[[DiffOccurrence], tuple[Any, ...]],
+    new_key: Callable[[DiffOccurrence], tuple[Any, ...]],
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], int]:
+    """Pair locations sharing a key, same line first and then in line order.
+
+    Returns the unpaired base locations, the unpaired new locations, and the
+    number paired.
+    """
+    base_by_file: dict[tuple[Any, ...], list[DiffOccurrence]] = defaultdict(list)
+    new_by_file: dict[tuple[Any, ...], list[DiffOccurrence]] = defaultdict(list)
+    for item in base:
+        base_by_file[base_key(item)].append(item)
     for item in new:
-        new_by_file[(item.finding_id, *_split_label(item.file_path))].append(item)
-    added: list[DiffOccurrence] = []
-    removed: list[DiffOccurrence] = []
+        new_by_file[new_key(item)].append(item)
+    left_base: list[DiffOccurrence] = []
+    left_new: list[DiffOccurrence] = []
     paired = 0
     for key in base_by_file.keys() | new_by_file.keys():
         old_rows, new_rows, same_line = _pair_same_line(base_by_file.get(key, []), new_by_file.get(key, []))
         count = min(len(old_rows), len(new_rows))
         paired += same_line + count
-        removed.extend(old_rows[count:])
-        added.extend(new_rows[count:])
-    return added, removed, paired
+        left_base.extend(old_rows[count:])
+        left_new.extend(new_rows[count:])
+    return left_base, left_new, paired
 
 
 def _pair_same_line(

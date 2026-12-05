@@ -780,6 +780,45 @@ def test_catalog_member_label_is_kept_when_pairing() -> None:
     assert diff.unchanged_count == 1
 
 
+def test_catalog_member_relabelled_by_a_duplicate_name_is_unchanged() -> None:
+    # A second member named ``helper`` qualifies the existing member's label
+    # from ``[helper]`` to ``[team-a/helper]``; its findings did not change.
+    alone = _catalog(
+        "/work",
+        {"helper": [_stable_at("/work/team-a/helper/SKILL.md", 2), _other_at("/work/team-a/helper/SKILL.md")]},
+    )
+    paired = _catalog(
+        "/work",
+        {
+            "team-a/helper": [_stable_at("/work/team-a/helper/SKILL.md", 2), _other_at("/work/team-a/helper/SKILL.md")],
+            "team-b/helper": [],
+        },
+    )
+
+    added = diff_reports(alone, paired)
+    removed = diff_reports(paired, alone)
+
+    assert (added.new, added.fixed, added.unchanged_count) == ((), (), 2)
+    assert (removed.new, removed.fixed, removed.unchanged_count) == ((), (), 2)
+
+
+def test_catalog_duplicate_name_member_with_findings_is_new_only_for_itself() -> None:
+    alone = _catalog("/work", {"helper": [_stable_at("/work/team-a/helper/SKILL.md", 2)]})
+    paired = _catalog(
+        "/work",
+        {
+            "team-a/helper": [_stable_at("/work/team-a/helper/SKILL.md", 2)],
+            "team-b/helper": [_stable_at("/work/team-b/helper/SKILL.md", 2)],
+        },
+    )
+
+    diff = diff_reports(alone, paired)
+
+    assert [item.file_path for item in diff.new] == ["[team-b/helper] /work/team-b/helper/SKILL.md"]
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+
+
 def _other_at(path: str) -> Finding:
     return _finding("description_length", "Short", severity=Severity.LOW, path=path, line=4)
 

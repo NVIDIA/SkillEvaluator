@@ -1,0 +1,1084 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Compare two SkillEvaluator JSON reports by stable finding identity.
+
+A finding is the same finding when its ``finding_id`` matches. A location is
+the same location when its ``occurrence_id`` matches too, so a check that
+spreads to another file is new at that location and unchanged where it
+already was. Locations left over after that pair by file within the same
+finding, first on the same line and then in line order, so a finding whose
+line moved stays unchanged and an extra location in that file is new. Absolute paths written from two
+different checkout directories pair after the checkout prefix is removed;
+that prefix comes from the reports' absolute ``target_path`` values, from
+where a shared relative ``target_path`` sits in each report's paths, or else
+from where ``SKILL.md`` sits in each report, and paths stay as written when
+neither establishes it. A catalog member label such as ``[alpha] `` is kept
+and only the path after it is rewritten. A member whose label is qualified
+because another member now shares its folder name still pairs by that path,
+when the qualified label's folders hold the path the other report wrote.
+Severity on a location comes from the report's covered per-validator findings
+(falling back to the group severity when per-validator findings are absent), so
+an uncovered validator cannot raise a comparable location's severity. Severity
+is not part of finding identity, so a matched location whose severity rose
+stays unchanged and is also recorded in ``changed``. Findings
+whose validators did not run (or were cleanly skipped) in the other report are
+excluded from comparison with a coverage warning. When no validator ran in both
+reports, nothing is comparable and ``comparable`` is false.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
+
+from skillevaluator.models.result import Finding
+from skillevaluator.reporting.finding_summary import _SEVERITY_ORDER
+from skillevaluator.utils.rich_markup import strip_terminal_controls
+from skillevaluator.utils.structured_data import load_bounded_json, read_bounded_file
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from rich.console import Console
+
+# Same byte cap as the dashboard's JSON reader. The parse limits follow that
+# cap rather than the 64 KiB manifest defaults: a Tier 3 report can carry a
+# longer string (its text budget is 2 MiB). Nesting depth stays at the default.
+_MAX_REPORT_BYTES = 16 * 1024 * 1024
+# POSIX root or a Windows drive, after backslashes become "/".
+_ABSOLUTE_PATH_RE = re.compile(r"^(?:/|[A-Za-z]:/)")
+
+
+class ReportDiffError(ValueError):
+    """The path is not a readable SkillEvaluator JSON report."""
+
+
+@dataclass(frozen=True, slots=True)
+class DiffOccurrence:
+    """One finding location that was added or removed between two reports."""
+
+    finding_id: str
+    occurrence_id: str
+    severity: str
+    category: str
+    check_name: str
+    message: str
+    file_path: str | None
+    line_number: int | None
+    suggestion: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SeverityChange:
+    """One unchanged finding location whose severity rose in the new report."""
+
+    finding_id: str
+    occurrence_id: str
+    base_severity: str
+    new_severity: str
+    category: str
+    check_name: str
+    message: str
+    file_path: str | None
+    line_number: int | None
+    suggestion: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SkillScoreDelta:
+    """One skill's quality score in the base report and the new report."""
+
+    name: str
+    base_score: float | None
+    new_score: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReportDiff:
+    """New, fixed, and severity-raised locations, plus per-skill quality movement."""
+
+    new: tuple[DiffOccurrence, ...]
+    fixed: tuple[DiffOccurrence, ...]
+    unchanged_count: int
+    skills: tuple[SkillScoreDelta, ...]
+    version_warning: str | None
+    score_warning: str | None = None
+    coverage_warning: str | None = None
+    # False when both reports list the validators they ran and none ran in
+    # both, so every finding was excluded and nothing was compared.
+    comparable: bool = True
+    changed: tuple[SeverityChange, ...] = ()
+
+
+def load_report(path: Path | str) -> dict[str, Any]:
+    """Read one JSON report, or raise ``ReportDiffError`` with a one-line reason."""
+    source = Path(path)
+    try:
+        raw = read_bounded_file(source, max_bytes=_MAX_REPORT_BYTES)
+    except OSError as exc:
+        raise ReportDiffError(f"cannot read report {source}: {_one_line(exc.strerror or str(exc))}") from exc
+    except ValueError as exc:
+        raise ReportDiffError(f"cannot read report {source}: {_one_line(str(exc))}") from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise ReportDiffError(f"cannot read report {source}: not UTF-8") from exc
+    try:
+        data = load_bounded_json(
+            text,
+            max_tokens=_MAX_REPORT_BYTES,
+            max_collection_items=_MAX_REPORT_BYTES,
+            max_nodes=_MAX_REPORT_BYTES,
+            max_string_chars=_MAX_REPORT_BYTES,
+            unique_keys=True,
+        )
+    except ValueError as exc:
+        raise ReportDiffError(f"cannot read report {source}: {_one_line(str(exc))}") from exc
+    if not isinstance(data, dict) or "version" not in data or not isinstance(data.get("finding_groups"), list):
+        raise ReportDiffError(f"not a SkillEvaluator JSON report: {source}")
+    reason = _incomplete_reason(data)
+    if reason:
+        raise ReportDiffError(f"report {source} is incomplete: {reason}")
+    return data
+
+
+def _incomplete_reason(report: dict[str, Any]) -> str | None:
+    """Why the report cannot stand for a finished scan, or ``None``.
+
+    A scan that did not finish lists fewer findings than the skill has, so
+    diffing it would show findings as fixed. That is any scan in
+    ``incomplete_scans``, a rubric run whose judging failed, or a quality
+    result that ran but has no score.
+    """
+    scans = [str(item) for item in _list(report.get("incomplete_scans"))]
+    rows = [row for row in _list(report.get("results")) if isinstance(row, dict)]
+    for row in rows:
+        scans.extend(str(item) for item in _list(row.get("incomplete_scans")))
+    if scans:
+        return "scan did not finish: " + ", ".join(_one_line(item) for item in dict.fromkeys(scans))
+    # A failed rubric run, including a catalog run where any member failed,
+    # replaces its criterion findings with one failure finding.
+    if any(_rubric_failed(item) for item in (report, *rows)):
+        return "rubric evaluation did not finish"
+    for row in rows:
+        if row.get("validator") == "QUALITY" and not row.get("skipped") and not _has_score(row.get("quality")):
+            return "quality scoring did not produce a score"
+    return None
+
+
+def _rubric_failed(item: dict[str, Any]) -> bool:
+    rubric = item.get("rubric_eval")
+    return isinstance(rubric, dict) and rubric.get("execution_status") == "failed"
+
+
+def _has_score(quality: object) -> bool:
+    return isinstance(quality, dict) and _finite_number(quality.get("overall_score")) is not None
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
+    """Return locations added or removed, and quality scores paired per skill."""
+    base_coverage = _covered_validators(base)
+    new_coverage = _covered_validators(new)
+    base_locations, base_validators = _index_occurrences(base, "base", new_coverage)
+    new_locations, new_validators = _index_occurrences(new, "new", base_coverage)
+    covered_base = {
+        key: item for key, item in base_locations.items() if _is_covered(base_validators[key], new_coverage)
+    }
+    covered_new = {key: item for key, item in new_locations.items() if _is_covered(new_validators[key], base_coverage)}
+    exact = covered_base.keys() & covered_new.keys()
+    added, removed, moved_pairs = _pair_by_file(
+        [covered_base[key] for key in covered_base.keys() - exact],
+        [covered_new[key] for key in covered_new.keys() - exact],
+        _checkout_rewrite(base, new, list(base_locations.values()), list(new_locations.values())),
+    )
+    matched_pairs = [(covered_base[key], covered_new[key]) for key in exact] + moved_pairs
+    changed = [
+        _severity_change(base_item, new_item)
+        for base_item, new_item in matched_pairs
+        if _severity_rank(new_item.severity) > _severity_rank(base_item.severity)
+    ]
+    skills, ambiguous = _pair_scores(_skill_scores(base), _skill_scores(new))
+    score_warning = None
+    if ambiguous:
+        names = ", ".join(_one_line(name) for name in sorted(ambiguous))
+        score_warning = f"warning: more than one skill is named {names}; their quality scores are not compared"
+    return ReportDiff(
+        new=tuple(sorted(added, key=_sort_key)),
+        fixed=tuple(sorted(removed, key=_sort_key)),
+        changed=tuple(sorted(changed, key=_changed_sort_key)),
+        unchanged_count=len(matched_pairs),
+        skills=skills,
+        version_warning=_version_warning(base, new),
+        score_warning=score_warning,
+        coverage_warning=_coverage_warning(base_coverage, new_coverage),
+        comparable=base_coverage is None or new_coverage is None or bool(base_coverage & new_coverage),
+    )
+
+
+def _pair_by_file(
+    base: list[DiffOccurrence],
+    new: list[DiffOccurrence],
+    rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None,
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
+    """Pair locations that did not match by ID on finding and file, in line order.
+
+    ``rewrite`` maps the base checkout prefix onto the new one. Locations pair
+    first with their catalog member label, then by the label's short name and
+    path: a catalog qualifies a member's label (``[helper]`` becomes
+    ``[team-a/helper]``) once another member shares its folder name, and the
+    absolute path after the label still names the same member. That fallback
+    only pairs a label with one that ends in it when the longer label's folders
+    hold the other report's path as written (see ``_relabelled``), so a
+    ``SKILL.md`` vote that maps ``team-a`` onto ``team-b`` cannot pair
+    ``[team-a/helper]`` with ``[team-b/helper]``. A different member's label
+    never pairs. Returns the new locations, the fixed locations, and the
+    matched ``(base, new)`` pairs.
+    """
+    base_keys: dict[int, tuple[str, str, str | None]] = {}
+    for item in base:
+        label, path = _split_label(item.file_path)
+        base_keys[id(item)] = (item.finding_id, label, _rewritten(path, rewrite))
+    new_keys = {id(item): (item.finding_id, *_split_label(item.file_path)) for item in new}
+    left_base, left_new, labelled = _pair_on(
+        base, new, lambda item: base_keys[id(item)], lambda item: new_keys[id(item)]
+    )
+    # Each leftover new label, under its short-name key, so a base location
+    # can take the one new label it is a relabelling of.
+    new_labels: defaultdict[tuple[str, ...], set[str]] = defaultdict(set)
+    for item in left_new:
+        new_labels[_unlabelled(new_keys[id(item)])].add(new_keys[id(item)][1])
+
+    def relabelled_key(item: DiffOccurrence) -> tuple[Any, ...]:
+        finding_id, label, path = base_keys[id(item)]
+        written = _split_label(item.file_path)[1]
+        matches = [
+            other
+            for other in new_labels.get(_unlabelled(base_keys[id(item)]), ())
+            if _relabelled(label, written, other, path)
+        ]
+        # No match, or more than one, leaves the location unpaired.
+        return (finding_id, matches[0], path) if len(matches) == 1 else (id(item),)
+
+    removed, added, relabelled = _pair_on(left_base, left_new, relabelled_key, lambda item: new_keys[id(item)])
+    return added, removed, labelled + relabelled
+
+
+def _unlabelled(key: tuple[str, str, str | None]) -> tuple[str, ...]:
+    """The pairing key with each member label cut to its short name.
+
+    A qualified label (``[team-a/helper]``) and the short label it replaced
+    (``[helper]``) share the short name, so they pair on the same path, while
+    an unrelated label (``[beta]`` against ``[alpha]``) stays distinct.
+    """
+    finding_id, label, path = key
+    if not label:
+        return key
+    names = tuple(part.rsplit("/", 1)[-1] for part in _label_names(label))
+    return (finding_id, *names, path)
+
+
+def _label_names(label: str) -> list[str]:
+    """The member names in a label run such as ``[alpha] [team-a/helper] ``."""
+    return label[1:-2].split("] [")
+
+
+def _relabelled(base_label: str, base_path: str | None, new_label: str, new_path: str | None) -> bool:
+    """Whether two different labels on one member are its short and qualified forms.
+
+    Each stacked name must match, or one must be the trailing folders of the
+    other (``helper`` and ``team-a/helper``) with the longer one's folders
+    holding the path written in the report that carries the shorter name. A
+    checkout rewrite can make two members' paths equal, so the path as written
+    is what shows the shorter label really names that member.
+    """
+    if not base_label or not new_label:
+        return False
+    base_names, new_names = _label_names(base_label), _label_names(new_label)
+    if len(base_names) != len(new_names):
+        return False
+    for old, current in zip(base_names, new_names, strict=True):
+        if old == current:
+            continue
+        old_parts, new_parts = tuple(old.split("/")), tuple(current.split("/"))
+        if len(old_parts) < len(new_parts):
+            short, long, path = old_parts, new_parts, base_path
+        elif len(new_parts) < len(old_parts):
+            short, long, path = new_parts, old_parts, new_path
+        else:
+            return False
+        if long[-len(short) :] != short or not _sits_in(long, path):
+            return False
+    return True
+
+
+def _sits_in(folders: tuple[str, ...], path: str | None) -> bool:
+    """Whether ``folders`` appear in order as consecutive folders of ``path``."""
+    if path is None:
+        return False
+    parts = PurePosixPath(path).parts[:-1]
+    size = len(folders)
+    return any(parts[start : start + size] == folders for start in range(len(parts) - size + 1))
+
+
+def _pair_on(
+    base: list[DiffOccurrence],
+    new: list[DiffOccurrence],
+    base_key: Callable[[DiffOccurrence], tuple[Any, ...]],
+    new_key: Callable[[DiffOccurrence], tuple[Any, ...]],
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
+    """Pair locations sharing a key, same line first and then in line order.
+
+    Returns the unpaired base locations, the unpaired new locations, and the
+    matched ``(base, new)`` pairs.
+    """
+    base_by_file: dict[tuple[Any, ...], list[DiffOccurrence]] = defaultdict(list)
+    new_by_file: dict[tuple[Any, ...], list[DiffOccurrence]] = defaultdict(list)
+    for item in base:
+        base_by_file[base_key(item)].append(item)
+    for item in new:
+        new_by_file[new_key(item)].append(item)
+    left_base: list[DiffOccurrence] = []
+    left_new: list[DiffOccurrence] = []
+    pairs: list[tuple[DiffOccurrence, DiffOccurrence]] = []
+    for key in base_by_file.keys() | new_by_file.keys():
+        old_rows, new_rows, same_line = _pair_same_line(base_by_file.get(key, []), new_by_file.get(key, []))
+        pairs.extend(same_line)
+        count = min(len(old_rows), len(new_rows))
+        pairs.extend(zip(old_rows[:count], new_rows[:count], strict=True))
+        left_base.extend(old_rows[count:])
+        left_new.extend(new_rows[count:])
+    return left_base, left_new, pairs
+
+
+def _pair_same_line(
+    base: list[DiffOccurrence], new: list[DiffOccurrence]
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
+    """Pair locations on the same line first, so a checkout change keeps exact matches.
+
+    Returns the unpaired base and new locations in line order, and the matched
+    ``(base, new)`` pairs. Locations without a line number are left for the
+    line-order pass.
+    """
+    old_rows = sorted(base, key=_line_key)
+    new_rows = sorted(new, key=_line_key)
+    waiting: dict[int, list[DiffOccurrence]] = defaultdict(list)
+    for item in old_rows:
+        if item.line_number is not None:
+            waiting[item.line_number].append(item)
+    matched: set[int] = set()
+    pairs: list[tuple[DiffOccurrence, DiffOccurrence]] = []
+    left_new: list[DiffOccurrence] = []
+    for item in new_rows:
+        candidates = waiting.get(item.line_number) if item.line_number is not None else None
+        if candidates:
+            base_item = candidates.pop(0)
+            matched.add(id(base_item))
+            pairs.append((base_item, item))
+        else:
+            left_new.append(item)
+    left_old = [item for item in old_rows if id(item) not in matched]
+    return left_old, left_new, pairs
+
+
+def _checkout_rewrite(
+    base_report: dict[str, Any],
+    new_report: dict[str, Any],
+    base: list[DiffOccurrence],
+    new: list[DiffOccurrence],
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """The checkout prefix change between two reports with absolute paths.
+
+    ``quality-check`` writes absolute paths, so the same skill scanned from
+    ``/work/base`` and ``/work/new`` shares no path. When both reports record
+    an absolute ``target_path``, those are the two scan roots. When both record
+    the same relative path or URL, it is located in the finding paths (see
+    ``_located_roots``). Otherwise the change is read from ``SKILL.md`` paths only: ``SKILL.md`` marks a skill
+    root, while any other file can move inside the skill between two scans.
+    When the two reports share no absolute path, each base ``SKILL.md`` path
+    votes for the one new ``SKILL.md`` path that shares its longest trailing
+    parts (at least the skill folder and ``SKILL.md``, never the whole path);
+    ambiguous or unmatched paths cast no vote. The prefix pair with the most
+    votes wins; a tie, or no votes, means no rewrite, so a finding that moved
+    between two other files stays new in one and fixed in the other.
+    """
+    base_root = _text(base_report.get("target_path")).replace("\\", "/")
+    new_root = _text(new_report.get("target_path")).replace("\\", "/")
+    if _is_absolute(base_root) and _is_absolute(new_root):
+        old_root, current_root = PurePosixPath(base_root).parts, PurePosixPath(new_root).parts
+        return None if old_root == current_root else (old_root, current_root)
+    base_paths = {path for path in (_split_label(item.file_path)[1] for item in base) if _is_absolute(path)}
+    new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
+    if not base_paths or not new_paths or base_paths & new_paths:
+        return None
+    if base_root and base_root == new_root and not _is_absolute(base_root):
+        located = _located_roots(base_root, base_paths, new_paths)
+        if located is not None:
+            return located
+    # A trie over reversed path parts: the node ``shared`` levels down holds
+    # every new SKILL.md path ending in those parts, so the index and each
+    # lookup cost one step per part instead of one tuple per suffix.
+    trie = _SuffixNode()
+    for path in new_paths:
+        if not _is_skill_file(path):
+            continue
+        candidate = PurePosixPath(path).parts
+        node = trie
+        for shared in range(1, len(candidate)):
+            node = node.children.setdefault(candidate[-shared], _SuffixNode())
+            if shared >= 2:
+                node.count += 1
+                if node.candidate is None:
+                    node.candidate = candidate
+    votes: Counter[tuple[tuple[str, ...], tuple[str, ...]]] = Counter()
+    for path in base_paths:
+        if not _is_skill_file(path):
+            continue
+        old = PurePosixPath(path).parts
+        node, deepest, deepest_shared = trie, None, 0
+        for shared in range(1, len(old)):
+            child = node.children.get(old[-shared])
+            if child is None:
+                break
+            node = child
+            if shared >= 2 and node.count:
+                deepest, deepest_shared = node, shared
+        if deepest is not None and deepest.count == 1 and deepest.candidate is not None:
+            votes[(old[:-deepest_shared], deepest.candidate[:-deepest_shared])] += 1
+    ranked = votes.most_common(2)
+    if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
+        return None
+    return ranked[0][0]
+
+
+class _SuffixNode:
+    """One level of the reversed-part trie that pairs SKILL.md paths."""
+
+    __slots__ = ("candidate", "children", "count")
+
+    def __init__(self) -> None:
+        self.children: dict[str, _SuffixNode] = {}
+        self.count = 0
+        self.candidate: tuple[str, ...] | None = None
+
+
+def _located_roots(
+    target: str, base_paths: set[str], new_paths: set[str]
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Scan roots found by locating a shared relative ``target_path`` in finding paths.
+
+    ``validate`` in a Git clone records a remote URL, and ``tier1`` and
+    ``tier2`` record the path as typed, so two scans of one skill from two
+    directories carry the same non-absolute ``target_path``. Its trailing parts
+    (the decoded URL path for a URL) name the scanned folder. The longest trailing run
+    that every finding path of a report contains at exactly one shared prefix
+    gives that report's root; with no such run in either report, no root.
+    Runs longer than the shallowest finding path less two are skipped, so a
+    deep ``target_path`` costs no more than the finding paths allow.
+    """
+    if "://" in target:
+        try:
+            text = unquote(urlsplit(target).path)
+        except ValueError:
+            return None
+    else:
+        text = target
+    parts = tuple(part for part in PurePosixPath(text).parts if part not in ("/", "."))
+    if not parts or ".." in parts or not base_paths or not new_paths:
+        return None
+    # A match needs a part before and after the suffix in every finding path,
+    # so a suffix longer than the shallowest path less two can never match.
+    longest = min(len(PurePosixPath(path).parts) for path in base_paths | new_paths) - 2
+    for size in range(min(len(parts), longest), 0, -1):
+        suffix = parts[-size:]
+        old_root, new_root = _shared_root(suffix, base_paths), _shared_root(suffix, new_paths)
+        if old_root is not None and new_root is not None:
+            return None if old_root == new_root else (old_root, new_root)
+    return None
+
+
+def _shared_root(suffix: tuple[str, ...], paths: set[str]) -> tuple[str, ...] | None:
+    roots: set[tuple[str, ...]] | None = None
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        found = {
+            parts[: start + len(suffix)]
+            for start in range(1, len(parts) - len(suffix))
+            if parts[start : start + len(suffix)] == suffix
+        }
+        roots = found if roots is None else roots & found
+        if not roots:
+            return None
+    return next(iter(roots)) if roots is not None and len(roots) == 1 else None
+
+
+def _is_skill_file(path: str) -> bool:
+    return PurePosixPath(path).name.lower() == "skill.md"
+
+
+def _split_label(path: str | None) -> tuple[str, str | None]:
+    """Split a catalog member label off an absolute path, with ``/`` separators.
+
+    A catalog scan writes ``[alpha] /work/alpha/SKILL.md`` (nested members
+    stack labels). Returns the label text and the path after it, or an empty
+    label and the whole path when no absolute path follows a label.
+    """
+    slashed = _slashed(path)
+    if slashed is None:
+        return "", None
+    # Walk the labels with an index so a path with many labels stays linear.
+    end = 0
+    while slashed.startswith("[", end):
+        close = slashed.find("] ", end)
+        if close < 0:
+            break
+        end = close + 2
+    rest = slashed[end:]
+    if end and _is_absolute(rest):
+        return slashed[:end], rest
+    return "", slashed
+
+
+def _rewritten(path: str | None, rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None) -> str | None:
+    if path is None or rewrite is None or not _is_absolute(path):
+        return path
+    old_prefix, new_prefix = rewrite
+    parts = PurePosixPath(path).parts
+    if parts[: len(old_prefix)] != old_prefix:
+        return path
+    return str(PurePosixPath(*new_prefix, *parts[len(old_prefix) :]))
+
+
+def _slashed(path: str | None) -> str | None:
+    return None if path is None else path.replace("\\", "/")
+
+
+def _is_absolute(path: str | None) -> bool:
+    return path is not None and _ABSOLUTE_PATH_RE.match(path) is not None
+
+
+def _line_key(item: DiffOccurrence) -> tuple[int, str]:
+    return (item.line_number if item.line_number is not None else -1, item.occurrence_id)
+
+
+def reaches_threshold(severity: str, threshold: str) -> bool:
+    """Whether ``severity`` is at or above ``threshold``.
+
+    An unrecognized severity fails closed. ``info`` is below ``low``, so
+    ``--fail-on-new`` with the default ``--min-severity low`` ignores
+    informational findings.
+    """
+    floor = _SEVERITY_ORDER.get(threshold.strip().lower())
+    if floor is None:
+        raise ReportDiffError(f"unknown severity threshold: {threshold}")
+    rank = _SEVERITY_ORDER.get(severity.strip().lower())
+    if rank is None:
+        return True
+    return rank >= floor
+
+
+def render_text(diff: ReportDiff, console: Console) -> None:
+    """Print the human summary. Empty new, fixed, and changed sections are omitted."""
+    for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning):
+        if warning:
+            _print_line(console, warning, style="yellow")
+    summary = f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged"
+    if diff.changed:
+        summary += f" ({len(diff.changed)} severity raised)"
+    _print_line(console, summary)
+    for skill in diff.skills:
+        if skill.base_score is None or skill.new_score is None:
+            continue
+        delta = skill.new_score - skill.base_score
+        _print_line(
+            console,
+            f"Quality: {skill.name} {_format_score(skill.base_score)} -> {_format_score(skill.new_score)} "
+            f"({_format_score(delta, signed=True)})",
+        )
+    _print_section(console, "New", diff.new)
+    _print_section(console, "Fixed", diff.fixed)
+    _print_changed_section(console, diff.changed)
+
+
+def render_json(diff: ReportDiff) -> str:
+    """Serialize the diff. One-sided scores are JSON null."""
+    payload = {
+        "new": [_occurrence_dict(item) for item in diff.new],
+        "fixed": [_occurrence_dict(item) for item in diff.fixed],
+        "changed": [_changed_dict(item) for item in diff.changed],
+        "unchanged_count": diff.unchanged_count,
+        "warnings": [
+            warning for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning) if warning
+        ],
+        "skills": [
+            {"name": skill.name, "base_score": skill.base_score, "new_score": skill.new_score} for skill in diff.skills
+        ],
+    }
+    return json.dumps(payload, indent=2, allow_nan=False, ensure_ascii=False) + "\n"
+
+
+def _print_section(console: Console, title: str, items: tuple[DiffOccurrence, ...]) -> None:
+    if not items:
+        return
+    _print_line(console, title)
+    for item in items:
+        _print_line(console, f"  {item.severity.upper():<8}  {_occurrence_tail(item)}")
+
+
+def _print_changed_section(console: Console, items: tuple[SeverityChange, ...]) -> None:
+    if not items:
+        return
+    _print_line(console, "Severity raised")
+    for item in items:
+        severities = f"{item.base_severity.upper()} -> {item.new_severity.upper()}"
+        _print_line(console, f"  {severities}  {_occurrence_tail(item)}")
+
+
+def _occurrence_tail(item: DiffOccurrence | SeverityChange) -> str:
+    label = "/".join(part for part in (item.category, item.check_name) if part)
+    where = item.file_path or ""
+    if item.line_number is not None:
+        where = f"{where}:{item.line_number}" if where else str(item.line_number)
+    message = " ".join(item.message.split())
+    return "  ".join(part for part in (label, where, message) if part)
+
+
+def _print_line(console: Console, text: str, *, style: str | None = None) -> None:
+    """Print one line of report-controlled text with terminal controls removed.
+
+    ``markup=False`` stops Rich markup only; escape sequences in a message,
+    path, skill name, or version string would still reach the terminal.
+    """
+    safe = strip_terminal_controls(text).replace("\r", " ").replace("\n", " ")
+    console.print(safe, style=style, highlight=False, markup=False, soft_wrap=True)
+
+
+def _occurrence_dict(item: DiffOccurrence) -> dict[str, Any]:
+    return {
+        "finding_id": item.finding_id,
+        "occurrence_id": item.occurrence_id,
+        "severity": item.severity,
+        "category": item.category,
+        "check_name": item.check_name,
+        "message": item.message,
+        "file_path": item.file_path,
+        "line_number": item.line_number,
+        "suggestion": item.suggestion,
+    }
+
+
+def _changed_dict(item: SeverityChange) -> dict[str, Any]:
+    return {
+        "finding_id": item.finding_id,
+        "occurrence_id": item.occurrence_id,
+        "base_severity": item.base_severity,
+        "new_severity": item.new_severity,
+        "category": item.category,
+        "check_name": item.check_name,
+        "message": item.message,
+        "file_path": item.file_path,
+        "line_number": item.line_number,
+        "suggestion": item.suggestion,
+    }
+
+
+def _severity_change(base_item: DiffOccurrence, new_item: DiffOccurrence) -> SeverityChange:
+    return SeverityChange(
+        finding_id=new_item.finding_id,
+        occurrence_id=new_item.occurrence_id,
+        base_severity=base_item.severity,
+        new_severity=new_item.severity,
+        category=new_item.category,
+        check_name=new_item.check_name,
+        message=new_item.message,
+        file_path=new_item.file_path,
+        line_number=new_item.line_number,
+        suggestion=new_item.suggestion,
+    )
+
+
+def _index_occurrences(
+    report: dict[str, Any],
+    label: str,
+    other_coverage: frozenset[str] | None,
+) -> tuple[dict[tuple[str, str], DiffOccurrence], dict[tuple[str, str], frozenset[str]]]:
+    if not isinstance(report, dict) or "version" not in report or not isinstance(report.get("finding_groups"), list):
+        raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
+    covered_severities, result_group_severities, result_contributors = _result_severities(report, other_coverage)
+    indexed: dict[tuple[str, str], DiffOccurrence] = {}
+    validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
+    for group in report["finding_groups"]:
+        if not isinstance(group, dict):
+            raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}: finding group must be an object")
+        finding_id = group.get("finding_id")
+        if not isinstance(finding_id, str) or not finding_id.strip():
+            raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}: finding group is missing finding_id")
+        occurrences = group.get("occurrences") or []
+        if not isinstance(occurrences, list):
+            raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}: finding occurrences must be a list")
+        group_validators = _validator_names(group.get("validators"))
+        rows = occurrences or [{"occurrence_id": finding_id}]
+        for raw in rows:
+            if not isinstance(raw, dict):
+                raise ReportDiffError(
+                    f"not a SkillEvaluator JSON report: {label}: finding occurrence must be an object"
+                )
+            occurrence_id = raw.get("occurrence_id")
+            if not isinstance(occurrence_id, str) or not occurrence_id:
+                raise ReportDiffError(
+                    f"not a SkillEvaluator JSON report: {label}: finding occurrence is missing occurrence_id"
+                )
+            severity = _resolve_occurrence_severity(
+                group,
+                raw,
+                covered_severities.get((finding_id, occurrence_id)),
+                result_group_severities.get(finding_id),
+            )
+            item = _occurrence(group, finding_id, raw, occurrence_id, severity)
+            key = (item.finding_id, item.occurrence_id)
+            current = indexed.get(key)
+            if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
+                indexed[key] = item
+            row_validators = _occurrence_validators(raw, group_validators) | result_contributors.get(key, frozenset())
+            validators_by_key[key] = validators_by_key.get(key, frozenset()) | row_validators
+    return indexed, validators_by_key
+
+
+def _result_severities(
+    report: dict[str, Any],
+    other_coverage: frozenset[str] | None,
+) -> tuple[dict[tuple[str, str], str], dict[str, str], dict[tuple[str, str], frozenset[str]]]:
+    """Collect per-occurrence severities and contributors from ``results[].findings[]``.
+
+    Returns ``(covered_occurrence_severities, all_group_severities,
+    occurrence_contributors)``. ``covered_occurrence_severities`` keeps only
+    validators covered by ``other_coverage`` so an uncovered validator cannot
+    raise a comparable occurrence's severity through a shared group maximum.
+    ``occurrence_contributors`` names every validator that ran and reported
+    each occurrence; older reports keep only the first validator on a shared
+    occurrence, so the summary alone can miss a covered contributor.
+    """
+    covered_severities: dict[tuple[str, str], str] = {}
+    group_severities: dict[str, str] = {}
+    contributors: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    for row in _list(report.get("results")):
+        if not isinstance(row, dict):
+            continue
+        validator = _text(row.get("validator")).strip()
+        row_validators = frozenset({validator}) if validator else frozenset()
+        skipped = _is_skipped_result(row)
+        covered = not skipped and _is_covered(row_validators, other_coverage)
+        for finding in _list(row.get("findings")):
+            if not isinstance(finding, dict):
+                continue
+            finding_id = _text(finding.get("finding_id")).strip()
+            severity = _text(finding.get("severity")).strip().lower()
+            if not finding_id or not severity:
+                continue
+            _keep_higher_severity(group_severities, finding_id, severity)
+            if skipped:
+                continue
+            for occurrence_id in _finding_occurrence_ids(finding, finding_id):
+                if validator:
+                    contributors[(finding_id, occurrence_id)].add(validator)
+                if covered:
+                    _keep_higher_severity(covered_severities, (finding_id, occurrence_id), severity)
+    return covered_severities, group_severities, {key: frozenset(names) for key, names in contributors.items()}
+
+
+def _finding_occurrence_ids(finding: dict[str, Any], finding_id: str) -> list[str]:
+    """Return every occurrence ID one raw per-validator finding contributes."""
+    occurrence_ids: list[str] = []
+    occurrence_id = finding.get("occurrence_id")
+    if isinstance(occurrence_id, str) and occurrence_id:
+        occurrence_ids.append(occurrence_id)
+    metadata = finding.get("metadata")
+    listed = metadata.get("occurrences") if isinstance(metadata, dict) else None
+    if not isinstance(listed, list):
+        return occurrence_ids
+    file_path = finding.get("file_path")
+    line_number = finding.get("line_number")
+    skill_path = metadata.get("collection_skill_path")
+    for item in listed:
+        if not isinstance(item, dict) or "file" not in item:
+            continue
+        item_file, item_line = item.get("file"), item.get("line")
+        if item_file == file_path and item_line == line_number:
+            continue
+        occurrence_ids.append(
+            Finding.occurrence_id_for(finding_id, item_file, item_line, collection_skill_path=skill_path)
+        )
+    return occurrence_ids
+
+
+def _keep_higher_severity(mapping: dict[Any, str], key: Any, severity: str) -> None:
+    current = mapping.get(key)
+    if current is None or _severity_rank(severity) > _severity_rank(current):
+        mapping[key] = severity
+
+
+def _resolve_occurrence_severity(
+    group: dict[str, Any],
+    raw: dict[str, Any],
+    covered_severity: str | None,
+    result_group_severity: str | None,
+) -> str:
+    group_severity = _text(group.get("severity")).strip().lower()
+    raw_severity = _text(raw.get("severity")).strip().lower()
+    if covered_severity is not None:
+        if (
+            group_severity
+            and result_group_severity is not None
+            and _severity_rank(group_severity) > _severity_rank(result_group_severity)
+        ):
+            return group_severity
+        return covered_severity
+    return raw_severity or group_severity
+
+
+def _validator_names(values: object) -> frozenset[str]:
+    return frozenset(name.strip() for name in _list(values) if isinstance(name, str) and name.strip())
+
+
+def _occurrence_validators(raw: dict[str, Any], group_validators: frozenset[str]) -> frozenset[str]:
+    validators = set(_validator_names(raw.get("validators")))
+    raw_validator = raw.get("validator")
+    if isinstance(raw_validator, str) and raw_validator.strip():
+        validators.add(raw_validator.strip())
+    return frozenset(validators) if validators else group_validators
+
+
+def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
+    """Validators that ran in ``report``, or ``None`` when ``results`` is absent.
+
+    A cleanly skipped result does not count as coverage.
+    """
+    rows = report.get("results") if isinstance(report, dict) else None
+    if not isinstance(rows, list):
+        return None
+    covered: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if _is_skipped_result(row):
+            continue
+        validator = row.get("validator")
+        if isinstance(validator, str) and validator.strip():
+            covered.add(validator.strip())
+    return frozenset(covered)
+
+
+def _is_skipped_result(row: dict[str, Any]) -> bool:
+    """Whether one ``results[]`` row was cleanly skipped.
+
+    A non-string ``status`` (for example a list) is malformed input, so it
+    raises ``ReportDiffError`` instead of a ``TypeError`` from set membership.
+    """
+    status = row.get("status")
+    if status is not None and not isinstance(status, str):
+        raise ReportDiffError("not a SkillEvaluator JSON report: result status must be a string")
+    return bool(row.get("skipped") or status in {"skipped", "not_run"})
+
+
+def _is_covered(validators: frozenset[str], coverage: frozenset[str] | None) -> bool:
+    if coverage is None or not validators:
+        return True
+    return bool(validators & coverage)
+
+
+def _coverage_warning(
+    base_coverage: frozenset[str] | None,
+    new_coverage: frozenset[str] | None,
+) -> str | None:
+    if base_coverage is None or new_coverage is None:
+        return None
+    missing_in_base = sorted(new_coverage - base_coverage)
+    missing_in_new = sorted(base_coverage - new_coverage)
+    parts: list[str] = []
+    if missing_in_base:
+        names = ", ".join(_one_line(name) for name in missing_in_base)
+        parts.append(f"base report did not run {names}")
+    if missing_in_new:
+        names = ", ".join(_one_line(name) for name in missing_in_new)
+        parts.append(f"new report did not run {names}")
+    if not parts:
+        return None
+    detail = "; ".join(parts)
+    return f"warning: validator coverage differs ({detail}); findings from uncovered validators are excluded"
+
+
+def _occurrence(
+    group: dict[str, Any],
+    finding_id: str,
+    raw: dict[str, Any],
+    occurrence_id: str,
+    severity: str,
+) -> DiffOccurrence:
+    line_number = raw.get("line_number")
+    if isinstance(line_number, bool) or not isinstance(line_number, int):
+        line_number = None
+    file_path = raw.get("file_path")
+    suggestion = group.get("suggestion")
+    return DiffOccurrence(
+        finding_id=finding_id,
+        occurrence_id=occurrence_id,
+        severity=severity,
+        category=_text(group.get("category")),
+        check_name=_text(group.get("check_name")),
+        message=_text(group.get("message")),
+        file_path=file_path if isinstance(file_path, str) and file_path else None,
+        line_number=line_number,
+        suggestion=suggestion if isinstance(suggestion, str) else None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _SkillScore:
+    """One score record: the skill's display name, its catalog path if known, and the score."""
+
+    name: str
+    path: str | None
+    score: float
+
+
+def _skill_scores(report: dict[str, Any]) -> list[_SkillScore]:
+    """Per-skill score records from a ``-r json`` report.
+
+    A single skill is ``results[].quality`` and the same dict in
+    ``quality_summary``, both with ``skill_name``. A catalog stores the
+    collection average there (no ``skill_name``) and one dict per skill on
+    ``results[].quality_all``, each with the member's ``collection_skill_path``
+    in reports that record it. A plugin writes one ``results[].quality`` per
+    member skill. ``quality_summary`` mirrors the ``results[].quality`` dicts,
+    so it only adds names ``results`` lacks.
+    """
+    records: list[_SkillScore] = []
+    for row in _list(report.get("results")):
+        if not isinstance(row, dict):
+            continue
+        for item in [row.get("quality"), *_list(row.get("quality_all"))]:
+            record = _score_record(item)
+            if record is not None:
+                records.append(record)
+    named = {record.name for record in records}
+    for item in _list(report.get("quality_summary")):
+        record = _score_record(item)
+        if record is not None and record.name not in named:
+            records.append(record)
+    return records
+
+
+def _pair_scores(base: list[_SkillScore], new: list[_SkillScore]) -> tuple[tuple[SkillScoreDelta, ...], set[str]]:
+    """Pair score records across two reports, and the names left ambiguous.
+
+    A catalog names each member by its folder name, and qualifies that name
+    (``helper`` becomes ``team-a/helper``) once another member shares it, so
+    the name can change while the skill did not. When every record in both
+    reports carries its catalog path, records pair on that path and show the
+    new report's name. Otherwise they pair on name. A key carried by more than
+    one record in a report is not compared.
+    """
+    by_path = bool(base) and bool(new) and all(record.path for record in (*base, *new))
+
+    def index(records: list[_SkillScore]) -> tuple[dict[str, _SkillScore], set[str]]:
+        counts = Counter((record.path if by_path else record.name) or "" for record in records)
+        keyed = {(record.path if by_path else record.name) or "": record for record in records}
+        return keyed, {key for key, count in counts.items() if count > 1}
+
+    base_keyed, base_ambiguous = index(base)
+    new_keyed, new_ambiguous = index(new)
+    ambiguous_keys = base_ambiguous | new_ambiguous
+    ambiguous = {keyed[key].name for keyed in (base_keyed, new_keyed) for key in ambiguous_keys if key in keyed}
+    pairs = []
+    for key in (base_keyed.keys() | new_keyed.keys()) - ambiguous_keys:
+        old, current = base_keyed.get(key), new_keyed.get(key)
+        shown = current if current is not None else base_keyed[key]
+        pairs.append(SkillScoreDelta(shown.name, old.score if old else None, current.score if current else None))
+    return tuple(sorted(pairs, key=lambda item: item.name)), ambiguous
+
+
+def _score_record(payload: object) -> _SkillScore | None:
+    if not isinstance(payload, dict):
+        return None
+    name = payload.get("skill_name")
+    score = _finite_number(payload.get("overall_score"))
+    if not isinstance(name, str) or not name.strip() or score is None:
+        return None
+    path = payload.get("collection_skill_path")
+    return _SkillScore(name.strip(), path.strip() if isinstance(path, str) and path.strip() else None, score)
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _version_warning(base: dict[str, Any], new: dict[str, Any]) -> str | None:
+    if base.get("version") == new.get("version"):
+        return None
+    base_version = _version_text(base.get("version"))
+    new_version = _version_text(new.get("version"))
+    return (
+        "warning: reports were produced by different SkillEvaluator versions "
+        f"({base_version} and {new_version}); "
+        "finding IDs are stable within a release line but rule wording can change"
+    )
+
+
+def _version_text(value: object) -> str:
+    if isinstance(value, str):
+        return _one_line(value)
+    return _one_line(json.dumps(value, default=str, ensure_ascii=False))
+
+
+def _severity_rank(severity: str) -> int:
+    return _SEVERITY_ORDER.get(severity, len(_SEVERITY_ORDER))
+
+
+def _sort_key(item: DiffOccurrence) -> tuple[int, str, int, str, str]:
+    line = item.line_number if item.line_number is not None else -1
+    return (-_severity_rank(item.severity), item.file_path or "", line, item.finding_id, item.occurrence_id)
+
+
+def _changed_sort_key(item: SeverityChange) -> tuple[int, int, str, int, str, str]:
+    line = item.line_number if item.line_number is not None else -1
+    return (
+        -_severity_rank(item.new_severity),
+        -_severity_rank(item.base_severity),
+        item.file_path or "",
+        line,
+        item.finding_id,
+        item.occurrence_id,
+    )
+
+
+def _format_score(value: float, *, signed: bool = False) -> str:
+    rounded = round(value, 1)
+    text = str(int(rounded)) if rounded == int(rounded) else f"{rounded:.1f}"
+    if signed and not text.startswith("-"):
+        return f"+{text}"
+    return text
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _one_line(text: str) -> str:
+    """Collapse whitespace and drop terminal controls from report-controlled text."""
+    return " ".join(strip_terminal_controls(text).split())

@@ -403,17 +403,22 @@ class QualityScoreValidator(ValidatorBase):
         for skill_dir in skill_dirs:
             sub = self._validate_single_skill(skill_dir)
             name = labels[skill_dir]
+            member_path = skill_dir.resolve().relative_to(root.resolve()).as_posix()
             if not sub.gate_failures:
                 # Policy can raise or lower these findings after aggregation.
                 # Independent score/parse gates must keep their failing member.
                 for finding in sub.findings:
                     finding.metadata.update(
                         collection_skill=name,
-                        collection_skill_path=skill_dir.resolve().relative_to(root.resolve()).as_posix(),
+                        collection_skill_path=member_path,
                     )
             result.merge_with_prefix(sub, name)
             if sub.metadata.get("quality_scores"):
-                all_quality.append({**sub.metadata["quality_scores"], "skill_name": name})
+                # The label gains a parent folder once another member shares its
+                # name; the path stays put, so a report diff pairs scores on it.
+                all_quality.append(
+                    {**sub.metadata["quality_scores"], "skill_name": name, "collection_skill_path": member_path}
+                )
 
         if all_quality:
             result.metadata["quality_scores_all"] = all_quality
@@ -470,6 +475,9 @@ class QualityScoreValidator(ValidatorBase):
             result.fail_gate(
                 f"Cannot compute quality score for {manifest}: frontmatter exceeds the YAML complexity limits ({exc})"
             )
+            # No score means the skill was not analyzed; a catalog average or
+            # a report diff must not read its missing findings as fixed.
+            result.mark_scan_incomplete("quality")
             return result
         if frontmatter_data:
             qs.has_frontmatter = True

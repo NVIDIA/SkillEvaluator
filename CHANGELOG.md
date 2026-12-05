@@ -103,6 +103,11 @@ All notable changes to SkillEvaluator are documented in this file.
   leave the directory unknown. Each other command of the sequence keeps
   its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
   or `sh -c`, and traces that create links keep the finding.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
+  property, or a property with a null `description`. It stopped with a
+  traceback instead, so no operations were listed. A boolean schema is listed
+  as `"schema": true` or `"schema": false`, as for parameters.
 
 ## 1.4.0 - 2026-12-02
 

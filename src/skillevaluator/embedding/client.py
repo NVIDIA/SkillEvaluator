@@ -174,7 +174,13 @@ class EmbeddingClient:
             client_kwargs["http_client"] = self._http_client
         if self._timeout is not None:
             client_kwargs["timeout"] = self._timeout
-        self._client = OpenAI(**client_kwargs)
+        client = OpenAI(**client_kwargs)
+        if config.provider == "aimlapi":
+            # The SDK reads OPENAI_ORG_ID and OPENAI_PROJECT_ID from the
+            # environment; they belong to OpenAI and must not reach AI/ML API.
+            client.organization = None
+            client.project = None
+        self._client = client
         return self._client
 
     def embed(self, texts: list[str]) -> list[list[float]]:

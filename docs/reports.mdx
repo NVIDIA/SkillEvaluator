@@ -113,7 +113,8 @@ for the run. Publish the file (Pages, a gist, or a branch) and embed it:
 A recorded quality score uses the label `skill quality` and the message
 `<score>/100 <grade>`. Several skills show the lowest score followed by `(N skills)`.
 Color is bright green from 90, green from 80, yellow from 70, orange from 50,
-and red below 50. A failed run is always red and an incomplete scan is light
+and red below 50, but never brighter than the band of the grade shown: a score
+stored as 90.0 with grade B is green. A failed run is always red and an incomplete scan is light
 grey. The color follows the required-gate headline only, not publication
 eligibility: a `validate` run that skipped Tier 2 and Tier 3 can still show a
 passing color. With no quality score, the label is `skillevaluator` and the

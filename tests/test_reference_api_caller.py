@@ -263,16 +263,38 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
             {
                 "fields": [
                     {"name": "name", "type": "string", "required": True, "description": ""},
-                    {"name": "extra", "type": "string", "required": False, "description": ""},
+                    {"name": "extra", "schema": True, "required": False, "description": ""},
                 ],
             },
         ),
-        (True, {"type": "object"}),
+        (
+            {"properties": {"name": {"type": "string", "description": 42}, "extra": False}},
+            {
+                "fields": [
+                    {"name": "name", "type": "string", "required": False, "description": ""},
+                    {"name": "extra", "schema": False, "required": False, "description": ""},
+                ],
+            },
+        ),
+        (
+            {"properties": {"name": None}},
+            {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
+        ),
+        (True, {"schema": True}),
+        (False, {"schema": False}),
+        (None, {"type": "object"}),
     ],
-    ids=["boolean-property-null-description", "boolean-schema"],
+    ids=[
+        "true-property-null-description",
+        "false-property-non-string-description",
+        "null-property",
+        "true-schema",
+        "false-schema",
+        "null-schema",
+    ],
 )
 def test_request_bodies_with_boolean_schemas_or_null_descriptions_preserve_operations(
-    schema: dict | bool, expected: dict
+    schema: dict | bool | None, expected: dict
 ) -> None:
     parser = _load_script("parse_openapi")
     spec = {

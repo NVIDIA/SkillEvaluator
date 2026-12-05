@@ -53,7 +53,8 @@ def build_report_diff_command(
         then by file in line order, so a moved line stays unchanged. Findings
         from validators that only one report ran are excluded with a warning.
         Exit 0 unless ``--fail-on-new`` matches. Exit 2 when an input is
-        unreadable, not a SkillEvaluator JSON report, or incomplete. A version
+        unreadable, not a SkillEvaluator JSON report, or incomplete, or with
+        ``--fail-on-new`` when no validator ran in both reports. A version
         mismatch warns and still compares.
         """
         from skillevaluator.reporting.console_ui import make_view_console
@@ -73,6 +74,11 @@ def build_report_diff_command(
         render_text(compared, make_view_console())
         if json_path is not None:
             _write_diff(json_path, render_json(compared))
+        if fail_on_new is not None and not compared.comparable:
+            raise _ReportInputError(
+                "no validator ran in both reports, so no finding was compared; "
+                "--fail-on-new needs at least one validator in common"
+            )
         if fail_on_new is not None and any(reaches_threshold(item.severity, fail_on_new) for item in compared.new):
             raise SystemExit(1)
 

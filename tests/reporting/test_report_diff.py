@@ -586,13 +586,22 @@ def test_min_severity_without_fail_on_new_is_a_usage_error(tmp_path: Path) -> No
     assert "--min-severity needs --fail-on-new" in result.output
 
 
-def test_fixed_findings_do_not_fail_the_gate(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("fixed_severity", "gate"),
+    [
+        (Severity.LOW, ["--fail-on-new"]),
+        (Severity.HIGH, ["--fail-on-new", "--min-severity", "high"]),
+    ],
+)
+def test_fixed_findings_do_not_fail_the_gate(tmp_path: Path, fixed_severity: Severity, gate: list[str]) -> None:
+    """A fixed finding at or above the threshold must not trip the gate."""
     base = tmp_path / "before.json"
     new = tmp_path / "after.json"
-    _write(base, _document([_stable(), _other()]))
+    fixed = _finding("description_length", "Description is shorter than 20 characters", severity=fixed_severity, line=4)
+    _write(base, _document([_stable(), fixed]))
     _write(new, _document([_stable()]))
 
-    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--fail-on-new", "--min-severity", "high"])
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), *gate])
 
     assert result.exit_code == 0, result.output
     assert "Findings: 0 new, 1 fixed, 1 unchanged" in result.output

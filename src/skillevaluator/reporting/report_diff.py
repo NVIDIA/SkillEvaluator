@@ -134,7 +134,8 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
 
     A scan that did not finish lists fewer findings than the skill has, so
     diffing it would show findings as fixed. That is any scan in
-    ``incomplete_scans``, or a quality result that ran but has no score.
+    ``incomplete_scans``, a rubric run whose judging failed, or a quality
+    result that ran but has no score.
     """
     scans = [str(item) for item in _list(report.get("incomplete_scans"))]
     rows = [row for row in _list(report.get("results")) if isinstance(row, dict)]
@@ -142,10 +143,19 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
         scans.extend(str(item) for item in _list(row.get("incomplete_scans")))
     if scans:
         return "scan did not finish: " + ", ".join(_one_line(item) for item in dict.fromkeys(scans))
+    # A failed rubric run, including a catalog run where any member failed,
+    # replaces its criterion findings with one failure finding.
+    if any(_rubric_failed(item) for item in (report, *rows)):
+        return "rubric evaluation did not finish"
     for row in rows:
         if row.get("validator") == "QUALITY" and not row.get("skipped") and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"
     return None
+
+
+def _rubric_failed(item: dict[str, Any]) -> bool:
+    rubric = item.get("rubric_eval")
+    return isinstance(rubric, dict) and rubric.get("execution_status") == "failed"
 
 
 def _has_score(quality: object) -> bool:

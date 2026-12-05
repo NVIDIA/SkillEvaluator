@@ -29,7 +29,8 @@ All notable changes to SkillEvaluator are documented in this file.
   introduced, findings it fixed, and per-skill quality score movement.
   `--fail-on-new` exits 1 only for new findings at or above a severity (`low`
   when the flag is bare). `--json PATH` writes the diff. Unreadable,
-  non-report, or incomplete input exits 2. A version mismatch warns and still
+  non-report, or incomplete input (an unfinished scan, a failed rubric run, or
+  quality without a score) exits 2. A version mismatch warns and still
   compares. A finding whose line moved, or a scan from another checkout
   directory, stays unchanged. Findings from validators that only one report ran
   (or that the other report cleanly skipped) are excluded from `new` and `fixed`

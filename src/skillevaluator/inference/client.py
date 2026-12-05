@@ -664,6 +664,11 @@ class LLMClient:
         if self._timeout is not None:
             client_kwargs["timeout"] = self._timeout
         client = OpenAI(**client_kwargs)
+        if config.provider == "aimlapi":
+            # The SDK reads OPENAI_ORG_ID and OPENAI_PROJECT_ID from the
+            # environment; they belong to OpenAI and must not reach AI/ML API.
+            client.organization = None
+            client.project = None
         if (
             config.base_url is not None
             and not _is_canonical_openai_base_url(config.base_url)

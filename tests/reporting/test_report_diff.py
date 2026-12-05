@@ -898,14 +898,26 @@ def test_parent_relative_target_path_sets_no_checkout_prefix() -> None:
     assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 1, 0)
 
 
-def test_same_located_root_leaves_the_skill_file_vote_in_charge() -> None:
+def test_same_located_root_keeps_a_moved_skill_file_new_and_fixed() -> None:
+    """One checkout root in both reports means no prefix change, so a moved SKILL.md is not paired back."""
+
     def scan(folder: str) -> dict:
         document = _document([_stable_at(f"/work/skills/my-skill/{folder}/nested/SKILL.md", 2)])
         document["target_path"] = "skills/my-skill"
         return document
 
     diff = diff_reports(scan("a"), scan("b"))
-    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 1, 0)
+
+
+def test_same_located_root_reports_a_skill_moved_between_teams() -> None:
+    def scan(team: str) -> dict:
+        document = _document([_stable_at(f"/repo/skills/{team}/helper/SKILL.md", 2)])
+        document["target_path"] = "skills"
+        return document
+
+    diff = diff_reports(scan("team-a"), scan("team-b"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 1, 0)
 
 
 def test_percent_encoded_url_target_path_locates_the_checkout_prefix() -> None:

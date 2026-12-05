@@ -744,6 +744,29 @@ def test_tool_result_repeated_in_the_final_response_does_not_hide_a_dropped_sect
             assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results"]
 
 
+def test_accuracy_and_goal_bundles_keep_the_newest_tool_results_that_fit() -> None:
+    # Beside a short final response, the default budgets hold five excerpts of
+    # 1,500 characters for accuracy and seven for goal accuracy, not the six
+    # and twelve newest they read. The judges get the newest that fit, each
+    # whole. A short older result that would fit as well stays out, so an
+    # older result never stands in for a newer one that was left out.
+    results = [f"RESULT_{idx:02d} begins\n" + "log line\n" * 300 + f"RESULT_{idx:02d} ends" for idx in range(13)]
+    results[4] = "RESULT_04 ends: 3 passed"
+    traj = _tool_result_steps(results)
+
+    for module in (atif_helpers, _load_harbor_template_module()):
+        bundles = module.build_metric_evidence_bundles(traj, "Run the checks and report.")
+        for metric, kept in (("accuracy", 5), ("goal_accuracy", 7)):
+            evidence = bundles[metric]["prompt_evidence"]
+            found = [idx for idx in range(12, -1, -1) if f"RESULT_{idx:02d} ends" in evidence]
+            assert found == list(range(12, 12 - kept, -1))
+            assert found == sorted(found, key=lambda idx: evidence.index(f"RESULT_{idx:02d} ends"))
+            assert evidence.count("...[truncated]...") == kept
+            assert bundles[metric]["omitted"]["count"] == 1
+            assert bundles[metric]["omitted"]["truncated"] is True
+            assert bundles[metric]["omitted"]["incomplete_sections"] == ["tool results", "older tool results"]
+
+
 @pytest.mark.parametrize("length", [3000, 60_000], ids=["over-the-allowance", "far-over-the-allowance"])
 def test_long_tool_result_is_masked_before_it_is_cut(length: int) -> None:
     # A value that a cut would go through is masked while it is still whole,

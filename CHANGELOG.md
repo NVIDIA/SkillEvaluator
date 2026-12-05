@@ -27,6 +27,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The api-caller reference skill's `call_api.py` sends `--params` booleans as
+  `true`/`false`, `null` as `null`, and a list as one `key=value` pair per item
+  (`tags=a&tags=b`), both for `--url` and for an OpenAPI operation's query
+  string. They went out as Python values, `True`, `None` and
+  `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

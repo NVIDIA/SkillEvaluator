@@ -45,11 +45,18 @@ All notable changes to SkillEvaluator are documented in this file.
   `report-diff` pairs catalog quality scores on that path when both reports
   record it, so a member whose label gains a parent folder still compares, and
   falls back to pairing by skill name for older reports.
-- `quality-check` marks a skill whose frontmatter is too large to score as an
-  incomplete scan, so the report status is `incomplete` rather than `failed`.
-
 ### Changed
 
+- Commands that run the quality check, such as `quality-check` and `tier1`,
+  now report a skill whose frontmatter is too large to score with
+  `overall_status` and `publication_status` set to `incomplete` instead of
+  `failed` and `fail`, and list `quality` in `incomplete_scans`. The exit code
+  stays 1. Until now `incomplete` meant a scanner that produced no evidence;
+  here the cause is the skill's own frontmatter, and the scan stays incomplete
+  until that frontmatter is fixed. The skill has no quality score, so
+  `report-diff` refuses the report with exit 2 instead of listing its earlier
+  quality findings as fixed, also in a catalog report where other members
+  still have scores.
 - `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
   `lint-scripts` on one skill folder list that skill once in the JSON `skills`
   and `contributors` arrays, under its folder name, also when the run reports

@@ -29,15 +29,14 @@ def build_report_diff_command(
     @click.argument("new", metavar="NEW", type=click.Path(path_type=Path))
     @click.option(
         "--fail-on-new",
-        is_flag=False,
-        flag_value="low",
+        is_flag=True,
+        help="Exit 1 when a new finding is at or above --min-severity.",
+    )
+    @click.option(
+        "--min-severity",
         default=None,
         type=click.Choice(_SEVERITIES, case_sensitive=False),
-        help=(
-            "Exit 1 when a new finding is at or above this severity. "
-            "With no value, the threshold is low, so info does not fail. "
-            "Pass it after the report paths, or as --fail-on-new=high."
-        ),
+        help="Lowest severity that fails --fail-on-new. Default: low, so info does not fail.",
     )
     @click.option(
         "--json",
@@ -45,14 +44,15 @@ def build_report_diff_command(
         type=click.Path(dir_okay=False, path_type=Path),
         help="Write the machine-readable diff to this path.",
     )
-    def report_diff(base: Path, new: Path, fail_on_new: str | None, json_path: Path | None) -> None:
+    def report_diff(base: Path, new: Path, fail_on_new: bool, min_severity: str | None, json_path: Path | None) -> None:
         """Compare two JSON reports and list new and fixed findings.
 
         BASE is the earlier ``-r json`` report and NEW is the report to review.
         Findings match on stable finding ID and per-location occurrence ID,
         then by file in line order, so a moved line stays unchanged. Findings
         from validators that only one report ran are excluded with a warning.
-        Exit 0 unless ``--fail-on-new`` matches. Exit 2 when an input is
+        Exit 0 unless ``--fail-on-new`` finds a new finding at or above
+        ``--min-severity`` (default ``low``). Exit 2 when an input is
         unreadable, not a SkillEvaluator JSON report, or incomplete, or with
         ``--fail-on-new`` when no validator ran in both reports. A version
         mismatch warns and still compares.
@@ -67,6 +67,9 @@ def build_report_diff_command(
             render_text,
         )
 
+        if min_severity is not None and not fail_on_new:
+            raise click.UsageError("--min-severity needs --fail-on-new")
+        threshold = min_severity or "low"
         try:
             compared = diff_reports(load_report(base), load_report(new))
         except ReportDiffError as exc:
@@ -74,12 +77,12 @@ def build_report_diff_command(
         render_text(compared, make_view_console())
         if json_path is not None:
             _write_diff(json_path, render_json(compared))
-        if fail_on_new is not None and not compared.comparable:
+        if fail_on_new and not compared.comparable:
             raise _ReportInputError(
                 "no validator ran in both reports, so no finding was compared; "
                 "--fail-on-new needs at least one validator in common"
             )
-        if fail_on_new is not None and any(reaches_threshold(item.severity, fail_on_new) for item in compared.new):
+        if fail_on_new and any(reaches_threshold(item.severity, threshold) for item in compared.new):
             raise SystemExit(1)
 
     return report_diff

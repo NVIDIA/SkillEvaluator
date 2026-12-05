@@ -466,7 +466,9 @@ def test_fail_on_new_threshold(tmp_path: Path, threshold: str | None, severity: 
     new = tmp_path / "after.json"
     _write(base, _document([_stable()]))
     _write(new, _document([_stable(), _finding("added_check", "Added after the baseline", severity=severity, line=8)]))
-    args = ["report-diff", str(base), str(new), "--fail-on-new" if threshold is None else f"--fail-on-new={threshold}"]
+    args = ["report-diff", str(base), str(new), "--fail-on-new"]
+    if threshold is not None:
+        args += ["--min-severity", threshold]
 
     result = CliRunner().invoke(cli, args)
 
@@ -559,13 +561,38 @@ def test_json_output_ignores_planted_temp_symlink(tmp_path: Path) -> None:
     assert planted.resolve() == victim.resolve()
 
 
+def test_fail_on_new_accepts_options_before_report_paths(tmp_path: Path) -> None:
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    _write(base, _document([_stable()]))
+    _write(
+        new, _document([_stable(), _finding("added_check", "Added after the baseline", severity=Severity.HIGH, line=8)])
+    )
+
+    bare = CliRunner().invoke(cli, ["report-diff", "--fail-on-new", str(base), str(new)])
+    above = CliRunner().invoke(cli, ["report-diff", "--fail-on-new", "--min-severity", "critical", str(base), str(new)])
+
+    assert bare.exit_code == 1, bare.output
+    assert above.exit_code == 0, above.output
+
+
+def test_min_severity_without_fail_on_new_is_a_usage_error(tmp_path: Path) -> None:
+    base = tmp_path / "before.json"
+    _write(base, _document([_stable()]))
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(base), "--min-severity", "high"])
+
+    assert result.exit_code == 2
+    assert "--min-severity needs --fail-on-new" in result.output
+
+
 def test_fixed_findings_do_not_fail_the_gate(tmp_path: Path) -> None:
     base = tmp_path / "before.json"
     new = tmp_path / "after.json"
     _write(base, _document([_stable(), _other()]))
     _write(new, _document([_stable()]))
 
-    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--fail-on-new", "high"])
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--fail-on-new", "--min-severity", "high"])
 
     assert result.exit_code == 0, result.output
     assert "Findings: 0 new, 1 fixed, 1 unchanged" in result.output
@@ -1293,7 +1320,9 @@ def test_failed_rubric_run_makes_the_report_incomplete(tmp_path: Path) -> None:
         bad = tmp_path / f"{name}.json"
         _write(bad, report)
         for args in ((good, bad), (bad, good)):
-            result = CliRunner().invoke(cli, ["report-diff", *map(str, args), "--fail-on-new=critical"])
+            result = CliRunner().invoke(
+                cli, ["report-diff", *map(str, args), "--fail-on-new", "--min-severity", "critical"]
+            )
             assert result.exit_code == 2, result.output
             assert "rubric evaluation did not finish" in result.output
 
@@ -1673,7 +1702,7 @@ def test_uncovered_high_sibling_does_not_raise_covered_low_severity_gate(tmp_pat
         ValidationResult(validator_name="OPTIONAL_REVIEW"),
     )
 
-    # Without an uncovered sibling, a new LOW occurrence passes --fail-on-new=high.
+    # Without an uncovered sibling, a new LOW occurrence passes --min-severity high.
     low_only_docs = ValidationResult(validator_name="DOCUMENTATION")
     low_only_docs.add_finding(doc_issue(Severity.LOW, 4))
     low_only = render(low_only_docs)
@@ -1754,7 +1783,16 @@ def test_uncovered_high_sibling_does_not_raise_covered_low_severity_gate(tmp_pat
     ):
         diff_json = tmp_path / f"{tag}-diff.json"
         res = runner.invoke(
-            cli, ["report-diff", str(base_file), str(target_file), "--fail-on-new=high", "--json", str(diff_json)]
+            cli,
+            [
+                "report-diff",
+                str(base_file),
+                str(target_file),
+                "--fail-on-new",
+                "--min-severity=high",
+                "--json",
+                str(diff_json),
+            ],
         )
         assert res.exit_code == 0, res.output
         payload = json.loads(diff_json.read_text(encoding="utf-8"))
@@ -1766,7 +1804,9 @@ def test_uncovered_high_sibling_does_not_raise_covered_low_severity_gate(tmp_pat
         (base_file, comparable_high_file),
         (base_both_file, uncovered_high_file),
     ):
-        res = runner.invoke(cli, ["report-diff", str(base_path), str(target_file), "--fail-on-new=high"])
+        res = runner.invoke(
+            cli, ["report-diff", str(base_path), str(target_file), "--fail-on-new", "--min-severity=high"]
+        )
         assert res.exit_code == 1, res.output
         assert "  HIGH      " in res.output
         assert "  LOW       " in res.output
@@ -1813,7 +1853,9 @@ def test_folded_occurrences_preserve_per_validator_severity(tmp_path: Path) -> N
     new_file = tmp_path / "new.json"
     _write(base_file, base)
     _write(new_file, new)
-    result = CliRunner().invoke(cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new=high"])
+    result = CliRunner().invoke(
+        cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new", "--min-severity=high"]
+    )
     assert result.exit_code == 0, result.output
 
 
@@ -1871,7 +1913,9 @@ def test_folded_occurrences_of_a_folder_report_keep_per_validator_severity(tmp_p
     new_file = tmp_path / "new.json"
     _write(base_file, base)
     _write(new_file, new)
-    result = CliRunner().invoke(cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new=high"])
+    result = CliRunner().invoke(
+        cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new", "--min-severity=high"]
+    )
     assert result.exit_code == 0, result.output
 
 

@@ -483,8 +483,9 @@ def _line_key(item: DiffOccurrence) -> tuple[int, str]:
 def reaches_threshold(severity: str, threshold: str) -> bool:
     """Whether ``severity`` is at or above ``threshold``.
 
-    An unrecognized severity fails closed. ``info`` is below ``low``, so a
-    bare ``--fail-on-new`` (threshold ``low``) ignores informational findings.
+    An unrecognized severity fails closed. ``info`` is below ``low``, so
+    ``--fail-on-new`` with the default ``--min-severity low`` ignores
+    informational findings.
     """
     floor = _SEVERITY_ORDER.get(threshold.strip().lower())
     if floor is None:

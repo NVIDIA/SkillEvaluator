@@ -1407,6 +1407,28 @@ def test_incomplete_report_exits_2(tmp_path: Path) -> None:
             assert needle in result.output
 
 
+def test_plugin_named_quality_result_without_a_score_is_incomplete(tmp_path: Path) -> None:
+    """Plugin validation renames QUALITY results to the validator's display name."""
+    good = tmp_path / "good.json"
+    _write(good, _document([_stable()]))
+    report = _document([_stable()])
+    for row in report["results"]:
+        if row["validator"] == "QUALITY":
+            row["validator"] = "Quality Score (4-Dimension Analysis)"
+    scored = tmp_path / "scored.json"
+    _write(scored, report)
+    assert load_report(scored)
+    for row in report["results"]:
+        if row["validator"] == "Quality Score (4-Dimension Analysis)":
+            row.pop("quality")
+    unscored = tmp_path / "unscored.json"
+    _write(unscored, report)
+    with pytest.raises(ReportDiffError, match="did not produce a score"):
+        load_report(unscored)
+    result = CliRunner().invoke(cli, ["report-diff", str(good), str(unscored), "--fail-on-new"])
+    assert result.exit_code == 2, result.output
+
+
 def test_incomplete_report_error_strips_terminal_controls(tmp_path: Path) -> None:
     good = tmp_path / "good.json"
     bad = tmp_path / "bad.json"

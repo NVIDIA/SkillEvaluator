@@ -7,10 +7,11 @@ All notable changes to SkillEvaluator are documented in this file.
 ### Added
 
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
-  `AIMLAPI_API_KEY` to run LLM-backed checks, judging, Tier 2 embeddings and
-  model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
-  Existing provider selection is unchanged. When `AIMLAPI_API_KEY` is the
-  only provider credential, `aimlapi` is selected automatically.
+  `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
+  Tier 3 live agents and the Tier 3 judge do not accept this provider. The
+  provider is used only when selected explicitly: `AIMLAPI_API_KEY` does not
+  take part in auto-selection or turn on Tier 1 LLM checks by default.
 - Dataset-first Tier 3 walkthrough: prepare and review cases before an explicit
   live evaluation, with a short dataset guide and concise run-settings page.
   Tier 1 and Tier 2 now have short first-run paths; detailed checks, policies,

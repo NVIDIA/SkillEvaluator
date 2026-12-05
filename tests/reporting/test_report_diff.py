@@ -688,6 +688,34 @@ def test_large_cross_checkout_diff_indexes_skill_suffixes() -> None:
     assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2_000)
 
 
+def test_deep_skill_paths_pair_across_checkouts_in_linear_work() -> None:
+    """Suffix matching walks a trie, so a very deep path costs one step per part."""
+    deep = "/".join(f"d{i}" for i in range(60_000))
+
+    def scan(root: str, tag: str) -> dict:
+        return {
+            "version": "1",
+            "finding_groups": [
+                {
+                    "finding_id": "SEF-name",
+                    "severity": "high",
+                    "category": "schema",
+                    "check_name": "name_consistency",
+                    "message": "Directory name 'x' doesn't match the skill name",
+                    "occurrences": [
+                        {"occurrence_id": f"{tag}-0", "file_path": f"{root}/{deep}/SKILL.md", "line_number": 2}
+                    ],
+                }
+            ],
+        }
+
+    started = time.monotonic()
+    diff = diff_reports(scan("/work/base", "base"), scan("/work/new", "new"))
+
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 1)
+    assert time.monotonic() - started < 10
+
+
 def test_unmatched_or_ambiguous_skill_folder_casts_no_checkout_vote() -> None:
     base = _document([_stable_at("/work/base/a/SKILL.md", 2), _stable_at("/work/base/b/SKILL.md", 2)])
     new = _document([_stable_at("/work/new/a/SKILL.md", 2), _stable_at("/work/new/c/SKILL.md", 2)])

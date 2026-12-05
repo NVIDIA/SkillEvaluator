@@ -163,10 +163,15 @@ class SkillCheckCollector(pytest.Collector):
     def collect(self) -> Iterable[SkillCheckItem]:
         from skillevaluator.testing import skill_manifest, skill_roots_from_paths
 
-        roots = skill_roots_from_paths(self.paths, cwd=self.rootdir)
-        if not roots:
-            shown = ", ".join(str(path) for path in self.paths)
-            raise pytest.UsageError(f"--skillevaluator: no skills found under {shown}")
+        roots: list[Path] = []
+        empty: list[str] = []
+        for path in self.paths:
+            found = skill_roots_from_paths([path], cwd=self.rootdir)
+            if not found:
+                empty.append(str(path))
+            roots.extend(root for root in found if root not in roots)
+        if empty:
+            raise pytest.UsageError(f"--skillevaluator: no skills found under {', '.join(empty)}")
         names = _item_names(roots, self.rootdir)
         for skill_root, name in zip(roots, names, strict=True):
             yield SkillCheckItem.from_parent(

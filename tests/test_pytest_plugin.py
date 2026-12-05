@@ -261,3 +261,44 @@ def test_assert_skill_min_score_matches_the_quality_hook(tmp_path: Path) -> None
 
     assert str(caught.value) == _hook_lines(skill, tmp_path, min_score=100)
     assert "(min 100)" in str(caught.value)
+
+
+def test_flag_checks_skills_outside_the_rootdir(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = pytester.mkdir("project")
+    _write_skill(pytester.path / "shared-skills", "shared")
+    (project / "test_plain.py").write_text("def test_plain():\n    assert True\n", encoding="utf-8")
+    (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    result = _run(pytester, "--rootdir", str(project), "--skillevaluator", "../shared-skills", "-v")
+
+    result.assert_outcomes(passed=2)
+    assert "skill::shared" in result.stdout.str()
+
+
+def test_skill_roots_outside_cwd_are_kept(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    shared = _write_skill(tmp_path / "shared-skills", "shared")
+
+    assert skill_roots_from_paths([tmp_path / "shared-skills"], cwd=project) == [shared.resolve()]
+    assert skill_roots_from_paths([shared / "SKILL.md"], cwd=project) == [shared.resolve()]
+
+
+def test_assert_skill_finds_a_skill_under_an_excluded_folder_name(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path / "results" / "repo" / "skills", "demo")
+    (skill / "scripts").mkdir()
+
+    assert_skill(skill)
+    assert_skill(skill / "scripts")
+
+
+def test_assert_skill_checks_the_requested_skill_not_a_nested_one(tmp_path: Path) -> None:
+    outer = _write_skill(tmp_path, "outer", body=_BROKEN_SKILL_MD)
+    # A lowercase manifest sorts after ``inner/SKILL.md`` in a recursive scan.
+    (outer / "SKILL.md").rename(outer / "skill.md")
+    _write_skill(outer, "inner")
+
+    with pytest.raises(AssertionError) as caught:
+        assert_skill(outer)
+    assert "FAIL  outer  schema" in str(caught.value)

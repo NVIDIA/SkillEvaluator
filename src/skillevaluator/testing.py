@@ -11,12 +11,14 @@ in :mod:`skillevaluator.pytest_plugin` and is loaded only by pytest.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import pairwise
 from pathlib import Path
 
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_VARIANTS
 from skillevaluator.precommit import (
     CHECK_LINT_SCRIPTS,
     CHECKS,
+    _has_skill_manifest,
     collect_skill_roots,
     format_lint_findings,
     format_result_line,
@@ -64,6 +66,55 @@ def _existing_target(path: Path) -> Path:
         return path
 
 
+def _is_within(path: Path, boundary: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(boundary.resolve())
+    except (OSError, RuntimeError):
+        return True  # let collect_skill_roots apply its own containment check
+
+
+def nearest_skill_root(path: str | Path) -> Path | None:
+    """Return the skill that encloses *path*: *path* itself if it holds a manifest, else the nearest ancestor.
+
+    A manifest in a ``SCAN_EXCLUDED_DIRS`` folder of an enclosing skill (an
+    eval fixture, a version snapshot) is skipped for that enclosing skill.
+    Exclusions apply only below a skill, so a skill that happens to live
+    under a folder named ``results`` or ``evals`` is still found.
+    """
+    candidate = Path(path)
+    if candidate.name in SKILL_MANIFEST_VARIANTS or not candidate.is_dir():
+        candidate = candidate.parent
+    try:
+        start = candidate.resolve()
+    except (OSError, RuntimeError):
+        return None
+    with_manifest = [ancestor for ancestor in (start, *start.parents) if _has_skill_manifest(ancestor)]
+    for inner, outer in pairwise(with_manifest):
+        if not any(part in SCAN_EXCLUDED_DIRS for part in inner.relative_to(outer).parts):
+            return inner
+    return with_manifest[-1] if with_manifest else None
+
+
+def _roots_for_path(raw: str | Path, cwd: Path) -> list[Path]:
+    candidate = _existing_target(Path(raw))
+    if not candidate.is_absolute():
+        candidate = cwd / candidate
+    try:
+        is_dir = candidate.is_dir()
+    except OSError:
+        is_dir = False
+    inside = _is_within(candidate, cwd)
+    if is_dir:
+        manifests = _manifests_under(candidate)
+        if manifests:
+            # A directory outside *cwd* is its own lookup boundary.
+            return collect_skill_roots(manifests, cwd=cwd if inside else candidate)
+    if inside:
+        return collect_skill_roots([candidate], cwd=cwd)
+    root = nearest_skill_root(candidate)
+    return [] if root is None else [root]
+
+
 def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Path]:
     """Return skill roots for *paths*, scanning directories for child skills.
 
@@ -71,22 +122,13 @@ def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Pa
     ``SCAN_EXCLUDED_DIRS`` (``evals/``, ``.versions/``, and the other folders
     folder-mode validation skips). A file, or a directory with no manifest,
     is passed through :func:`skillevaluator.precommit.collect_skill_roots`.
+    Paths outside *cwd* are looked up from the path itself instead of being
+    dropped.
     """
-    inputs: list[Path] = []
+    roots: list[Path] = []
     for raw in paths:
-        candidate = _existing_target(Path(raw))
-        if not candidate.is_absolute():
-            candidate = cwd / candidate
-        try:
-            is_dir = candidate.is_dir()
-        except OSError:
-            is_dir = False
-        if is_dir:
-            manifests = _manifests_under(candidate)
-            inputs.extend(manifests or [candidate])
-        else:
-            inputs.append(candidate)
-    return collect_skill_roots(inputs, cwd=cwd)
+        roots.extend(root for root in _roots_for_path(raw, cwd) if root not in roots)
+    return roots
 
 
 def skill_manifest(skill_root: Path) -> Path:
@@ -130,14 +172,7 @@ def _skill_root(path: str | Path) -> Path | None:
     candidate = Path(path)
     if not candidate.is_absolute():
         candidate = Path.cwd() / candidate
-    try:
-        anchor = Path(candidate.resolve().anchor)
-    except OSError:
-        anchor = Path(candidate.anchor)
-    roots = skill_roots_from_paths([candidate], cwd=anchor)
-    if not roots:
-        return None
-    return roots[0]
+    return nearest_skill_root(_existing_target(candidate))
 
 
 def assert_skill(path: str | Path, *, min_score: int = QUALITY_DEFAULT_MIN_SCORE) -> None:

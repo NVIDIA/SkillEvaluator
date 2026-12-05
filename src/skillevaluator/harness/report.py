@@ -12,20 +12,19 @@ from typing import TYPE_CHECKING, Any
 
 from rich import box
 from rich.console import Console, Group
-from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from skillevaluator.harness.overlay import evaluate_profile, facts_for, load_profiles
-from skillevaluator.harness.plugin import evaluate_plugin, is_plugin_root, plugin_facts
+from skillevaluator.harness.evaluation import artifact_identity, evaluate_target
+from skillevaluator.harness.overlay import load_profiles
 from skillevaluator.reporting.console_ui import AMBER, BRIGHT, FAINT, GREEN, MUTED, RED, SPIN, TEXT, WIDTH
-from skillevaluator.validators.harness import HARNESS_METADATA_KEY, HarnessValidator
+from skillevaluator.validators.harness import HARNESS_METADATA_KEY
 
 if TYPE_CHECKING:
     from skillevaluator.models.result import ValidationResult
 
-FOOTER = "Doesn't change pass/fail."
+FOOTER = "Advisory by default; policy can change finding severities."
 VERBOSE_HINT = "  Details and fixes: -v"
 _STATUS = {
     "loads": ("✓", GREEN, "loads", TEXT),
@@ -52,13 +51,32 @@ def harness_block(results: Iterable[ValidationResult]) -> Block:
 
 
 def harness_note(block: Block) -> str | None:
-    """One-line verdict note naming the harnesses that drop or degrade the skill(s)."""
+    """Summarize affected artifacts and harnesses by verdict."""
     parts = []
-    for status, verb in (("not_loaded", "won't load in"), ("degraded", "loads degraded in")):
-        skills = [skill for skill, rows in block.items() if any(row["status"] == status for row in rows)]
-        names = sorted({row["harness"] for rows in block.values() for row in rows if row["status"] == status})
+    for status, limited, verb in (
+        ("not_loaded", None, "won't load in"),
+        ("degraded", False, "loads degraded in"),
+        ("degraded", True, "needs further assessment in"),
+    ):
+        matched = [
+            (source, row)
+            for source, rows in block.items()
+            for row in rows
+            if row["status"] == status
+            and (
+                limited is None
+                or (row.get("coverage", "assessed") != "assessed" or row.get("delivery_status") == "conditional")
+                == limited
+            )
+        ]
+        artifacts = {artifact_identity(source, row) for source, row in matched}
+        names = sorted({row["harness"] for _, row in matched})
         if names:
-            subject = "skill" if len(skills) == 1 else f"{len(skills)} skills"
+            kinds = {kind for kind, _ in artifacts}
+            noun = "skill" if kinds == {"skill"} else "plugin" if kinds == {"plugin"} else "artifact"
+            subject = noun if len(artifacts) == 1 else f"{len(artifacts)} {noun}s"
+            if limited and len(artifacts) > 1:
+                verb = "need further assessment in"
             parts.append(f"{subject} {verb} {', '.join(names)}")
     return " · ".join(parts) or None
 
@@ -122,7 +140,7 @@ def _compact_grid(rows: list[dict[str, Any]]) -> Table | None:
 
 def _catalog_line(rows: list[dict[str, Any]]) -> Text | None:
     catalog = next((row["catalog"] for row in rows if row.get("catalog")), None)
-    if not catalog or catalog["size"] < 2:
+    if not catalog or catalog.get("size", 0) < 2:
         return None
     folder = catalog["folder"].replace(str(Path.home()), "~", 1) if catalog["folder"] else "this folder"
     return Text.assemble(
@@ -220,6 +238,11 @@ def harness_panel(
         if catalog is not None:
             parts.extend([catalog, Text()])
         parts.append(_summary_line(rows, f"{Path(skill).name}   " if many else ""))
+        if rows and rows[0].get("parent_plugin"):
+            parts.append(Text("Skill content; delivery requires the parent plugin to load.", MUTED))
+        coverage = sorted({row["coverage"] for row in rows if row.get("coverage", "assessed") != "assessed"})
+        if coverage:
+            parts.append(Text(f"Coverage: {', '.join(coverage)}", AMBER))
         grid = _detail_grid(rows, verbose) if verbose else _compact_grid(rows)
         if grid is not None:
             parts.extend([Text(), grid])
@@ -260,9 +283,10 @@ def schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Ite
     """Report Tier 1 schema issues for the skills in a harness compatibility block."""
     from skillevaluator.validators.schema import SchemaValidator
 
-    plugin_entry = plugin_key(target)
-    for skill in block:
-        if skill == plugin_entry:
+    for skill, rows in block.items():
+        # Bundled children were assessed from a bounded snapshot. Do not open
+        # their original trees again just to produce an optional schema hint.
+        if not rows or rows[0].get("artifact_type") != "skill" or rows[0].get("parent_plugin"):
             continue
         skill_path = Path(skill)
         names = [p.name for p in skill_path.iterdir()] if skill_path.is_dir() else []
@@ -295,52 +319,17 @@ def run_harness_check(
     config: dict[str, Any] | None = None,
     skill_manifest: Path | None = None,
 ) -> Block:
-    """Evaluate a normalized target directory and any explicitly selected skill manifest."""
+    """Render the typed skill/plugin assessment used by the Tier 1 validator."""
     profiles = load_profiles(harness, profiles_dir)
-    finder = HarnessValidator()
-    # pi 1.6.0 also loads a mixed-case Skill.md; an explicit manifest argument
-    # whose name casefolds to skill.md stands for its folder even though the
-    # canonical variants are absent.
-    skills = (
-        [target]
-        if skill_manifest is not None or finder._is_skill_directory(target)
-        else finder._find_all_skills(target)
-    )
-    manifests = {target: skill_manifest} if skill_manifest is not None else None
     width = max(60, min(WIDTH, console.width))
-    block: Block = {}
-    if is_plugin_root(target):
-        facts = plugin_facts(target)
-        rows = [evaluate_plugin(profile, facts, config).to_dict() for profile in profiles]
-        console.print(
-            harness_panel(
-                {str(target): rows},
-                title=f"Plugin compatibility · {facts['plugin_name']}",
-                verbose=verbose,
-                width=width,
-            )
+    block = evaluate_target(target, profiles, config, skill_manifest=skill_manifest)
+    for source, rows in block.items():
+        plugin = rows[0].get("artifact_type") == "plugin"
+        title = (
+            f"Plugin compatibility · {rows[0].get('plugin_name', Path(source).name)}"
+            if plugin
+            else f"Harness compatibility · {Path(source).name}"
         )
+        console.print(harness_panel({source: rows}, title=title, verbose=verbose, width=width))
         console.print()
-        block[plugin_key(target)] = rows
-    all_facts = facts_for(skills, profiles, manifests)
-    for skill in skills:
-        rows: list[dict[str, Any]] = [{"harness": p["harness"], "status": "pending"} for p in profiles]
-
-        def panel(rows: list[dict[str, Any]] = rows, skill: Path = skill) -> Panel:
-            return harness_panel(
-                {str(skill): rows},
-                title=f"Harness compatibility · {skill.name}",
-                verbose=verbose,
-                width=width,
-            )
-
-        with Live(panel(), console=console, refresh_per_second=12) as live:
-            facts = all_facts[skill]
-            for index, profile in enumerate(profiles):
-                rows[index] = {"harness": profile["harness"], "status": "checking"}
-                live.update(panel())
-                rows[index] = evaluate_profile(profile, facts, config).to_dict()
-                live.update(panel())
-        console.print()
-        block[str(skill)] = rows
     return block

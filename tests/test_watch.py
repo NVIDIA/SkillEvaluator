@@ -45,7 +45,9 @@ def _append(path: Path, extra: str = "\nmore\n") -> None:
 
 
 def _passing_check(calls: list[tuple[str, str]]):
-    def run_check(check: str, root: Path, *, min_score: int, quality_config: Path | None = None) -> list[ValidationResult]:
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
         calls.append((check, root.name))
         return [ValidationResult(validator_name=check, passed=True)]
 
@@ -203,7 +205,9 @@ def test_edit_during_a_run_is_checked_on_the_next_quiet_poll(tmp_path: Path, mon
     calls: list[tuple[str, str]] = []
     edited = {"done": False}
 
-    def run_check(check: str, root: Path, *, min_score: int, quality_config: Path | None = None) -> list[ValidationResult]:
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
         calls.append((check, root.name))
         # The first rerun (after the initial pass over the one skill) sees another save.
         if not edited["done"] and len(calls) == len(CHECKS) + 1:
@@ -321,3 +325,68 @@ def test_watch_command_forwards_options_and_rejects_a_bad_path(tmp_path: Path, m
     # Zero would remove the debounce delay entirely, so the interval minimum is exclusive.
     zero_interval = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "0"])
     assert zero_interval.exit_code == 2
+
+
+def _rerun_after(watch: Path, edit, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:
+    """Watch *watch*, run *edit* on the first poll, and split check calls into initial and rerun names."""
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0, "initial": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            phase["initial"] = len(calls)
+            edit()
+
+    code = watch_loop([watch], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=3)
+
+    assert code == 0
+    names = [name for _check, name in calls]
+    return names[: phase["initial"]], names[phase["initial"] :]
+
+
+def test_file_target_keeps_watching_its_skill_after_the_file_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    script = alpha / "run.py"
+    script.write_text("print('hi')\n", encoding="utf-8")
+
+    def remove_then_edit() -> None:
+        script.unlink()
+        _append(alpha / "SKILL.md")
+
+    initial, rerun = _rerun_after(script, remove_then_edit, monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+    assert rerun == ["alpha"] * len(CHECKS)
+
+
+def test_file_target_under_an_excluded_ancestor_is_watched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skills = tmp_path / "results" / "project" / "skills"
+    alpha = _write_skill(skills, "alpha")
+
+    initial, rerun = _rerun_after(alpha / "SKILL.md", lambda: _append(alpha / "SKILL.md"), monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+    assert rerun == ["alpha"] * len(CHECKS)
+
+
+def test_file_target_skips_an_eval_fixture_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    fixture = _write_skill(alpha / "evals", "fixture")
+
+    initial, _rerun = _rerun_after(fixture / "SKILL.md", lambda: None, monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+
+
+def test_file_target_reruns_the_nested_skill_that_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    outer = _write_skill(tmp_path, "outer")
+    inner = _write_skill(outer, "inner")
+
+    initial, rerun = _rerun_after(outer / "SKILL.md", lambda: _append(inner / "SKILL.md"), monkeypatch)
+
+    assert sorted(initial) == sorted(["outer", "inner"] * len(CHECKS))
+    assert rerun == ["inner"] * len(CHECKS)

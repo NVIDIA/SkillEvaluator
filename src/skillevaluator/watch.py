@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Protocol
 
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS
-from skillevaluator.precommit import CHECKS, run_precommit, skill_root_for
+from skillevaluator.precommit import CHECKS, _has_skill_manifest, run_precommit, skill_root_for
 from skillevaluator.utils.tier2_paths import is_link_or_reparse
 
 # Poll period and debounce window. Editor save bursts that land inside one
@@ -159,8 +159,26 @@ def _coerce_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:
             path = Path.cwd() / path
         if not path.exists():
             return [], f"watch: path not found: {path}"
-        coerced.append(path)
+        if path.is_file() and not is_link_or_reparse(path):
+            path = _skill_dir_for_file(path) or path
+        if path not in coerced:
+            coerced.append(path)
     return coerced, None
+
+
+def _skill_dir_for_file(path: Path) -> Path | None:
+    """Return the skill folder that holds the watched file *path*.
+
+    Resolved once at startup, so deleting or renaming the file keeps its skill
+    watched. Scan exclusions apply only inside the outermost enclosing skill:
+    an eval fixture manifest is skipped for its parent skill, while an
+    excluded folder above every skill (a checkout under ``results/``) is not.
+    """
+    ancestors = path.resolve().parents
+    outermost = next((a for a in reversed(ancestors) if _has_skill_manifest(a)), None)
+    if outermost is None:
+        return None
+    return skill_root_for(path, cwd=outermost)
 
 
 def _scan(paths: Sequence[Path]) -> tuple[list[Path], dict[Path, FileStamp]]:
@@ -176,17 +194,9 @@ def _scan(paths: Sequence[Path]) -> tuple[list[Path], dict[Path, FileStamp]]:
     seen: set[Path] = set()
     stamps: dict[Path, FileStamp] = {}
     for path in paths:
+        # File arguments were resolved to their skill folders at startup;
+        # a file left here is outside every skill and is not watched.
         if is_link_or_reparse(path):
-            continue
-        if path.is_file():
-            # A watched file can sit anywhere inside its skill, so the
-            # manifest search runs up to the volume root.
-            root = skill_root_for(path, cwd=Path(path.resolve().anchor))
-            if root is None or root in seen:
-                continue
-            seen.add(root)
-            roots.append(root)
-            stamps.update(snapshot([root]))
             continue
         if path.is_dir() and path.name not in SCAN_EXCLUDED_DIRS:
             _scan_directory(path, roots, seen, stamps)

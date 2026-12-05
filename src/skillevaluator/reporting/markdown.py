@@ -603,27 +603,34 @@ class MarkdownReporter(ReporterBase):
             lines.append(
                 f"- Skip reason: {_markdown_inline_text(get_skip_reason(result), limit=_SKIP_REASON_MAX_CHARS)}"
             )
-        elif result.passed:
+        elif status == Status.PASSED:
             self._render_success(result, lines)
             if result.findings:
                 lines.append("")
                 lines.append(f"**Non-blocking findings: {len(result.findings)}**")
                 lines.append("")
                 self._render_findings(result.findings, lines)
+        elif result.passed:
+            # Stored as passed, but a verdict, a gate or a blocking finding sets another status.
+            self._render_success(result, lines, passed=False)
+            if result.success_details or result.messages:
+                lines.append("")
+            self._render_failure(result, lines)
         else:
             self._render_failure(result, lines)
 
         lines.append("")
 
-    def _render_success(self, result: ValidationResult, lines: list[str]) -> None:
-        """Render success details."""
+    def _render_success(self, result: ValidationResult, lines: list[str], *, passed: bool = True) -> None:
+        """Render what the checks reported, marked [OK] only when the result's status is PASSED."""
+        marker = "[OK] " if passed else ""
         if result.success_details:
             for detail in result.success_details:
-                lines.append(f"- [OK] **{detail.check_name}**: {detail.message}")
+                lines.append(f"- {marker}**{detail.check_name}**: {detail.message}")
         elif result.messages:
             for msg in result.messages:
                 lines.append(f"- {msg}")
-        else:
+        elif passed:
             lines.append("- All checks passed")
 
     def _render_failure(self, result: ValidationResult, lines: list[str]) -> None:

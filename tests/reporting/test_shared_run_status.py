@@ -86,30 +86,45 @@ def test_report_surfaces_share_failure_precedence():
 
 
 @pytest.mark.parametrize(
-    ("name", "metadata", "heading", "failed", "incomplete"),
+    ("name", "metadata", "blocking", "heading", "failed", "incomplete"),
     [
-        ("AGENT_EVAL", {"agent_eval": {"verdict": "fail", "summary": {"verdict": "fail"}}}, "### ❌ AGENT_EVAL", 1, 0),
+        (
+            "AGENT_EVAL",
+            {"agent_eval": {"verdict": "fail", "summary": {"verdict": "fail"}}},
+            False,
+            "### ❌ AGENT_EVAL",
+            1,
+            0,
+        ),
         (
             "AGENT_EVAL",
             {"agent_eval": {"verdict": "inconclusive", "summary": {"verdict": "inconclusive"}}},
+            False,
             "### ⚠️ INCOMPLETE AGENT_EVAL",
             0,
             1,
         ),
-        ("QUALITY", {"quality_scores": {"grade": "B"}, "confirmed_failure": True}, "### ❌ B QUALITY", 1, 0),
+        ("QUALITY", {"quality_scores": {"grade": "B"}, "confirmed_failure": True}, False, "### ❌ B QUALITY", 1, 0),
+        ("SECURITY", {}, True, "### ❌ SECURITY", 1, 0),
     ],
-    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure"],
+    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure", "blocking-finding"],
 )
-def test_markdown_counts_a_result_stored_as_passed_by_its_status(name, metadata, heading, failed, incomplete):
+def test_markdown_reports_a_result_stored_as_passed_by_its_status(
+    name, metadata, blocking, heading, failed, incomplete
+):
     from skillevaluator.reporting.html import HTMLReporter
     from skillevaluator.reporting.markdown import MarkdownReporter
 
     schema = ValidationResult(validator_name="SCHEMA")
     schema.add_success("schema", "Schema passed")
-    # Stored as passed: a completed Tier 3 run whatever its verdict, and a graded result with a confirmed failure.
+    # Stored as passed: a completed Tier 3 run whatever its verdict, a graded result with a confirmed failure,
+    # and a result with a blocking finding.
     result = ValidationResult(validator_name=name)
     result.add_success(name.lower(), f"{name} complete")
     result.metadata.update(metadata)
+    if blocking:
+        result.add_finding(failure_and_missing().findings[0])
+        result.passed = True
 
     markdown = MarkdownReporter().render_all([schema, result])
     html = HTMLReporter().render_all([schema, result])
@@ -120,6 +135,9 @@ def test_markdown_counts_a_result_stored_as_passed_by_its_status(name, metadata,
     assert f"| ❌ Failed | {failed} |" in markdown
     assert f"| ⚠️ Incomplete | {incomplete} |" in markdown
     assert heading in markdown.splitlines()
+    # The body follows the status too: no [OK] mark and no non-blocking label on a result that is not PASSED.
+    assert f"- **{name.lower()}**: {name} complete" in markdown.splitlines()
+    assert "Non-blocking findings" not in markdown
 
 
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():

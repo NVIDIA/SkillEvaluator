@@ -209,6 +209,13 @@ All notable changes to SkillEvaluator are documented in this file.
   property, or a property with a null `description`. It stopped with a
   traceback instead, so no operations were listed. A boolean schema is listed
   as `"schema": true` or `"schema": false`, as for parameters.
+- The Tier 1 code check runs Bandit on Python in `.pyw` files and in files
+  without an extension whose `#!` line names Python, such as
+  `#!/usr/bin/env python3`. A skill whose only Python was in such a file was
+  reported as having no code files, and such a script next to a `.py` file was
+  never read, so `shell=True` or `pickle.loads` in it passed the check. The
+  scripts are found as the PII check finds them and are given to Bandit by
+  name, so a skill that ships them can now fail Tier 1.
 
 ## 1.4.0 - 2026-12-02
 

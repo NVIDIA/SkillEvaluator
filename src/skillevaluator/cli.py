@@ -3675,7 +3675,7 @@ def quality_check(
     output_dir: Path,
 ) -> None:
     """Score skill quality across correctness, discoverability, reliability, and efficiency."""
-    output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
+    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
     if not emit_reports(
         run_quality_check(target_path, min_score=min_score, quality_config=quality_config),
         report_formats=report_formats,
@@ -3693,7 +3693,7 @@ def quality_check(
 @_report_options
 def rubric_eval(target_path: Path, min_score: int, report_formats: tuple[str, ...], output_dir: Path) -> None:
     """Run LLM-as-judge rubric evaluation for a skill."""
-    output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
+    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
     if not emit_reports(
         run_rubric_eval(target_path, min_score=min_score),
         report_formats=report_formats,
@@ -3758,7 +3758,7 @@ def pii_scan(
     output_dir: Path,
 ) -> None:
     """Scan for PII and local identifiers."""
-    output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
+    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
     if not emit_reports(
         run_pii_scan(target_path, llm_verify=llm_verify, pii_waivers=pii_waivers),
         report_formats=report_formats,
@@ -3775,7 +3775,7 @@ def pii_scan(
 @_report_options
 def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir: Path) -> None:
     """Run advisory lint checks on skill scripts."""
-    output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
+    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
     if not emit_reports(
         run_lint_scripts(target_path),
         report_formats=report_formats,

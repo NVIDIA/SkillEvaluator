@@ -1776,3 +1776,23 @@ def test_report_diff_prints_text_and_writes_json(tmp_path: Path) -> None:
     assert payload["new"][0]["message"] == "Added finding"
     assert payload["new"][0]["severity"] == "low"
     assert payload["skills"] == [{"name": "my-skill", "base_score": 78.0, "new_score": 84.0}]
+
+
+@pytest.mark.parametrize("command", ["pii-scan", "lint-scripts"])
+def test_clean_single_skill_check_lists_the_skill_in_json_summary(tmp_path: Path, command: str) -> None:
+    skill = tmp_path / "my-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: my-skill\ndescription: Does a thing for testing purposes.\n---\n\n# My skill\n\nHello.\n",
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+
+    result = CliRunner().invoke(cli, [command, str(skill), "-r", "json", "-o", str(reports)])
+
+    assert result.exit_code == 0, result.output
+    (report,) = reports.glob("*.json")
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["target_path"] == str(skill.resolve())
+    assert payload["skills"] == [{"name": "my-skill", "passed": True, "issue_count": 0}]
+    assert [item["name"] for contributor in payload["contributors"] for item in contributor["items"]] == ["my-skill"]

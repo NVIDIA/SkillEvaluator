@@ -43,6 +43,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - `quality-check` marks a skill whose frontmatter is too large to score as an
   incomplete scan, so the report status is `incomplete` rather than `failed`.
 
+### Changed
+
+- `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
+  `lint-scripts` on one skill folder list that skill once in the JSON `skills`
+  and `contributors` arrays, under its folder name, also when the run reports
+  no finding. A clean single-skill run used to write `[]` for both.
+
 ### Fixed
 
 - Full validation runs use distinct report basenames even when they finish at

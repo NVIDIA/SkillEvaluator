@@ -985,8 +985,9 @@ def _pair_scores(base: list[_SkillScore], new: list[_SkillScore]) -> tuple[tuple
     (``helper`` becomes ``team-a/helper``) once another member shares it, so
     the name can change while the skill did not. When every record in both
     reports carries its catalog path, records pair on that path and show the
-    new report's name. Otherwise they pair on name. A key carried by more than
-    one record in a report is not compared.
+    new report's name, falling back to the untrimmed catalog path when two
+    paired records would share a display label. Otherwise they pair on name.
+    A key carried by more than one record in a report is not compared.
     """
     by_path = bool(base) and bool(new) and all(record.path for record in (*base, *new))
 
@@ -999,11 +1000,26 @@ def _pair_scores(base: list[_SkillScore], new: list[_SkillScore]) -> tuple[tuple
     new_keyed, new_ambiguous = index(new)
     ambiguous_keys = base_ambiguous | new_ambiguous
     ambiguous = {keyed[key].name for keyed in (base_keyed, new_keyed) for key in ambiguous_keys if key in keyed}
-    pairs = []
+    entries: list[tuple[str, str | None, float | None, float | None]] = []
     for key in (base_keyed.keys() | new_keyed.keys()) - ambiguous_keys:
         old, current = base_keyed.get(key), new_keyed.get(key)
         shown = current if current is not None else base_keyed[key]
-        pairs.append(SkillScoreDelta(shown.name, old.score if old else None, current.score if current else None))
+        entries.append((shown.name, shown.path, old.score if old else None, current.score if current else None))
+    labels = [name for name, _, _, _ in entries]
+    if by_path:
+        while True:
+            counts = Counter(labels)
+            updated = [
+                path if counts[label] > 1 and path is not None else label
+                for label, (_, path, _, _) in zip(labels, entries, strict=True)
+            ]
+            if updated == labels:
+                break
+            labels = updated
+    pairs = [
+        SkillScoreDelta(label, base_score, new_score)
+        for label, (_, _, base_score, new_score) in zip(labels, entries, strict=True)
+    ]
     return tuple(sorted(pairs, key=lambda item: item.name)), ambiguous
 
 
@@ -1015,7 +1031,7 @@ def _score_record(payload: object) -> _SkillScore | None:
     if not isinstance(name, str) or not name.strip() or score is None:
         return None
     path = payload.get("collection_skill_path")
-    return _SkillScore(name.strip(), path.strip() if isinstance(path, str) and path.strip() else None, score)
+    return _SkillScore(name.strip(), path if isinstance(path, str) and path.strip() else None, score)
 
 
 def _finite_number(value: object) -> float | None:

@@ -1430,6 +1430,40 @@ def test_failed_rubric_run_makes_the_report_incomplete(tmp_path: Path) -> None:
     assert load_report(passed)["rubric_eval"]["execution_status"] == "succeeded"
 
 
+@pytest.mark.parametrize("status", ["failed", "unknown", None])
+def test_tier3_run_that_did_not_succeed_makes_the_report_incomplete(tmp_path: Path, status: str | None) -> None:
+    """A failed Tier 3 run need not list itself in incomplete_scans, and its findings are missing."""
+    good = tmp_path / "good.json"
+    _write(good, _document([_stable()]))
+    payload = {"execution_status": status} if status is not None else {"verdict": None}
+    top = _document([_stable()])
+    top["tier3"] = dict(payload)
+    row = _document([_stable()])
+    row["results"][0]["tier3"] = dict(payload)
+    for name, report in (("top", top), ("row", row)):
+        assert report["incomplete_scans"] == []
+        bad = tmp_path / f"{name}.json"
+        _write(bad, report)
+        with pytest.raises(ReportDiffError, match="Tier 3 evaluation did not finish"):
+            load_report(bad)
+        for args in ((good, bad), (bad, good)):
+            result = CliRunner().invoke(
+                cli, ["report-diff", *map(str, args), "--fail-on-new", "--min-severity", "critical"]
+            )
+            assert result.exit_code == 2, result.output
+            assert "Tier 3 evaluation did not finish" in result.output
+
+
+@pytest.mark.parametrize("status", ["succeeded", "skipped"])
+def test_tier3_run_that_succeeded_or_was_skipped_loads(tmp_path: Path, status: str) -> None:
+    report = _document([_stable()])
+    report["tier3"] = {"execution_status": status}
+    report["results"][0]["tier3"] = {"execution_status": status}
+    path = tmp_path / "report.json"
+    _write(path, report)
+    assert load_report(path)["tier3"]["execution_status"] == status
+
+
 def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Path) -> None:
     skill = tmp_path / "big-skill"
     skill.mkdir()

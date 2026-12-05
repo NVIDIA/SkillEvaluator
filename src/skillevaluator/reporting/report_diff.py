@@ -154,8 +154,8 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
 
     A scan that did not finish lists fewer findings than the skill has, so
     diffing it would show findings as fixed. That is any scan in
-    ``incomplete_scans``, a rubric run whose judging failed, or a quality
-    result that ran but has no score.
+    ``incomplete_scans``, a rubric run whose judging failed, a Tier 3 run
+    that did not succeed, or a quality result that ran but has no score.
     """
     scans = [str(item) for item in _list(report.get("incomplete_scans"))]
     rows = [row for row in _list(report.get("results")) if isinstance(row, dict)]
@@ -167,6 +167,10 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
     # replaces its criterion findings with one failure finding.
     if any(_rubric_failed(item) for item in (report, *rows)):
         return "rubric evaluation did not finish"
+    # A Tier 3 run that failed need not list itself in ``incomplete_scans``,
+    # and its findings are missing all the same.
+    if any(_tier3_failed(item) for item in (report, *rows)):
+        return "Tier 3 evaluation did not finish"
     for row in rows:
         if row.get("validator") == "QUALITY" and not row.get("skipped") and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"
@@ -176,6 +180,16 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
 def _rubric_failed(item: dict[str, Any]) -> bool:
     rubric = item.get("rubric_eval")
     return isinstance(rubric, dict) and rubric.get("execution_status") == "failed"
+
+
+def _tier3_failed(item: dict[str, Any]) -> bool:
+    """Whether ``item`` carries a Tier 3 payload whose run did not succeed.
+
+    A skipped run is not a failure; ``failed``, ``unknown``, any other value
+    and a missing status are.
+    """
+    tier3 = item.get("tier3")
+    return isinstance(tier3, dict) and tier3.get("execution_status") not in ("succeeded", "skipped")
 
 
 def _has_score(quality: object) -> bool:

@@ -234,7 +234,7 @@ def _rebuilt_with_skill_cases(
     """
     from skillevaluator.tier3.attempt_verdict import attempt_verdict
     from skillevaluator.tier3.case_summary import _SAFE_TRIAL, _evaluation_failed, _load_json, _trial_case_id
-    from skillevaluator.tier3.harbor.collector import _logical_attempt_rewards
+    from skillevaluator.tier3.harbor.collector import _logical_attempt_rewards, _overall_score
     from skillevaluator.tier3.harbor.report_data import logical_trial_reward_groups
 
     cases: dict[str, dict[str, Any]] = {}
@@ -268,12 +268,13 @@ def _rebuilt_with_skill_cases(
             for step, row in enumerate(group)
         ]
         for logical in _logical_attempt_rewards(logical_rows):
-            score = logical.get("overall")
-            if not isinstance(score, int | float) or isinstance(score, bool):
+            # Score the attempt the way the collector does, so metric-only rewards count.
+            score = _overall_score(logical)
+            if score is None:
                 continue
             attempts = case(case_id)["attempts"]
             verdict = attempt_verdict(score, threshold, reward=logical)
-            attempts.append({"attempt": len(attempts) + 1, "score": score, "passed": verdict.passed})
+            attempts.append({"attempt": len(attempts) + 1, "score": round(score, 4), "passed": verdict.passed})
 
     failures = _mapping_get(payload.get("trial_failures"), "with_skill")
     errored: dict[str, int] = {}

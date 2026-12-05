@@ -127,18 +127,20 @@ def _cases_the_run_will_use(
     return [case for case in entries if case.case_id in chosen]
 
 
-def _pin_rerun_source(options: EvaluationOptions, results_dir: Path) -> EvaluationOptions:
+def _pin_rerun_source(options: EvaluationOptions, results_dir: Path, plugin_root: Path) -> EvaluationOptions:
     """Resolve ``--rerun-failed`` once to a concrete retained run.
 
     A setup-only failure retries the engine with the same options. Left as
     ``latest``, that retry would resolve to the run that just failed setup
-    instead of the run the readiness check read.
+    instead of the run the readiness check read. Runs live under the
+    per-plugin root the engine writes to, not the shared ``results_dir``.
     """
     if options.rerun_failed is None:
         return options
     from skillevaluator.tier3.case_selection import resolve_retained_run
+    from skillevaluator.tier3.results_location import resolve_results_root
 
-    source = resolve_retained_run(results_dir, options.rerun_failed)
+    source = resolve_retained_run(resolve_results_root(plugin_root, results_dir), options.rerun_failed)
     return replace(options, rerun_failed=str(source.resolve()))
 
 
@@ -215,7 +217,9 @@ def evaluate_plugin(
         agents = resolve_agents(None, provider=resolve_llm_provider().provider)
     if not agents or validate_agents(agents):
         raise ValueError("Select supported agents with --agents")
-    options = _pin_rerun_source(replace(options, agents=",".join(agents), results_dir=results_dir), results_dir)
+    options = _pin_rerun_source(
+        replace(options, agents=",".join(agents), results_dir=results_dir), results_dir, inventory.root
+    )
     dataset = next(
         (
             inventory.root / "evals" / f"evals{extension}"

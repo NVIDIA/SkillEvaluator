@@ -449,22 +449,31 @@ def test_failed_case_ids_rejects_a_deeply_nested_result(tmp_path: Path) -> None:
 
 
 def test_plugin_rerun_source_is_pinned_before_setup_retries(tmp_path: Path) -> None:
-    failing = {"case-001": {"passed": False, "attempts": [{"passed": False}]}}
-    _write_run(tmp_path, "20260101_120000", {"opencode": _agent(failing)})
+    from skillevaluator.tier3.results_location import resolve_results_root
 
-    pinned = _pin_rerun_source(EvaluationOptions(skill_path=tmp_path, rerun_failed="latest"), tmp_path)
-    source = (tmp_path / "20260101_120000").resolve()
+    plugin = tmp_path / "my-plugin"
+    plugin.mkdir()
+    base = tmp_path / "results"
+    # The engine writes plugin runs under the per-plugin root, not the shared results dir.
+    root = resolve_results_root(plugin, base)
+    failing = {"case-001": {"passed": False, "attempts": [{"passed": False}]}}
+    _write_run(root, "20260101_120000", {"opencode": _agent(failing)})
+
+    pinned = _pin_rerun_source(EvaluationOptions(skill_path=plugin, rerun_failed="latest"), base, plugin)
+    source = (root / "20260101_120000").resolve()
     assert pinned.rerun_failed == str(source)
+    by_id = _pin_rerun_source(EvaluationOptions(skill_path=plugin, rerun_failed="20260101_120000"), base, plugin)
+    assert by_id.rerun_failed == str(source)
 
     # A setup-only failure leaves a newer completed run behind; the retry must still read the pinned one.
-    _write_run(tmp_path, "20260101_130000", {"opencode": _agent({})})
-    assert case_selection.resolve_retained_run(tmp_path, pinned.rerun_failed) == source
-    assert case_selection.resolve_retained_run(tmp_path, "latest") != source
+    _write_run(root, "20260101_130000", {"opencode": _agent({})})
+    assert case_selection.resolve_retained_run(root, pinned.rerun_failed) == source
+    assert case_selection.resolve_retained_run(root, "latest") != source
 
 
 def test_pin_rerun_source_leaves_other_selections_alone(tmp_path: Path) -> None:
     options = EvaluationOptions(skill_path=tmp_path, max_cases=2)
-    assert _pin_rerun_source(options, tmp_path) is options
+    assert _pin_rerun_source(options, tmp_path, tmp_path) is options
 
 
 def test_latest_skips_a_run_that_failed_before_execution(tmp_path: Path) -> None:
@@ -557,3 +566,16 @@ def test_truncated_rebuild_ignores_failed_extra_trials_when_expected_ids_are_rec
     _set_truncated_agent(run, _agent(published, output_dir=str(agent_dir), truncated=True), ["case-001", "case-002"])
 
     assert case_selection.failed_case_ids(run, None) == ["case-001"]
+
+
+def test_truncated_rebuild_scores_metric_only_rewards(tmp_path: Path) -> None:
+    from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
+
+    run = _write_run(tmp_path, "20260101_120000", {})
+    agent_dir = run / "opencode"
+    # No literal "overall": the collector scores these from the canonical metrics.
+    _write_trial(agent_dir, "case-001__a", {**dict.fromkeys(DEFAULT_METRICS, 1.0), "entry_id": "case-001"})
+    _write_trial(agent_dir, "case-002__a", {**dict.fromkeys(DEFAULT_METRICS, 0.0), "entry_id": "case-002"})
+    _set_truncated_agent(run, _agent({}, output_dir=str(agent_dir), truncated=True), ["case-001", "case-002"])
+
+    assert case_selection.failed_case_ids(run, None) == ["case-002"]

@@ -1486,6 +1486,27 @@ def test_tier3_run_that_did_not_succeed_makes_the_report_incomplete(tmp_path: Pa
             assert "Tier 3 evaluation did not finish" in result.output
 
 
+@pytest.mark.parametrize("key", ["reason_code", "execution_status"])
+@pytest.mark.parametrize("value", [["failed"], {"status": "failed"}])
+def test_non_string_tier3_status_is_a_malformed_report(tmp_path: Path, key: str, value: object) -> None:
+    good = tmp_path / "good.json"
+    _write(good, _document([_stable()]))
+    for level in ("top", "row"):
+        report = _document([_stable()])
+        payload = {"execution_status": "succeeded", key: value}
+        if level == "top":
+            report["tier3"] = payload
+        else:
+            report["results"][0]["tier3"] = payload
+        bad = tmp_path / f"{level}.json"
+        _write(bad, report)
+        with pytest.raises(ReportDiffError, match=f"tier3 {key} must be a string"):
+            load_report(bad)
+        result = CliRunner().invoke(cli, ["report-diff", str(good), str(bad), "--fail-on-new"])
+        assert result.exit_code == 2, result.output
+        assert "Traceback" not in result.output
+
+
 def test_incomplete_status_makes_the_report_incomplete(tmp_path: Path) -> None:
     """An inconclusive Tier 3 verdict writes status incomplete and names no scan in incomplete_scans."""
     good = tmp_path / "good.json"

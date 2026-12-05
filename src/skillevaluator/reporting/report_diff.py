@@ -200,14 +200,20 @@ def _tier3_failed(item: dict[str, Any]) -> bool:
 
     A run that succeeded, whatever its verdict, a skip, a not-applicable run
     and a task-source finding are complete; ``failed``, ``incomplete``,
-    ``unknown``, any other value and a missing status are not.
+    ``unknown``, any other value and a missing status are not. A status or
+    reason that is not a string is malformed input, so it raises
+    ``ReportDiffError`` instead of a ``TypeError`` from set membership.
     """
     tier3 = item.get("tier3")
     if not isinstance(tier3, dict):
         return False
-    if tier3.get("reason_code") in _TIER3_DETERMINISTIC_REASONS:
+    reason, status = tier3.get("reason_code"), tier3.get("execution_status")
+    for key, value in (("reason_code", reason), ("execution_status", status)):
+        if value is not None and not isinstance(value, str):
+            raise ReportDiffError(f"not a SkillEvaluator JSON report: tier3 {key} must be a string")
+    if reason in _TIER3_DETERMINISTIC_REASONS:
         return False
-    return tier3.get("execution_status") not in _TIER3_FINISHED_STATUSES
+    return status not in _TIER3_FINISHED_STATUSES
 
 
 def _has_score(quality: object) -> bool:

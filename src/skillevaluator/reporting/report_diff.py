@@ -149,7 +149,7 @@ def _list(value: object) -> list[Any]:
 
 
 def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
-    """Return locations added or removed, and quality scores paired by skill name."""
+    """Return locations added or removed, and quality scores paired per skill."""
     base_coverage = _covered_validators(base)
     new_coverage = _covered_validators(new)
     base_locations, base_validators = _index_occurrences(base, "base", new_coverage)
@@ -164,13 +164,7 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
         [covered_new[key] for key in covered_new.keys() - exact],
         _checkout_rewrite(base, new, list(base_locations.values()), list(new_locations.values())),
     )
-    base_scores, base_ambiguous = _skill_scores(base)
-    new_scores, new_ambiguous = _skill_scores(new)
-    ambiguous = base_ambiguous | new_ambiguous
-    skills = tuple(
-        SkillScoreDelta(name, base_scores.get(name), new_scores.get(name))
-        for name in sorted((base_scores.keys() | new_scores.keys()) - ambiguous)
-    )
+    skills, ambiguous = _pair_scores(_skill_scores(base), _skill_scores(new))
     score_warning = None
     if ambiguous:
         names = ", ".join(_one_line(name) for name in sorted(ambiguous))
@@ -746,49 +740,80 @@ def _occurrence(
     )
 
 
-def _skill_scores(report: dict[str, Any]) -> tuple[dict[str, float], set[str]]:
-    """Per-skill scores from a ``-r json`` report, and the names that are ambiguous.
+@dataclass(frozen=True, slots=True)
+class _SkillScore:
+    """One score record: the skill's display name, its catalog path if known, and the score."""
+
+    name: str
+    path: str | None
+    score: float
+
+
+def _skill_scores(report: dict[str, Any]) -> list[_SkillScore]:
+    """Per-skill score records from a ``-r json`` report.
 
     A single skill is ``results[].quality`` and the same dict in
     ``quality_summary``, both with ``skill_name``. A catalog stores the
     collection average there (no ``skill_name``) and one dict per skill on
-    ``results[].quality_all``. A plugin writes one ``results[].quality`` per
-    member skill. Catalogs and plugins name each skill by its folder name, so
-    two nested skills can share one; a name carried by more than one score
-    record across ``results`` is not compared. ``quality_summary`` mirrors the
-    ``results[].quality`` dicts, so it only fills names ``results`` lacks and
-    is counted on its own.
+    ``results[].quality_all``, each with the member's ``collection_skill_path``
+    in reports that record it. A plugin writes one ``results[].quality`` per
+    member skill. ``quality_summary`` mirrors the ``results[].quality`` dicts,
+    so it only adds names ``results`` lacks.
     """
-    scores: dict[str, float] = {}
-    counts: Counter[str] = Counter()
+    records: list[_SkillScore] = []
     for row in _list(report.get("results")):
         if not isinstance(row, dict):
             continue
         for item in [row.get("quality"), *_list(row.get("quality_all"))]:
-            name = _record_score(scores, item)
-            if name is not None:
-                counts[name] += 1
-    summary: dict[str, float] = {}
-    summary_counts: Counter[str] = Counter()
+            record = _score_record(item)
+            if record is not None:
+                records.append(record)
+    named = {record.name for record in records}
     for item in _list(report.get("quality_summary")):
-        name = _record_score(summary, item)
-        if name is not None:
-            summary_counts[name] += 1
-    for name, score in summary.items():
-        scores.setdefault(name, score)
-    ambiguous = {name for tally in (counts, summary_counts) for name, count in tally.items() if count > 1}
-    return scores, ambiguous
+        record = _score_record(item)
+        if record is not None and record.name not in named:
+            records.append(record)
+    return records
 
 
-def _record_score(scores: dict[str, float], payload: object) -> str | None:
+def _pair_scores(base: list[_SkillScore], new: list[_SkillScore]) -> tuple[tuple[SkillScoreDelta, ...], set[str]]:
+    """Pair score records across two reports, and the names left ambiguous.
+
+    A catalog names each member by its folder name, and qualifies that name
+    (``helper`` becomes ``team-a/helper``) once another member shares it, so
+    the name can change while the skill did not. When every record in both
+    reports carries its catalog path, records pair on that path and show the
+    new report's name. Otherwise they pair on name. A key carried by more than
+    one record in a report is not compared.
+    """
+    by_path = bool(base) and bool(new) and all(record.path for record in (*base, *new))
+
+    def index(records: list[_SkillScore]) -> tuple[dict[str, _SkillScore], set[str]]:
+        counts = Counter((record.path if by_path else record.name) or "" for record in records)
+        keyed = {(record.path if by_path else record.name) or "": record for record in records}
+        return keyed, {key for key, count in counts.items() if count > 1}
+
+    base_keyed, base_ambiguous = index(base)
+    new_keyed, new_ambiguous = index(new)
+    ambiguous_keys = base_ambiguous | new_ambiguous
+    ambiguous = {keyed[key].name for keyed in (base_keyed, new_keyed) for key in ambiguous_keys if key in keyed}
+    pairs = []
+    for key in (base_keyed.keys() | new_keyed.keys()) - ambiguous_keys:
+        old, current = base_keyed.get(key), new_keyed.get(key)
+        shown = current if current is not None else base_keyed[key]
+        pairs.append(SkillScoreDelta(shown.name, old.score if old else None, current.score if current else None))
+    return tuple(sorted(pairs, key=lambda item: item.name)), ambiguous
+
+
+def _score_record(payload: object) -> _SkillScore | None:
     if not isinstance(payload, dict):
         return None
     name = payload.get("skill_name")
     score = _finite_number(payload.get("overall_score"))
-    if isinstance(name, str) and name.strip() and score is not None:
-        scores[name.strip()] = score
-        return name.strip()
-    return None
+    if not isinstance(name, str) or not name.strip() or score is None:
+        return None
+    path = payload.get("collection_skill_path")
+    return _SkillScore(name.strip(), path.strip() if isinstance(path, str) and path.strip() else None, score)
 
 
 def _finite_number(value: object) -> float | None:

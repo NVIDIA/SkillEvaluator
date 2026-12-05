@@ -551,6 +551,8 @@ class TestJSONReporter:
         reporter = JSONReporter(include_timestamp=False)
         first = json.loads(reporter.render_all([result]))
         assert "skill_name" not in first["results"][0]["quality"]
+        members = first["results"][0]["quality_all"]
+        assert [item["collection_skill_path"] for item in members] == ["alpha", "beta"]
 
         restored = retained_results(first)
         second = json.loads(reporter.render_all(restored))

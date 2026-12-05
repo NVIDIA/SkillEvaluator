@@ -21,6 +21,7 @@ from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.reporting import JSONReporter
 from skillevaluator.reporting.report_diff import (
     ReportDiffError,
+    SkillScoreDelta,
     _finding_occurrence_ids,
     _split_label,
     diff_reports,
@@ -895,6 +896,47 @@ def test_terminal_controls_in_report_text_are_not_printed() -> None:
     assert "\x07" not in rendered
     assert "\r" not in rendered
     assert "red alert gone" in rendered
+
+
+def _member_scores(members: list[tuple[str, str, float]]) -> dict:
+    """A catalog report whose ``quality_all`` records carry ``collection_skill_path``."""
+    quality = ValidationResult(validator_name="QUALITY")
+    quality.metadata["quality_scores"] = {
+        "overall_score": round(sum(score for _, _, score in members) / len(members), 1),
+        "grade": "C",
+        "skill_count": len(members),
+        "dimensions": {},
+    }
+    quality.metadata["quality_scores_all"] = [
+        {"skill_name": name, "collection_skill_path": path, "overall_score": score, "grade": "C"}
+        for name, path, score in members
+    ]
+    return json.loads(JSONReporter(include_timestamp=False).render_all([quality]))
+
+
+def test_catalog_score_pairs_when_a_duplicate_name_qualifies_the_label() -> None:
+    # Adding ``team-b/helper`` qualifies the existing member's label from
+    # ``helper`` to ``team-a/helper``; its catalog path did not change.
+    alone = _member_scores([("helper", "team-a/helper", 80)])
+    paired = _member_scores([("team-a/helper", "team-a/helper", 75), ("team-b/helper", "team-b/helper", 90)])
+
+    diff = diff_reports(alone, paired)
+
+    assert diff.skills == (
+        SkillScoreDelta("team-a/helper", 80, 75),
+        SkillScoreDelta("team-b/helper", None, 90),
+    )
+    assert "Quality: team-a/helper 80 -> 75 (-5)" in _text(diff)
+    assert diff.score_warning is None
+
+
+def test_catalog_scores_without_paths_still_pair_by_name() -> None:
+    # Reports written before ``collection_skill_path`` existed pair on the label.
+    base = _member_scores([("helper", "team-a/helper", 80)])
+    del base["results"][0]["quality_all"][0]["collection_skill_path"]
+    new = _member_scores([("helper", "team-a/helper", 75)])
+
+    assert diff_reports(base, new).skills == (SkillScoreDelta("helper", 80, 75),)
 
 
 def test_duplicate_catalog_skill_names_are_not_compared() -> None:

@@ -517,7 +517,7 @@ def test_json_output_ignores_planted_temp_symlink(tmp_path: Path) -> None:
         "skills": [],
     }
     assert planted.is_symlink()
-    assert planted.readlink() == victim
+    assert planted.resolve() == victim.resolve()
 
 
 def test_fixed_findings_do_not_fail_the_gate(tmp_path: Path) -> None:

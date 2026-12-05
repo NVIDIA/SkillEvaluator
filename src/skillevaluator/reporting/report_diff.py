@@ -15,7 +15,8 @@ where a shared relative ``target_path`` sits in each report's paths, or else
 from where ``SKILL.md`` sits in each report, and paths stay as written when
 neither establishes it. A catalog member label such as ``[alpha] `` is kept
 and only the path after it is rewritten. A member whose label is qualified
-because another member now shares its folder name still pairs by that path.
+because another member now shares its folder name still pairs by that path,
+when the qualified label's folders hold the path the other report wrote.
 Severity on a location comes from the report's covered per-validator findings
 (falling back to the group severity when per-validator findings are absent), so
 an uncovered validator cannot raise a comparable location's severity. Findings
@@ -210,9 +211,13 @@ def _pair_by_file(
     first with their catalog member label, then by the label's short name and
     path: a catalog qualifies a member's label (``[helper]`` becomes
     ``[team-a/helper]``) once another member shares its folder name, and the
-    absolute path after the label still names the same member. A different
-    member's label never pairs. Returns the new locations, the fixed
-    locations, and the number paired.
+    absolute path after the label still names the same member. That fallback
+    only pairs a label with one that ends in it when the longer label's folders
+    hold the other report's path as written (see ``_relabelled``), so a
+    ``SKILL.md`` vote that maps ``team-a`` onto ``team-b`` cannot pair
+    ``[team-a/helper]`` with ``[team-b/helper]``. A different member's label
+    never pairs. Returns the new locations, the fixed locations, and the number
+    paired.
     """
     base_keys: dict[int, tuple[str, str, str | None]] = {}
     for item in base:
@@ -222,12 +227,24 @@ def _pair_by_file(
     left_base, left_new, labelled = _pair_on(
         base, new, lambda item: base_keys[id(item)], lambda item: new_keys[id(item)]
     )
-    removed, added, relabelled = _pair_on(
-        left_base,
-        left_new,
-        lambda item: _unlabelled(base_keys[id(item)]),
-        lambda item: _unlabelled(new_keys[id(item)]),
-    )
+    # Each leftover new label, under its short-name key, so a base location
+    # can take the one new label it is a relabelling of.
+    new_labels: defaultdict[tuple[str, ...], set[str]] = defaultdict(set)
+    for item in left_new:
+        new_labels[_unlabelled(new_keys[id(item)])].add(new_keys[id(item)][1])
+
+    def relabelled_key(item: DiffOccurrence) -> tuple[Any, ...]:
+        finding_id, label, path = base_keys[id(item)]
+        written = _split_label(item.file_path)[1]
+        matches = [
+            other
+            for other in new_labels.get(_unlabelled(base_keys[id(item)]), ())
+            if _relabelled(label, written, other, path)
+        ]
+        # No match, or more than one, leaves the location unpaired.
+        return (finding_id, matches[0], path) if len(matches) == 1 else (id(item),)
+
+    removed, added, relabelled = _pair_on(left_base, left_new, relabelled_key, lambda item: new_keys[id(item)])
     return added, removed, labelled + relabelled
 
 
@@ -241,8 +258,51 @@ def _unlabelled(key: tuple[str, str, str | None]) -> tuple[str, ...]:
     finding_id, label, path = key
     if not label:
         return key
-    names = tuple(part.rsplit("/", 1)[-1] for part in label[1:-2].split("] ["))
+    names = tuple(part.rsplit("/", 1)[-1] for part in _label_names(label))
     return (finding_id, *names, path)
+
+
+def _label_names(label: str) -> list[str]:
+    """The member names in a label run such as ``[alpha] [team-a/helper] ``."""
+    return label[1:-2].split("] [")
+
+
+def _relabelled(base_label: str, base_path: str | None, new_label: str, new_path: str | None) -> bool:
+    """Whether two different labels on one member are its short and qualified forms.
+
+    Each stacked name must match, or one must be the trailing folders of the
+    other (``helper`` and ``team-a/helper``) with the longer one's folders
+    holding the path written in the report that carries the shorter name. A
+    checkout rewrite can make two members' paths equal, so the path as written
+    is what shows the shorter label really names that member.
+    """
+    if not base_label or not new_label:
+        return False
+    base_names, new_names = _label_names(base_label), _label_names(new_label)
+    if len(base_names) != len(new_names):
+        return False
+    for old, current in zip(base_names, new_names, strict=True):
+        if old == current:
+            continue
+        old_parts, new_parts = tuple(old.split("/")), tuple(current.split("/"))
+        if len(old_parts) < len(new_parts):
+            short, long, path = old_parts, new_parts, base_path
+        elif len(new_parts) < len(old_parts):
+            short, long, path = new_parts, old_parts, new_path
+        else:
+            return False
+        if long[-len(short) :] != short or not _sits_in(long, path):
+            return False
+    return True
+
+
+def _sits_in(folders: tuple[str, ...], path: str | None) -> bool:
+    """Whether ``folders`` appear in order as consecutive folders of ``path``."""
+    if path is None:
+        return False
+    parts = PurePosixPath(path).parts[:-1]
+    size = len(folders)
+    return any(parts[start : start + size] == folders for start in range(len(parts) - size + 1))
 
 
 def _pair_on(

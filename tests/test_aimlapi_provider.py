@@ -149,6 +149,54 @@ def test_aimlapi_chat_key_is_sent_to_api_host_and_dropped_on_cross_host_redirect
     assert not any(name.lower().startswith("x-aimlapi") for request in requests for name in request.headers)
 
 
+def test_aimlapi_requests_carry_no_openai_organization_or_project(monkeypatch) -> None:
+    from skillevaluator.embedding.client import EmbeddingClient
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("/embeddings"):
+            return httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "model": "openai/text-embedding-3-small",
+                    "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+                    "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "openai/gpt-6.1-sol",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+
+    for name in ("SKILL_EVAL_LLM_BASE_URL", "OPENAI_BASE_URL", "SKILL_EVAL_LLM_MODEL", "SKILL_EVAL_EMBEDDING_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
+
+    LLMClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0).chat(
+        [{"role": "user", "content": "hi"}]
+    )
+    EmbeddingClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0).embed(["hi"])
+
+    assert [request.url.path for request in requests] == ["/v1/chat/completions", "/v1/embeddings"]
+    for request in requests:
+        assert request.url.host == "api.aimlapi.com"
+        names = {name.lower() for name in request.headers}
+        assert "openai-organization" not in names
+        assert "openai-project" not in names
+
+
 def test_skillspector_bridge_routes_aimlapi_through_openai_adapter(monkeypatch) -> None:
     for name in ("SKILLSPECTOR_PROVIDER", "SKILLSPECTOR_MODEL", "SKILL_EVAL_LLM_MODEL", "OPENAI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -164,36 +212,35 @@ def test_skillspector_bridge_routes_aimlapi_through_openai_adapter(monkeypatch) 
     assert child_env["OPENAI_BASE_URL"] == AIMLAPI_BASE_URL
 
 
-def test_aimlapi_is_auto_selected_when_its_key_is_the_only_credential() -> None:
+def test_aimlapi_key_alone_does_not_select_a_provider() -> None:
     env = {"AIMLAPI_API_KEY": _KEY}
 
-    assert resolve_llm_provider(env).provider == "aimlapi"
-    assert resolve_embedding_provider(env).provider == "aimlapi"
+    with pytest.raises(ProviderConfigurationError):
+        resolve_llm_provider(env)
+    with pytest.raises(ProviderConfigurationError):
+        resolve_embedding_provider(env)
 
 
 @pytest.mark.parametrize(
     "env",
     [
-        {"OPENAI_API_KEY": "openai-key"},
-        {"NVIDIA_API_KEY": "nvapi-key"},
-        {"ANTHROPIC_API_KEY": "anthropic-key"},
-        {"SKILL_EVAL_LLM_PROVIDER": "openai-compatible", "SKILL_EVAL_LLM_BASE_URL": "https://gw.test/v1"},
+        {"SKILL_EVAL_LLM_API_KEY": "gateway-key", "SKILL_EVAL_LLM_BASE_URL": "https://gw.test/v1"},
+        {"AWS_ACCESS_KEY_ID": "aws-key", "AWS_SECRET_ACCESS_KEY": "aws-secret"},
     ],
 )
-def test_existing_provider_setups_do_not_change_when_aimlapi_key_is_added(env: dict[str, str]) -> None:
-    env = {"SKILL_EVAL_LLM_API_KEY": "gateway-key", **env}
+def test_aimlapi_key_does_not_complete_a_setup_missing_the_provider(env: dict[str, str]) -> None:
+    with pytest.raises(ProviderConfigurationError):
+        resolve_llm_provider({**env, "AIMLAPI_API_KEY": _KEY})
 
-    assert resolve_llm_provider({**env, "AIMLAPI_API_KEY": _KEY}) == resolve_llm_provider(env)
 
-
-def test_llm_checks_turn_on_by_default_with_only_an_aimlapi_key(monkeypatch) -> None:
+def test_llm_checks_stay_off_by_default_with_only_an_aimlapi_key(monkeypatch) -> None:
     from skillevaluator.tier_workflows import _chat_enabled
 
     for name in ("SKILL_EVAL_LLM_PROVIDER", "NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
 
-    assert _chat_enabled(None) is True
+    assert _chat_enabled(None) is False
 
 
 def test_aimlapi_catalog_keeps_only_chat_completions_records(monkeypatch) -> None:
@@ -237,8 +284,9 @@ def test_tier3_doctor_reports_missing_aimlapi_agent_without_traceback(monkeypatc
     from skillevaluator.cli import cli
     from skillevaluator.tier3 import commands as tier3_commands
 
-    for name in ("SKILL_EVAL_LLM_PROVIDER", "NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+    for name in ("NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
     monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
     monkeypatch.setattr(tier3_commands, "_check_prerequisites", lambda **_kwargs: [])
 
@@ -248,7 +296,7 @@ def test_tier3_doctor_reports_missing_aimlapi_agent_without_traceback(monkeypatc
     assert result.exception is None or isinstance(result.exception, SystemExit)
     output = " ".join(result.output.split())
     assert "Public LLM provider pass aimlapi" in output
-    assert "Harbor agents fail aimlapi does not support live agents yet" in output
+    assert "Harbor agents fail aimlapi does not support live agents. For Tier 3 use" in output
     assert "SKILL_EVAL_LLM_PROVIDER=openai-compatible" in output
     assert f"SKILL_EVAL_LLM_BASE_URL set to {AIMLAPI_BASE_URL}" in output
     assert _KEY not in result.output

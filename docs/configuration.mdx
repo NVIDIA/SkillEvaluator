@@ -132,7 +132,7 @@ Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `aiml
     export AIMLAPI_API_KEY='your-api-key'
     ```
 
-    Default model: `openai/gpt-6.1-sol`; Tier 2 embeddings default to `openai/text-embedding-3-small`. The endpoint is fixed to `https://api.aimlapi.com/v1` — `SKILL_EVAL_LLM_BASE_URL` and `SKILL_EVAL_EMBEDDING_BASE_URL` do not override it, and `AIMLAPI_API_KEY` is sent only to that endpoint. Use any chat model ID from the [AI/ML API catalog](https://api.aimlapi.com/v1/models) in `SKILL_EVAL_LLM_MODEL`. Keys: [aimlapi.com/app/keys](https://aimlapi.com/app/keys). Tier 3 live agents do not support this provider yet; use `openai-compatible` with `SKILL_EVAL_LLM_BASE_URL=https://api.aimlapi.com/v1` for Tier 3.
+    Default model: `openai/gpt-6.1-sol`; Tier 2 embeddings default to `openai/text-embedding-3-small`. The endpoint is fixed to `https://api.aimlapi.com/v1` — `SKILL_EVAL_LLM_BASE_URL` and `SKILL_EVAL_EMBEDDING_BASE_URL` do not override it, and `AIMLAPI_API_KEY` is sent only to that endpoint. Use any chat model ID from the [AI/ML API catalog](https://api.aimlapi.com/v1/models) in `SKILL_EVAL_LLM_MODEL`. Keys: [aimlapi.com/app/keys](https://aimlapi.com/app/keys). `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` are not sent to this endpoint. `AIMLAPI_API_KEY` alone does not select this provider; set `SKILL_EVAL_LLM_PROVIDER=aimlapi`. Tier 3 live agents do not support this provider; use `openai-compatible` with `SKILL_EVAL_LLM_BASE_URL=https://api.aimlapi.com/v1` for Tier 3.
   </Tab>
   <Tab title="Bedrock" language="bedrock">
     ```bash title="Amazon Bedrock setup"
@@ -177,7 +177,7 @@ When `SKILL_EVAL_LLM_PROVIDER` is unset and exactly one of these credentials is 
 - `OPENAI_API_KEY` → `openai`
 - `ANTHROPIC_API_KEY` → `anthropic`
 
-`AIMLAPI_API_KEY` selects `aimlapi` only when none of the variables above is set; alongside any of them it is ignored for auto-selection.
+`AIMLAPI_API_KEY` is not used for auto-selection; the `aimlapi` provider runs only when `SKILL_EVAL_LLM_PROVIDER=aimlapi` is set.
 
 If none of those variables is set, LLM-backed commands fail with a configuration error. If more than one is exported, resolution also fails — `SKILL_EVAL_LLM_PROVIDER` is required when multiple public provider credentials are configured; there is no silent preference order.
 

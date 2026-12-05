@@ -932,7 +932,7 @@ def doctor(
             agent_selection_error = str(exc)
             if provider.provider == "aimlapi":
                 agent_selection_error = (
-                    "aimlapi does not support live agents yet. For Tier 3 use "
+                    "aimlapi does not support live agents. For Tier 3 use "
                     "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
                     f"{AIMLAPI_BASE_URL} and SKILL_EVAL_LLM_API_KEY set to your AI/ML API key."
                 )

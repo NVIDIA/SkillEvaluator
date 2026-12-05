@@ -9,6 +9,7 @@ import copy
 import json
 import os
 import shutil
+import time
 from io import StringIO
 from pathlib import Path
 
@@ -719,6 +720,18 @@ def test_relative_target_path_root_must_hold_for_every_finding_path() -> None:
 
     cancelled = diff_reports(scan("/work/base", outside=True), scan("/work/new", outside=True))
     assert (len(cancelled.new), len(cancelled.fixed), cancelled.unchanged_count) == (4, 4, 0)
+
+
+def test_deep_relative_target_path_tries_only_suffixes_the_finding_paths_can_hold() -> None:
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(f"{root}/skills/my-skill/scripts/run.py", 3)])
+        document["target_path"] = "a/" * 100_000 + "skills/my-skill"
+        return document
+
+    started = time.perf_counter()
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert time.perf_counter() - started < 1.0
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
 
 
 def test_parent_relative_target_path_sets_no_checkout_prefix() -> None:

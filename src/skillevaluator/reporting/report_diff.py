@@ -350,6 +350,8 @@ def _located_roots(
     (the decoded URL path for a URL) name the scanned folder. The longest trailing run
     that every finding path of a report contains at exactly one shared prefix
     gives that report's root; with no such run in either report, no root.
+    Runs longer than the shallowest finding path less two are skipped, so a
+    deep ``target_path`` costs no more than the finding paths allow.
     """
     if "://" in target:
         try:
@@ -359,9 +361,12 @@ def _located_roots(
     else:
         text = target
     parts = tuple(part for part in PurePosixPath(text).parts if part not in ("/", "."))
-    if not parts or ".." in parts:
+    if not parts or ".." in parts or not base_paths or not new_paths:
         return None
-    for size in range(len(parts), 0, -1):
+    # A match needs a part before and after the suffix in every finding path,
+    # so a suffix longer than the shallowest path less two can never match.
+    longest = min(len(PurePosixPath(path).parts) for path in base_paths | new_paths) - 2
+    for size in range(min(len(parts), longest), 0, -1):
         suffix = parts[-size:]
         old_root, new_root = _shared_root(suffix, base_paths), _shared_root(suffix, new_paths)
         if old_root is not None and new_root is not None:

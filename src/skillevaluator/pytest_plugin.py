@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Opt-in pytest items for the offline skill checks.
+
+Pytest loads this module through the ``pytest11`` entry point. It is the only
+SkillEvaluator module that imports pytest. Collection is unchanged unless
+``--skillevaluator`` is passed or ``skillevaluator_paths`` is set.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from pathlib import Path
+
+import pytest
+
+_SESSION_WRAPPED = pytest.StashKey[bool]()
+_NODE_PREFIX = "skill"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register the opt-in flag, minimum score, and path configuration."""
+    group = parser.getgroup("skillevaluator", "Offline skill checks")
+    group.addoption(
+        "--skillevaluator",
+        nargs="*",
+        default=None,
+        metavar="PATH",
+        help="Run offline skill checks on PATH (default: the skillevaluator_paths ini value).",
+    )
+    group.addoption(
+        "--skillevaluator-min-score",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Minimum quality score for --skillevaluator (default: 70).",
+    )
+    parser.addini(
+        "skillevaluator_paths",
+        type="paths",
+        default=[],
+        help="Skill files or directories to check. Setting this enables the plugin.",
+    )
+
+
+def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
+    """Return enabled skill paths, or None when the plugin stays inert."""
+    cli = config.getoption("skillevaluator")
+    ini_paths = tuple(Path(path) for path in config.getini("skillevaluator_paths"))
+    if cli is None and not ini_paths:
+        return None
+    if cli:
+        base = config.invocation_params.dir
+        selected: list[Path] = []
+        for raw in cli:
+            path = Path(raw)
+            selected.append(path if path.is_absolute() else base / path)
+        return tuple(selected)
+    return ini_paths
+
+
+def _min_score(config: pytest.Config) -> int:
+    value = config.getoption("skillevaluator_min_score")
+    if value is None:
+        from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE
+
+        return QUALITY_DEFAULT_MIN_SCORE
+    return int(value)
+
+
+def _item_names(roots: list[Path], rootdir: Path) -> list[str]:
+    """Use each directory name, qualifying it when two skills share that name."""
+    counts: dict[str, int] = {}
+    for skill_root in roots:
+        counts[skill_root.name] = counts.get(skill_root.name, 0) + 1
+    used: set[str] = set()
+    names: list[str] = []
+    for skill_root in roots:
+        if counts[skill_root.name] == 1:
+            label = skill_root.name
+        else:
+            try:
+                label = skill_root.resolve().relative_to(rootdir.resolve()).as_posix()
+            except ValueError:
+                label = skill_root.resolve().as_posix().lstrip("/")
+            label = label.replace("::", "__").replace("/", "__")
+        base = label or skill_root.name
+        label = base
+        suffix = 2
+        while label in used:
+            label = f"{base}__{suffix}"
+            suffix += 1
+        used.add(label)
+        names.append(label)
+    return names
+
+
+class SkillCheckFailure(Exception):
+    """Offline skill checks failed. The message is the pre-commit output."""
+
+
+class SkillCheckItem(pytest.Item):
+    """One skill, checked with the offline pre-commit lineup."""
+
+    def __init__(
+        self,
+        name: str,
+        parent: pytest.Collector,
+        *,
+        skill_root: Path,
+        min_score: int,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(name, parent, **kwargs)
+        self.skill_root = skill_root
+        self.min_score = min_score
+
+    def runtest(self) -> None:
+        from skillevaluator.testing import offline_check_lines
+
+        failed, lines = offline_check_lines(self.skill_root, min_score=self.min_score)
+        if failed:
+            raise SkillCheckFailure("\n".join(lines))
+
+    def repr_failure(self, excinfo: pytest.ExceptionInfo[BaseException], style: object = None) -> object:
+        if isinstance(excinfo.value, SkillCheckFailure):
+            return str(excinfo.value)
+        return super().repr_failure(excinfo, style)  # type: ignore[arg-type]
+
+    def reportinfo(self) -> tuple[Path, int, str]:
+        return self.path, 0, f"{_NODE_PREFIX}::{self.name}"
+
+
+class SkillCheckCollector(pytest.Collector):
+    """Collect ``skill::<name>`` items from paths selected for this session."""
+
+    def __init__(
+        self,
+        name: str,
+        parent: pytest.Collector,
+        *,
+        paths: tuple[Path, ...],
+        min_score: int,
+        rootdir: Path,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(name, parent, **kwargs)
+        self.paths = paths
+        self.min_score = min_score
+        self.rootdir = rootdir
+
+    def collect(self) -> Iterable[SkillCheckItem]:
+        from skillevaluator.testing import skill_manifest, skill_roots_from_paths
+
+        roots = skill_roots_from_paths(self.paths, cwd=self.rootdir)
+        names = _item_names(roots, self.rootdir)
+        for skill_root, name in zip(roots, names, strict=True):
+            yield SkillCheckItem.from_parent(
+                self,
+                name=name,
+                path=skill_manifest(skill_root),
+                skill_root=skill_root,
+                min_score=self.min_score,
+            )
+
+
+def pytest_collectstart(collector: pytest.Collector) -> None:
+    """Yield skill items from the session when the plugin is enabled.
+
+    Items are produced by :class:`SkillCheckCollector` instead of
+    ``pytest_collect_file`` or ``pytest_collection_modifyitems``, so a normal
+    pytest run does not scan skills or rewrite the collected tests.
+    """
+    if not isinstance(collector, pytest.Session):
+        return
+    if collector.stash.get(_SESSION_WRAPPED, False):
+        return
+    paths = _selected_paths(collector.config)
+    if paths is None:
+        return
+    min_score = _min_score(collector.config)
+    rootdir = collector.config.rootpath
+    original = collector.collect
+
+    def collect() -> Iterable[pytest.Collector | pytest.Item]:
+        yield from original()
+        yield SkillCheckCollector.from_parent(
+            collector,
+            name=_NODE_PREFIX,
+            nodeid=_NODE_PREFIX,
+            paths=paths,
+            min_score=min_score,
+            rootdir=rootdir,
+        )
+
+    collector.collect = collect  # type: ignore[method-assign]
+    collector.stash[_SESSION_WRAPPED] = True

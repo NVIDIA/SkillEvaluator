@@ -752,25 +752,31 @@ def _skill_scores(report: dict[str, Any]) -> tuple[dict[str, float], set[str]]:
     A single skill is ``results[].quality`` and the same dict in
     ``quality_summary``, both with ``skill_name``. A catalog stores the
     collection average there (no ``skill_name``) and one dict per skill on
-    ``results[].quality_all``. A catalog names each skill by its
-    folder name, so two nested skills can share one; such a name appears
-    more than once in one ``quality_all`` list and is not compared.
+    ``results[].quality_all``. A plugin writes one ``results[].quality`` per
+    member skill. Catalogs and plugins name each skill by its folder name, so
+    two nested skills can share one; a name carried by more than one score
+    record across ``results`` is not compared. ``quality_summary`` mirrors the
+    ``results[].quality`` dicts, so it only fills names ``results`` lacks and
+    is counted on its own.
     """
     scores: dict[str, float] = {}
-    ambiguous: set[str] = set()
+    counts: Counter[str] = Counter()
     for row in _list(report.get("results")):
         if not isinstance(row, dict):
             continue
-        _record_score(scores, row.get("quality"))
-        seen: set[str] = set()
-        for item in _list(row.get("quality_all")):
+        for item in [row.get("quality"), *_list(row.get("quality_all"))]:
             name = _record_score(scores, item)
             if name is not None:
-                if name in seen:
-                    ambiguous.add(name)
-                seen.add(name)
+                counts[name] += 1
+    summary: dict[str, float] = {}
+    summary_counts: Counter[str] = Counter()
     for item in _list(report.get("quality_summary")):
-        _record_score(scores, item)
+        name = _record_score(summary, item)
+        if name is not None:
+            summary_counts[name] += 1
+    for name, score in summary.items():
+        scores.setdefault(name, score)
+    ambiguous = {name for tally in (counts, summary_counts) for name, count in tally.items() if count > 1}
     return scores, ambiguous
 
 

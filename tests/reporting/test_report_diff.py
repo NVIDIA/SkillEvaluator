@@ -913,6 +913,44 @@ def test_duplicate_catalog_skill_names_are_not_compared() -> None:
     assert payload["warnings"] == [diff.score_warning]
 
 
+def _plugin_document(first: float, second: float) -> dict:
+    """A plugin report: one QUALITY result per member, each with its own ``quality``."""
+    results = []
+    for member, score in (("team-a/helper", first), ("team-b/helper", second)):
+        quality = ValidationResult(validator_name="QUALITY")
+        quality.metadata.update(plugin_check="quality", plugin_member=member)
+        quality.metadata["quality_scores"] = {
+            "overall_score": score,
+            "grade": "C",
+            "skill_name": "helper",
+            "dimensions": {},
+        }
+        results.append(quality)
+    document = json.loads(JSONReporter(include_timestamp=False).render_all(results))
+    assert [row["quality"]["skill_name"] for row in document["results"]] == ["helper", "helper"]
+    assert len(document["quality_summary"]) == 2
+    return document
+
+
+def test_plugin_members_sharing_a_skill_name_are_not_compared() -> None:
+    diff = diff_reports(_plugin_document(70, 80), _plugin_document(50, 80))
+
+    assert diff.skills == ()
+    assert diff.score_warning is not None
+    assert "helper" in diff.score_warning
+    assert "Quality:" not in _text(diff)
+
+
+def test_single_skill_mirrored_in_quality_summary_is_still_compared() -> None:
+    diff = diff_reports(_document(_findings("same")), _document(_findings("same"), score=84))
+
+    assert diff.score_warning is None
+    assert {skill.name: (skill.base_score, skill.new_score) for skill in diff.skills} == {
+        "my-skill": (78, 84),
+        "other-skill": (90, 90),
+    }
+
+
 def test_huge_integer_score_is_ignored() -> None:
     base = _catalog_document(70, 80)
     new = _catalog_document(74, 80)

@@ -88,7 +88,7 @@ _GRADE_FLOOR = {grade: floor for floor, grade in QUALITY_GRADE_THRESHOLDS}
 
 
 def _band_color(score: float) -> str:
-    return next(color for floor, color in _COLOR_BANDS if score >= floor)
+    return next((color for floor, color in _COLOR_BANDS if score >= floor), "red")
 
 
 def _score_color(score: float, grade: str) -> str:

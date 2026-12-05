@@ -3434,6 +3434,15 @@ def test_badge_color_never_sits_above_the_recorded_grade(score: float, grade: st
     assert payload["color"] == color
 
 
+def test_badge_colors_a_negative_score_red() -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": -1, "grade": "F"}
+    payload = badge_payload([result])
+    _assert_shields_endpoint(payload)
+    assert payload["message"] == "-1/100 F"
+    assert payload["color"] == "red"
+
+
 @pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf"), True, "90", None])
 def test_badge_ignores_a_score_that_is_not_a_finite_number(score: object) -> None:
     result = ValidationResult(validator_name="QUALITY")

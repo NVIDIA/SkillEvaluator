@@ -45,7 +45,7 @@ Two things to know before reading further:
 | [Pass-rate difference, as displayed](#attempt-verdicts-and-passk) | HTML, CLI | −100 to +100 percentage points | The same difference, multiplied by 100 for display |
 | [Skill Lift](#skill-lift) | CLI, HTML, `lift.json` | −1.0 to +1.0, in Overall Score units | With-skill Overall minus baseline Overall |
 | [Paired-case lift interval](#skill-lift) | Lift Uncertainty table, `statistics.json` | −1.0 to +1.0, in Overall Score units | Paired case bootstrap of the per-case lift |
-| [Power plan](#skill-lift) | Power Analysis table, `statistics.json` | Lift ≥ 0 in Overall Score units; case count ≥ observed pairs | Normal approximation over the same paired differences |
+| [Power plan](#skill-lift) | Power Analysis table, `statistics.json` | Greater than 0, at most 1.0, in Overall Score units; case count ≥ observed pairs | Student's t quantiles over the same paired differences |
 | [pass^k](#reliability-across-attempts) | Reliability table, `statistics.json` | 0.0–1.0 (shown as a percentage) | Counting cases where every one of the `k` attempts passed |
 | [Uplift in `BENCHMARK.md`](#percentages-and-points-in-benchmarkmd) | `BENCHMARK.md` | percentage points | Difference of the two displayed percentages |
 | [Quality Score](#tier-1-quality-score) | `quality-check`, `validate`, HTML | 0–100 points | Tier 1 static analysis of `SKILL.md` |
@@ -475,20 +475,48 @@ report says `no baseline` rather than `0.00`.
 
 The same paired differences feed an advisory **power plan**, written to
 `statistics.json` under `power_planning` and shown as the "Power Analysis
-(advisory)" table. It applies a two-sided normal approximation at `alpha = 0.05`
-and 80% power to the observed per-case spread: `minimum_detectable_lift` is the
-smallest mean lift this many pairs could resolve, and `required_cases` is how
-many pairs a `0.20` target lift would need at that spread — never below the
-pairs already observed. `minimum_detectable_lift` is `null` below two paired
-cases or when every difference is identical, and `required_cases.n` is `null`
-for the same inputs or a non-positive target; `insufficient` marks a missing
-minimum detectable lift. The whole block is `null` when the lift comparison is
-not reportable at all — no baseline, a never-activated skill, a staged-parts
-baseline, a failed arm with no paired case — but it is kept when the interval
-is only too imprecise to resolve the target lift, since that is what the plan
-sizes. The plan
-describes the noise this run happened to see, so a quiet or noisy run changes
-it; it is not a promise about a rerun and it changes no verdict.
+(advisory)" table. It uses Student's t quantiles at a two-sided `alpha = 0.05`
+and 80% power: `minimum_detectable_lift` is
+`(t(1 - alpha / 2, n - 1) + t(power, n - 1)) * sd / sqrt(n)`, the smallest
+mean lift this many pairs could resolve. `required_cases` is how many pairs a
+`0.20` target lift would need at the observed spread. That count iterates the
+same t formula to a fixed point (or the larger end of a two-cycle) and is then
+floored at the pairs already observed: `required_cases.n` is the floored value
+and `required_cases.n_unfloored` the iteration's own result, so a reader can
+tell "just enough" from "far fewer would have done".
+
+The minimum detectable lift is withheld below `5` paired cases (`reason:
+"too_few_pairs"`), where the t quantiles are too wide to be a useful guide, and
+when every difference is identical or only float noise (`reason: "no_spread"`).
+In both cases `minimum_detectable_lift` is `null`; `required_cases` is still
+reported when it can size a rerun, since planning the next round is its job.
+Both are `null` for fewer than 2 paired cases, and `required_cases` is `null`
+for a non-positive target.
+
+The target lift is `0.20`, the interval width `lift_precision` calls narrow,
+reused here as an effect size. It is not the `0.05` lift the report colours as
+a pass: sizing for that smaller lift would take 16 times the cases. A rerun at
+the planned count still does not reach a 0.20-wide interval — with the true
+spread it is about `2 * 1.96 / 2.80 * 0.20 = 0.28` wide and is still labelled
+`low` — so the two tables answer different questions. A plan below the 10
+cases `lift_precision` needs for `adequate` also leaves the precision label
+`low`.
+
+Caveats. (a) The t approximation is itself optimistic at small `n` compared
+with the exact noncentral-t power; treat the plan as a rough guide from a small
+pilot, not a promise about a rerun. (b) Each per-case difference is that case's
+mean over its attempts, so the case count assumes the same number of attempts
+per case. (c) `minimum_detectable_lift` is a design quantity: do not compare it
+with the observed lift to decide whether that lift is real — the interval above
+answers that question. (d) Constant differences of either sign are not rare
+with pass/fail-like scores, so some runs report no spread and no plan.
+
+The whole block is `null` when the lift comparison is not reportable at all —
+no baseline, a never-activated skill, a staged-parts baseline, an arm's cases
+made different numbers of attempts (as after `--stop-on-pass`), or any failed
+arm, with or without paired cases — because the interval is withheld in both. It is kept when the interval is only too imprecise to resolve the target
+lift, since that is what the plan sizes. The plan describes the noise this run
+happened to see, so a quiet or noisy run changes it; it changes no verdict.
 
 ## Percentages and points in `BENCHMARK.md`
 
@@ -626,9 +654,11 @@ multiply by 100 to get the figure the HTML and CLI print.
 `lift_uncertainty.effectiveness` (`estimate`, `ci_low`, `ci_high`, `n_cases`,
 `precision`, `ci_includes_zero`, `partial`), `power_planning` (`n_cases`,
 `minimum_detectable_lift`, `required_cases.target_lift`, `required_cases.n`,
-`insufficient`) and `reliability.<arm>` (`pass_at_k`,
-`pass_hat_k`, `k`). The same three blocks are on each agent in `result.json` and
-in the report JSON. They are absent from runs made before statistics existed.
+`required_cases.n_unfloored`, `reason`, `expected_cases`, `partial`) and
+`reliability.<arm>` (`pass_at_k`, `pass_hat_k`, `k`). The same three blocks are
+on each agent in `result.json` and in the report JSON. They are absent from runs
+made before statistics existed. A block the run withheld is kept as an explicit
+`null`; the key is absent only when the run predates the block.
 
 **The run configuration that produced them** — `run_config.json` records the
 judge provider and model separately from the agent's, and `result.json` embeds

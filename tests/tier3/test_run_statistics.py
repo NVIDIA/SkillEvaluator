@@ -19,11 +19,13 @@ from skillevaluator.constants import (
     LIFT_CI_LOW_PRECISION_WIDTH,
     LIFT_CI_MIN_PAIRED_CASES,
     POWER_ANALYSIS_ALPHA,
-    POWER_ANALYSIS_TARGET,
+    POWER_ANALYSIS_POWER,
+    POWER_PLANNING_TARGET_LIFT,
 )
 from skillevaluator.tier3.harbor import collector, run_statistics, stats
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
 from skillevaluator.tier3.harbor.run_statistics import ArmInput
+from skillevaluator.tier3.harbor.t_dist import _t_ppf
 from skillevaluator.tier3.runtime_arms import ARM_WITH
 
 
@@ -86,22 +88,49 @@ def _normal_quantiles(alpha: float = 0.05, power: float = 0.8) -> tuple[float, f
     return normal.inv_cdf(1 - alpha / 2), normal.inv_cdf(power)
 
 
-def test_minimum_detectable_lift_matches_the_normal_approximation() -> None:
-    z_alpha, z_power = _normal_quantiles()
-    expected = (z_alpha + z_power) * statistics.stdev(DELTAS) / math.sqrt(len(DELTAS))
+@pytest.mark.parametrize(
+    ("probability", "degrees_of_freedom", "expected"),
+    [
+        (0.975, 4, 2.776445),
+        (0.975, 9, 2.262157),
+        (0.975, 19, 2.093024),
+        (0.8, 7, 0.896030),
+    ],
+)
+def test_student_t_quantiles_match_published_values(
+    probability: float, degrees_of_freedom: int, expected: float
+) -> None:
+    assert _t_ppf(probability, degrees_of_freedom) == pytest.approx(expected, rel=1e-4)
+
+
+def test_minimum_detectable_lift_uses_the_t_quantiles() -> None:
+    n_cases = len(DELTAS)
+    expected = (
+        _t_ppf(1 - POWER_ANALYSIS_ALPHA / 2, n_cases - 1) + _t_ppf(POWER_ANALYSIS_POWER, n_cases - 1)
+    ) * statistics.stdev(DELTAS) / math.sqrt(n_cases)
 
     assert stats.minimum_detectable_lift(DELTAS) == pytest.approx(expected, abs=5e-5)
-    assert stats.minimum_detectable_lift(DELTAS) == pytest.approx(0.4279, abs=1e-4)
+    assert stats.minimum_detectable_lift(DELTAS) > 0
 
 
-def test_required_cases_matches_the_normal_approximation() -> None:
+@pytest.mark.parametrize(
+    ("spread", "expected"),
+    [(0.16, 8), (0.21, 11), (0.30, 20), (0.50, 52), (0.60, 73)],
+    ids=["sd-0.16", "sd-0.21", "sd-0.30", "sd-0.50", "sd-0.60"],
+)
+def test_required_cases_reproduces_the_t_sample_size(spread: float, expected: int) -> None:
+    # [0, sd, 2 * sd] has sample sd ``spread``.
+    deltas = [0.0, spread, 2.0 * spread]
+
+    block = stats.required_cases_for_lift(deltas, POWER_PLANNING_TARGET_LIFT)
+
+    assert block is not None
+    assert block["target_lift"] == POWER_PLANNING_TARGET_LIFT
+    assert block["n_unfloored"] == block["n"] == expected
+    # The normal formula is two cases short in each of the reviewer's examples.
     z_alpha, z_power = _normal_quantiles()
-    target = 0.2
-    expected = math.ceil((z_alpha + z_power) ** 2 * statistics.variance(DELTAS) / target**2)
-
-    assert stats.required_cases_for_lift(DELTAS, target) == expected
-    # Hand calculation from these ten differences: variance 0.2333, target 0.20.
-    assert stats.required_cases_for_lift(DELTAS, target) == 46
+    z_count = math.ceil((z_alpha + z_power) ** 2 * statistics.variance(deltas) / POWER_PLANNING_TARGET_LIFT**2)
+    assert z_count == expected - 2
 
 
 def test_power_helpers_refuse_a_sample_they_cannot_describe() -> None:
@@ -118,30 +147,67 @@ def test_required_cases_refuses_a_non_positive_target(target: float) -> None:
     assert stats.required_cases_for_lift([0.1, 0.3], target) is None
 
 
-def test_required_cases_is_never_below_the_observed_pairs() -> None:
-    assert stats.required_cases_for_lift([0.0, 1e-6], 0.2) == 2
+def test_required_cases_reports_the_unfloored_count_below_the_observed_pairs() -> None:
+    deltas = [0.0] * 5 + [1e-6] * 5
+
+    block = stats.required_cases_for_lift(deltas, 0.2)
+
+    assert block is not None
+    assert block["n_unfloored"] == 2
+    assert block["n"] == len(deltas)
+
+
+def test_float_noise_in_identical_differences_is_no_spread() -> None:
+    deltas = [0.4000000000000001, 0.3999999999999999, 0.4]
+    assert stats.minimum_detectable_lift(deltas) is None
+    assert stats.required_cases_for_lift(deltas, 0.2) is None
+
+    block = stats.power_planning(
+        {"a": 0.9, "b": 0.9, "c": 0.9},
+        {"a": 0.5, "b": 0.5000000000000001, "c": 0.5},
+    )
+    assert block["minimum_detectable_lift"] is None
+    assert block["required_cases"]["n"] is None
+    assert block["reason"] == "no_spread"
+
+
+def test_constant_lifts_have_no_spread_and_no_case_count() -> None:
+    block = stats.power_planning(
+        {"a": 0.5, "b": 0.6, "c": 0.7, "d": 0.8},
+        {"a": 0.4, "b": 0.5, "c": 0.6, "d": 0.7},
+    )
+
+    assert block["n_cases"] == 4
+    assert block["reason"] == "no_spread"
+    assert block["minimum_detectable_lift"] is None
+    assert block["required_cases"]["n"] is None
 
 
 def test_power_planning_pairs_only_cases_in_both_arms() -> None:
     block = stats.power_planning({"a": 0.9, "b": 0.5, "c": 0.7}, {"a": 0.5, "b": 0.3, "d": 0.1})
 
     assert block["n_cases"] == 2
-    assert block["minimum_detectable_lift"] > 0
+    assert block["minimum_detectable_lift"] is None
+    assert block["reason"] == "too_few_pairs"
+    assert block["required_cases"] is not None
 
 
 def test_power_planning_block_reads_the_same_paired_cases() -> None:
     statistics_by_arm = _statistics({"with_skill": _arm(uniform(0.9)), "without_skill": _arm(graded_baseline())})
 
     block = statistics_by_arm["power_planning"]
+    interval = statistics_by_arm["lift_uncertainty"]["effectiveness"]
 
     assert block["method"] == stats.POWER_PLANNING_METHOD
     assert block["alpha"] == POWER_ANALYSIS_ALPHA
-    assert block["power"] == POWER_ANALYSIS_TARGET
-    assert block["n_cases"] == statistics_by_arm["lift_uncertainty"]["effectiveness"]["n_cases"] == 6
-    assert block["insufficient"] is False
+    assert block["power"] == POWER_ANALYSIS_POWER
+    assert block["n_cases"] == interval["n_cases"] == 6
+    assert block["reason"] is None
     assert block["minimum_detectable_lift"] > 0
-    assert block["required_cases"]["target_lift"] == LIFT_CI_LOW_PRECISION_WIDTH
+    assert block["required_cases"]["target_lift"] == POWER_PLANNING_TARGET_LIFT == LIFT_CI_LOW_PRECISION_WIDTH
     assert block["required_cases"]["n"] >= block["n_cases"]
+    assert block["expected_cases"] == interval["expected_cases"] == 6
+    assert block["partial"] == interval["partial"] is False
     json.dumps(statistics_by_arm)
 
 
@@ -155,7 +221,7 @@ def test_power_planning_marks_one_paired_case_insufficient() -> None:
     assert block["n_cases"] == 1
     assert block["minimum_detectable_lift"] is None
     assert block["required_cases"]["n"] is None
-    assert block["insufficient"] is True
+    assert block["reason"] == "too_few_pairs"
 
 
 def _observed(scores: Mapping[str, float]) -> stats.ArmObservations:
@@ -180,9 +246,28 @@ def test_build_agent_statistics_reports_a_power_plan_beside_the_lift() -> None:
     block = result["power_planning"]
     assert block is not None
     assert block["n_cases"] == result["lift_uncertainty"]["effectiveness"]["n_cases"] == 6
-    assert block["insufficient"] is False
+    assert block["reason"] is None
     assert block["minimum_detectable_lift"] > 0
     assert block["required_cases"]["n"] >= block["n_cases"]
+
+
+def test_power_plan_and_interval_drop_the_same_load_failed_case() -> None:
+    baseline = {case: 0.2 if index % 2 else 0.6 for index, case in enumerate(CASES)}
+    result = stats.build_agent_statistics(
+        {"with_skill": _observed(dict.fromkeys(CASES, 0.9)), "without_skill": _observed(baseline)},
+        expected_case_ids=CASES,
+        n_attempts=1,
+        stop_on_pass=False,
+        pass_threshold=0.5,
+        sum_of_parts_requested=False,
+        load_failures_by_case={CASES[0]: {"with_skill": "load failed"}},
+    )
+
+    interval = result["lift_uncertainty"]["effectiveness"]
+    block = result["power_planning"]
+    assert interval["n_cases"] == block["n_cases"] == len(CASES) - 1
+    assert interval["expected_cases"] == block["expected_cases"] == len(CASES)
+    assert interval["partial"] is block["partial"] is True
 
 
 @pytest.mark.parametrize(
@@ -228,8 +313,10 @@ def test_build_agent_statistics_keeps_a_power_plan_for_an_imprecise_interval() -
     assert interval["precision"] == "insufficient"
     block = result["power_planning"]
     assert block["n_cases"] == interval["n_cases"] == LIFT_CI_MIN_PAIRED_CASES - 1
-    assert block["insufficient"] is False
-    assert block["minimum_detectable_lift"] > 0
+    assert block["reason"] == "too_few_pairs"
+    assert block["minimum_detectable_lift"] is None
+    # Planning the next round is still the block's job below the MDE threshold.
+    assert block["required_cases"]["n"] is not None
 
 
 @pytest.mark.parametrize(
@@ -261,8 +348,9 @@ def test_precision_labels_follow_case_count_and_width(cases: int, deltas: list[f
         # The plan is what explains the imprecision: it stays and sizes the next run.
         block = statistics["power_planning"]
         assert block["n_cases"] == cases
-        assert block["insufficient"] is False
-        assert block["minimum_detectable_lift"] > 0
+        assert block["reason"] == "too_few_pairs"
+        assert block["minimum_detectable_lift"] is None
+        assert block["required_cases"]["n"] is not None
 
 
 def test_failed_arm_withholds_reliability_and_lift_interval() -> None:

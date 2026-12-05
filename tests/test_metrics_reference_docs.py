@@ -47,6 +47,9 @@ from skillevaluator.constants import (
     LIFT_BOOTSTRAP_SEED,
     LIFT_CI_LOW_PRECISION_WIDTH,
     LIFT_CI_MIN_PAIRED_CASES,
+    POWER_ANALYSIS_ALPHA,
+    POWER_ANALYSIS_POWER,
+    POWER_PLANNING_TARGET_LIFT,
     QUALITY_CHARS_PER_TOKEN,
     QUALITY_DEFAULT_MIN_SCORE,
     QUALITY_GRADE_THRESHOLDS,
@@ -332,6 +335,19 @@ def test_lift_precision_thresholds_match_the_code() -> None:
     assert int(insufficient_below) == LIFT_CI_MIN_PAIRED_CASES
     assert int(adequate_from) == LIFT_CI_ADEQUATE_MIN_CASES
     assert float(widest) == LIFT_CI_LOW_PRECISION_WIDTH
+
+
+def test_power_plan_parameters_match_constants() -> None:
+    alpha, power = _one(r"two-sided `alpha = ([\d.]+)` and (\d+)% power").groups()
+    target = float(_one(r"`([\d.]+)` target lift").group(1))
+    withheld = int(_one(r"withheld below `(\d+)` paired cases").group(1))
+    two = int(_one(r"`null` for fewer than (\d+) paired cases").group(1))
+
+    assert float(alpha) == pytest.approx(POWER_ANALYSIS_ALPHA)
+    assert int(power) / 100 == pytest.approx(POWER_ANALYSIS_POWER)
+    assert target == pytest.approx(POWER_PLANNING_TARGET_LIFT)
+    assert withheld == LIFT_CI_MIN_PAIRED_CASES
+    assert two == 2
 
 
 def test_run_statistics_are_documented_where_the_reports_show_them() -> None:

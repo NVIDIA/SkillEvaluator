@@ -25,6 +25,7 @@ from skillevaluator.evaluation.tier3_report import agent_eval_result_from_direct
 from skillevaluator.reporting import BenchmarkReporter, CLIReporter, HTMLReporter, MarkdownReporter
 from skillevaluator.reporting.tier3_statistics import (
     LIFT_TITLE,
+    POWER_NOTE,
     POWER_TITLE,
     RELIABILITY_TITLE,
     STATISTICS_NOTE,
@@ -119,6 +120,26 @@ def test_load_agent_data_reads_statistics_and_ignores_oversize_linked_or_malform
         loaded = report_data.load_agent_data(run)[AGENT]
         # No block and no diagnostic about the file: the report reads as a run without statistics.
         assert loaded == plain, name
+
+
+def test_withheld_power_plan_stays_an_explicit_null_through_the_report(tmp_path: Path) -> None:
+    _collected, run = collect(tmp_path, uniform(0.9), None, skip_baseline=True, run_name="skill")
+    file = run / AGENT / "statistics.json"
+    written = json.loads(file.read_text(encoding="utf-8"))
+    assert "power_planning" in written
+    assert written["power_planning"] is None
+
+    loaded = report_data.load_agent_data(run)[AGENT]
+    assert "power_planning" in loaded
+    assert loaded["power_planning"] is None
+    payload = _payload(run)
+    assert "power_planning" in payload["agents"][AGENT]
+    assert payload["agents"][AGENT]["power_planning"] is None
+
+    # An older file that never recorded the block keeps the key absent.
+    written.pop("power_planning")
+    file.write_text(json.dumps(written), encoding="utf-8")
+    assert "power_planning" not in report_data.load_agent_data(run)[AGENT]
 
 
 def test_payload_carries_statistics_for_each_agent(tmp_path: Path) -> None:
@@ -282,17 +303,36 @@ def test_markdown_and_html_report_the_power_plan(tmp_path: Path) -> None:
     power = result.metadata["agent_eval"]["agents"][AGENT]["power_planning"]
 
     assert power["n_cases"] == 6
-    assert power["insufficient"] is False
+    assert power["reason"] is None
+    required = power["required_cases"]
     markdown = MarkdownReporter().render_all([result])
     section = markdown[markdown.index("### Run Statistics (advisory)") :].split("\n### ", 1)[0]
     assert f"**{POWER_TITLE}**" in section
     assert "Minimum detectable lift" in section
-    assert f"{power['minimum_detectable_lift']:+.2f}" in section
-    assert f"{power['required_cases']['n']} (target {power['required_cases']['target_lift']:+.2f})" in section
+    assert f"{power['minimum_detectable_lift']:.2f}" in section
+    assert f"{required['n']} (target {required['target_lift']:+.2f})" in section
+    assert POWER_NOTE in section
 
     block = _statistics_block(HTMLReporter(include_timestamp=False).render_all([result]))
     assert POWER_TITLE in block
     assert "Minimum detectable lift" in block
+    assert POWER_NOTE in block.replace("&#39;", "'")
+
+
+def test_power_note_is_printed_only_with_a_power_row() -> None:
+    reliability_only = {"codex": {"reliability": {"with_skill": {"pass_at_k": 1.0, "pass_hat_k": 1.0, "k": 2}}}}
+    with_power = {
+        "codex": {
+            "power_planning": {"n_cases": 6, "minimum_detectable_lift": 0.4, "required_cases": {"target_lift": 0.2, "n": 20}}
+        }
+    }
+
+    plain = "\n".join(statistics_markdown_lines(reliability_only, heading="### Stats", agent_label=str))
+    planned = "\n".join(statistics_markdown_lines(with_power, heading="### Stats", agent_label=str))
+
+    assert STATISTICS_NOTE in plain
+    assert POWER_NOTE not in plain
+    assert POWER_NOTE in planned
 
 
 def _hostile(payload: dict[str, Any]) -> dict[str, Any]:
@@ -401,6 +441,14 @@ def test_row_builders_read_nothing_they_cannot_trust() -> None:
             "power_planning": {
                 "n_cases": 3,
                 "minimum_detectable_lift": None,
+                "reason": "no_spread",
+                "required_cases": {"target_lift": 0.2, "n": None},
+            }
+        },
+        "missingflat": {
+            "power_planning": {
+                "n_cases": 3,
+                "reason": "no_spread",
                 "required_cases": {"target_lift": 0.2, "n": None},
             }
         },
@@ -408,7 +456,56 @@ def test_row_builders_read_nothing_they_cannot_trust() -> None:
             "power_planning": {
                 "n_cases": 1,
                 "minimum_detectable_lift": None,
+                "reason": "too_few_pairs",
                 "required_cases": {"target_lift": 0.2, "n": None},
+            }
+        },
+        "toofew": {
+            "power_planning": {
+                "n_cases": 4,
+                "minimum_detectable_lift": None,
+                "reason": "too_few_pairs",
+                "required_cases": {"target_lift": 0.2, "n": 8, "n_unfloored": 8},
+            }
+        },
+        "floored": {
+            "power_planning": {
+                "n_cases": 20,
+                "minimum_detectable_lift": 0.3,
+                "reason": None,
+                "required_cases": {"target_lift": 0.2, "n": 20, "n_unfloored": 12},
+            }
+        },
+        "above": {
+            "power_planning": {
+                "n_cases": 5,
+                "minimum_detectable_lift": 1.5,
+                "reason": None,
+                "required_cases": {"target_lift": 0.2, "n": 20},
+            }
+        },
+        "unusable": {
+            "power_planning": {
+                "n_cases": 5,
+                "minimum_detectable_lift": "0.5",
+                "required_cases": {"target_lift": 0.2, "n": 20},
+            }
+        },
+        "negative": {
+            "power_planning": {
+                "n_cases": 5,
+                "minimum_detectable_lift": -0.2,
+                "required_cases": {"target_lift": 0.2, "n": 20},
+            }
+        },
+        "partialplan": {
+            "power_planning": {
+                "n_cases": 3,
+                "minimum_detectable_lift": 0.9,
+                "reason": None,
+                "expected_cases": 6,
+                "partial": True,
+                "required_cases": {"target_lift": 0.2, "n": 10, "n_unfloored": 10},
             }
         },
         7: {"lift_uncertainty": {}},
@@ -416,17 +513,28 @@ def test_row_builders_read_nothing_they_cannot_trust() -> None:
     }
 
     tables = {table.title: [(row.agent, row.cells) for row in table.rows] for table in statistics_tables(agents)}
+    power_rows = {
+        row.agent: row for table in statistics_tables(agents) if table.title == POWER_TITLE for row in table.rows
+    }
 
     assert tables == {
         LIFT_TITLE: [("ok", ("+0.20", "[-0.10, +0.50]", "N/A", "N/A"))],
         POWER_TITLE: [
-            ("weird", ("N/A", "N/A", "N/A")),
-            ("powerful", ("4", "+0.50", "12 (target +0.20)")),
+            ("powerful", ("4", "0.50", "12 (target +0.20)")),
             ("flat", ("3", "no spread in paired differences", "N/A")),
-            ("thin", ("1", "insufficient paired cases (n<2)", "insufficient paired cases (n<2)")),
+            ("missingflat", ("3", "N/A", "N/A")),
+            ("thin", ("1", "too few paired cases (n<5)", "N/A")),
+            ("toofew", ("4", "too few paired cases (n<5)", "8 (target +0.20)")),
+            ("floored", ("20", "0.30", "20 (unfloored 12, target +0.20)")),
+            ("above", ("5", "> 1.00 (not detectable at this size)", "20 (target +0.20)")),
+            ("unusable", ("5", "N/A", "20 (target +0.20)")),
+            ("negative", ("5", "N/A", "20 (target +0.20)")),
+            ("partialplan", ("3", "0.90", "10 (target +0.20)")),
         ],
         RELIABILITY_TITLE: [("repeated", ("Baseline", "50%", "25%", "2"))],
     }
+    assert power_rows["partialplan"].note == "partial: 3 of 6 expected cases"
+    assert power_rows["powerful"].note is None
     assert statistics_tables(None) == []
     assert statistics_section({"nothing": {}}) is None
     assert statistics_section(agents) is not None

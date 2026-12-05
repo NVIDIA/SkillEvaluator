@@ -7,13 +7,14 @@ from these tables. The statistics are the per-agent ``lift_uncertainty``,
 ``power_planning`` and ``reliability`` blocks. They are advisory: nothing here
 changes a score, verdict or exit code. Every value is read defensively, since a
 saved run's ``statistics.json`` is untrusted input; a value that is missing or
-out of range shows as ``N/A``. Each renderer escapes agent names for its own
-format.
+out of range shows as ``N/A``, except that a withheld minimum detectable lift
+is described by the block's ``reason``. Each renderer escapes agent names for
+its own format.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from typing import TYPE_CHECKING, Any
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from rich.table import Table
 from rich.text import Text
 
-from skillevaluator.constants import LIFT_BOOTSTRAP_CONFIDENCE
+from skillevaluator.constants import LIFT_BOOTSTRAP_CONFIDENCE, LIFT_CI_MIN_PAIRED_CASES
 from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.harbor.metrics import finite_number
 
@@ -37,9 +38,13 @@ RELIABILITY_TITLE = "Reliability (advisory)"
 #: The explanation printed with the statistics tables.
 STATISTICS_NOTE = (
     "Advisory statistics. Intervals resample whole cases and describe this run only. "
-    "The power plan derives a minimum detectable lift and a target-lift case count "
-    "from the same paired differences. "
     "The paired-case lift estimate can differ from the scored Skill Lift when cases are scored on different metrics."
+)
+#: The extra caveat printed only when the power plan has a row.
+POWER_NOTE = (
+    "The power plan is an approximation from this run's own spread and is rough at small case counts. "
+    "The minimum detectable lift describes the design: do not compare it with the observed lift to decide "
+    "whether that lift is real; the interval above answers that question."
 )
 LIFT_HEADERS = (
     "Agent",
@@ -73,6 +78,13 @@ class StatisticsTable:
     headers: tuple[str, ...]
     rows: list[StatisticsRow]
     left_columns: int
+
+
+def statistics_note(tables: Sequence[StatisticsTable]) -> str:
+    """The advisory note, with the power-plan caveat only when that table has rows."""
+    if any(table.title == POWER_TITLE for table in tables):
+        return f"{STATISTICS_NOTE} {POWER_NOTE}"
+    return STATISTICS_NOTE
 
 
 def _mapping(value: object) -> Mapping[str, Any]:
@@ -131,24 +143,36 @@ def _power_row(name: str, agent: Mapping[str, Any]) -> StatisticsRow | None:
     if not block:
         return None
     cases = _count(block.get("n_cases"))
+    if cases is None:
+        # Only unknown keys: no row, as for a lift block without an estimate.
+        return None
+    reason = block.get("reason")
     detectable = _number(block.get("minimum_detectable_lift"), 0.0, 10.0)
+    if reason == "too_few_pairs":
+        detectable_text = f"too few paired cases (n<{LIFT_CI_MIN_PAIRED_CASES})"
+    elif detectable is not None:
+        detectable_text = "> 1.00 (not detectable at this size)" if detectable > 1.0 else f"{detectable:.2f}"
+    elif "minimum_detectable_lift" in block and block["minimum_detectable_lift"] is None and reason == "no_spread":
+        detectable_text = "no spread in paired differences"
+    else:
+        detectable_text = _NA
     required = _mapping(block.get("required_cases"))
     target = _number(required.get("target_lift"), 0.0, 1.0)
     needed = _count(required.get("n"))
-    if cases is None:
-        detectable_text = needed_text = _NA
-    elif cases < 2:
-        detectable_text = needed_text = "insufficient paired cases (n<2)"
+    planned = _count(required.get("n_unfloored"))
+    if needed is None:
+        needed_text = _NA
+    elif target is None:
+        needed_text = str(needed)
+    elif planned is not None and planned != needed:
+        needed_text = f"{needed} (unfloored {planned}, target {target:+.2f})"
     else:
-        detectable_text = "no spread in paired differences" if detectable is None else f"{detectable:+.2f}"
-        if needed is None:
-            needed_text = _NA
-        elif target is None:
-            needed_text = str(needed)
-        else:
-            needed_text = f"{needed} (target {target:+.2f})"
-    cells = (_NA if cases is None else str(cases), detectable_text, needed_text)
-    return StatisticsRow(name, cells)
+        needed_text = f"{needed} (target {target:+.2f})"
+    expected = _count(block.get("expected_cases"))
+    note = None
+    if block.get("partial") is True:
+        note = f"partial: {cases} of {expected} expected cases" if expected else "partial"
+    return StatisticsRow(name, (str(cases), detectable_text, needed_text), note)
 
 
 def _reliability_rows(name: str, agent: Mapping[str, Any]) -> list[StatisticsRow]:
@@ -215,7 +239,7 @@ def render_statistics_tables(console: Console, agents: object, *, text: Callable
         for row in statistics.rows:
             if row.note:
                 console.print(Text(f"  {text(row.agent)}: {row.note}", style="dim"))
-    console.print(Text(f"  {reword(STATISTICS_NOTE)}", style="dim"))
+    console.print(Text(f"  {reword(statistics_note(tables))}", style="dim"))
     return True
 
 
@@ -232,7 +256,7 @@ def statistics_markdown_lines(
     tables = statistics_tables(agents)
     if not tables:
         return []
-    out = [heading, "", reword(STATISTICS_NOTE), ""]
+    out = [heading, "", reword(statistics_note(tables)), ""]
     for table in tables:
         rule = (
             "|" + "|".join("---" if index < table.left_columns else "---:" for index in range(len(table.headers))) + "|"
@@ -253,4 +277,4 @@ def _row(cells: tuple[str, ...]) -> str:
 def statistics_section(agents: object) -> dict[str, Any] | None:
     """Return the HTML report's statistics tables and note, or ``None`` without anything to show."""
     tables = statistics_tables(agents)
-    return {"tables": tables, "note": reword(STATISTICS_NOTE)} if tables else None
+    return {"tables": tables, "note": reword(statistics_note(tables))} if tables else None

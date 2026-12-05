@@ -80,30 +80,25 @@ def agent_statistics(
     the activation status permits lift. The bootstrap weights each case
     equally. The headline aggregates paired metric scores across attempts.
     The interval is withheld when an arm's cases made different numbers of
-    attempts, as after ``stop_on_pass``. The advisory power plan reads the same
-    paired per-case differences and is withheld with it: an ineligible
-    comparison has no plan, while a plan is kept when the interval is only too
-    imprecise to resolve the target lift.
+    attempts, as after ``stop_on_pass``. The advisory power plan is produced in
+    the same pass over the same paired scores, so both blocks always describe
+    the same pairs: an ineligible comparison has no plan, while a plan is kept
+    when the interval is only too imprecise to resolve the target lift.
     """
     if not arms:
         return {}
-    observed = {name: arm_observations(arm, expected_case_ids=expected_case_ids) for name, arm in arms.items()}
     interval = None
-    if lift_eligible and _same_attempts_per_case(observed.values()):
-        interval = stats.paired_lift(
-            observed.get(ARM_WITH),
-            observed.get(ARM_WITHOUT),
-            treatment_arm=ARM_WITH,
-            control_arm=ARM_WITHOUT,
-            expected_case_ids=expected_case_ids,
-        )
     power = None
-    if interval is not None:
-        treatment, control = observed[ARM_WITH], observed[ARM_WITHOUT]
-        treatment_scores, control_scores, _dimensions = stats.shared_case_scores(
-            treatment.trials, control.trials, _arms=(ARM_WITH, ARM_WITHOUT)
-        )
-        power = stats.power_planning(treatment_scores, control_scores)
+    if lift_eligible:
+        observed = {name: arm_observations(arm, expected_case_ids=expected_case_ids) for name, arm in arms.items()}
+        if _same_attempts_per_case(observed.values()):
+            interval, power = stats.paired_lift_and_power(
+                observed.get(ARM_WITH),
+                observed.get(ARM_WITHOUT),
+                treatment_arm=ARM_WITH,
+                control_arm=ARM_WITHOUT,
+                expected_case_ids=expected_case_ids,
+            )
     reliability = {}
     for name, arm in arms.items():
         if arm.execution_status == "succeeded" and (

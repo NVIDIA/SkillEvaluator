@@ -1430,7 +1430,7 @@ def test_failed_rubric_run_makes_the_report_incomplete(tmp_path: Path) -> None:
     assert load_report(passed)["rubric_eval"]["execution_status"] == "succeeded"
 
 
-@pytest.mark.parametrize("status", ["failed", "unknown", None])
+@pytest.mark.parametrize("status", ["failed", "incomplete", "unknown", None])
 def test_tier3_run_that_did_not_succeed_makes_the_report_incomplete(tmp_path: Path, status: str | None) -> None:
     """A failed Tier 3 run need not list itself in incomplete_scans, and its findings are missing."""
     good = tmp_path / "good.json"
@@ -1454,14 +1454,23 @@ def test_tier3_run_that_did_not_succeed_makes_the_report_incomplete(tmp_path: Pa
             assert "Tier 3 evaluation did not finish" in result.output
 
 
-@pytest.mark.parametrize("status", ["succeeded", "skipped"])
-def test_tier3_run_that_succeeded_or_was_skipped_loads(tmp_path: Path, status: str) -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"execution_status": "succeeded", "verdict": "fail"},
+        {"execution_status": "skipped"},
+        {"execution_status": "not_applicable", "reason_code": "eval_dataset_required", "verdict": "neutral"},
+        {"execution_status": "failed", "reason_code": "eval_dataset_required", "verdict": "fail"},
+    ],
+)
+def test_finished_tier3_results_load(tmp_path: Path, payload: dict[str, str]) -> None:
+    """A completed verdict, a skip and a task-source finding are complete results."""
     report = _document([_stable()])
-    report["tier3"] = {"execution_status": status}
-    report["results"][0]["tier3"] = {"execution_status": status}
+    report["tier3"] = dict(payload)
+    report["results"][0]["tier3"] = dict(payload)
     path = tmp_path / "report.json"
     _write(path, report)
-    assert load_report(path)["tier3"]["execution_status"] == status
+    assert load_report(path)["tier3"] == payload
 
 
 def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Path) -> None:

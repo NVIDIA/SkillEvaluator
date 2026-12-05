@@ -182,14 +182,26 @@ def _rubric_failed(item: dict[str, Any]) -> bool:
     return isinstance(rubric, dict) and rubric.get("execution_status") == "failed"
 
 
-def _tier3_failed(item: dict[str, Any]) -> bool:
-    """Whether ``item`` carries a Tier 3 payload whose run did not succeed.
+_TIER3_FINISHED_STATUSES = frozenset({"succeeded", "skipped", "not_applicable"})
+# A missing or unusable task source is a deterministic finding: the same skill
+# gives the same finding on every run, so it is a complete result whatever the
+# status says.
+_TIER3_DETERMINISTIC_REASONS = frozenset({"eval_dataset_required"})
 
-    A skipped run is not a failure; ``failed``, ``unknown``, any other value
-    and a missing status are.
+
+def _tier3_failed(item: dict[str, Any]) -> bool:
+    """Whether ``item`` carries a Tier 3 payload whose live run did not finish.
+
+    A run that succeeded, whatever its verdict, a skip, a not-applicable run
+    and a task-source finding are complete; ``failed``, ``incomplete``,
+    ``unknown``, any other value and a missing status are not.
     """
     tier3 = item.get("tier3")
-    return isinstance(tier3, dict) and tier3.get("execution_status") not in ("succeeded", "skipped")
+    if not isinstance(tier3, dict):
+        return False
+    if tier3.get("reason_code") in _TIER3_DETERMINISTIC_REASONS:
+        return False
+    return tier3.get("execution_status") not in _TIER3_FINISHED_STATUSES
 
 
 def _has_score(quality: object) -> bool:

@@ -2059,10 +2059,19 @@ def test_standalone_tier1_commands_record_absolute_target_path(
     assert payload["target_path"] == str(skill.resolve())
 
 
-def test_split_label_handles_stacked_and_many_labels() -> None:
+def test_split_label_handles_stacked_labels() -> None:
     assert _split_label("[alpha] [beta] /work/alpha/SKILL.md") == ("[alpha] [beta] ", "/work/alpha/SKILL.md")
     assert _split_label("[alpha] relative/SKILL.md") == ("", "[alpha] relative/SKILL.md")
     assert _split_label("[alpha /work/SKILL.md") == ("", "[alpha /work/SKILL.md")
-    # Many labels must not cost quadratic time; this ran for seconds before.
-    labels = "[] " * 600_000
-    assert _split_label(labels + "/work/SKILL.md") == (labels, "/work/SKILL.md")
+
+
+def test_split_label_stays_linear_in_label_count() -> None:
+    # Two million labels split in well under a second; the old split-per-label
+    # loop copied the remaining string each time and needs minutes here.
+    labels = "[] " * 2_000_000
+
+    started = time.monotonic()
+    result = _split_label(labels + "/work/SKILL.md")
+
+    assert result == (labels, "/work/SKILL.md")
+    assert time.monotonic() - started < 10

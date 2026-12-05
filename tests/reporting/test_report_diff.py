@@ -698,6 +698,26 @@ def test_shared_relative_target_path_locates_the_checkout_prefix(target: str) ->
     )
 
 
+def test_percent_encoded_url_target_path_locates_the_checkout_prefix() -> None:
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(f"{root}/skills/my skill/scripts/run.py", 3)])
+        document["target_path"] = "https://github.com/org/repo/tree/main/skills/my%20skill"
+        return document
+
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
+
+
+def test_malformed_url_target_path_sets_no_checkout_prefix() -> None:
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(f"{root}/skills/alpha/scripts/run.py", 3)])
+        document["target_path"] = "https://[x/skills/alpha"
+        return document
+
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 1, 0)
+
+
 def test_ambiguous_relative_target_path_sets_no_checkout_prefix() -> None:
     def scan(root: str) -> dict:
         document = _document([_stable_at(f"{root}/alpha/alpha/scripts/run.py", 3)])

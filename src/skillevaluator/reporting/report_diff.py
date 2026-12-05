@@ -32,7 +32,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from skillevaluator.models.result import Finding
 from skillevaluator.reporting.finding_summary import _SEVERITY_ORDER
@@ -344,11 +344,17 @@ def _located_roots(
     ``validate`` in a Git clone records a remote URL, and ``tier1`` and
     ``tier2`` record the path as typed, so two scans of one skill from two
     directories carry the same non-absolute ``target_path``. Its trailing parts
-    (the URL path for a URL) name the scanned folder. The longest trailing run
+    (the decoded URL path for a URL) name the scanned folder. The longest trailing run
     that every finding path of a report contains at exactly one shared prefix
     gives that report's root; with no such run in either report, no root.
     """
-    text = urlsplit(target).path if "://" in target else target
+    if "://" in target:
+        try:
+            text = unquote(urlsplit(target).path)
+        except ValueError:
+            return None
+    else:
+        text = target
     parts = tuple(part for part in PurePosixPath(text).parts if part not in ("/", "."))
     if not parts or ".." in parts:
         return None

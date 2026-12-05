@@ -1073,6 +1073,44 @@ def test_catalog_duplicate_name_member_with_findings_is_new_only_for_itself() ->
     assert diff.unchanged_count == 1
 
 
+def test_skill_md_vote_does_not_pair_two_members_with_one_folder_name() -> None:
+    # Neither report records a target_path, so the SKILL.md vote maps
+    # ``/work/team-a`` onto ``/work/team-b``; the labels still keep the two
+    # members apart.
+    base = _catalog("/work", {"team-a/helper": [_stable_at("/work/team-a/helper/SKILL.md", 2)], "team-b/helper": []})
+    new = _catalog("/work", {"team-a/helper": [], "team-b/helper": [_stable_at("/work/team-b/helper/SKILL.md", 2)]})
+    for document in (base, new):
+        document["target_path"] = None
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.new] == ["[team-b/helper] /work/team-b/helper/SKILL.md"]
+    assert [item.file_path for item in diff.fixed] == ["[team-a/helper] /work/team-a/helper/SKILL.md"]
+    assert diff.unchanged_count == 0
+
+    alone = _catalog("/work", {"helper": [_stable_at("/work/team-a/helper/SKILL.md", 2)]})
+    added = _catalog("/work", {"team-a/helper": [], "team-b/helper": [_stable_at("/work/team-b/helper/SKILL.md", 2)]})
+    alone["target_path"] = added["target_path"] = None
+
+    moved = diff_reports(alone, added)
+
+    assert [item.file_path for item in moved.new] == ["[team-b/helper] /work/team-b/helper/SKILL.md"]
+    assert [item.file_path for item in moved.fixed] == ["[helper] /work/team-a/helper/SKILL.md"]
+    assert moved.unchanged_count == 0
+
+
+def test_relabelled_member_pairs_across_two_checkouts() -> None:
+    alone = _catalog("/work/base", {"helper": [_stable_at("/work/base/team-a/helper/SKILL.md", 2)]})
+    paired = _catalog(
+        "/work/new",
+        {"team-a/helper": [_stable_at("/work/new/team-a/helper/SKILL.md", 2)], "team-b/helper": []},
+    )
+    alone["target_path"] = paired["target_path"] = None
+
+    for diff in (diff_reports(alone, paired), diff_reports(paired, alone)):
+        assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 1)
+
+
 def test_nested_catalog_labels_pair_by_short_name_and_exact_label_first() -> None:
     """The pairing key keeps the member label as written, then falls back to its short names.
 

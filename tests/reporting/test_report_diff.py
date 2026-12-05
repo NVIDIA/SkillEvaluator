@@ -300,6 +300,10 @@ def test_malformed_group_is_rejected() -> None:
         ('{"version": "1"}', "not a SkillEvaluator JSON report"),
         ("[]", "not a SkillEvaluator JSON report"),
         ('{"finding_groups": []}', "not a SkillEvaluator JSON report"),
+        (
+            '{"version": "1", "finding_groups": [], "results": [{"validator": "Schema", "status": []}]}',
+            "result status must be a string",
+        ),
     ],
 )
 def test_malformed_input_exits_2_with_one_line(tmp_path: Path, payload: str, needle: str) -> None:

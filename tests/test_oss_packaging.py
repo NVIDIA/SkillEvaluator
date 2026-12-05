@@ -955,10 +955,10 @@ def test_launch_docs_address_scanner_and_naming_ambiguities() -> None:
     assert "are not interchangeable" in environment
 
 
-SKILLSPECTOR_RELEASE = "v2.13.7"
+SKILLSPECTOR_RELEASE = "v2.13.8"
 # Tag commit of SKILLSPECTOR_RELEASE. The Tier 1 CI image installs this commit's
 # source archive, so it must move together with the install instructions.
-SKILLSPECTOR_RELEASE_COMMIT = "c323ad4c43e3c8f2de051572cc25b2711d11e648"
+SKILLSPECTOR_RELEASE_COMMIT = "d695bf06922eabf07ba2c4bc0c91d4af932c512a"
 
 
 def test_skillspector_install_instructions_pin_one_release() -> None:

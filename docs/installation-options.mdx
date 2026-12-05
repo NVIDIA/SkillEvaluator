@@ -65,7 +65,7 @@ package version.
 | PyPI 1.2.0 | 2.13.6 | Includes Harness Check and JUnit reports. See the [all-tier CI guide](/skills/skillevaluator/advanced-ci) for differences between committed 1.2.0 and 1.2.1 workflow pins. |
 | PyPI 1.0.1 | 2.13.4 | Includes Harness Check, JUnit reports, Bandit, and uv. |
 | PyPI 0.9.0 | 2.13.3 | Includes the direct tier workflows. Install Bandit via `[security]` or `[all]` and install uv separately if needed. |
-| GitHub main | 2.13.7 | Defaults to the active NVIDIA Build embedding model and includes the experimental [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi). Use this source for [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) with `tier3 evaluate-plugin`, `validate --tiers 1,3` on a bundle, `--plugin-load`, and `tier3 report-plugin`. |
+| GitHub main | 2.13.8 | Defaults to the active NVIDIA Build embedding model and includes the experimental [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi). Use this source for [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) with `tier3 evaluate-plugin`, `validate --tiers 1,3` on a bundle, `--plugin-load`, and `tier3 report-plugin`. |
 
 PyPI 1.2.1 pins Harbor 0.25.0 for Tier 3. GitHub main pins Harbor 0.27.0
 and requires MCP SDK 2.
@@ -218,14 +218,14 @@ Missing required scanner evidence is reported as `INCOMPLETE`.
   on `PATH` takes precedence.
 
   GitHub main accepts automatically discovered plain `X.Y.Z` SkillSpector
-  releases 2.13.7 or newer and otherwise uses its managed pin. An absolute
+  releases 2.13.8 or newer and otherwise uses its managed pin. An absolute
   executable path in `SKILLEVALUATOR_SKILLSPECTOR_PATH` bypasses automatic
   selection. To preinstall for GitHub main, use the commands below. For a PyPI
   release, replace the SkillSpector tag with the pin from the version table.
 
   ```bash title="Optional scanner installation"
   uv tool install semgrep
-  uv tool install --python 3.13 git+https://github.com/NVIDIA/SkillSpector.git@v2.13.7
+  uv tool install --python 3.13 git+https://github.com/NVIDIA/SkillSpector.git@v2.13.8
   brew install gitleaks
   ```
 

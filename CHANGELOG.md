@@ -27,6 +27,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 uses SkillSpector 2.13.8 for managed scans and CI images. Linked Markdown
+  guides can now display a literal code fence without triggering an incomplete
+  security scan. Automatically discovered scanners older than 2.13.8 fall back
+  to the managed version.
+  Skills that previously passed can gain findings for Ruby or Go uploads or
+  bundled settings that disable sandboxing. Regenerate `--skillspector-baseline`
+  fingerprints with the scanner version you run. The evaluator ignores older
+  fingerprints and reports `fingerprint_version_mismatch`.
 - Full validation runs use distinct report basenames even when they finish at
   the same time, preserving each run's JSON, HTML and other selected reports.
   The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),

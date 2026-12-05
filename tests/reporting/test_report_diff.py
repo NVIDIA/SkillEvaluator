@@ -553,6 +553,7 @@ def test_json_output_ignores_planted_temp_symlink(tmp_path: Path) -> None:
     assert json.loads(destination.read_text(encoding="utf-8")) == {
         "new": [],
         "fixed": [],
+        "changed": [],
         "unchanged_count": 0,
         "warnings": [],
         "skills": [],
@@ -2122,3 +2123,112 @@ def test_split_label_stays_linear_in_label_count() -> None:
 
     assert result == (labels, "/work/SKILL.md")
     assert time.monotonic() - started < 10
+
+
+def test_raised_severity_lands_in_changed_not_new_and_does_not_fail_gate(tmp_path: Path) -> None:
+    base_finding = _finding(
+        "description_length",
+        "Description is shorter than 20 characters",
+        severity=Severity.LOW,
+        line=4,
+    )
+    new_finding = _finding(
+        "description_length",
+        "Description is shorter than 20 characters",
+        severity=Severity.CRITICAL,
+        line=4,
+    )
+    assert base_finding.finding_id == new_finding.finding_id
+    assert base_finding.occurrence_id == new_finding.occurrence_id
+
+    base_doc = _document([base_finding])
+    new_doc = _document([new_finding])
+    diff = diff_reports(base_doc, new_doc)
+
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+    assert len(diff.changed) == 1
+    change = diff.changed[0]
+    assert change.finding_id == new_finding.finding_id
+    assert change.occurrence_id == new_finding.occurrence_id
+    assert change.file_path == _SKILL
+    assert change.line_number == 4
+    assert change.base_severity == "low"
+    assert change.new_severity == "critical"
+
+    base_file = tmp_path / "base.json"
+    new_file = tmp_path / "new.json"
+    diff_json = tmp_path / "diff.json"
+    _write(base_file, base_doc)
+    _write(new_file, new_doc)
+
+    result = CliRunner().invoke(
+        cli,
+        ["report-diff", str(base_file), str(new_file), "--fail-on-new", "--min-severity", "high", "--json", str(diff_json)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Findings: 0 new, 0 fixed, 1 unchanged (1 severity raised)" in result.output
+    assert "Severity raised" in result.output
+    assert "LOW -> CRITICAL" in result.output
+    assert "New" not in result.output
+
+    payload = json.loads(diff_json.read_text(encoding="utf-8"))
+    assert payload["new"] == []
+    assert payload["fixed"] == []
+    assert payload["unchanged_count"] == 1
+    assert payload["changed"] == [
+        {
+            "finding_id": new_finding.finding_id,
+            "occurrence_id": new_finding.occurrence_id,
+            "base_severity": "low",
+            "new_severity": "critical",
+            "category": "schema",
+            "check_name": "description_length",
+            "message": "Description is shorter than 20 characters",
+            "file_path": _SKILL,
+            "line_number": 4,
+            "suggestion": None,
+        }
+    ]
+
+
+def test_lowered_or_same_severity_is_not_in_changed() -> None:
+    base_doc = _document(
+        [
+            _finding("description_length", "Short description", severity=Severity.CRITICAL, line=4),
+            _finding("name_consistency", "Name mismatch", severity=Severity.HIGH, line=2),
+        ]
+    )
+    new_doc = _document(
+        [
+            _finding("description_length", "Short description", severity=Severity.LOW, line=4),
+            _finding("name_consistency", "Name mismatch", severity=Severity.HIGH, line=2),
+        ]
+    )
+
+    diff = diff_reports(base_doc, new_doc)
+
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.changed == ()
+    assert diff.unchanged_count == 2
+    assert "Severity raised" not in _text(diff)
+    assert json.loads(render_json(diff))["changed"] == []
+
+
+def test_moved_line_with_raised_severity_lands_in_changed() -> None:
+    base_doc = _document([_finding("description_length", "Short description", severity=Severity.LOW, line=4)])
+    new_doc = _document([_finding("description_length", "Short description", severity=Severity.HIGH, line=12)])
+
+    diff = diff_reports(base_doc, new_doc)
+
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+    assert len(diff.changed) == 1
+    assert diff.changed[0].base_severity == "low"
+    assert diff.changed[0].new_severity == "high"
+    assert diff.changed[0].line_number == 12
+    assert diff.changed[0].file_path == _SKILL

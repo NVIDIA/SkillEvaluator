@@ -19,7 +19,9 @@ because another member now shares its folder name still pairs by that path,
 when the qualified label's folders hold the path the other report wrote.
 Severity on a location comes from the report's covered per-validator findings
 (falling back to the group severity when per-validator findings are absent), so
-an uncovered validator cannot raise a comparable location's severity. Findings
+an uncovered validator cannot raise a comparable location's severity. Severity
+is not part of finding identity, so a matched location whose severity rose
+stays unchanged and is also recorded in ``changed``. Findings
 whose validators did not run (or were cleanly skipped) in the other report are
 excluded from comparison with a coverage warning. When no validator ran in both
 reports, nothing is comparable and ``comparable`` is false.
@@ -74,6 +76,22 @@ class DiffOccurrence:
 
 
 @dataclass(frozen=True, slots=True)
+class SeverityChange:
+    """One unchanged finding location whose severity rose in the new report."""
+
+    finding_id: str
+    occurrence_id: str
+    base_severity: str
+    new_severity: str
+    category: str
+    check_name: str
+    message: str
+    file_path: str | None
+    line_number: int | None
+    suggestion: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class SkillScoreDelta:
     """One skill's quality score in the base report and the new report."""
 
@@ -84,7 +102,7 @@ class SkillScoreDelta:
 
 @dataclass(frozen=True, slots=True)
 class ReportDiff:
-    """New and fixed locations, plus per-skill quality movement."""
+    """New, fixed, and severity-raised locations, plus per-skill quality movement."""
 
     new: tuple[DiffOccurrence, ...]
     fixed: tuple[DiffOccurrence, ...]
@@ -96,6 +114,7 @@ class ReportDiff:
     # False when both reports list the validators they ran and none ran in
     # both, so every finding was excluded and nothing was compared.
     comparable: bool = True
+    changed: tuple[SeverityChange, ...] = ()
 
 
 def load_report(path: Path | str) -> dict[str, Any]:
@@ -178,11 +197,17 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     }
     covered_new = {key: item for key, item in new_locations.items() if _is_covered(new_validators[key], base_coverage)}
     exact = covered_base.keys() & covered_new.keys()
-    added, removed, moved = _pair_by_file(
+    added, removed, moved_pairs = _pair_by_file(
         [covered_base[key] for key in covered_base.keys() - exact],
         [covered_new[key] for key in covered_new.keys() - exact],
         _checkout_rewrite(base, new, list(base_locations.values()), list(new_locations.values())),
     )
+    matched_pairs = [(covered_base[key], covered_new[key]) for key in exact] + moved_pairs
+    changed = [
+        _severity_change(base_item, new_item)
+        for base_item, new_item in matched_pairs
+        if _severity_rank(new_item.severity) > _severity_rank(base_item.severity)
+    ]
     skills, ambiguous = _pair_scores(_skill_scores(base), _skill_scores(new))
     score_warning = None
     if ambiguous:
@@ -191,7 +216,8 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     return ReportDiff(
         new=tuple(sorted(added, key=_sort_key)),
         fixed=tuple(sorted(removed, key=_sort_key)),
-        unchanged_count=len(exact) + moved,
+        changed=tuple(sorted(changed, key=_changed_sort_key)),
+        unchanged_count=len(matched_pairs),
         skills=skills,
         version_warning=_version_warning(base, new),
         score_warning=score_warning,
@@ -204,7 +230,7 @@ def _pair_by_file(
     base: list[DiffOccurrence],
     new: list[DiffOccurrence],
     rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None,
-) -> tuple[list[DiffOccurrence], list[DiffOccurrence], int]:
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
     """Pair locations that did not match by ID on finding and file, in line order.
 
     ``rewrite`` maps the base checkout prefix onto the new one. Locations pair
@@ -216,8 +242,8 @@ def _pair_by_file(
     hold the other report's path as written (see ``_relabelled``), so a
     ``SKILL.md`` vote that maps ``team-a`` onto ``team-b`` cannot pair
     ``[team-a/helper]`` with ``[team-b/helper]``. A different member's label
-    never pairs. Returns the new locations, the fixed locations, and the number
-    paired.
+    never pairs. Returns the new locations, the fixed locations, and the
+    matched ``(base, new)`` pairs.
     """
     base_keys: dict[int, tuple[str, str, str | None]] = {}
     for item in base:
@@ -310,11 +336,11 @@ def _pair_on(
     new: list[DiffOccurrence],
     base_key: Callable[[DiffOccurrence], tuple[Any, ...]],
     new_key: Callable[[DiffOccurrence], tuple[Any, ...]],
-) -> tuple[list[DiffOccurrence], list[DiffOccurrence], int]:
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
     """Pair locations sharing a key, same line first and then in line order.
 
     Returns the unpaired base locations, the unpaired new locations, and the
-    number paired.
+    matched ``(base, new)`` pairs.
     """
     base_by_file: dict[tuple[Any, ...], list[DiffOccurrence]] = defaultdict(list)
     new_by_file: dict[tuple[Any, ...], list[DiffOccurrence]] = defaultdict(list)
@@ -324,23 +350,25 @@ def _pair_on(
         new_by_file[new_key(item)].append(item)
     left_base: list[DiffOccurrence] = []
     left_new: list[DiffOccurrence] = []
-    paired = 0
+    pairs: list[tuple[DiffOccurrence, DiffOccurrence]] = []
     for key in base_by_file.keys() | new_by_file.keys():
         old_rows, new_rows, same_line = _pair_same_line(base_by_file.get(key, []), new_by_file.get(key, []))
+        pairs.extend(same_line)
         count = min(len(old_rows), len(new_rows))
-        paired += same_line + count
+        pairs.extend(zip(old_rows[:count], new_rows[:count], strict=True))
         left_base.extend(old_rows[count:])
         left_new.extend(new_rows[count:])
-    return left_base, left_new, paired
+    return left_base, left_new, pairs
 
 
 def _pair_same_line(
     base: list[DiffOccurrence], new: list[DiffOccurrence]
-) -> tuple[list[DiffOccurrence], list[DiffOccurrence], int]:
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
     """Pair locations on the same line first, so a checkout change keeps exact matches.
 
-    Returns the unpaired base and new locations in line order, and the number
-    paired. Locations without a line number are left for the line-order pass.
+    Returns the unpaired base and new locations in line order, and the matched
+    ``(base, new)`` pairs. Locations without a line number are left for the
+    line-order pass.
     """
     old_rows = sorted(base, key=_line_key)
     new_rows = sorted(new, key=_line_key)
@@ -349,15 +377,18 @@ def _pair_same_line(
         if item.line_number is not None:
             waiting[item.line_number].append(item)
     matched: set[int] = set()
+    pairs: list[tuple[DiffOccurrence, DiffOccurrence]] = []
     left_new: list[DiffOccurrence] = []
     for item in new_rows:
         candidates = waiting.get(item.line_number) if item.line_number is not None else None
         if candidates:
-            matched.add(id(candidates.pop(0)))
+            base_item = candidates.pop(0)
+            matched.add(id(base_item))
+            pairs.append((base_item, item))
         else:
             left_new.append(item)
     left_old = [item for item in old_rows if id(item) not in matched]
-    return left_old, left_new, len(matched)
+    return left_old, left_new, pairs
 
 
 def _checkout_rewrite(
@@ -557,11 +588,14 @@ def reaches_threshold(severity: str, threshold: str) -> bool:
 
 
 def render_text(diff: ReportDiff, console: Console) -> None:
-    """Print the human summary. Empty new and fixed sections are omitted."""
+    """Print the human summary. Empty new, fixed, and changed sections are omitted."""
     for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning):
         if warning:
             _print_line(console, warning, style="yellow")
-    _print_line(console, f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged")
+    summary = f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged"
+    if diff.changed:
+        summary += f" ({len(diff.changed)} severity raised)"
+    _print_line(console, summary)
     for skill in diff.skills:
         if skill.base_score is None or skill.new_score is None:
             continue
@@ -573,6 +607,7 @@ def render_text(diff: ReportDiff, console: Console) -> None:
         )
     _print_section(console, "New", diff.new)
     _print_section(console, "Fixed", diff.fixed)
+    _print_changed_section(console, diff.changed)
 
 
 def render_json(diff: ReportDiff) -> str:
@@ -580,6 +615,7 @@ def render_json(diff: ReportDiff) -> str:
     payload = {
         "new": [_occurrence_dict(item) for item in diff.new],
         "fixed": [_occurrence_dict(item) for item in diff.fixed],
+        "changed": [_changed_dict(item) for item in diff.changed],
         "unchanged_count": diff.unchanged_count,
         "warnings": [
             warning for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning) if warning
@@ -596,13 +632,25 @@ def _print_section(console: Console, title: str, items: tuple[DiffOccurrence, ..
         return
     _print_line(console, title)
     for item in items:
-        label = "/".join(part for part in (item.category, item.check_name) if part)
-        where = item.file_path or ""
-        if item.line_number is not None:
-            where = f"{where}:{item.line_number}" if where else str(item.line_number)
-        message = " ".join(item.message.split())
-        tail = "  ".join(part for part in (label, where, message) if part)
-        _print_line(console, f"  {item.severity.upper():<8}  {tail}")
+        _print_line(console, f"  {item.severity.upper():<8}  {_occurrence_tail(item)}")
+
+
+def _print_changed_section(console: Console, items: tuple[SeverityChange, ...]) -> None:
+    if not items:
+        return
+    _print_line(console, "Severity raised")
+    for item in items:
+        severities = f"{item.base_severity.upper()} -> {item.new_severity.upper()}"
+        _print_line(console, f"  {severities}  {_occurrence_tail(item)}")
+
+
+def _occurrence_tail(item: DiffOccurrence | SeverityChange) -> str:
+    label = "/".join(part for part in (item.category, item.check_name) if part)
+    where = item.file_path or ""
+    if item.line_number is not None:
+        where = f"{where}:{item.line_number}" if where else str(item.line_number)
+    message = " ".join(item.message.split())
+    return "  ".join(part for part in (label, where, message) if part)
 
 
 def _print_line(console: Console, text: str, *, style: str | None = None) -> None:
@@ -627,6 +675,36 @@ def _occurrence_dict(item: DiffOccurrence) -> dict[str, Any]:
         "line_number": item.line_number,
         "suggestion": item.suggestion,
     }
+
+
+def _changed_dict(item: SeverityChange) -> dict[str, Any]:
+    return {
+        "finding_id": item.finding_id,
+        "occurrence_id": item.occurrence_id,
+        "base_severity": item.base_severity,
+        "new_severity": item.new_severity,
+        "category": item.category,
+        "check_name": item.check_name,
+        "message": item.message,
+        "file_path": item.file_path,
+        "line_number": item.line_number,
+        "suggestion": item.suggestion,
+    }
+
+
+def _severity_change(base_item: DiffOccurrence, new_item: DiffOccurrence) -> SeverityChange:
+    return SeverityChange(
+        finding_id=new_item.finding_id,
+        occurrence_id=new_item.occurrence_id,
+        base_severity=base_item.severity,
+        new_severity=new_item.severity,
+        category=new_item.category,
+        check_name=new_item.check_name,
+        message=new_item.message,
+        file_path=new_item.file_path,
+        line_number=new_item.line_number,
+        suggestion=new_item.suggestion,
+    )
 
 
 def _index_occurrences(
@@ -975,6 +1053,18 @@ def _severity_rank(severity: str) -> int:
 def _sort_key(item: DiffOccurrence) -> tuple[int, str, int, str, str]:
     line = item.line_number if item.line_number is not None else -1
     return (-_severity_rank(item.severity), item.file_path or "", line, item.finding_id, item.occurrence_id)
+
+
+def _changed_sort_key(item: SeverityChange) -> tuple[int, int, str, int, str, str]:
+    line = item.line_number if item.line_number is not None else -1
+    return (
+        -_severity_rank(item.new_severity),
+        -_severity_rank(item.base_severity),
+        item.file_path or "",
+        line,
+        item.finding_id,
+        item.occurrence_id,
+    )
 
 
 def _format_score(value: float, *, signed: bool = False) -> str:

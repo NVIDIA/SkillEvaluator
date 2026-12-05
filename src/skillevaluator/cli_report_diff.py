@@ -49,7 +49,10 @@ def build_report_diff_command(
 
         BASE is the earlier ``-r json`` report and NEW is the report to review.
         Findings match on stable finding ID and per-location occurrence ID,
-        then by file in line order, so a moved line stays unchanged. Findings
+        then by file in line order, so a moved line stays unchanged. Severity
+        is not part of finding identity, so a raised severity is listed under
+        ``changed`` (printed as Severity raised) and does not fail
+        ``--fail-on-new``. Findings
         from validators that only one report ran are excluded with a warning.
         Exit 0 unless ``--fail-on-new`` finds a new finding at or above
         ``--min-severity`` (default ``low``). Exit 2 when an input is

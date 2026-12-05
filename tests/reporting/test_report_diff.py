@@ -1043,8 +1043,21 @@ def test_incomplete_report_exits_2(tmp_path: Path) -> None:
         if row["validator"] == "QUALITY":
             row.pop("quality")
     _write(unscored, report)
+    empty = tmp_path / "empty.json"
+    null_score = tmp_path / "null_score.json"
+    for path, quality in ((empty, {}), (null_score, {"overall_score": None})):
+        report = _document([_stable()])
+        for row in report["results"]:
+            if row["validator"] == "QUALITY":
+                row["quality"] = quality
+        _write(path, report)
 
-    for bad, needle in ((incomplete, "scan did not finish: quality"), (unscored, "did not produce a score")):
+    for bad, needle in (
+        (incomplete, "scan did not finish: quality"),
+        (unscored, "did not produce a score"),
+        (empty, "did not produce a score"),
+        (null_score, "did not produce a score"),
+    ):
         for args in ((good, bad), (bad, good)):
             result = CliRunner().invoke(cli, ["report-diff", *map(str, args), "--fail-on-new"])
             assert result.exit_code == 2, result.output

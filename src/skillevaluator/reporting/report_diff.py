@@ -139,9 +139,13 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
     if scans:
         return "scan did not finish: " + ", ".join(_one_line(item) for item in dict.fromkeys(scans))
     for row in rows:
-        if row.get("validator") == "QUALITY" and not row.get("skipped") and not isinstance(row.get("quality"), dict):
+        if row.get("validator") == "QUALITY" and not row.get("skipped") and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"
     return None
+
+
+def _has_score(quality: object) -> bool:
+    return isinstance(quality, dict) and _finite_number(quality.get("overall_score")) is not None
 
 
 def _list(value: object) -> list[Any]:

@@ -188,10 +188,11 @@ def _pair_by_file(
     """Pair locations that did not match by ID on finding and file, in line order.
 
     ``rewrite`` maps the base checkout prefix onto the new one. Locations pair
-    first with their catalog member label, then by path alone: a catalog
-    qualifies a member's label (``[helper]`` becomes ``[team-a/helper]``) once
-    another member shares its folder name, and the absolute path after the
-    label still names the same member. Returns the new locations, the fixed
+    first with their catalog member label, then by the label's short name and
+    path: a catalog qualifies a member's label (``[helper]`` becomes
+    ``[team-a/helper]``) once another member shares its folder name, and the
+    absolute path after the label still names the same member. A different
+    member's label never pairs. Returns the new locations, the fixed
     locations, and the number paired.
     """
     base_keys: dict[int, tuple[str, str, str | None]] = {}
@@ -212,9 +213,17 @@ def _pair_by_file(
 
 
 def _unlabelled(key: tuple[str, str, str | None]) -> tuple[str, ...]:
-    """The pairing key without its member label, when an absolute path follows it."""
+    """The pairing key with each member label cut to its short name.
+
+    A qualified label (``[team-a/helper]``) and the short label it replaced
+    (``[helper]``) share the short name, so they pair on the same path, while
+    an unrelated label (``[beta]`` against ``[alpha]``) stays distinct.
+    """
     finding_id, label, path = key
-    return (finding_id, path) if label else key
+    if not label:
+        return key
+    names = tuple(part.rsplit("/", 1)[-1] for part in label[1:-2].split("] ["))
+    return (finding_id, *names, path)
 
 
 def _pair_on(

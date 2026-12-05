@@ -865,6 +865,19 @@ def test_catalog_member_relabelled_by_a_duplicate_name_is_unchanged() -> None:
     assert (removed.new, removed.fixed, removed.unchanged_count) == ((), (), 2)
 
 
+def test_catalog_unrelated_member_label_on_the_same_path_is_not_paired() -> None:
+    # Only a short label and its qualified form name the same member; an
+    # unrelated label on the same path is a different member's location.
+    base = _catalog("/work", {"alpha": [_stable_at("/work/alpha/SKILL.md", 2)]})
+    new = _catalog("/work", {"beta": [_stable_at("/work/alpha/SKILL.md", 2)]})
+
+    diff = diff_reports(base, new)
+
+    assert [item.file_path for item in diff.new] == ["[beta] /work/alpha/SKILL.md"]
+    assert [item.file_path for item in diff.fixed] == ["[alpha] /work/alpha/SKILL.md"]
+    assert diff.unchanged_count == 0
+
+
 def test_catalog_duplicate_name_member_with_findings_is_new_only_for_itself() -> None:
     alone = _catalog("/work", {"helper": [_stable_at("/work/team-a/helper/SKILL.md", 2)]})
     paired = _catalog(

@@ -1155,13 +1155,16 @@ left over pair by file within the same finding, in line order, so a finding
 whose line moved stays unchanged and an extra location in that file is new.
 When two reports with absolute paths share no path, as when the same skill is
 scanned from two checkout directories, paths pair after the checkout prefix is
-removed using both reports' absolute `target_path` values, or else their
-`SKILL.md` finding paths. Standalone Tier 1 check commands (`quality-check`,
-`rubric-eval`, `security-scan`, `pii-scan`, and `lint-scripts`) now record the
-absolute scan root in `target_path`. An older report with no absolute
-`target_path` and no `SKILL.md` finding path cannot be paired across checkouts,
-so its findings show as new and fixed; regenerate the report from both
-checkouts with the current version. Quality lines show each skill scored in
+removed using both reports' absolute `target_path` values, the place a
+shared relative `target_path` or Git remote URL sits in each report's finding
+paths, or else their `SKILL.md` finding paths. Standalone Tier 1 check commands
+(`quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
+`lint-scripts`) record the absolute scan root in `target_path`. `validate`
+records a Git remote URL inside a clone with a remote, and `tier1` and `tier2`
+record the path as typed, so their reports pair when both runs record the same
+`target_path` and it appears once in each finding path. Reports that meet none
+of these, such as two `tier1` runs given different relative paths, show their
+findings as new and fixed. Quality lines show each skill scored in
 both reports, including each skill in a multi-skill catalog. A catalog report stores those scores on
 `results[].quality_all`; the `quality` object on that result stays the
 collection average and has no skill name. A catalog names each skill by its

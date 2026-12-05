@@ -36,7 +36,10 @@ All notable changes to SkillEvaluator are documented in this file.
   with a warning. Standalone Tier 1 check commands (`quality-check`,
   `rubric-eval`, `security-scan`, `pii-scan`, and `lint-scripts`) now record the
   resolved absolute scan root in `target_path` so their JSON reports pair across
-  checkout directories.
+  checkout directories. `validate` (which records a Git remote URL inside a
+  clone with a remote), `tier1`, and `tier2` reports pair across checkout
+  directories when both record the same `target_path` and it appears once in
+  each finding path, or through their `SKILL.md` finding paths.
 - `quality-check` marks a skill whose frontmatter is too large to score as an
   incomplete scan, so the report status is `incomplete` rather than `failed`.
 

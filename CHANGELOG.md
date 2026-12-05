@@ -26,9 +26,12 @@ All notable changes to SkillEvaluator are documented in this file.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
 - `report-diff BASE NEW` compares two JSON reports and lists findings a change
-  introduced, findings it fixed, and per-skill quality score movement.
-  `--fail-on-new` exits 1 only for new findings at or above `--min-severity`
-  (default `low`). `--json PATH` writes the diff. Unreadable,
+  introduced, findings it fixed, unchanged findings whose severity rose
+  (`changed` in `--json` and `Severity raised` in text), and per-skill quality
+  score movement. `--fail-on-new` exits 1 only for new findings at or above
+  `--min-severity` (default `low`); raised severities stay out of `new` and do
+  not fail `--fail-on-new`, so CI can gate on `changed` in the JSON.
+  `--json PATH` writes the diff. Unreadable,
   non-report, or incomplete input (an unfinished scan, a failed rubric run, or
   quality without a score) exits 2. A version mismatch warns and still
   compares. A finding whose line moved, or a scan from another checkout

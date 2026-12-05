@@ -324,28 +324,51 @@ def _checkout_rewrite(
         located = _located_roots(base_root, base_paths, new_paths)
         if located is not None:
             return located
-    by_suffix: dict[tuple[str, ...], list[tuple[str, ...]]] = defaultdict(list)
+    # A trie over reversed path parts: the node ``shared`` levels down holds
+    # every new SKILL.md path ending in those parts, so the index and each
+    # lookup cost one step per part instead of one tuple per suffix.
+    trie = _SuffixNode()
     for path in new_paths:
         if not _is_skill_file(path):
             continue
         candidate = PurePosixPath(path).parts
-        for shared in range(2, len(candidate)):
-            by_suffix[candidate[-shared:]].append(candidate)
+        node = trie
+        for shared in range(1, len(candidate)):
+            node = node.children.setdefault(candidate[-shared], _SuffixNode())
+            if shared >= 2:
+                node.count += 1
+                if node.candidate is None:
+                    node.candidate = candidate
     votes: Counter[tuple[tuple[str, ...], tuple[str, ...]]] = Counter()
     for path in base_paths:
         if not _is_skill_file(path):
             continue
         old = PurePosixPath(path).parts
-        for shared in range(len(old) - 1, 1, -1):
-            candidates = by_suffix.get(old[-shared:])
-            if candidates is not None:
-                if len(candidates) == 1:
-                    votes[(old[:-shared], candidates[0][:-shared])] += 1
+        node, deepest, deepest_shared = trie, None, 0
+        for shared in range(1, len(old)):
+            child = node.children.get(old[-shared])
+            if child is None:
                 break
+            node = child
+            if shared >= 2 and node.count:
+                deepest, deepest_shared = node, shared
+        if deepest is not None and deepest.count == 1 and deepest.candidate is not None:
+            votes[(old[:-deepest_shared], deepest.candidate[:-deepest_shared])] += 1
     ranked = votes.most_common(2)
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return None
     return ranked[0][0]
+
+
+class _SuffixNode:
+    """One level of the reversed-part trie that pairs SKILL.md paths."""
+
+    __slots__ = ("candidate", "children", "count")
+
+    def __init__(self) -> None:
+        self.children: dict[str, _SuffixNode] = {}
+        self.count = 0
+        self.candidate: tuple[str, ...] | None = None
 
 
 def _located_roots(

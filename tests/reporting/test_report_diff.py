@@ -1466,6 +1466,29 @@ def test_tier3_run_that_did_not_succeed_makes_the_report_incomplete(tmp_path: Pa
             assert "Tier 3 evaluation did not finish" in result.output
 
 
+def test_incomplete_status_makes_the_report_incomplete(tmp_path: Path) -> None:
+    """An inconclusive Tier 3 verdict writes status incomplete and names no scan in incomplete_scans."""
+    good = tmp_path / "good.json"
+    _write(good, _document([_stable()]))
+    overall = _document([_stable()])
+    overall["overall_status"] = "incomplete"
+    row = _document([_stable()])
+    row["results"][0]["status"] = "incomplete"
+    row["results"][0]["tier3"] = {"execution_status": "succeeded", "verdict": "inconclusive"}
+    for name, report in (("overall", overall), ("row", row)):
+        assert report["incomplete_scans"] == []
+        bad = tmp_path / f"{name}.json"
+        _write(bad, report)
+        with pytest.raises(ReportDiffError, match="a result is incomplete"):
+            load_report(bad)
+        for args in ((good, bad), (bad, good)):
+            result = CliRunner().invoke(
+                cli, ["report-diff", *map(str, args), "--fail-on-new", "--min-severity", "critical"]
+            )
+            assert result.exit_code == 2, result.output
+            assert "a result is incomplete" in result.output
+
+
 @pytest.mark.parametrize(
     "payload",
     [

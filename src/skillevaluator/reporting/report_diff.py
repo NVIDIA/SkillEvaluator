@@ -155,7 +155,9 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
     A scan that did not finish lists fewer findings than the skill has, so
     diffing it would show findings as fixed. That is any scan in
     ``incomplete_scans``, a rubric run whose judging failed, a Tier 3 run
-    that did not succeed, or a quality result that ran but has no score.
+    that did not succeed, a report or result whose status is ``incomplete``
+    (an inconclusive Tier 3 verdict, for one), or a quality result that ran
+    but has no score.
     """
     scans = [str(item) for item in _list(report.get("incomplete_scans"))]
     rows = [row for row in _list(report.get("results")) if isinstance(row, dict)]
@@ -171,6 +173,10 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
     # and its findings are missing all the same.
     if any(_tier3_failed(item) for item in (report, *rows)):
         return "Tier 3 evaluation did not finish"
+    # An inconclusive Tier 3 verdict, or any result the run itself rated
+    # incomplete, lacks evidence without naming a scan in incomplete_scans.
+    if report.get("overall_status") == "incomplete" or any(row.get("status") == "incomplete" for row in rows):
+        return "a result is incomplete"
     for row in rows:
         if row.get("validator") == "QUALITY" and not row.get("skipped") and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"

@@ -1280,6 +1280,30 @@ def test_incomplete_scan_listed_on_one_result_row_refuses_the_report(tmp_path: P
         load_report(row_scan)
 
 
+def test_failed_rubric_run_makes_the_report_incomplete(tmp_path: Path) -> None:
+    """A failed rubric run drops its criterion findings, so diffing it would show them as fixed."""
+    good = tmp_path / "good.json"
+    _write(good, _document([_stable()]))
+    failed = {"execution_status": "failed", "overall_score": None, "overall_pass": False, "checks": []}
+    top = _document([_stable()])
+    top["rubric_eval"] = dict(failed)
+    catalog = _document([_stable()])
+    catalog["results"][0]["rubric_eval"] = {**failed, "skill_count": 2, "successful_skill_count": 1}
+    for name, report in (("top", top), ("catalog", catalog)):
+        bad = tmp_path / f"{name}.json"
+        _write(bad, report)
+        for args in ((good, bad), (bad, good)):
+            result = CliRunner().invoke(cli, ["report-diff", *map(str, args), "--fail-on-new=critical"])
+            assert result.exit_code == 2, result.output
+            assert "rubric evaluation did not finish" in result.output
+
+    ok = _document([_stable()])
+    ok["rubric_eval"] = {**failed, "execution_status": "succeeded", "overall_score": 90}
+    passed = tmp_path / "passed.json"
+    _write(passed, ok)
+    assert load_report(passed)["rubric_eval"]["execution_status"] == "succeeded"
+
+
 def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Path) -> None:
     skill = tmp_path / "big-skill"
     skill.mkdir()

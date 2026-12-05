@@ -429,7 +429,8 @@ def _checkout_rewrite(
     ``/work/base`` and ``/work/new`` shares no path. When both reports record
     an absolute ``target_path``, those are the two scan roots. When both record
     the same relative path or URL, it is located in the finding paths (see
-    ``_located_roots``). Otherwise the change is read from ``SKILL.md`` paths only: ``SKILL.md`` marks a skill
+    ``_located_roots``); a root located at the same place in both means no
+    rewrite. Otherwise the change is read from ``SKILL.md`` paths only: ``SKILL.md`` marks a skill
     root, while any other file can move inside the skill between two scans.
     When the two reports share no absolute path, each base ``SKILL.md`` path
     votes for the one new ``SKILL.md`` path that shares its longest trailing
@@ -450,7 +451,10 @@ def _checkout_rewrite(
     if base_root and base_root == new_root and not _is_absolute(base_root):
         located = _located_roots(base_root, base_paths, new_paths)
         if located is not None:
-            return located
+            # Both scans are rooted at the same folder: there is no checkout
+            # change, so a SKILL.md that moved inside it must not be paired
+            # back by the vote below.
+            return None if located[0] == located[1] else located
     # A trie over reversed path parts: the node ``shared`` levels down holds
     # every new SKILL.md path ending in those parts, so the index and each
     # lookup cost one step per part instead of one tuple per suffix.
@@ -508,7 +512,8 @@ def _located_roots(
     directories carry the same non-absolute ``target_path``. Its trailing parts
     (the decoded URL path for a URL) name the scanned folder. The longest trailing run
     that every finding path of a report contains at exactly one shared prefix
-    gives that report's root; with no such run in either report, no root.
+    gives that report's root, returned even when the two are equal; with no
+    such run in either report, no root.
     Runs longer than the shallowest finding path less two are skipped, so a
     deep ``target_path`` costs no more than the finding paths allow.
     """
@@ -529,7 +534,7 @@ def _located_roots(
         suffix = parts[-size:]
         old_root, new_root = _shared_root(suffix, base_paths), _shared_root(suffix, new_paths)
         if old_root is not None and new_root is not None:
-            return None if old_root == new_root else (old_root, new_root)
+            return old_root, new_root
     return None
 
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -79,6 +79,67 @@ def _check_results_location(source: Path, results: Path) -> None:
             "A results root inside the plugin source must be under its results/ directory, or under "
             f"evals/results/ when evals/ exists; use an external --results-dir otherwise: {results}"
         )
+
+
+def _cases_the_run_will_use(
+    entries: list[Any],
+    *,
+    options: EvaluationOptions,
+    harbor: Mapping[str, Any],
+    results_dir: Path,
+    agents: Sequence[str],
+) -> list[Any]:
+    """Keep the dataset rows the Harbor run will stage.
+
+    ``--case`` and ``harbor.cases`` match the ids the wrapper stages
+    (``DatasetCase.case_id``: ``{member}-{id}`` for a member dataset,
+    ``case-NNN`` for an id-less row), the ids the runner and the reports use,
+    as shell globs in dataset order. ``--rerun-failed`` keeps the cases
+    ``agents`` failed, errored, or left unscored in the prior run's with-skill
+    arm. Otherwise the first ``--max-cases`` (else ``harbor.max_cases``) rows
+    are kept.
+    """
+    from skillevaluator.tier3.case_selection import (
+        active_case_selection,
+        failed_case_ids,
+        match_case_ids,
+        resolve_retained_run,
+    )
+
+    patterns, rerun, limit, conflict = active_case_selection(
+        case_ids=options.case_ids,
+        rerun_failed=options.rerun_failed,
+        max_cases=options.max_cases,
+        harbor_cases=harbor.get("cases"),
+        harbor_max_cases=harbor.get("max_cases"),
+    )
+    if conflict:
+        raise ValueError(conflict)
+    if rerun is None and patterns is None:
+        return entries[:limit]
+    known = [case.case_id for case in entries if case.case_id is not None]
+    if rerun is not None:
+        source = resolve_retained_run(results_dir, rerun)
+        matched = match_case_ids(failed_case_ids(source, agents), known, unknown_label="failed case id", literal=True)
+    else:
+        matched = match_case_ids(patterns or [], known)
+    chosen = set(matched)
+    return [case for case in entries if case.case_id in chosen]
+
+
+def _pin_rerun_source(options: EvaluationOptions, results_dir: Path) -> EvaluationOptions:
+    """Resolve ``--rerun-failed`` once to a concrete retained run.
+
+    A setup-only failure retries the engine with the same options. Left as
+    ``latest``, that retry would resolve to the run that just failed setup
+    instead of the run the readiness check read.
+    """
+    if options.rerun_failed is None:
+        return options
+    from skillevaluator.tier3.case_selection import resolve_retained_run
+
+    source = resolve_retained_run(results_dir, options.rerun_failed)
+    return replace(options, rerun_failed=str(source.resolve()))
 
 
 def evaluate_plugin(
@@ -154,7 +215,7 @@ def evaluate_plugin(
         agents = resolve_agents(None, provider=resolve_llm_provider().provider)
     if not agents or validate_agents(agents):
         raise ValueError("Select supported agents with --agents")
-    options = replace(options, agents=",".join(agents), results_dir=results_dir)
+    options = _pin_rerun_source(replace(options, agents=",".join(agents), results_dir=results_dir), results_dir)
     dataset = next(
         (
             inventory.root / "evals" / f"evals{extension}"
@@ -165,10 +226,17 @@ def evaluate_plugin(
     )
     # Check the cases the run will use before any arm is planned, so a run that cannot show what was asked
     # for, or whose signal fields cannot be scored, stops here instead of after the agents have run. The
-    # runner keeps the first N staged cases, N being --max-cases, else harbor.max_cases.
+    # runner keeps the same subset: --case / harbor.cases, --rerun-failed, or the first --max-cases
+    # (else harbor.max_cases).
     member_names = [Path(str(member.path)).name for member in package.skills]
-    case_limit = options.max_cases if options.max_cases is not None else config.get("harbor", {}).get("max_cases")
-    readiness = check_dataset(read_dataset_entries(package, dataset)[:case_limit], member_names)
+    entries = _cases_the_run_will_use(
+        read_dataset_entries(package, dataset),
+        options=options,
+        harbor=config.get("harbor", {}),
+        results_dir=results_dir,
+        agents=agents,
+    )
+    readiness = check_dataset(entries, member_names)
     readiness.require_valid_fields()
     mode, lift_note = choose_lift_mode(requested_mode, readiness)
     comparison = (

@@ -329,3 +329,347 @@ def test_validate_forwards_max_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
     assert result.exit_code == 0, result.output
     assert captured["max_cases"] == 4
+
+
+def _assert_selected(result: dict[str, Any], captured: dict[str, Any], selected: list[str]) -> None:
+    assert "error" not in result
+    assert len(captured["pairs"]) == 2
+    for pair in captured["pairs"]:
+        assert pair["task_names"] == selected
+        assert pair["expected_trials"] == len(selected)
+        assert pair["staged"] == [selected, selected]
+    assert captured["collect"]["expected_case_ids"] == selected
+    assert _snapshot_ids(result) == selected
+
+
+def test_case_ids_run_matching_cases_in_both_arms(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    result, captured = _run_engine(monkeypatch, tmp_path, case_ids=["case-001", "case-00[24]"])
+
+    selected = ["case-001", "case-002", "case-004"]
+    _assert_selected(result, captured, selected)
+    assert "max_cases" not in result["run_config"]["harbor"]
+    assert result["run_config"]["case_selection"] == {
+        "policy": "by_id",
+        "total": 5,
+        "selected": 3,
+        "skipped": 2,
+        "selected_ids": selected,
+    }
+    persisted = json.loads((Path(result["run_dir"]) / "run_config.json").read_text(encoding="utf-8"))
+    assert persisted["case_selection"] == result["run_config"]["case_selection"]
+    assert ("case-selection", "complete", "running 3 of 5 cases (by_id)") in captured["progress"]
+
+
+def test_unknown_case_id_lists_known_ids_before_any_pair(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    result, captured = _run_engine(monkeypatch, tmp_path, case_ids=["case-001", "missing"])
+
+    assert result["error"]
+    message = result["error"][0]
+    assert "missing" in message
+    for case_id in CASES:
+        assert case_id in message
+    assert captured["pairs"] == []
+
+
+def test_case_ids_conflict_with_max_cases_before_any_pair(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    result, captured = _run_engine(monkeypatch, tmp_path, case_ids=["case-001"], max_cases=1)
+
+    assert result["error"] == ["--case and --max-cases are mutually exclusive"]
+    assert captured["pairs"] == []
+
+
+def test_cli_case_ids_override_configured_max_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  max_cases: 2\n"
+    result, captured = _run_engine(monkeypatch, tmp_path, config, case_ids=["case-004"])
+
+    _assert_selected(result, captured, ["case-004"])
+    assert "max_cases" not in result["run_config"]["harbor"]
+    assert result["run_config"]["case_selection"]["policy"] == "by_id"
+
+
+def test_cli_max_cases_overrides_harbor_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  cases:\n    - case-005\n"
+    result, captured = _run_engine(monkeypatch, tmp_path, config, max_cases=2)
+
+    _assert_selected(result, captured, ["case-001", "case-002"])
+    assert result["run_config"]["case_selection"]["policy"] == "first_n"
+
+
+def test_rerun_failed_overrides_configured_selectors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _write_retained_run(
+        tmp_path / "results", {"opencode": _prior_cases(failed=True), "codex": _prior_cases(failed=False)}
+    )
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  max_cases: 1\n"
+    result, captured = _run_engine(monkeypatch, tmp_path, config, rerun_failed="latest")
+
+    _assert_selected(result, captured, ["case-001", "case-004"])
+    assert result["run_config"]["case_selection"]["policy"] == "rerun_failed"
+
+
+def test_cli_case_ids_override_harbor_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  cases:\n    - case-005\n"
+    result, captured = _run_engine(monkeypatch, tmp_path, config, case_ids=["case-002"])
+
+    _assert_selected(result, captured, ["case-002"])
+    assert result["run_config"]["case_selection"]["policy"] == "by_id"
+
+
+def test_harbor_cases_select_matching_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  cases:\n    - case-00[13]\n"
+    result, captured = _run_engine(monkeypatch, tmp_path, config)
+
+    _assert_selected(result, captured, ["case-001", "case-003"])
+    assert result["run_config"]["case_selection"]["policy"] == "by_id"
+    assert result["run_config"]["case_selection"]["selected_ids"] == ["case-001", "case-003"]
+
+
+def _write_retained_run(root: Path, agent_cases: dict[str, dict[str, dict[str, Any]]]) -> Path:
+    run = root / "20260101_120000"
+    run.mkdir(parents=True)
+    (run / "run_config.json").write_text(
+        json.dumps({"agents": {agent: {"model": "test-model"} for agent in agent_cases}}),
+        encoding="utf-8",
+    )
+    payload = {
+        "run_id": run.name,
+        "expected_case_ids": list(CASES),
+        "agents": {
+            agent: {
+                "output_dir": str(run / agent),
+                "conditions": {"with_skill": {"execution_status": "succeeded"}},
+                "pass_at_k": {"with_skill": {"cases": cases}},
+            }
+            for agent, cases in agent_cases.items()
+        },
+    }
+    (run / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+    return run
+
+
+def _prior_cases(*, failed: bool) -> dict[str, dict[str, Any]]:
+    cases = {case_id: {"passed": True, "attempts": [{"passed": True}]} for case_id in CASES}
+    if failed:
+        cases["case-001"] = {"passed": False, "attempts": [{"passed": False}]}
+        cases["case-004"] = {"passed": False, "attempts": [], "attempts_missing": 1}
+    return cases
+
+
+def _codex_failures() -> dict[str, dict[str, Any]]:
+    cases = _prior_cases(failed=False)
+    cases["case-003"] = {"passed": False, "attempts": [{"passed": False}]}
+    return cases
+
+
+def test_rerun_failed_latest_runs_only_the_failed_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _write_retained_run(
+        tmp_path / "results", {"opencode": _prior_cases(failed=True), "codex": _prior_cases(failed=False)}
+    )
+
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
+
+    selected = ["case-001", "case-004"]
+    _assert_selected(result, captured, selected)
+    assert result["run_config"]["case_selection"] == {
+        "policy": "rerun_failed",
+        "total": 5,
+        "selected": 2,
+        "skipped": 3,
+        "selected_ids": selected,
+        "source_run": "20260101_120000",
+    }
+    assert ("case-selection", "complete", "running 2 of 5 cases (rerun_failed from 20260101_120000)") in captured[
+        "progress"
+    ]
+
+
+def test_rerun_failed_reads_only_the_failures_of_the_agents_being_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_retained_run(tmp_path / "results", {"opencode": _prior_cases(failed=True), "codex": _codex_failures()})
+
+    result, captured = _run_engine(monkeypatch, tmp_path, agents=["codex"], rerun_failed="latest")
+
+    assert "error" not in result
+    assert [pair["task_names"] for pair in captured["pairs"]] == [["case-003"]]
+    assert result["run_config"]["case_selection"]["selected_ids"] == ["case-003"]
+
+
+def test_rerun_failed_rejects_an_agent_missing_from_the_source_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_retained_run(tmp_path / "results", {"opencode": _prior_cases(failed=True)})
+
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
+
+    assert result["error"]
+    assert "Agent codex is not in run 20260101_120000" in result["error"][0]
+    assert captured["pairs"] == []
+
+
+def test_rerun_failed_matches_stored_ids_literally(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cases = _prior_cases(failed=False)
+    cases["*"] = {"passed": False, "attempts": [{"passed": False}]}
+    cases["case-00?"] = {"passed": False, "attempts": [{"passed": False}]}
+    cases["case-002"] = {"passed": False, "attempts": [{"passed": False}]}
+    _write_retained_run(tmp_path / "results", {"opencode": cases, "codex": _prior_cases(failed=False)})
+
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
+
+    _assert_selected(result, captured, ["case-002"])
+
+
+def test_rerun_failed_with_nothing_failed_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _write_retained_run(
+        tmp_path / "results", {"opencode": _prior_cases(failed=False), "codex": _prior_cases(failed=False)}
+    )
+
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
+
+    assert result["error"]
+    assert "No failed, errored, or unscored" in result["error"][0]
+    assert captured["pairs"] == []
+
+
+def test_rerun_failed_missing_run_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="does-not-exist")
+
+    assert result["error"]
+    assert "Retained run not found: does-not-exist" in result["error"][0]
+    assert captured["pairs"] == []
+
+
+def test_rerun_failed_conflicts_with_max_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest", max_cases=1)
+
+    assert result["error"] == ["--rerun-failed and --max-cases are mutually exclusive"]
+    assert captured["pairs"] == []
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected_summary", "message"),
+    [
+        pytest.param(
+            {"policy": "by_id", "selected_ids": ["case-001", "case-004"]},
+            {"policy": "by_id", "limit": None},
+            "Tier 3 ran only 2 of 5 cases selected by id (--case or harbor.cases); "
+            "a partial suite is not publication evidence.",
+            id="by-id",
+        ),
+        pytest.param(
+            {"policy": "rerun_failed", "selected_ids": ["case-001", "case-004"], "source_run": "20260101_120000"},
+            {"policy": "rerun_failed", "limit": None, "source_run": "20260101_120000"},
+            "Tier 3 reran only 2 of 5 cases, those not passed in run 20260101_120000 (--rerun-failed); "
+            "a partial suite is not publication evidence.",
+            id="rerun-failed",
+        ),
+        pytest.param(
+            {"policy": "first_n", "limit": 2, "selected_ids": ["case-001", "case-002"]},
+            {"policy": "first_n", "limit": 2},
+            "Tier 3 ran only the first 2 of 5 cases (max_cases); a partial suite is not publication evidence.",
+            id="first-n",
+        ),
+    ],
+)
+def test_partial_selection_payload_names_its_policy(
+    selection: dict[str, Any], expected_summary: dict[str, Any], message: str
+) -> None:
+    from skillevaluator.reporting.base import agent_eval_case_selection_issue
+
+    agents = {
+        "codex": {
+            "model": "test-model",
+            "execution_status": "succeeded",
+            "with_skill": {"overall": 0.8},
+            "without_skill": {"overall": 0.4},
+        }
+    }
+    recorded = {**selection, "total": 5, "selected": 2, "skipped": 3}
+    payload = build_agent_eval_payload("demo", agents, run_config={"case_selection": recorded})
+
+    assert payload is not None
+    assert payload["case_selection"] == {**expected_summary, "total": 5, "selected": 2, "skipped": 3}
+    assert "selected_ids" not in payload["case_selection"]
+    assert agent_eval_case_selection_issue(payload) == message
+
+
+@pytest.mark.parametrize("command", [["evaluate"], ["tier3", "evaluate"]])
+def test_evaluate_forwards_case_and_rerun_failed(monkeypatch: pytest.MonkeyPatch, command: list[str]) -> None:
+    from skillevaluator.evaluation import EvaluationService
+
+    captured: dict[str, Any] = {}
+
+    def _fake_evaluate(self, options, *, progress_reporter=None):
+        captured["options"] = options
+        return {"execution_status": "succeeded", "execution_errors": []}
+
+    monkeypatch.setattr(EvaluationService, "evaluate", _fake_evaluate, raising=True)
+    runner = CliRunner()
+    by_id = runner.invoke(
+        cli,
+        [*command, str(FIXTURE), "--progress", "off", "--case", "case-001", "--case", "api-*"],
+    )
+    assert by_id.exit_code == 0, by_id.output
+    assert captured["options"].case_ids == ["case-001", "api-*"]
+    assert captured["options"].rerun_failed is None
+
+    rerun = runner.invoke(cli, [*command, str(FIXTURE), "--progress", "off", "--rerun-failed", "latest"])
+    assert rerun.exit_code == 0, rerun.output
+    assert captured["options"].case_ids is None
+    assert captured["options"].rerun_failed == "latest"
+
+
+def test_evaluate_rejects_case_with_max_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.evaluation import EvaluationService
+
+    def _unreachable(self, options, *, progress_reporter=None):
+        raise AssertionError("the engine must not run when case selectors conflict")
+
+    monkeypatch.setattr(EvaluationService, "evaluate", _unreachable, raising=True)
+    result = CliRunner().invoke(
+        cli,
+        ["tier3", "evaluate", str(FIXTURE), "--case", "case-001", "--max-cases", "1", "--progress", "off"],
+    )
+
+    assert result.exit_code == 2
+    assert "--case and --max-cases are mutually exclusive" in result.output
+
+
+def test_validate_forwards_case_and_rerun_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from skillevaluator import cli as cli_module
+    from skillevaluator.models.result import ValidationResult
+
+    captured: dict[str, Any] = {}
+
+    def _tier3(*_args: Any, **kwargs: Any) -> ValidationResult:
+        captured.update(kwargs)
+        result = ValidationResult(validator_name="AGENT_EVAL")
+        result.add_success("agent_eval", "ok")
+        return result
+
+    monkeypatch.setattr(cli_module, "_run_agent_eval_or_skip", _tier3)
+    base = [
+        "validate",
+        "--no-autopilot",
+        str(FIXTURE),
+        "--no-llm",
+        "--no-tier2",
+        "--tier3",
+        "--checks",
+        "schema",
+        "--output-dir",
+        str(tmp_path / "reports"),
+    ]
+    by_id = CliRunner().invoke(cli, [*base, "--case", "case-001", "--case", "b-*"])
+    assert by_id.exit_code == 0, by_id.output
+    assert captured["case_ids"] == ("case-001", "b-*")
+    assert captured["rerun_failed"] is None
+
+    captured.clear()
+    rerun = CliRunner().invoke(cli, [*base, "--rerun-failed", "latest"])
+    assert rerun.exit_code == 0, rerun.output
+    assert captured["rerun_failed"] == "latest"
+    assert captured["case_ids"] == ()
+
+    conflict = CliRunner().invoke(cli, [*base, "--case", "case-001", "--max-cases", "1"])
+    assert conflict.exit_code == 2
+    assert "--case and --max-cases are mutually exclusive" in conflict.output

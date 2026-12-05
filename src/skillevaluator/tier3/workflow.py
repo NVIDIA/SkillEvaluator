@@ -133,6 +133,10 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
     effective = deepcopy(config)
     effective.setdefault("schema_version", 1)
     harbor = effective.setdefault("harbor", {})
+    if params.get("case_ids") or params.get("rerun_failed") or params.get("max_cases") is not None:
+        # A CLI case selector overrides both config selectors, as the runner does.
+        harbor.pop("cases", None)
+        harbor.pop("max_cases", None)
     for name in (
         "n_attempts",
         "pass_threshold",

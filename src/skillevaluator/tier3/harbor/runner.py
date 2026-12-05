@@ -3588,24 +3588,18 @@ def _private_decoy_workspace_snapshot(selected: list[Path], manifest: Mapping[st
         yield snapshots
 
 
-def _limit_staged_cases(
-    task_selectors: list[str],
-    case_id_by_task_selector: Mapping[str, str],
+def _prune_unselected_staged_cases(
+    task_selectors: Sequence[str],
+    selected_selectors: Sequence[str],
     staged_task_paths: Iterable[Path],
-    *,
-    max_cases: int,
-) -> dict[str, Any]:
-    """Remove staged cases after the first ``max_cases`` and describe the selection.
+) -> None:
+    """Delete staged task dirs whose names are selectors the run will not use.
 
-    Harbor discovers local dataset tasks from their directories, so pruning the
-    unselected task directories from every agent's with-skill and baseline
-    datasets limits what runs. This happens before the dataset snapshot and the
-    collector's expected cases are derived, so both describe exactly the cases
-    that ran. The staged ``dataset.toml`` is not read by ``harbor run`` and is
-    left as staged.
+    Paths that are not task selectors are kept. Harbor discovers local dataset
+    tasks from their directories, so this limits what runs. The staged
+    ``dataset.toml`` is not read by ``harbor run`` and is left as staged.
     """
-    selected = task_selectors[:max_cases]
-    skipped = set(task_selectors[max_cases:])
+    skipped = set(task_selectors) - set(selected_selectors)
     for task_path in staged_task_paths:
         if task_path.name not in skipped:
             continue
@@ -3613,13 +3607,59 @@ def _limit_staged_cases(
             shutil.rmtree(task_path)
         else:
             task_path.unlink(missing_ok=True)
-    return {
-        "policy": "first_n",
-        "limit": max_cases,
+
+
+def _select_staged_cases(
+    task_selectors: list[str],
+    case_id_by_task_selector: Mapping[str, str],
+    staged_task_paths: Iterable[Path],
+    selected_selectors: Sequence[str],
+    *,
+    policy: str,
+    source_run: str | None = None,
+) -> dict[str, Any]:
+    """Keep ``selected_selectors`` and describe the selection.
+
+    Pruning happens before the dataset snapshot and the collector's expected
+    cases are derived, so both describe exactly the cases that ran.
+    """
+    known = set(task_selectors)
+    selected = [selector for selector in selected_selectors if selector in known]
+    _prune_unselected_staged_cases(task_selectors, selected, staged_task_paths)
+    record: dict[str, Any] = {
+        "policy": policy,
         "total": len(task_selectors),
         "selected": len(selected),
         "skipped": len(task_selectors) - len(selected),
         "selected_ids": [case_id_by_task_selector[selector] for selector in selected],
+    }
+    if source_run is not None:
+        record["source_run"] = source_run
+    return record
+
+
+def _limit_staged_cases(
+    task_selectors: list[str],
+    case_id_by_task_selector: Mapping[str, str],
+    staged_task_paths: Iterable[Path],
+    *,
+    max_cases: int,
+) -> dict[str, Any]:
+    """Remove staged cases after the first ``max_cases`` and describe the selection."""
+    record = _select_staged_cases(
+        task_selectors,
+        case_id_by_task_selector,
+        staged_task_paths,
+        task_selectors[:max_cases],
+        policy="first_n",
+    )
+    return {
+        "policy": record["policy"],
+        "limit": max_cases,
+        "total": record["total"],
+        "selected": record["selected"],
+        "skipped": record["skipped"],
+        "selected_ids": record["selected_ids"],
     }
 
 
@@ -5723,6 +5763,8 @@ def _run_harbor_eval_impl(
     n_concurrent: int | None = None,
     max_agents: int | None = None,
     max_cases: int | None = None,
+    case_ids: list[str] | None = None,
+    rerun_failed: str | None = None,
     model: str | None = None,
     agent_models: dict[str, str | list[str]] | None = None,
     custom_dockerfile_mode: str | None = None,
@@ -5864,7 +5906,27 @@ def _run_harbor_eval_impl(
     stop_on_pass = stop_on_pass if stop_on_pass is not None else harbor_config.get("stop_on_pass", False)
     n_concurrent = n_concurrent if n_concurrent is not None else harbor_config.get("n_concurrent", 4)
     max_agents = max_agents if max_agents is not None else harbor_config.get("max_agents", len(agents))
-    max_cases = max_cases if max_cases is not None else harbor_config.get("max_cases")
+    from skillevaluator.tier3.case_selection import (
+        active_case_selection,
+        failed_case_ids,
+        match_case_ids,
+        resolve_retained_run,
+    )
+
+    try:
+        requested_patterns, requested_rerun, max_cases, selection_conflict = active_case_selection(
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
+            max_cases=max_cases,
+            harbor_cases=harbor_config.get("cases"),
+            harbor_max_cases=harbor_config.get("max_cases"),
+        )
+    except ValueError as exc:
+        reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))
+        return {"error": [str(exc)]}
+    if selection_conflict:
+        reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=selection_conflict))
+        return {"error": [selection_conflict]}
     max_agent_tokens = max_agent_tokens if max_agent_tokens is not None else harbor_config.get("max_agent_tokens")
     max_judge_calls = max_judge_calls if max_judge_calls is not None else harbor_config.get("max_judge_calls")
     max_attempts_total = (
@@ -6672,33 +6734,60 @@ def _run_harbor_eval_impl(
         reporter.emit(ProgressEvent(stage=staging_failure_stage, state="failed", detail=str(exc)))
         return _persist_pre_execution_failure([str(exc)])
 
-    if max_cases is not None:
+    if max_cases is not None or requested_patterns is not None or requested_rerun is not None:
         all_task_selectors = expected_task_selectors or []
         all_case_ids = expected_case_id_by_task_selector or {}
+        known_ids = [all_case_ids[selector] for selector in all_task_selectors]
         try:
-            case_selection = _limit_staged_cases(
-                all_task_selectors,
-                all_case_ids,
-                staged_task_paths,
-                max_cases=max_cases,
-            )
-        except OSError as exc:
+            if max_cases is not None:
+                case_selection = _limit_staged_cases(
+                    all_task_selectors,
+                    all_case_ids,
+                    staged_task_paths,
+                    max_cases=max_cases,
+                )
+                selected_selectors = all_task_selectors[:max_cases]
+                detail = (
+                    f"running the first {case_selection['selected']} of {case_selection['total']} cases "
+                    f"(max_cases={max_cases})"
+                )
+            elif requested_rerun is not None:
+                source = resolve_retained_run(run_dir.parent, requested_rerun, exclude=run_dir)
+                failed_ids = failed_case_ids(source, agents)
+                matched = set(match_case_ids(failed_ids, known_ids, unknown_label="failed case id", literal=True))
+                selected_selectors = [selector for selector in all_task_selectors if all_case_ids[selector] in matched]
+                case_selection = _select_staged_cases(
+                    all_task_selectors,
+                    all_case_ids,
+                    staged_task_paths,
+                    selected_selectors,
+                    policy="rerun_failed",
+                    source_run=source.name,
+                )
+                detail = (
+                    f"running {case_selection['selected']} of {case_selection['total']} cases "
+                    f"(rerun_failed from {source.name})"
+                )
+            else:
+                assert requested_patterns is not None
+                matched = set(match_case_ids(requested_patterns, known_ids))
+                selected_selectors = [selector for selector in all_task_selectors if all_case_ids[selector] in matched]
+                case_selection = _select_staged_cases(
+                    all_task_selectors,
+                    all_case_ids,
+                    staged_task_paths,
+                    selected_selectors,
+                    policy="by_id",
+                )
+                detail = f"running {case_selection['selected']} of {case_selection['total']} cases (by_id)"
+        except (OSError, ValueError, RecursionError) as exc:
             reporter.emit(ProgressEvent(stage="case-selection", state="failed", detail=str(exc)))
             return _persist_pre_execution_failure([str(exc)])
-        expected_task_selectors = all_task_selectors[:max_cases]
+        expected_task_selectors = selected_selectors
         expected_case_id_by_task_selector = {selector: all_case_ids[selector] for selector in expected_task_selectors}
         staged_task_paths = [path for path in staged_task_paths if path.name in expected_case_id_by_task_selector]
         run_config["case_selection"] = case_selection
-        reporter.emit(
-            ProgressEvent(
-                stage="case-selection",
-                state="complete",
-                detail=(
-                    f"running the first {case_selection['selected']} of {case_selection['total']} cases "
-                    f"(max_cases={max_cases})"
-                ),
-            )
-        )
+        reporter.emit(ProgressEvent(stage="case-selection", state="complete", detail=detail))
 
     if not _runtime_context_is_bound_to_publication_target(
         publication_source,

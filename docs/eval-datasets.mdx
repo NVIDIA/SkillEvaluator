@@ -309,8 +309,9 @@ surrounding spaces.
 }
 ```
 
-Without at least one such case among the cases the run will use (the first `--max-cases` or
-`harbor.max_cases` cases, when either is set), `--lift-mode integration` is refused and `both`
+Without at least one such case among the cases the run will use (`--case` or `harbor.cases`,
+the failed cases from `--rerun-failed`, or the first `--max-cases` or `harbor.max_cases` cases,
+when one of those selectors is set), `--lift-mode integration` is refused and `both`
 and `ladder` fall back to effectiveness (see
 [Dataset readiness](/skills/skillevaluator/bundle-evaluation#dataset-readiness)).
 One case is enough to start the run, but the integration verdict of a `ladder` run
@@ -658,7 +659,8 @@ grading:
 | `harbor.stop_on_pass` | boolean | Stop a case's remaining attempts after the first pass. Requires `n_attempts` > 1. |
 | `harbor.n_concurrent` | integer ≥ 1 | Concurrent trials. |
 | `harbor.max_agents` | integer ≥ 1 | Cap on agents evaluated in one run. |
-| `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. The `--max-cases` CLI flag overrides this value. |
+| `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. Any of `--max-cases`, `--case`, or `--rerun-failed` overrides this value. Mutually exclusive with `harbor.cases`. |
+| `harbor.cases` | list of strings | Run only case ids matching these patterns (exact ids or shell-style globs such as `api-*`), in dataset order. An unknown pattern stops the run and lists the known ids. A run that skips cases is not publication evidence. Any of `--case`, `--rerun-failed`, or `--max-cases` overrides this value. Mutually exclusive with `harbor.max_cases`. Harbor backend only. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. |
 | `harbor.max_agent_tokens` | integer ≥ 0 | Maximum observed agent-model tokens across the run. |
 | `harbor.max_judge_calls` | integer ≥ 0 | Maximum recorded non-salvage judge attempts; excludes transport retries and RAGAS-internal requests. |
 | `harbor.max_attempts_total` | integer ≥ 0 | Maximum logical Harbor attempts admitted across agents and arms, including private comparison arms. |

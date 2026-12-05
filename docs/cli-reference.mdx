@@ -1168,8 +1168,14 @@ findings as new and fixed. Quality lines show each skill scored in
 both reports, including each skill in a multi-skill catalog. A catalog report stores those scores on
 `results[].quality_all`; the `quality` object on that result stays the
 collection average and has no skill name. A catalog names each skill by its
-folder, so when two nested skills share a name their scores are not compared
-and a warning says so.
+folder, and qualifies that name with its parent folder (`helper` becomes
+`team-a/helper`) once another member shares it. Each `quality_all` entry also
+records `collection_skill_path`, the member's folder relative to the scanned
+root. When every score record in both reports has that path, scores pair on it
+and show the new report's name, so a renamed label still compares. Otherwise,
+as with reports written before the field existed, scores pair by name, and
+when two nested skills share a name their scores are not compared and a
+warning says so.
 
 ```bash
 skillevaluator report-diff before.json after.json

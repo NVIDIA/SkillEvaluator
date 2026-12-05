@@ -52,6 +52,7 @@ __all__ = [
     "iter_scannable_files",
     "path_resolves_inside",
     "script_suffix",
+    "shebang_suffix",
 ]
 
 # When enabled (via ``run_validation`` honoring ``--continue-on-failure``),
@@ -99,21 +100,22 @@ def script_suffix(first_line: str) -> str:
     return ".sh" if name in {"sh", "bash", "zsh"} else ""
 
 
-def _is_shebang_script(path: Path) -> bool:
-    """True for a regular file without an extension whose first line is a Python or shell shebang.
+def shebang_suffix(path: Path) -> str:
+    """Return ``.py`` or ``.sh`` for a regular file without an extension whose first line is a Python or shell
+    shebang (see :func:`script_suffix`), else an empty string.
 
     Reads at most 256 bytes, and never opens a pipe, socket or device.
     """
     if path.suffix:
-        return False
+        return ""
     try:
         if not stat.S_ISREG(path.stat().st_mode):
-            return False
+            return ""
         with path.open("rb") as handle:
             first_line = handle.read(_SHEBANG_READ_BYTES).decode("utf-8", errors="ignore").split("\n", 1)[0]
     except OSError:
-        return False
-    return bool(script_suffix(first_line))
+        return ""
+    return script_suffix(first_line)
 
 
 def iter_scannable_files(
@@ -175,7 +177,7 @@ def iter_scannable_files(
     if root.is_file():
         if matches_filesystem_name(root, excluded_basenames):
             return []
-        return [root] if root.suffix in ext_set or (include_shebang_scripts and _is_shebang_script(root)) else []
+        return [root] if root.suffix in ext_set or (include_shebang_scripts and shebang_suffix(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
     # output: a skill that has been through Tier 3 can hold tens of
@@ -198,7 +200,7 @@ def iter_scannable_files(
                 continue
             if _is_outside_link(candidate, root):
                 continue
-            if by_extension or _is_shebang_script(candidate):
+            if by_extension or shebang_suffix(candidate):
                 out.append(candidate)
     return out
 

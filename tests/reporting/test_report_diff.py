@@ -1076,7 +1076,7 @@ def test_catalog_duplicate_name_member_with_findings_is_new_only_for_itself() ->
 def test_skill_md_vote_does_not_pair_two_members_with_one_folder_name() -> None:
     # Neither report records a target_path, so the SKILL.md vote maps
     # ``/work/team-a`` onto ``/work/team-b``; the labels still keep the two
-    # members apart.
+    # members apart, whether a member is added, removed or only moved.
     base = _catalog("/work", {"team-a/helper": [_stable_at("/work/team-a/helper/SKILL.md", 2)], "team-b/helper": []})
     new = _catalog("/work", {"team-a/helper": [], "team-b/helper": [_stable_at("/work/team-b/helper/SKILL.md", 2)]})
     for document in (base, new):
@@ -1097,6 +1097,15 @@ def test_skill_md_vote_does_not_pair_two_members_with_one_folder_name() -> None:
     assert [item.file_path for item in moved.new] == ["[team-b/helper] /work/team-b/helper/SKILL.md"]
     assert [item.file_path for item in moved.fixed] == ["[helper] /work/team-a/helper/SKILL.md"]
     assert moved.unchanged_count == 0
+
+    remaining = _catalog("/work", {"helper": [_stable_at("/work/team-b/helper/SKILL.md", 2)]})
+    remaining["target_path"] = None
+
+    removed = diff_reports(base, remaining)
+
+    assert [item.file_path for item in removed.new] == ["[helper] /work/team-b/helper/SKILL.md"]
+    assert [item.file_path for item in removed.fixed] == ["[team-a/helper] /work/team-a/helper/SKILL.md"]
+    assert removed.unchanged_count == 0
 
 
 def test_relabelled_member_pairs_across_two_checkouts() -> None:

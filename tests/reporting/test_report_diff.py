@@ -1288,6 +1288,51 @@ def test_mixed_validator_group_keeps_covered_occurrence_and_deduplicated_contrib
     assert reverse.unchanged_count == 1
 
 
+def test_older_report_recovers_shared_occurrence_contributors_from_results(tmp_path: Path) -> None:
+    def unsafe(line: int) -> Finding:
+        return _finding(
+            "unsafe_command",
+            "Unsafe command execution",
+            category="SECURITY",
+            severity=Severity.HIGH,
+            path="skills/my-skill/scripts/run.py",
+            line=line,
+        )
+
+    base_code_risk = ValidationResult(validator_name="CODE_RISK")
+    base_code_risk.add_finding(unsafe(20))
+    base_security = ValidationResult(validator_name="SECURITY")
+    base_security.add_finding(unsafe(20))
+    base = json.loads(JSONReporter(include_timestamp=False).render_all([base_code_risk, base_security]))
+    # An older saved report keeps only the first validator on a shared occurrence.
+    for group in base["finding_groups"]:
+        group["validators"] = ["CODE_RISK"]
+        for occurrence in group["occurrences"]:
+            occurrence.pop("validators", None)
+            occurrence["validator"] = "CODE_RISK"
+
+    new_security = ValidationResult(validator_name="SECURITY")
+    new_security.add_finding(unsafe(20))
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([new_security]))
+
+    diff = diff_reports(base, new)
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.unchanged_count == 1
+
+    base_file = tmp_path / "base.json"
+    new_file = tmp_path / "new.json"
+    _write(base_file, base)
+    _write(new_file, new)
+    result = CliRunner().invoke(cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new"])
+    assert result.exit_code == 0, result.output
+
+    reverse = diff_reports(new, base)
+    assert reverse.new == ()
+    assert reverse.fixed == ()
+    assert reverse.unchanged_count == 1
+
+
 def test_uncovered_occurrence_does_not_steal_pairing_from_moved_covered_occurrence(tmp_path: Path) -> None:
     def unsafe(line: int) -> Finding:
         return _finding(

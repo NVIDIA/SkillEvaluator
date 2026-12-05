@@ -537,7 +537,7 @@ def _index_occurrences(
 ) -> tuple[dict[tuple[str, str], DiffOccurrence], dict[tuple[str, str], frozenset[str]]]:
     if not isinstance(report, dict) or "version" not in report or not isinstance(report.get("finding_groups"), list):
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
-    covered_severities, result_group_severities = _result_severities(report, other_coverage)
+    covered_severities, result_group_severities, result_contributors = _result_severities(report, other_coverage)
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
     validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
     for group in report["finding_groups"]:
@@ -572,7 +572,7 @@ def _index_occurrences(
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
                 indexed[key] = item
-            row_validators = _occurrence_validators(raw, group_validators)
+            row_validators = _occurrence_validators(raw, group_validators) | result_contributors.get(key, frozenset())
             validators_by_key[key] = validators_by_key.get(key, frozenset()) | row_validators
     return indexed, validators_by_key
 
@@ -580,16 +580,20 @@ def _index_occurrences(
 def _result_severities(
     report: dict[str, Any],
     other_coverage: frozenset[str] | None,
-) -> tuple[dict[tuple[str, str], str], dict[str, str]]:
-    """Collect per-occurrence severities from covered ``results[].findings[]``.
+) -> tuple[dict[tuple[str, str], str], dict[str, str], dict[tuple[str, str], frozenset[str]]]:
+    """Collect per-occurrence severities and contributors from ``results[].findings[]``.
 
-    Returns ``(covered_occurrence_severities, all_group_severities)``.
-    ``covered_occurrence_severities`` keeps only validators covered by
-    ``other_coverage`` so an uncovered validator cannot raise a comparable
-    occurrence's severity through a shared group maximum.
+    Returns ``(covered_occurrence_severities, all_group_severities,
+    occurrence_contributors)``. ``covered_occurrence_severities`` keeps only
+    validators covered by ``other_coverage`` so an uncovered validator cannot
+    raise a comparable occurrence's severity through a shared group maximum.
+    ``occurrence_contributors`` names every validator that ran and reported
+    each occurrence; older reports keep only the first validator on a shared
+    occurrence, so the summary alone can miss a covered contributor.
     """
     covered_severities: dict[tuple[str, str], str] = {}
     group_severities: dict[str, str] = {}
+    contributors: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
     for row in _list(report.get("results")):
         if not isinstance(row, dict):
             continue
@@ -605,11 +609,14 @@ def _result_severities(
             if not finding_id or not severity:
                 continue
             _keep_higher_severity(group_severities, finding_id, severity)
-            if not covered:
+            if skipped:
                 continue
             for occurrence_id in _finding_occurrence_ids(finding, finding_id):
-                _keep_higher_severity(covered_severities, (finding_id, occurrence_id), severity)
-    return covered_severities, group_severities
+                if validator:
+                    contributors[(finding_id, occurrence_id)].add(validator)
+                if covered:
+                    _keep_higher_severity(covered_severities, (finding_id, occurrence_id), severity)
+    return covered_severities, group_severities, {key: frozenset(names) for key, names in contributors.items()}
 
 
 def _finding_occurrence_ids(finding: dict[str, Any], finding_id: str) -> list[str]:

@@ -298,5 +298,8 @@ def test_tier3_doctor_reports_missing_aimlapi_agent_without_traceback(monkeypatc
     assert "Public LLM provider pass aimlapi" in output
     assert "Harbor agents fail aimlapi does not support live agents. For Tier 3 use" in output
     assert "SKILL_EVAL_LLM_PROVIDER=openai-compatible" in output
+    assert "SKILL_EVAL_LLM_API_KEY" in output
+    assert "SKILL_EVAL_LLM_MODEL=openai/gpt-6.1-sol" in output
+    assert "--agent-model codex=openai/gpt-6.1-sol" in output
     assert f"SKILL_EVAL_LLM_BASE_URL set to {AIMLAPI_BASE_URL}" in output
     assert _KEY not in result.output

@@ -29,7 +29,12 @@ from rich.text import Text
 from skillevaluator import __version__
 from skillevaluator.evaluation.results import DatasetGenerationError, DatasetGenerationResult
 from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
-from skillevaluator.provider_config import AIMLAPI_BASE_URL, ProviderConfigurationError, resolve_llm_provider
+from skillevaluator.provider_config import (
+    AIMLAPI_BASE_URL,
+    CHAT_DEFAULT_AIMLAPI,
+    ProviderConfigurationError,
+    resolve_llm_provider,
+)
 from skillevaluator.tier3.case_ids import safe_child, validate_case_id, validate_case_ids
 from skillevaluator.tier3.dataset_coverage import dataset_coverage_result
 from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS, load_dataset_entries_with_format
@@ -934,7 +939,10 @@ def doctor(
                 agent_selection_error = (
                     "aimlapi does not support live agents. For Tier 3 use "
                     "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
-                    f"{AIMLAPI_BASE_URL} and SKILL_EVAL_LLM_API_KEY set to your AI/ML API key."
+                    f"{AIMLAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your AI/ML API key, and "
+                    f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_AIMLAPI}; pass --agent-model "
+                    f"codex={CHAT_DEFAULT_AIMLAPI} because the openai-compatible defaults are not "
+                    "in the AI/ML API catalog."
                 )
         rows.append(("Public LLM provider", "pass", f"{provider.provider} / {provider.model}"))
         try:

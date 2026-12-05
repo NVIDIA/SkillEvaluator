@@ -132,7 +132,16 @@ Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `aiml
     export AIMLAPI_API_KEY='your-api-key'
     ```
 
-    Default model: `openai/gpt-6.1-sol`; Tier 2 embeddings default to `openai/text-embedding-3-small`. The endpoint is fixed to `https://api.aimlapi.com/v1` — `SKILL_EVAL_LLM_BASE_URL` and `SKILL_EVAL_EMBEDDING_BASE_URL` do not override it, and `AIMLAPI_API_KEY` is sent only to that endpoint. Use any chat model ID from the [AI/ML API catalog](https://api.aimlapi.com/v1/models) in `SKILL_EVAL_LLM_MODEL`. Keys: [aimlapi.com/app/keys](https://aimlapi.com/app/keys). `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` are not sent to this endpoint. `AIMLAPI_API_KEY` alone does not select this provider; set `SKILL_EVAL_LLM_PROVIDER=aimlapi`. Tier 3 live agents do not support this provider; use `openai-compatible` with `SKILL_EVAL_LLM_BASE_URL=https://api.aimlapi.com/v1` for Tier 3.
+    Default model: `openai/gpt-6.1-sol`; Tier 2 embeddings default to `openai/text-embedding-3-small`. The endpoint is fixed to `https://api.aimlapi.com/v1` — `SKILL_EVAL_LLM_BASE_URL` and `SKILL_EVAL_EMBEDDING_BASE_URL` do not override it, and `AIMLAPI_API_KEY` is sent only to that endpoint. Use any chat model ID from the [AI/ML API catalog](https://api.aimlapi.com/v1/models) in `SKILL_EVAL_LLM_MODEL`. Keys: [aimlapi.com/app/keys](https://aimlapi.com/app/keys). `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` are not sent to this endpoint. `AIMLAPI_API_KEY` alone does not select this provider; set `SKILL_EVAL_LLM_PROVIDER=aimlapi`. Tier 3 live agents do not support this provider; for Tier 3 use `openai-compatible` and name the models explicitly, because the `openai-compatible` defaults are not in the AI/ML API catalog:
+
+    ```bash title="AI/ML API through openai-compatible for Tier 3"
+    export SKILL_EVAL_LLM_PROVIDER=openai-compatible
+    export SKILL_EVAL_LLM_BASE_URL=https://api.aimlapi.com/v1
+    export SKILL_EVAL_LLM_API_KEY='your-aimlapi-key'
+    export SKILL_EVAL_LLM_MODEL=openai/gpt-6.1-sol
+    skillevaluator doctor --tier 3 --verify-models --agent-model codex=openai/gpt-6.1-sol
+    skillevaluator tier3 ./my-skill --agent-model codex=openai/gpt-6.1-sol
+    ```
   </Tab>
   <Tab title="Bedrock" language="bedrock">
     ```bash title="Amazon Bedrock setup"

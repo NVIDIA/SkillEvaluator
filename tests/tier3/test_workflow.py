@@ -808,3 +808,19 @@ def test_tier3_cli_selector_overrides_the_config_selector(skill, configured, con
     assert result.exit_code == 0, result.output
     assert "mutually exclusive" not in result.output
     assert len(configured) == 1
+
+
+def test_conflicting_case_selectors_fail_before_dataset_generation(skill, configured, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        EvaluationService,
+        "create_autopilot_dataset",
+        lambda _self, skill_path, *, use_llm: calls.append(use_llm) or _dataset(skill_path),
+    )
+
+    result = CliRunner().invoke(_command(), [str(skill), "--progress", "off", "--case", "case-001", "--max-cases", "1"])
+
+    assert result.exit_code != 0
+    assert "mutually exclusive" in result.output
+    assert calls == []
+    assert configured == []

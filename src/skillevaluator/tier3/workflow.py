@@ -128,6 +128,16 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
         raise ValueError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
     if params.get("reuse_baseline") and (params.get("skip_baseline") or params.get("skip_with_skill")):
         raise ValueError("--reuse-baseline is mutually exclusive with --skip-baseline and --skip-with-skill")
+    from skillevaluator.tier3.case_selection import active_case_selection
+
+    # Reject conflicting selectors before any paid dataset generation.
+    _patterns, _rerun, _limit, conflict = active_case_selection(
+        case_ids=params.get("case_ids"),
+        rerun_failed=params.get("rerun_failed"),
+        max_cases=params.get("max_cases"),
+    )
+    if conflict:
+        raise ValueError(conflict)
     provider = resolve_llm_provider()
     config, config_path = load_evals_config(skill_path)
     effective = deepcopy(config)

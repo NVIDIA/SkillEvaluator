@@ -9,7 +9,6 @@ functions that need them so importing this module stays cheap.
 
 from __future__ import annotations
 
-import copy
 import fnmatch
 import stat
 from collections.abc import Mapping, Sequence
@@ -176,26 +175,148 @@ def _is_valid_case_id(case_id: str) -> bool:
     return True
 
 
-def _with_skill_cases(agent_payload: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
-    """Return ``skipped`` or ``ran`` and the with-skill case map for one agent."""
-    from skillevaluator.tier3.case_summary import _cases
+def _agent_dir(run_dir: Path, name: str, payload: Mapping[str, Any]) -> Path | None:
+    """Return the agent's artifact directory inside ``run_dir``, or ``None``.
 
+    The payload's ``output_dir`` was absolute where the run was written, so a
+    moved or copied run keeps only its last component. A relative value is read
+    against ``run_dir``. A path that leaves ``run_dir`` or goes through a link
+    is rejected.
+    """
+    output_dir = payload.get("output_dir")
+    if isinstance(output_dir, str) and output_dir.strip():
+        recorded = Path(output_dir)
+        candidate = run_dir / recorded.name if recorded.is_absolute() else run_dir / recorded
+    else:
+        candidate = run_dir / name
+    try:
+        root = run_dir.resolve(strict=True)
+        relative = candidate.relative_to(run_dir)
+    except (OSError, ValueError):
+        return None
+    if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+        return None
+    for index in range(1, len(relative.parts) + 1):
+        if not _is_real_directory(run_dir / Path(*relative.parts[:index])):
+            return None
+    try:
+        candidate.resolve(strict=True).relative_to(root)
+    except (OSError, ValueError):
+        return None
+    return candidate
+
+
+def _pass_threshold(payload: Mapping[str, Any], result: Mapping[str, Any]) -> float:
+    pass_at_k = payload.get("pass_at_k")
+    pass_at_k = pass_at_k if isinstance(pass_at_k, Mapping) else {}
+    policies = [
+        payload.get("attempt_policy"),
+        result.get("attempt_policy"),
+        _mapping_get(result.get("provenance"), "attempt_policy"),
+        pass_at_k.get("with_skill"),
+        *pass_at_k.values(),
+    ]
+    for policy in policies:
+        value = _mapping_get(policy, "pass_threshold")
+        if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= 1:
+            return float(value)
+    return 0.5
+
+
+def _rebuilt_with_skill_cases(
+    agent_dir: Path | None, payload: Mapping[str, Any], result: Mapping[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """Rebuild with-skill case outcomes from the agent's own persisted trials.
+
+    Step rewards that share a ``trial_id`` are one logical attempt, collapsed
+    the way the collector scores pass@k, so a failed multi-step trial is never
+    counted as one passing attempt per step.
+    """
+    from skillevaluator.tier3.attempt_verdict import attempt_verdict
+    from skillevaluator.tier3.case_summary import _SAFE_TRIAL, _evaluation_failed, _load_json, _trial_case_id
+    from skillevaluator.tier3.harbor.collector import _logical_attempt_rewards
+    from skillevaluator.tier3.harbor.report_data import logical_trial_reward_groups
+
+    cases: dict[str, dict[str, Any]] = {}
+
+    def case(case_id: str) -> dict[str, Any]:
+        return cases.setdefault(case_id, {"attempts": []})
+
+    trials = agent_dir / "with-skill" / "trials" if agent_dir is not None else None
+    rows: list[dict[str, Any]] = []
+    if trials is not None and _is_real_directory(trials):
+        for trial in sorted(trials.iterdir()):
+            if not _SAFE_TRIAL.fullmatch(trial.name) or not _is_real_directory(trial):
+                continue
+            reward = _load_json(trial / "reward.json", root=agent_dir)
+            if not isinstance(reward, Mapping):
+                continue
+            row = dict(reward)
+            row["_case_id"] = _trial_case_id(trial, reward)
+            row["_trial_dir_name"] = trial.name
+            rows.append(row)
+
+    threshold = _pass_threshold(payload, result)
+    for index, group in enumerate(logical_trial_reward_groups(rows)):
+        case_id = str(group[0]["_case_id"])
+        if any(_evaluation_failed(row) for row in group):
+            record = case(case_id)
+            record["attempts_missing"] = record.get("attempts_missing", 0) + 1
+            continue
+        logical_rows = [
+            {**row, "_trial_root_name": str(index), **({"_step_name": str(step)} if len(group) > 1 else {})}
+            for step, row in enumerate(group)
+        ]
+        for logical in _logical_attempt_rewards(logical_rows):
+            score = logical.get("overall")
+            if not isinstance(score, int | float) or isinstance(score, bool):
+                continue
+            attempts = case(case_id)["attempts"]
+            verdict = attempt_verdict(score, threshold, reward=logical)
+            attempts.append({"attempt": len(attempts) + 1, "score": score, "passed": verdict.passed})
+
+    failures = _mapping_get(payload.get("trial_failures"), "with_skill")
+    errored: dict[str, int] = {}
+    for failure in failures if isinstance(failures, list) else []:
+        trial_name = _mapping_get(failure, "trial")
+        if not isinstance(trial_name, str) or not trial_name:
+            continue
+        case_id = trial_name.split("__", 1)[0]
+        if trials is not None and _SAFE_TRIAL.fullmatch(trial_name) and trial_name not in {".", ".."}:
+            trial = trials / trial_name
+            if _is_real_directory(trial):
+                case_id = _trial_case_id(trial, _load_json(trial / "reward.json", root=agent_dir))
+        errored[case_id] = errored.get(case_id, 0) + 1
+    for case_id, count in errored.items():
+        record = case(case_id)
+        record["attempts_missing"] = max(count, record.get("attempts_missing", 0))
+    return cases
+
+
+def _with_skill_cases(
+    run_dir: Path, name: str, agent_payload: Mapping[str, Any], result: Mapping[str, Any]
+) -> tuple[str, Mapping[str, Any]]:
+    """Return ``skipped`` or ``ran`` and the with-skill case map for one agent.
+
+    The retained pass@k case summary is canonical. Only when it is missing or
+    truncated are outcomes rebuilt from the agent's trials under ``run_dir``,
+    and a published case keeps its canonical record.
+    """
     conditions = agent_payload.get("conditions")
     with_condition = conditions.get("with_skill") if isinstance(conditions, Mapping) else None
     status = with_condition.get("execution_status") if isinstance(with_condition, Mapping) else None
     if status == "skipped":
         return "skipped", {}
-    payload: Mapping[str, Any] = agent_payload
-    pass_at_k = agent_payload.get("pass_at_k")
-    variant = pass_at_k.get("with_skill") if isinstance(pass_at_k, Mapping) else None
-    if isinstance(variant, Mapping) and variant.get("case_details_truncated") is True:
-        stripped = copy.deepcopy(agent_payload)
-        published = stripped.get("pass_at_k", {}).get("with_skill")
-        if isinstance(published, dict):
-            published["cases"] = {}
-        payload = stripped
-    cases = _cases(payload, "with_skill")
-    return "ran", cases if isinstance(cases, Mapping) else {}
+    variant = _mapping_get(agent_payload.get("pass_at_k"), "with_skill")
+    published = _mapping_get(variant, "cases")
+    published = published if isinstance(published, Mapping) else {}
+    if published and _mapping_get(variant, "case_details_truncated") is not True:
+        return "ran", published
+    rebuilt: dict[str, Any] = dict(
+        _rebuilt_with_skill_cases(_agent_dir(run_dir, name, agent_payload), agent_payload, result)
+    )
+    rebuilt.update(published)
+    return "ran", rebuilt
 
 
 def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[str]:
@@ -240,7 +361,7 @@ def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[s
         if not isinstance(payload, Mapping):
             payload = {}
         try:
-            state, cases = _with_skill_cases(payload)
+            state, cases = _with_skill_cases(run_dir, name, payload, result)
         except (OSError, ValueError, RecursionError) as exc:
             raise ValueError(f"Retained run {run_dir.name} has unreadable case outcomes for {name}") from exc
         if state == "skipped":
@@ -276,6 +397,9 @@ def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[s
             case_needs_rerun(record) for record in records
         ):
             failed.append(case_id)
+    if expected_set:
+        # The run recorded its suite, so a case outside it (an extra case) is never rerun.
+        failed = [case_id for case_id in failed if case_id in expected_set]
     failed = [case_id for case_id in failed if _is_valid_case_id(case_id)]
     if not failed:
         raise ValueError(f"No failed, errored, or unscored with-skill cases in run {run_dir.name}")

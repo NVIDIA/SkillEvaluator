@@ -505,3 +505,55 @@ def test_rerun_failed_keeps_a_case_one_selected_agent_left_unscored(tmp_path: Pa
     )
 
     assert case_selection.failed_case_ids(tmp_path / "20260101_120000", ["opencode", "codex"]) == ["case-002"]
+
+
+def _write_trial(agent_dir: Path, name: str, reward: dict) -> None:
+    trial = agent_dir / "with-skill" / "trials" / name
+    trial.mkdir(parents=True)
+    (trial / "reward.json").write_text(json.dumps(reward), encoding="utf-8")
+
+
+def _set_truncated_agent(run: Path, agent: dict, expected: list[str]) -> None:
+    payload = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    payload["agents"] = {"opencode": agent}
+    payload["expected_case_ids"] = expected
+    (run / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_truncated_rebuild_scores_a_multi_step_trial_once(tmp_path: Path) -> None:
+    run = _write_run(tmp_path, "20260101_120000", {})
+    agent_dir = run / "opencode"
+    # One logical trial with step scores 1, 0, 0 fails at threshold 0.5 once its steps are aggregated.
+    for step, score in enumerate((1.0, 0.0, 0.0)):
+        _write_trial(
+            agent_dir,
+            f"case-001__step{step}",
+            {"overall": score, "entry_id": "case-001", "trial_id": "trial-a"},
+        )
+    published = {"case-002": {"passed": True, "attempts": [{"passed": True}]}}
+    _set_truncated_agent(run, _agent(published, output_dir=str(agent_dir), truncated=True), ["case-001", "case-002"])
+
+    assert case_selection.failed_case_ids(run, None) == ["case-001"]
+
+
+def test_truncated_rebuild_reads_the_retained_run_not_its_original_output_dir(tmp_path: Path) -> None:
+    original = tmp_path / "original" / "opencode"
+    _write_trial(original, "case-001__1", {"overall": 1.0, "entry_id": "case-001"})
+    run = _write_run(tmp_path / "copied", "20260101_120000", {})
+    _write_trial(run / "opencode", "case-001__1", {"overall": 0.0, "entry_id": "case-001"})
+    published = {"case-002": {"passed": True, "attempts": [{"passed": True}]}}
+    _set_truncated_agent(run, _agent(published, output_dir=str(original), truncated=True), ["case-001", "case-002"])
+
+    assert case_selection.failed_case_ids(run, None) == ["case-001"]
+    assert case_selection._agent_dir(run, "opencode", {"output_dir": "../original/opencode"}) is None
+
+
+def test_truncated_rebuild_ignores_failed_extra_trials_when_expected_ids_are_recorded(tmp_path: Path) -> None:
+    run = _write_run(tmp_path, "20260101_120000", {})
+    agent_dir = run / "opencode"
+    _write_trial(agent_dir, "case-001__1", {"overall": 0.0, "entry_id": "case-001"})
+    _write_trial(agent_dir, "extra-case__1", {"overall": 0.0, "entry_id": "extra-case"})
+    published = {"case-002": {"passed": True, "attempts": [{"passed": True}]}}
+    _set_truncated_agent(run, _agent(published, output_dir=str(agent_dir), truncated=True), ["case-001", "case-002"])
+
+    assert case_selection.failed_case_ids(run, None) == ["case-001"]

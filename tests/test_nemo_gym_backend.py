@@ -3210,3 +3210,14 @@ def test_autopilot_skips_harbor_agent_preflight_for_nemo_gym(tmp_path: Path, mon
     assert len(seen) == 1
     assert seen[0]["backend"] == "nemo-gym"
     assert seen[0]["agents"] == "claude-code"
+
+
+@pytest.mark.parametrize(("max_cases", "rejected"), [(None, True), (1, False)])
+def test_gym_run_lets_max_cases_override_harbor_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_cases: int | None, rejected: bool
+) -> None:
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config="schema_version: 1\nharbor:\n  cases: [calc-001]\n")
+
+    result = _run_fake_gym(skill, tmp_path, max_cases=max_cases)
+
+    assert ("harbor.cases is not supported with --backend nemo-gym yet" in json.dumps(result)) is rejected

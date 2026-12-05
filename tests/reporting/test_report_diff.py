@@ -1216,6 +1216,46 @@ def test_catalog_scores_without_paths_still_pair_by_name() -> None:
     assert diff_reports(base, new).skills == (SkillScoreDelta("helper", 80, 75),)
 
 
+def test_catalog_score_paths_keep_significant_whitespace_and_distinct_labels() -> None:
+    base = _member_scores([("helper", " team/helper", 80), ("helper", "team/helper", 80)])
+    new = _member_scores([("helper", " team/helper", 75), ("helper", "team/helper", 80)])
+
+    diff = diff_reports(base, new)
+    rendered_lines = [line for line in _text(diff).splitlines() if line.startswith("Quality:")]
+    payload = json.loads(render_json(diff))
+
+    assert diff.score_warning is None
+    assert diff.skills == (
+        SkillScoreDelta(" team/helper", 80, 75),
+        SkillScoreDelta("team/helper", 80, 80),
+    )
+    assert len({skill.name for skill in diff.skills}) == 2
+    assert rendered_lines == [
+        "Quality:  team/helper 80 -> 75 (-5)",
+        "Quality: team/helper 80 -> 80 (+0)",
+    ]
+    assert payload["skills"] == [
+        {"name": " team/helper", "base_score": 80, "new_score": 75},
+        {"name": "team/helper", "base_score": 80, "new_score": 80},
+    ]
+
+
+def test_blank_catalog_score_path_is_treated_as_absent() -> None:
+    # A whitespace-only path is treated as no path, so scoring falls back to pairing by name.
+    base = _member_scores([("helper", "   ", 80)])
+    new = _member_scores([("helper", "team/helper", 75)])
+    paired = diff_reports(base, new)
+    assert paired.score_warning is None
+    assert paired.skills == (SkillScoreDelta("helper", 80, 75),)
+
+    dup_base = _member_scores([("helper", "   ", 80), ("helper", "team/helper", 80)])
+    dup_new = _member_scores([("helper", "   ", 75), ("helper", "team/helper", 80)])
+    ambiguous = diff_reports(dup_base, dup_new)
+    assert ambiguous.skills == ()
+    assert ambiguous.score_warning is not None
+    assert "helper" in ambiguous.score_warning
+
+
 def test_duplicate_catalog_skill_names_are_not_compared() -> None:
     base = _catalog_document(70, 80)
     new = _catalog_document(74, 80)

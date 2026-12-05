@@ -699,6 +699,47 @@ def test_shared_relative_target_path_locates_the_checkout_prefix(target: str) ->
     )
 
 
+def test_relative_target_path_root_must_hold_for_every_finding_path() -> None:
+    def scan(root: str, *, outside: bool = False) -> dict:
+        skill = f"{root}/skills/my-skill"
+        rows = [
+            _stable_at(f"{skill}/scripts/run.py", 3),
+            _stable_at(f"{skill}/references/guide.md", 5),
+            _stable_at(f"{skill}/examples/skills/my-skill/notes.md", 7),
+        ]
+        if outside:
+            rows.append(_stable_at(f"{root}/vendor/run.py", 9))
+        document = _document(rows)
+        document["target_path"] = "skills/my-skill"
+        return document
+
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 3)
+
+    cancelled = diff_reports(scan("/work/base", outside=True), scan("/work/new", outside=True))
+    assert (len(cancelled.new), len(cancelled.fixed), cancelled.unchanged_count) == (4, 4, 0)
+
+
+def test_parent_relative_target_path_sets_no_checkout_prefix() -> None:
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(f"{root}/skills/my-skill/scripts/run.py", 3)])
+        document["target_path"] = "../skills/my-skill"
+        return document
+
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 1, 0)
+
+
+def test_same_located_root_leaves_the_skill_file_vote_in_charge() -> None:
+    def scan(folder: str) -> dict:
+        document = _document([_stable_at(f"/work/skills/my-skill/{folder}/nested/SKILL.md", 2)])
+        document["target_path"] = "skills/my-skill"
+        return document
+
+    diff = diff_reports(scan("a"), scan("b"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
+
+
 def test_percent_encoded_url_target_path_locates_the_checkout_prefix() -> None:
     def scan(root: str) -> dict:
         document = _document([_stable_at(f"{root}/skills/my skill/scripts/run.py", 3)])

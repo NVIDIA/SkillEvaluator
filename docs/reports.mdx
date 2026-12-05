@@ -2069,7 +2069,7 @@ Exit codes and a ready-made JSON gating recipe live in
 
 ## Compare two reports
 
-`report-diff` reads two JSON reports from `-r json` and lists findings the second run introduced, findings it fixed, and the quality-score change for each skill scored in both, including each skill in a catalog (`results[].quality_all`).
+`report-diff` reads two JSON reports from `-r json` and lists findings the second run introduced, findings it fixed, and the quality-score change for each skill scored in both, including each skill in a catalog (`results[].quality_all`). Catalog scores pair on each entry's `collection_skill_path` when both reports record it, and by skill name otherwise.
 
 ```bash
 skillevaluator report-diff before.json after.json --fail-on-new=high

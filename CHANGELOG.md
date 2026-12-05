@@ -40,6 +40,11 @@ All notable changes to SkillEvaluator are documented in this file.
   clone with a remote), `tier1`, and `tier2` reports pair across checkout
   directories when both record the same `target_path` and it appears once in
   each finding path, or through their `SKILL.md` finding paths.
+- Catalog `quality-check` JSON records each member's folder relative to the
+  scanned root as `results[].quality_all[].collection_skill_path`.
+  `report-diff` pairs catalog quality scores on that path when both reports
+  record it, so a member whose label gains a parent folder still compares, and
+  falls back to pairing by skill name for older reports.
 - `quality-check` marks a skill whose frontmatter is too large to score as an
   incomplete scan, so the report status is `incomplete` rather than `failed`.
 

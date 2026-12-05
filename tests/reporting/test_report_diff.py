@@ -902,8 +902,9 @@ def test_repeated_folder_names_locate_roots_in_linear_work() -> None:
         document["target_path"] = target
         return document
 
+    base, new = scan("/work/base"), scan("/work/new")
     started = time.perf_counter()
-    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    diff = diff_reports(base, new)
     assert time.perf_counter() - started < 2.0
     assert diff.unchanged_count + len(diff.new) == 2
 

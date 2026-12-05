@@ -501,6 +501,7 @@ _FILE_REPORT_EXTENSIONS = {
     "markdown": ".md",
     "sarif": ".sarif.json",
     "junit": ".junit.xml",
+    "badge": ".badge.json",
 }
 
 
@@ -592,7 +593,7 @@ def _report_options(func):
         "report_formats",
         cls=_MultiValueOption,
         multiple=True,
-        type=click.Choice(["cli", "json", "html", "markdown", "sarif", "junit", "github"]),
+        type=click.Choice(["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"]),
         default=("cli",),
         show_default=True,
         help="Report format(s). Accepts comma- or space-separated values "
@@ -2275,7 +2276,7 @@ def _finish_pipeline_view(
         details += (context.coverage.text, *context.coverage.details)
     details += (f"Publication eligibility: {context.publication_label}",)
 
-    ext = {"html": ".html", "json": ".json", "markdown": ".md", "sarif": ".sarif.json", "junit": ".junit.xml"}
+    ext = _FILE_REPORT_EXTENSIONS
     links: list[tuple[str, str]] = [
         ("report" if fmt == "html" else fmt, str(output_dir / f"{basename}{ext[fmt]}"))
         for fmt in report_formats

@@ -27,6 +27,42 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- GPT-5 and GPT-6 reasoning deployments behind Azure OpenAI's `openai-compatible`
+  provider (`https://<resource>.openai.azure.com/openai/v1` or
+  `https://<resource>.cognitiveservices.azure.com/openai/v1`) send
+  `max_completion_tokens` instead of `max_tokens`, matching what native OpenAI
+  reasoning models already required. Previously only the literal
+  `api.openai.com` endpoint got this treatment, so Tier 2/3 requests against an
+  Azure-hosted reasoning deployment failed with `unsupported_parameter:
+  max_tokens`. A deployment with an arbitrary name (for example `judge-prod`)
+  isn't recognized as a reasoning model by name alone; set the new
+  `SKILL_EVAL_LLM_REASONING_MODEL` to the underlying model (for example
+  `gpt-5-mini`) to get the same request shaping -- `max_completion_tokens` and
+  no custom `temperature` -- without renaming the deployment.
+  `SKILL_EVAL_LLM_MODEL` keeps going out on the wire unchanged, and the override
+  is bound to that one deployment: a distinct judge model or fallback model on
+  the same gateway keeps its own identity. Applies to the shared public-provider
+  client and both Tier 3 judge paths (the in-process judge and the sandboxed
+  Harbor judge).
+- Advisory script lint reports a Python parser recursion limit for the affected
+  file and continues checking the remaining scripts, preserving their findings
+  instead of aborting the entire lint result.
+- Context deduplication stops expanding nested shell functions when the skill or
+  aggregate bundle chunk limit is exceeded, before creating embeddings. Oversized
+  scans retain their incomplete status without first allocating every overlapping body.
+  Saved report counts (`work_limit.actual`, `actual_chunks`, and `chunks_collected`)
+  now record the first excess chunk (limit + 1), rather than the offending file's
+  complete chunk count.
+- Tier 3 pass summaries group recovered timeout attempts once instead of
+  rescanning every recovery for every case. Pass rates and the accounting of
+  recovered, missing, and intentionally skipped attempts stay unchanged.
+- Quality scoring reports unreadable or non-UTF-8 manifests per skill and
+  keeps quality results for healthy members of the same directory. Unreadable
+  members, including manifests that disappear after discovery, fail validation
+  without receiving a numeric quality score.
+- Parallel catalog validation records worker exceptions, abrupt worker exits,
+  and rejected jobs as failed members in the catalog summary. Completed
+  members keep their reports, and the command still fails the validation gate.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.
@@ -67,13 +103,23 @@ All notable changes to SkillEvaluator are documented in this file.
   to complete: a completed turn is read as recovered, whatever the event says (an
   authentication or `model_not_found` message included). The forgiven event is
   not reported; the Harbor job's own `codex.txt` still holds it, and so does the
-  collected copy when the log is `agent/codex.txt` (a trial-root `codex.txt` is
-  not copied). An `error` event whose text matches a failure pattern, outside a
-  turn or in a turn that fails or never completes, still makes the trial an agent
-  runtime failure, and a failure Harbor recorded for the trial still excludes it.
-  Other agents' logs are read as before, except that a log line the JSON reader
-  rejects for an over-long integer or deep nesting is now treated as a non-JSON
-  line instead of aborting result collection.
+  collected copy, which comes from `agent/codex.txt` or, when `agent/` has no
+  `codex.txt` or `agent` is a link or not a directory, from a trial-root
+  `codex.txt`. An `error` event whose text matches a failure pattern, outside a
+  turn or in a turn that fails or never completes, still makes the trial an
+  agent runtime failure, and a failure Harbor recorded for the trial still
+  excludes it. Other agents' logs are read as before, except that a log line the
+  JSON reader rejects for an over-long integer or deep nesting is now treated as
+  a non-JSON line instead of aborting result collection.
+- Tier 3 collects an agent's text log that a trial keeps at its root, such as
+  `codex.txt` or `opencode.txt`, into the trial's collected artifacts when
+  `agent/` has no log of that name, or when `agent` is a link or not a directory,
+  as it does a log under `agent/`. A log under a usable `agent/` is the only one
+  collected, even when it is skipped (a link, over the bound, unreadable, or in a
+  directory that cannot be searched, which `artifact_manifest.json` records), and
+  the same redaction, size bound and regular-file check apply. A trial-root log
+  that is a link or over the bound is left out and recorded there too.
+  `trajectory.json` is still collected from `agent/` only.
 - Folder-level Tier 1 reports keep the advisory findings and warnings of a
   skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
   `validate --type rules` or `--type workflows` on a folder that holds
@@ -115,6 +161,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `validate`, `quality-check`, `rubric-eval` and the pre-commit hooks reject a
   `--min-score` outside 0 to 100 with a usage error (exit `2`), as `tier1` already
   did. A negative value previously turned the quality gate off and still passed.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
+  property, or a property with a null `description`. It stopped with a
+  traceback instead, so no operations were listed. A boolean schema is listed
+  as `"schema": true` or `"schema": false`, as for parameters.
 
 ## 1.4.0 - 2026-12-02
 

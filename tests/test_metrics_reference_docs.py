@@ -341,7 +341,7 @@ def test_power_plan_parameters_match_constants() -> None:
     alpha, power = _one(r"two-sided `alpha = ([\d.]+)` and (\d+)% power").groups()
     target = float(_one(r"`([\d.]+)` target lift").group(1))
     withheld = int(_one(r"withheld below `(\d+)` paired cases").group(1))
-    two = int(_one(r"`null` for fewer than (\d+) paired cases").group(1))
+    two = int(_one(r"cannot size a rerun for fewer than (\d+) paired cases").group(1))
 
     assert float(alpha) == pytest.approx(POWER_ANALYSIS_ALPHA)
     assert int(power) / 100 == pytest.approx(POWER_ANALYSIS_POWER)

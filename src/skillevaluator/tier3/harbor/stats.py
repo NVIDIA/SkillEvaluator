@@ -902,18 +902,21 @@ def minimum_detectable_lift(
 
 
 def _planned_paired_cases(variance: float, target_lift: float, *, alpha: float, power: float) -> int:
-    """The t sample-size iteration's fixed point, or the upper end of its two-cycle."""
+    """The smallest pair count the t sample-size formula deems sufficient.
+
+    A count *n* is sufficient when the requirement computed with *n*'s own t
+    quantiles no longer exceeds *n*. The t quantiles shrink toward the normal
+    quantiles as *n* grows, so the normal-quantile estimate is the smallest
+    count that can be sufficient and the search walks up from there.
+    """
     z_alpha, z_power = _normal_quantiles(alpha, power)
     n_cases = max(2, math.ceil((z_alpha + z_power) ** 2 * variance / target_lift**2))
-    visited: list[int] = []
-    while n_cases not in visited:
-        visited.append(n_cases)
+    while True:
         t_alpha, t_power = _student_t_quantiles(alpha, power, n_cases)
-        n_cases = max(2, math.ceil((t_alpha + t_power) ** 2 * variance / target_lift**2))
-    if n_cases == visited[-1]:
-        return n_cases
-    # A two-point oscillation: the larger count is the conservative plan.
-    return max(visited[visited.index(n_cases) :])
+        required = max(2, math.ceil((t_alpha + t_power) ** 2 * variance / target_lift**2))
+        if required <= n_cases:
+            return n_cases
+        n_cases += 1
 
 
 def required_cases_for_lift(
@@ -925,12 +928,12 @@ def required_cases_for_lift(
 ) -> dict[str, Any] | None:
     """Paired cases needed to detect *target_lift* with the spread of *deltas*.
 
-    Iterates the t sample-size formula to a fixed point, or takes the larger
-    end of its two-cycle, then floors at the pairs this run already has. The
-    returned ``n`` is that floor; ``n_unfloored`` is the iteration's own value,
-    so a reader can tell "just enough" from "far fewer would have done".
-    ``None`` when fewer than two cases were paired, the spread is zero or only
-    float noise, or *target_lift* is not positive. Advisory only.
+    Takes the smallest pair count the t sample-size formula deems sufficient,
+    then floors at the pairs this run already has. The returned ``n`` is that
+    floor; ``n_unfloored`` is the unfloored count, so a reader can tell "just
+    enough" from "far fewer would have done". ``None`` when fewer than two
+    cases were paired, the spread is zero or only float noise, or
+    *target_lift* is not positive. Advisory only.
     """
     n_cases = len(deltas)
     if n_cases < 2 or target_lift <= 0:

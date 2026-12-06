@@ -479,10 +479,11 @@ The same paired differences feed an advisory **power plan**, written to
 and 80% power: `minimum_detectable_lift` is
 `(t(1 - alpha / 2, n - 1) + t(power, n - 1)) * sd / sqrt(n)`, the smallest
 mean lift this many pairs could resolve. `required_cases` is how many pairs a
-`0.20` target lift would need at the observed spread. That count iterates the
-same t formula to a fixed point (or the larger end of a two-cycle) and is then
-floored at the pairs already observed: `required_cases.n` is the floored value
-and `required_cases.n_unfloored` the iteration's own result, so a reader can
+`0.20` target lift would need at the observed spread: the smallest pair count
+the same t formula deems sufficient — a count its own t quantiles no longer
+exceed, searched upward from the normal-quantile estimate — and then floored
+at the pairs already observed: `required_cases.n` is the floored value
+and `required_cases.n_unfloored` the unfloored count, so a reader can
 tell "just enough" from "far fewer would have done".
 
 The minimum detectable lift is withheld below `5` paired cases (`reason:
@@ -490,8 +491,11 @@ The minimum detectable lift is withheld below `5` paired cases (`reason:
 when every difference is identical or only float noise (`reason: "no_spread"`).
 In both cases `minimum_detectable_lift` is `null`; `required_cases` is still
 reported when it can size a rerun, since planning the next round is its job.
-Both are `null` for fewer than 2 paired cases, and `required_cases` is `null`
-for a non-positive target.
+`required_cases` cannot size a rerun for fewer than 2 paired cases, a spread
+of zero or only float noise, or a non-positive target: the field then keeps
+its object with `target_lift` set and `n` and `n_unfloored` `null`. That
+nested `null` is distinct from the whole `power_planning` block being `null`
+when the lift comparison is not reportable at all.
 
 The target lift is `0.20`, the interval width `lift_precision` calls narrow,
 reused here as an effect size. It is not the `0.05` lift the report colours as

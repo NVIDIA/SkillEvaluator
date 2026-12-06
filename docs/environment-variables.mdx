@@ -33,15 +33,19 @@ These variables select and configure the provider used for LLM-backed checks and
 | `NVIDIA_API_KEY` | — | Credential for the `nv_build` provider (NVIDIA Build). |
 | `OPENAI_API_KEY` | — | Credential for the `openai` provider. |
 | `ANTHROPIC_API_KEY` | — | Credential for the `anthropic` provider. |
-| `SKILL_EVAL_LLM_EXTRA_HEADERS` | unset | JSON object of extra HTTP headers for host-side `openai-compatible` chat calls, for gateways that need a routing header (for example `{"x-opencode-session": "{uuid}"}`). Use ASCII values without surrounding whitespace. A `{uuid}` placeholder is replaced once per client with a random UUID. Other providers ignore it. Values are never printed. |
+| `SKILL_EVAL_LLM_EXTRA_HEADERS` | unset | JSON object of extra HTTP headers for host-side `openai-compatible` chat calls and the Tier 1 SkillSpector LLM security scan, for gateways that need a routing header (for example `{"x-opencode-session": "{uuid}"}`). Use ASCII values without surrounding whitespace. A `{uuid}` placeholder is replaced once per client or scan with a random UUID. Other providers ignore it. Values are never printed. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Alternate OpenAI endpoint; `SKILL_EVAL_LLM_BASE_URL` wins when both are set. |
 | `ANTHROPIC_BASE_URL` | Anthropic SDK default | Absolute HTTP(S) Anthropic API root. Accepts an unversioned root or a legacy terminal `/v1`; `SKILL_EVAL_LLM_BASE_URL` wins when both are set. |
 | `AWS_REGION` | `us-west-2` | Region for the `bedrock` provider. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_PROFILE`, ... | — | Standard AWS credential chain, used as-is by the `bedrock` provider. |
 
 The extra headers apply to chat calls made directly on the host through the
-shared LLM client. Harbor verifier judges, embedding requests, and in-container
-agents use separate provider configuration. The reusable CI templates omit
+shared LLM client and to the Tier 1 SkillSpector LLM security scan, which then
+uses SkillSpector's `openai_compatible` adapter. Header forwarding requires
+SkillSpector `>= 2.13.5` (managed installs and the Tier 1 CI image pin
+`2.13.7`); an explicit `SKILLEVALUATOR_SKILLSPECTOR_PATH` override to an
+older build ignores the headers. Harbor verifier judges,
+embedding requests, and in-container agents use separate provider configuration. The reusable CI templates omit
 `SKILL_EVAL_LLM_EXTRA_HEADERS` from the environment they pass to child commands.
 
 ### LLM retries and judge time budget
@@ -113,10 +117,10 @@ The `--llm` security analysis runs [SkillSpector](https://github.com/NVIDIA/Skil
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILLSPECTOR_PROVIDER` | bridged from your provider | Overrides the provider SkillSpector uses. Must name a supported public provider (`openai`, `anthropic`, `bedrock`, or `nv_build`) — only that provider's credential variables are forwarded. Any other value fails closed: SkillSpector runs without a credential. |
+| `SKILLSPECTOR_PROVIDER` | bridged from your provider | Overrides the provider SkillSpector uses. Must name a supported public provider (`openai`, `anthropic`, `bedrock`, or `nv_build`) — only that provider's credential variables are forwarded. Any other value fails closed: SkillSpector runs without a credential. Without an override, `openai-compatible` is bridged to `openai`, or to `openai_compatible` with `SKILLSPECTOR_COMPAT_*` credentials when extra headers and an API key are set; `skillspector_llm_provenance` records whichever adapter ran. |
 | `SKILLSPECTOR_MODEL` | `SKILL_EVAL_LLM_MODEL` when set, else the SkillSpector default for your provider | Model SkillSpector uses for its LLM analysis. SkillSpector defaults: OpenAI `gpt-6.1-sol`, Anthropic `claude-opus-5-5`, Bedrock `us.anthropic.claude-opus-5-5`, NVIDIA Build `nvidia/nemotron-3.5-lightning-30b-a3b`, OpenAI-compatible `nvidia/nvidia/nemotron-3-super-120b-long-ctx`. They track the models the pinned SkillSpector release supports, not the chat defaults. |
 | `SKILLSPECTOR_MODEL_<SLOT>` | unset | Per-analyzer model override, such as `SKILLSPECTOR_MODEL_META_ANALYZER`. Forwarded as set. |
-| `SKILLSPECTOR_MODEL_REGISTRY` | unset | Path to a complete custom SkillSpector model registry, for model IDs the bundled registry does not list. Forwarded as set. |
+| `SKILLSPECTOR_MODEL_REGISTRY` | unset | Path to a complete custom SkillSpector model registry, for model IDs the bundled registry does not list. Forwarded as set. Use it to restore per-model limits for header-routed scans when the bundled `openai_compatible` registry has no entry for the model. |
 | `SKILLSPECTOR_REASONING_EFFORT` | `medium` for GPT-6 models, else unset | Reasoning effort for every SkillSpector analyzer. Your value wins. SkillEvaluator sets it only when every SkillSpector model, including `SKILLSPECTOR_MODEL_<SLOT>` overrides, is a GPT-6 model, so never for Claude. |
 | `SKILLSPECTOR_MAX_WORKFLOW_SECONDS` | SkillSpector default (1080 in v2.13.3) | SkillSpector's own deadline for one scan, in seconds. Forwarded as set to both the static and the LLM stage. When it expires, SkillSpector reports partial analysis and the security scan is `INCOMPLETE`. Keep it below `SKILLEVALUATOR_SKILLSPECTOR_TIMEOUT_SECONDS`. |
 
@@ -140,7 +144,7 @@ These variables tune the static and security checks. The check-by-check guide is
 | `SKILLEVALUATOR_PROFILE` | `default` | Validation policy when no `--profile` flag is passed: `default` or `registry`. `external` remains a compatibility alias for `default`. The CLI flag always wins. |
 | `SKILLEVALUATOR_BANDIT_PATH` | auto-discovered | Absolute path to the Bandit executable. |
 | `SKILLEVALUATOR_SEMGREP_PATH` | auto-discovered | Absolute path to the Semgrep executable. |
-| `SKILLEVALUATOR_SKILLSPECTOR_PATH` | auto-discovered | Absolute path to the SkillSpector executable. |
+| `SKILLEVALUATOR_SKILLSPECTOR_PATH` | auto-discovered | Absolute path to the SkillSpector executable. Header forwarding needs SkillSpector `>= 2.13.5`; an override to an older build runs `openai_compatible` without the headers. |
 | `SKILLEVALUATOR_SKILLSPECTOR_TIMEOUT_SECONDS` | `1200` | Watchdog for each SkillSpector run, in seconds. The static stage and, with `--llm`, the LLM stage each get the full value. A run that exceeds it is stopped and the security scan is `INCOMPLETE`. Set a positive integer; values above `86400` are capped, and other values fall back to the default with a warning. Keep it above `SKILLSPECTOR_MAX_WORKFLOW_SECONDS` so SkillSpector's own deadline ends a slow scan first. The effective value is recorded as `skillspector_timeout_seconds` in the security result. |
 | `SKILLEVALUATOR_RUBRIC_SUPPLEMENT_BYTES` | `1048576` (1 MiB) | Total bytes of supplementary content `rubric-eval` collects for the judge: first the complete linked Markdown that `SKILL.md` requires, then bounded optional previews of `scripts/` and `references/`. Required linked guidance is never truncated — a document that does not fit the remaining budget fails the evaluation with an `unsafe_skill_input` finding instead of reaching the judge in part. Set a positive integer; values above `8388608` (8 MiB) are capped, and other values fall back to the default with a warning. The budget bounds how many bytes are read, never which paths: every reference is still confined to the skill's own declared root. |
 | `SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS` | — | Extra allowed skill-root directory names (comma- or whitespace-separated), e.g. `data,fixtures`. Additive only — names extend the built-in allowlist and never replace it. |

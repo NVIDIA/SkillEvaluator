@@ -483,10 +483,13 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
       was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`,
       or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build` provider and
       model registry with OpenAI-compatible transport. The bridge maps
-      `openai-compatible` to SkillSpector's `openai` provider. The field is
-      omitted when `SKILLSPECTOR_PROVIDER` directly selects `anthropic`,
-      `bedrock`, or `openai`, or names an unsupported provider.
-      `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
+      `openai-compatible` to SkillSpector's `openai` provider without extra
+      headers (and an API key), and to `openai_compatible` when extra headers
+      are set. `skillspector_llm_provenance` records whichever adapter ran.
+      An explicit `SKILLSPECTOR_PROVIDER` selection takes precedence over the
+      bridge. The field is omitted when `SKILLSPECTOR_PROVIDER` directly
+      selects `anthropic`, `bedrock`, or `openai`, or names an unsupported
+      provider. `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
 
     The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
 

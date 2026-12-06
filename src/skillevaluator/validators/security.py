@@ -762,10 +762,20 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
     )
 
     if provider.provider in {"nv_build", "openai-compatible"}:
+        # Only SkillSpector's openai_compatible adapter sends custom headers; it needs an API key.
+        prefix = "SKILLSPECTOR_COMPAT" if provider.extra_headers and provider.api_key else "OPENAI"
+        if provider.extra_headers and not provider.api_key:
+            logger.debug(
+                "SKILL_EVAL_LLM_EXTRA_HEADERS is set but no API key is configured; "
+                "SkillSpector scan runs without custom headers"
+            )
+        if prefix == "SKILLSPECTOR_COMPAT":
+            child_env["SKILLSPECTOR_PROVIDER"] = "openai_compatible"
+            child_env["SKILLSPECTOR_COMPAT_HEADERS"] = json.dumps(provider.extra_headers_dict())
         if provider.api_key:
-            child_env["OPENAI_API_KEY"] = provider.api_key
+            child_env[f"{prefix}_API_KEY"] = provider.api_key
         if provider.base_url:
-            child_env["OPENAI_BASE_URL"] = provider.base_url
+            child_env[f"{prefix}_BASE_URL"] = provider.base_url
     else:
         child_env.update(provider.child_environment())
         if provider.provider == "bedrock":

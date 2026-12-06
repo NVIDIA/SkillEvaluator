@@ -27,6 +27,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 pass summaries group recovered timeout attempts once instead of
+  rescanning every recovery for every case. Pass rates and the accounting of
+  recovered, missing, and intentionally skipped attempts stay unchanged.
 - Quality scoring reports unreadable or non-UTF-8 manifests per skill and
   keeps quality results for healthy members of the same directory. Unreadable
   members, including manifests that disappear after discovery, fail validation
@@ -133,6 +136,11 @@ All notable changes to SkillEvaluator are documented in this file.
   `Edit` or `MultiEdit` (`new_string: ""`), as it already did for OpenCode's
   `edit` and `multiedit`. The entry listed only the file path, so a judge could
   not tell a deletion from an edit whose replacement text was missing.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
+  property, or a property with a null `description`. It stopped with a
+  traceback instead, so no operations were listed. A boolean schema is listed
+  as `"schema": true` or `"schema": false`, as for parameters.
 
 ## 1.4.0 - 2026-12-02
 

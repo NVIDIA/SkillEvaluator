@@ -3170,10 +3170,9 @@ def _judge_model_config(
         model = provider.model
         source = "SKILL_EVAL_LLM_MODEL" if os.environ.get("SKILL_EVAL_LLM_MODEL", "").strip() else "provider default"
         override_applied = False
-    # An LLM_JUDGE_MODEL/SKILL_EVAL_JUDGE_MODEL override names its own model, independently of
-    # the configured deployment's declared reasoning identity; only the deployment itself (the
-    # ``else`` branch above) can have ``SKILL_EVAL_LLM_REASONING_MODEL`` naming its true model.
-    capability = model if override_applied else (getattr(provider, "reasoning_model", None) or model)
+    # Use the configured reasoning identity only for requests to that deployment,
+    # including when a judge override explicitly selects it.
+    capability = (getattr(provider, "reasoning_model", None) or model) if model == provider.model else model
     configuration = {
         "enabled": True,
         "provider": provider.provider,

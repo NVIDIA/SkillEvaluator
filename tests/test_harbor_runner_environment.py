@@ -636,14 +636,20 @@ def test_judge_model_config_records_the_judge_reasoning_effort(
     assert config["reasoning_effort"] == effort
 
 
+@pytest.mark.parametrize("judge_override", [None, "LLM_JUDGE_MODEL", "SKILL_EVAL_JUDGE_MODEL"])
 def test_judge_model_config_records_the_reasoning_effort_sent_for_a_declared_deployment(
     monkeypatch: pytest.MonkeyPatch,
+    judge_override: str | None,
 ) -> None:
     """An Azure deployment named "judge-prod" sends reasoning_effort=medium once
     SKILL_EVAL_LLM_REASONING_MODEL names its real GPT-6 identity -- the recorded judge
     configuration must classify that sent effort, not the deployment name itself."""
     monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
     monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-6.1-sol")
+    for name in ("LLM_JUDGE_MODEL", "SKILL_EVAL_JUDGE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    if judge_override:
+        monkeypatch.setenv(judge_override, "judge-prod")
     provider = ProviderConfig(
         provider="openai-compatible",
         model="judge-prod",
@@ -657,6 +663,7 @@ def test_judge_model_config_records_the_reasoning_effort_sent_for_a_declared_dep
 
     assert config["model"] == "judge-prod"
     assert config["reasoning_effort"] == "medium"
+    assert config["source"] == (judge_override or "SKILL_EVAL_LLM_MODEL")
 
 
 def test_judge_model_config_ignores_the_declared_deployment_for_an_independent_judge_model() -> None:

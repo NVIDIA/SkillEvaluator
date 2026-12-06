@@ -94,6 +94,85 @@ def test_no_profiles_does_not_claim_completed_harness_evaluations(tmp_path: Path
     assert not result_has_execution_evidence(result)
 
 
+@pytest.mark.parametrize(
+    ("manifest_name", "coverage"),
+    [(".claude-plugin/plugin.json", "partial"), ("agent_plugin.yaml", "unassessed")],
+    ids=["missing-component", "unmodeled-reference-bundle"],
+)
+def test_existing_plugin_references_retain_coverage_evidence(tmp_path: Path, manifest_name: str, coverage: str) -> None:
+    manifest = tmp_path / manifest_name
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text('{"name":"demo","commands":"./missing"}', encoding="utf-8")
+
+    result = HarnessValidator("claude-code").validate(tmp_path)
+
+    rows = [row for rows in result.metadata["harness_compatibility"].values() for row in rows]
+    assert len(rows) == 1
+    assert rows[0]["artifact_type"] == "plugin"
+    assert rows[0]["coverage"] == coverage
+    assert rows[0]["status"] == "degraded"
+    if coverage == "unassessed":
+        assert rows[0]["catalog"]["evaluation_performed"] is False
+        assert not result.success_details
+    else:
+        assert result.success_details[0].metadata["plugins_evaluated"] == 1
+    assert result_has_execution_evidence(result)
+
+
+def test_failed_collection_discovery_keeps_coverage_without_completed_evaluations(tmp_path: Path) -> None:
+    (tmp_path / "unreadable-member").symlink_to(tmp_path / "missing")
+
+    result = HarnessValidator("claude-code").validate(tmp_path)
+
+    rows = result.metadata["harness_compatibility"][str(tmp_path)]
+    assert rows[0]["artifact_type"] == "collection"
+    assert rows[0]["coverage"] == "unassessed"
+    assert result.findings
+    assert result.success_details == []
+
+
+def test_refused_plugin_root_keeps_coverage_without_completed_evaluations(tmp_path: Path) -> None:
+    root = tmp_path / "plugin"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin/plugin.json").write_text('{"name":"demo"}', encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+
+    result = HarnessValidator("claude-code").validate(alias)
+
+    rows = [row for rows in result.metadata["harness_compatibility"].values() for row in rows]
+    assert rows[0]["artifact_type"] == "plugin"
+    assert rows[0]["coverage"] == "unassessed"
+    assert result.findings
+    assert result.success_details == []
+
+
+def test_refused_child_snapshot_is_not_counted_as_a_completed_profile(tmp_path: Path, monkeypatch) -> None:
+    from skillevaluator.harness import evaluation
+
+    (tmp_path / ".claude-plugin").mkdir()
+    (tmp_path / ".claude-plugin/plugin.json").write_text('{"name":"demo"}', encoding="utf-8")
+    skill = _skill(tmp_path / "skills")
+    original_facts = evaluation.plugin_facts
+
+    def change_after_discovery(path, **kwargs):
+        facts = original_facts(path, **kwargs)
+        (skill / "reference.txt").symlink_to(tmp_path / "missing")
+        return facts
+
+    monkeypatch.setattr(evaluation, "plugin_facts", change_after_discovery)
+
+    result = HarnessValidator("claude-code").validate(tmp_path)
+
+    child = result.metadata["harness_compatibility"][str(skill)][0]
+    assert child["skill_content_status"] == "unassessed"
+    detail = result.success_details[0]
+    assert detail.metadata["evaluations_performed"] == 1
+    assert detail.metadata["plugins_evaluated"] == 1
+    assert detail.metadata["skills_evaluated"] == 0
+    assert detail.metadata["artifacts_evaluated"] == 1
+
+
 @pytest.mark.parametrize("actual_harness", [True, False], ids=["completed-harness", "empty-harness"])
 def test_harness_publication_requires_actual_execution_evidence(
     tmp_path: Path, actual_harness: bool, clean_profiles: Path

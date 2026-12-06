@@ -27,6 +27,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The api-caller reference skill's `call_api.py` sends `--params` booleans as
+  `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
+  and leaves out `null` values, both for `--url` and for an OpenAPI
+  operation's query string. They went out as Python values, `True`, `None` and
+  `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
 - Tier 3 pass summaries group recovered timeout attempts once instead of
   rescanning every recovery for every case. Pass rates and the accounting of
   recovered, missing, and intentionally skipped attempts stay unchanged.

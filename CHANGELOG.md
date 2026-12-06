@@ -6,6 +6,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Repositories that already run pytest can check skills as test items. Pass
+  `pytest --skillevaluator skills/` or set `skillevaluator_paths` in pytest
+  configuration. Each skill is one item, `skill::<name>`, and runs the same
+  offline schema, quality, and script-lint checks as the pre-commit hooks.
+  `skillevaluator.testing.assert_skill` checks one skill from an explicit test.
+  The plugin makes no network or model call, and it collects nothing until
+  enabled. Pytest is not a SkillEvaluator dependency.
+  See [Pytest](docs/repository-integration.mdx#pytest).
+
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
   retain child skills' parent-plugin loading prerequisites, and expose assessed,

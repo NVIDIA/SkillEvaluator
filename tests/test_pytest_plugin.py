@@ -1,0 +1,323 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Opt-in pytest items for the offline skill checks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE
+from skillevaluator.precommit import CHECKS, run_precommit
+from skillevaluator.testing import assert_skill, nearest_skill_root, skill_roots_from_paths
+
+REFERENCE_SKILLS = Path(__file__).resolve().parents[1] / "src" / "skillevaluator" / "tier3" / "reference_skills"
+_PLUGIN = ("-p", "no:skillevaluator", "-p", "skillevaluator.pytest_plugin")
+
+_VALID_SKILL_MD = """\
+---
+name: {name}
+description: A {name} skill used to test pre-commit path mapping. Use when checking offline Tier 1 hooks.
+metadata:
+  author: Test Author <author@example.com>
+---
+
+# {title}
+
+## Instructions
+
+1. Run the documented command.
+
+## Examples
+
+Example of {name}.
+"""
+_BROKEN_SKILL_MD = "# Broken\n\nNo frontmatter.\n"
+
+
+def _write_skill(parent: Path, name: str, *, body: str | None = None) -> Path:
+    skill = parent / name
+    skill.mkdir(parents=True)
+    text = body if body is not None else _VALID_SKILL_MD.format(name=name, title=name.replace("-", " ").title())
+    (skill / "SKILL.md").write_text(text, encoding="utf-8")
+    return skill
+
+
+def _run(pytester: pytest.Pytester, *args: str):
+    """Run pytest in a subprocess so the plugin loads the way a user's session does."""
+    return pytester.runpytest_subprocess(*_PLUGIN, *args)
+
+
+def _hook_lines(skill: Path, cwd: Path, *, min_score: int = QUALITY_DEFAULT_MIN_SCORE) -> str:
+    lines: list[str] = []
+    for check in CHECKS:
+        _code, check_lines = run_precommit(check, [skill / "SKILL.md"], min_score=min_score, cwd=cwd)
+        lines.extend(check_lines)
+    return "\n".join(lines)
+
+
+def test_plugin_is_inert_without_flag_or_ini(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+
+    result = _run(pytester, "-v")
+
+    result.assert_outcomes(passed=1)
+    assert "skill::" not in result.stdout.str()
+
+
+def test_flag_collects_one_passing_item_per_skill(pytester: pytest.Pytester) -> None:
+    alpha = _write_skill(pytester.path / "skills", "alpha")
+    _write_skill(pytester.path / "skills", "beta")
+    _write_skill(alpha / "evals" / "fixtures", "bad-fixture", body="not a manifest\n")
+
+    result = _run(pytester, "--skillevaluator", "skills", "-v")
+
+    result.assert_outcomes(passed=2)
+    output = result.stdout.str()
+    assert "skill::alpha" in output
+    assert "skill::beta" in output
+    assert "bad-fixture" not in output
+
+
+def test_broken_skill_fails_with_the_precommit_message(pytester: pytest.Pytester) -> None:
+    skill = _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+    expected = _hook_lines(skill, pytester.path)
+
+    result = _run(pytester, "--skillevaluator", "skills", "-v")
+
+    result.assert_outcomes(failed=1)
+    output = result.stdout.str()
+    schema_line = next(line for line in expected.splitlines() if "  schema" in line)
+    assert schema_line.startswith("FAIL  broken-skill  schema  ")
+    assert "skill::broken-skill" in output
+    assert expected in output
+
+
+def test_failure_summary_names_the_failing_checks(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+
+    result = _run(pytester, "--skillevaluator", "skills", "-rf")
+
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["FAILED *skill::broken-skill - skill checks failed: *schema*"])
+
+
+def test_missing_path_is_a_usage_error(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+
+    result = _run(pytester, "--skillevaluator", "skilz")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "path not found" in result.stderr.str()
+
+
+def test_flag_without_paths_or_ini_is_a_usage_error(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+
+    result = _run(pytester, "--skillevaluator")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "needs at least one PATH" in result.stderr.str()
+
+
+def test_path_without_skills_is_not_a_silent_pass(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+    (pytester.path / "empty").mkdir()
+
+    result = _run(pytester, "--skillevaluator", "empty")
+
+    assert result.ret != pytest.ExitCode.OK
+    assert "no skills found" in result.stdout.str() + result.stderr.str()
+
+
+def test_ini_paths_enable_the_plugin_without_the_flag(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "sample-skill")
+    pytester.makepyprojecttoml(
+        """
+        [tool.pytest.ini_options]
+        skillevaluator_paths = ["skills"]
+        """
+    )
+
+    result = _run(pytester, "-v")
+
+    result.assert_outcomes(passed=1)
+    assert "skill::sample-skill" in result.stdout.str()
+
+
+def test_flag_without_paths_uses_ini_paths(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "sample-skill")
+    pytester.makepyprojecttoml(
+        """
+        [tool.pytest.ini_options]
+        skillevaluator_paths = ["skills"]
+        """
+    )
+
+    result = _run(pytester, "--skillevaluator", "-v")
+
+    result.assert_outcomes(passed=1)
+    assert "skill::sample-skill" in result.stdout.str()
+
+
+def test_cli_paths_replace_ini_paths(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "from-ini", body=_BROKEN_SKILL_MD)
+    _write_skill(pytester.path / "other", "from-cli")
+    pytester.makepyprojecttoml(
+        """
+        [tool.pytest.ini_options]
+        skillevaluator_paths = ["skills"]
+        """
+    )
+
+    result = _run(pytester, "--skillevaluator", "other", "-v")
+
+    result.assert_outcomes(passed=1)
+    output = result.stdout.str()
+    assert "skill::from-cli" in output
+    assert "from-ini" not in output
+
+
+def test_min_score_uses_the_precommit_quality_line(pytester: pytest.Pytester) -> None:
+    skill = _write_skill(pytester.path / "skills", "sample-skill")
+    expected = _hook_lines(skill, pytester.path, min_score=100)
+
+    result = _run(
+        pytester,
+        "--skillevaluator",
+        "skills",
+        "--skillevaluator-min-score",
+        "100",
+        "-v",
+    )
+
+    result.assert_outcomes(failed=1)
+    output = result.stdout.str()
+    assert "skill::sample-skill" in output
+    assert expected in output
+    assert "(min 100)" in output
+
+
+def test_duplicate_skill_directory_names_get_distinct_ids(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "a", "demo")
+    _write_skill(pytester.path / "b", "demo")
+
+    result = _run(pytester, "--skillevaluator", "a", "b", "--collect-only", "-q")
+
+    assert result.ret == 0
+    output = result.stdout.str()
+    assert "skill::a__demo" in output
+    assert "skill::b__demo" in output
+
+
+def test_skill_roots_from_a_directory_skip_eval_fixtures(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path / "skills", "demo")
+    _write_skill(skill / "evals" / "fixtures", "bad-fixture", body="not a manifest\n")
+    other = _write_skill(tmp_path / "skills", "other")
+
+    assert skill_roots_from_paths([tmp_path / "skills"], cwd=tmp_path) == [skill.resolve(), other.resolve()]
+
+
+@pytest.mark.parametrize("excluded", ["evals", ".versions"])
+def test_nearest_skill_root_skips_nested_manifests_under_an_excluded_folder(tmp_path: Path, excluded: str) -> None:
+    outer = _write_skill(tmp_path, "outer", body=_BROKEN_SKILL_MD)
+    fixture = _write_skill(outer / excluded, "fixture")
+    nested = _write_skill(fixture, "nested")
+
+    assert nearest_skill_root(nested) == outer.resolve()
+    assert nearest_skill_root(fixture / "notes.md") == outer.resolve()
+    with pytest.raises(AssertionError):
+        assert_skill(nested)
+
+
+def test_nearest_skill_root_returns_the_innermost_skill_outside_excluded_folders(tmp_path: Path) -> None:
+    outer = _write_skill(tmp_path, "outer")
+    inner = _write_skill(outer / "parts", "inner")
+
+    assert nearest_skill_root(inner / "SKILL.md") == inner.resolve()
+
+
+def test_assert_skill_passes_a_valid_skill_and_matches_precommit_on_failure(tmp_path: Path) -> None:
+    valid = _write_skill(tmp_path, "sample-skill")
+    assert_skill(valid)
+    assert_skill(valid / "SKILL.md")
+
+    broken = _write_skill(tmp_path, "broken-skill", body=_BROKEN_SKILL_MD)
+    with pytest.raises(AssertionError) as caught:
+        assert_skill(broken)
+    assert str(caught.value) == _hook_lines(broken, tmp_path)
+
+
+def test_assert_skill_accepts_a_relative_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_skill(tmp_path, "sample-skill")
+    monkeypatch.chdir(tmp_path)
+
+    assert_skill(Path("sample-skill"))
+
+
+def test_assert_skill_reports_a_missing_skill(tmp_path: Path) -> None:
+    with pytest.raises(AssertionError, match="No skill found") as caught:
+        assert_skill(tmp_path / "missing")
+    assert "missing" in str(caught.value)
+
+
+def test_assert_skill_passes_bundled_reference_skills() -> None:
+    roots = sorted(path for path in REFERENCE_SKILLS.iterdir() if (path / "SKILL.md").is_file())
+
+    assert roots
+    for root in roots:
+        assert_skill(root)
+
+
+def test_assert_skill_min_score_matches_the_quality_hook(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path, "sample-skill")
+
+    with pytest.raises(AssertionError) as caught:
+        assert_skill(skill, min_score=100)
+
+    assert str(caught.value) == _hook_lines(skill, tmp_path, min_score=100)
+    assert "(min 100)" in str(caught.value)
+
+
+def test_flag_checks_skills_outside_the_rootdir(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = pytester.mkdir("project")
+    _write_skill(pytester.path / "shared-skills", "shared")
+    (project / "test_plain.py").write_text("def test_plain():\n    assert True\n", encoding="utf-8")
+    (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    result = _run(pytester, "--rootdir", str(project), "--skillevaluator", "../shared-skills", "-v")
+
+    result.assert_outcomes(passed=2)
+    assert "skill::shared" in result.stdout.str()
+
+
+def test_skill_roots_outside_cwd_are_kept(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    shared = _write_skill(tmp_path / "shared-skills", "shared")
+
+    assert skill_roots_from_paths([tmp_path / "shared-skills"], cwd=project) == [shared.resolve()]
+    assert skill_roots_from_paths([shared / "SKILL.md"], cwd=project) == [shared.resolve()]
+
+
+def test_assert_skill_finds_a_skill_under_an_excluded_folder_name(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path / "results" / "repo" / "skills", "demo")
+    (skill / "scripts").mkdir()
+
+    assert_skill(skill)
+    assert_skill(skill / "scripts")
+
+
+def test_assert_skill_checks_the_requested_skill_not_a_nested_one(tmp_path: Path) -> None:
+    outer = _write_skill(tmp_path, "outer", body=_BROKEN_SKILL_MD)
+    # A lowercase manifest sorts after ``inner/SKILL.md`` in a recursive scan.
+    (outer / "SKILL.md").rename(outer / "skill.md")
+    _write_skill(outer, "inner")
+
+    with pytest.raises(AssertionError) as caught:
+        assert_skill(outer)
+    assert "FAIL  outer  schema" in str(caught.value)

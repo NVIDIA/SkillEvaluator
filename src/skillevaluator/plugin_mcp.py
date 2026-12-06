@@ -85,6 +85,7 @@ class McpDeclaration:
     file: str  # root-relative POSIX path of the declaring file
     # Declared fields the evaluation runtime cannot apply (beyond env/headers).
     unapplied: tuple[str, ...] = ()
+    source_shape: Literal["inline", "wrapped", "flat"] | None = None
 
     @property
     def kind(self) -> str | None:
@@ -464,7 +465,7 @@ def _collect_inline_map(
             )
         )
     for name, config in list(inline.items())[:PLUGIN_COMPONENT_MAX_ITEMS]:
-        collection.declarations.append(McpDeclaration(str(name), config, "inline", manifest_rel))
+        collection.declarations.append(McpDeclaration(str(name), config, "inline", manifest_rel, source_shape="inline"))
 
 
 def _flag_duplicate_names(reader: PluginRootReader, collection: McpCollection) -> None:
@@ -1098,4 +1099,6 @@ def _load_mcp_file(
             )
         )
     for name, config in list(servers.items())[:PLUGIN_COMPONENT_MAX_ITEMS]:
-        collection.declarations.append(McpDeclaration(str(name), config, source, path))
+        collection.declarations.append(
+            McpDeclaration(str(name), config, source, path, source_shape="wrapped" if "mcpServers" in data else "flat")
+        )

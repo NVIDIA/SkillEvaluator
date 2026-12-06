@@ -49,16 +49,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_VARIANTS
-from skillevaluator.plugin_refs import PLUGIN_REF_SOURCES, normalize_ref
+from skillevaluator.plugin_refs import PLUGIN_REF_SOURCES, gitlab_ref_host, manifest_ref_sources, normalize_ref
 from skillevaluator.plugin_states import DEPENDENCY_STATES
 from skillevaluator.utils.helpers import resolve_git_root
 from skillevaluator.utils.secure_fs import lstat_walk, stat_is_link_or_reparse
 from skillevaluator.utils.structured_data import require_bounded_string
 
-# Canonical dependency-ref sources: ``PluginSelector.source`` in
-# :mod:`skillevaluator.models.plugin`. The source never selects a host; identity
-# is the ``<owner>/<repo>`` (or GitLab ``<group>/<sub>/<repo>``) slug compared with
-# the ``origin`` remote, so every source resolves a same-repository ref alike.
+# These sources have Git-backed resolvers. A declaration for another source does not bind a checkout.
 REMOTE_REF_SOURCES = frozenset(PLUGIN_REF_SOURCES)
 
 # Repo-root content dirs a canonical ref's <kind> segment may name, per resolution
@@ -189,10 +186,12 @@ def origin_remote_url(clone_root: Path) -> str | None:
     return url or None
 
 
-def _identity_of(clone_root: Path, git_root: Path | None = None) -> tuple[str | None, str | None, str | None]:
-    """``(slug, None, None)`` when ``clone_root`` is a git top-level with a hosted ``origin``.
+def _identity_of(
+    clone_root: Path, git_root: Path | None = None
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """``(slug, host, None, None)`` when ``clone_root`` is a git top-level with a hosted ``origin``.
 
-    Otherwise ``(None, problem, remedy)``: the problem names the actual cause,
+    Otherwise ``(None, None, problem, remedy)``: the problem names the actual cause,
     and the remedy is the advice that fits it: not a git repository, not its
     top-level, no ``origin`` remote, or an ``origin`` that is a local path. An
     ``http://`` origin names its repository as well as an ``https://`` one does,
@@ -210,12 +209,14 @@ def _identity_of(clone_root: Path, git_root: Path | None = None) -> tuple[str | 
     if git_root is None:
         return (
             None,
+            None,
             f"'{name}' is not inside a git repository, so same-repository references cannot be told apart "
             "from external ones",
             "Validate from the plugin's git clone, or pass --repo-root <git top-level>.",
         )
     if git_root != clone_root.resolve():
         return (
+            None,
             None,
             f"'{name}' is not the git top-level (the top-level is '{git_root.name}'), so repository-relative "
             "references would resolve against the wrong folder",
@@ -225,24 +226,32 @@ def _identity_of(clone_root: Path, git_root: Path | None = None) -> tuple[str | 
     if url is None:
         return (
             None,
+            None,
             f"the git repository '{name}' has no 'origin' remote, so its <owner>/<repo> is unknown",
             "Add an 'origin' remote with 'git remote add origin <url>', or validate from a clone that has one.",
         )
     if not _HOSTED_REMOTE_RE.match(url):
         return (
             None,
+            None,
             f"the 'origin' remote of '{name}' is a local path, not a hosted <owner>/<repo>, so it cannot be "
             "compared with references",
             "Validate from a clone of the hosted repository, or point the 'origin' remote at its URL.",
         )
-    slug = slug_from_remote_url(url)
+    try:
+        slug = slug_from_remote_url(url)
+        # SCP-style Git remotes place a colon between the host and repository path.
+        host = urlparse(url).hostname if "://" in url else url.split(":", 1)[0].rsplit("@", 1)[-1].lower()
+    except ValueError:
+        slug = host = None
     if not slug or "/" not in slug:
         return (
+            None,
             None,
             f"the 'origin' remote of '{name}' does not name an <owner>/<repo>",
             "Point the 'origin' remote at the hosted repository's URL.",
         )
-    return slug, None, None
+    return slug, host, None, None
 
 
 def local_repo_slug(clone_root: Path, *, git_root: Path | None = None) -> str | None:
@@ -365,6 +374,7 @@ class RepositoryIdentity:
     repo_root_ignored: bool = False
     # What would establish the identity, when it is unknown (a suggestion sentence).
     remedy: str | None = None
+    origin_host: str | None = None
 
 
 def resolve_repository_identity(
@@ -401,18 +411,24 @@ def resolve_repository_identity(
             clone_root = find_repo_root(plugin_real).resolve()
 
     remedy: str | None = None
+    host = None
     if slug_for is not None:
         slug = slug_for(clone_root)
         problem = None if slug else "no <owner>/<repo> could be read from the repository's 'origin' remote"
     else:
-        slug, problem, remedy = _identity_of(clone_root, clone_git_root)
+        slug, host, problem, remedy = _identity_of(clone_root, clone_git_root)
     reason = None
     if slug is None:
         reason = f"repository identity unknown: {problem}"
         if remedy:
             reason += f" ({remedy[0].lower()}{remedy[1:].removesuffix('.')})"
     return RepositoryIdentity(
-        clone_root=clone_root, local_slug=slug, reason=reason, repo_root_ignored=ignored, remedy=remedy
+        clone_root=clone_root,
+        local_slug=slug,
+        reason=reason,
+        repo_root_ignored=ignored,
+        remedy=remedy,
+        origin_host=host,
     )
 
 
@@ -527,6 +543,7 @@ def probe_repository_path(
 CAUSE_IDENTITY = "identity"
 CAUSE_MALFORMED = "malformed"
 CAUSE_SOURCE = "source"
+CAUSE_UNBOUND_SOURCE = "unbound_source"
 CAUSE_UNSAFE = "unsafe"
 CAUSE_CONTENT_ROOT = "content_root"
 CAUSE_LINK = "link"
@@ -657,6 +674,14 @@ def _classify_ref(
         )
     source, repo, ref_kind, name = parsed
     if source not in REMOTE_REF_SOURCES:
+        if source in manifest_ref_sources():
+            return DependencyRow(
+                label,
+                "unresolved",
+                None,
+                f"declared source '{source}' has no checkout binding; its content was not verified",
+                cause=CAUSE_UNBOUND_SOURCE,
+            )
         return DependencyRow(
             label, "unresolved", None, f"unsupported reference source '{_clip(source)}'", cause=CAUSE_SOURCE
         )
@@ -667,6 +692,14 @@ def _classify_ref(
             None,
             f"{identity.reason or 'repository identity unknown'}; advisory only{_bundled_hint(leaf, hints)}",
             cause=CAUSE_IDENTITY,
+        )
+    if source == "gitlab" and (not identity.origin_host or identity.origin_host != gitlab_ref_host()):
+        return DependencyRow(
+            label,
+            "unresolved",
+            None,
+            "checkout origin does not match the configured GitLab host",
+            cause=CAUSE_UNBOUND_SOURCE,
         )
     if repo != identity.local_slug:
         return DependencyRow(
@@ -889,6 +922,7 @@ _CAUSE_ADVICE = {
         "Write the reference as <source>::<owner>/<repo>::<kind>::<name> (or a {source, repo, path} selector "
         "whose path is <kind>/<name>)."
     ),
+    CAUSE_UNBOUND_SOURCE: "Bundle the component in the plugin to include its content in evaluation.",
     CAUSE_SOURCE: "Use a supported reference source (github, gitlab, or git).",
     CAUSE_UNSAFE: (
         "Name the component by its path below its content folder, without '..', '.', backslashes, or folders "

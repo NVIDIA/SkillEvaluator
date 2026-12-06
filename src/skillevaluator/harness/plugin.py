@@ -6,7 +6,7 @@ A profile's ``plugin`` section has ``rules`` (format acceptance, same expression
 language as skill rules) and ``components`` (what the pinned harness version did
 with each component kind in canary probes, or that no valid probe covered it).
 A profile may set ``mcp_flat`` when the harness reads a ``.mcp.json`` with
-top-level server entries. This overlay is advisory and leaves Tier 1 results unchanged.
+top-level server entries. The overlay is advisory by default; normal Tier 1 policy controls gating.
 """
 
 from __future__ import annotations
@@ -28,8 +28,14 @@ from yaml.events import (
     ScalarEvent,
 )
 
-from skillevaluator.constants import PLUGIN_CONFIG_MAX_BYTES
+from skillevaluator.constants import CONTENT_DEDUP_MAX_DISCOVERED_PATHS, PLUGIN_CONFIG_MAX_BYTES
 from skillevaluator.harness.overlay import _EFFECT_RANK, HarnessResult, _fill, _Rule, version_finding
+from skillevaluator.harness.plugin_discovery import (
+    plugin_facts as discovered_plugin_facts,
+)
+from skillevaluator.harness.plugin_discovery import (
+    resolve_plugin_root,
+)
 from skillevaluator.plugin_format_schema import _claude_name_refused_by_path
 from skillevaluator.plugin_mcp import (
     bundled_mcp_config_path,
@@ -56,6 +62,8 @@ MANIFESTS = {
     "copilot": ".github/plugin/plugin.json",
     "copilot_alt": ".plugin/plugin.json",
     "root_json": "plugin.json",
+    "bundle_yaml": "agent_plugin.yaml",
+    "bundle_yml": "agent_plugin.yml",
 }
 AGENT_PLUGINS_SCHEMA = "https://agent-plugins.org/schemas/"
 HERMES_NATIVE_MANIFESTS = ("plugin.yaml", "plugin.yml")
@@ -233,7 +241,11 @@ def _has_other_files(root: Path) -> bool:
     """
     manifests = {root / rel for rel in (*MANIFESTS.values(), *HERMES_NATIVE_MANIFESTS)}
     unlisted: list[OSError] = []
+    visited = 0
     for folder, dirnames, filenames in os.walk(root, onerror=unlisted.append):
+        visited += 1 + len(dirnames) + len(filenames)
+        if visited > CONTENT_DEDUP_MAX_DISCOVERED_PATHS:
+            return True
         here = Path(folder)
         filenames = [name for name in filenames if name not in HOUSEKEEPING]
         if here == root:
@@ -495,6 +507,8 @@ def is_plugin_root(path: Path) -> bool:
     The ``plugin.json`` inside a manifest folder is the manifest of the plugin above that folder,
     so it does not make the manifest folder a plugin.
     """
+    if not _is_dir(path):
+        return resolve_plugin_root(path) is not None
     in_manifest_folder = _manifest_folder_location(path) is not None
     return (
         _is_file(path / OPENCLAW_NATIVE_MANIFEST)
@@ -535,7 +549,7 @@ def plugin_root_for(target: Path, *, resolve_path: bool = False) -> Path:
     return plugin_root_for(target.resolve())
 
 
-def plugin_facts(root: Path) -> dict[str, Any]:
+def _compatibility_facts(root: Path, *, inventory: bool = True) -> dict[str, Any]:
     """Facts about a plugin folder: manifest formats, manifest validity, name and component counts.
 
     ``invalid_claude`` indicates a Claude manifest that fails strict UTF-8 JSON.
@@ -559,7 +573,7 @@ def plugin_facts(root: Path) -> dict[str, Any]:
         if not facts[f"fmt_{fmt}"] or path.suffix != ".json":
             continue
         try:
-            raw = _read_manifest_bytes(root, rel)
+            raw = _read_manifest_bytes(root, rel, max_bytes=None if inventory else PLUGIN_CONFIG_MAX_BYTES)
         except (OSError, ValueError, RuntimeError):
             facts["manifest_invalid"] = True
             facts[f"fmt_{fmt}"] = False
@@ -655,7 +669,7 @@ def plugin_facts(root: Path) -> dict[str, Any]:
     facts["openclaw_declares_components"] = _declares_components(manifest) or (
         claude_layout and _is_file(root / "settings.json")
     )
-    facts["components"] = {kind: count(root) for kind, count in COMPONENTS.items()}
+    facts["components"] = {kind: count(root) if inventory else 0 for kind, count in COMPONENTS.items()}
     mcp_reader = PluginRootReader(root.resolve())
     wrapped_count, facts["mcp_flat"] = _mcp_file_counts(mcp_reader, ".mcp.json")
     facts["components"]["mcp"] = wrapped_count or _mcp_file_counts(mcp_reader, "mcp.json")[0]
@@ -686,8 +700,60 @@ def plugin_facts(root: Path) -> dict[str, Any]:
         0 if rejects_manifest else sum(has_mcp_endpoint(declaration.config) for declaration in mcp.effective)
     )
     facts["other_files"] = _has_other_files(root)
-    facts["max_skill_bytes"] = max(_skill_sizes(root).values(), default=0)
+    facts["max_skill_bytes"] = max(_skill_sizes(root).values(), default=0) if inventory else 0
     return facts
+
+
+def plugin_facts(root: Path, *, harness: str | None = None) -> dict[str, Any]:
+    """Combine pinned loader semantics with bounded, target-specific component inventory.
+
+    Without a target, preserve the aggregate facts API used by custom profiles.
+    Target-specific callers also receive selected child manifests and explicit
+    coverage; parsing a native manifest never proves its runtime registrations.
+    """
+    root = resolve_plugin_root(root) or plugin_root_for(root, resolve_path=True)
+    root_unassessed = False
+    if harness is not None:
+        try:
+            # Open only the root directory, through the same no-follow helper
+            # used by component reads. A failed root inspection cannot prove
+            # the absence of manifests or default component folders.
+            with SecureRoot(root):
+                # A readable but unsearchable POSIX directory can be opened,
+                # while every child probe fails. Treat that as unknown too.
+                root_unassessed = not os.access(root, os.R_OK | os.X_OK)
+        except (SecurePathError, OSError):
+            root_unassessed = True
+    if root_unassessed:
+        return {
+            "root": str(root),
+            "harness": harness,
+            "plugin_name": root.name,
+            "manifest_path": None,
+            "manifest_format": None,
+            "manifest_invalid": False,
+            "child_skill_paths": [],
+            "component_inventory": [],
+            "skill_namespace": None,
+            "components": dict.fromkeys((*COMPONENTS, "mcp"), 0),
+            "max_skill_bytes": 0,
+            "coverage": "unassessed",
+            "discovery_complete": False,
+            "unsafe_root": True,
+            "discovery_findings": [
+                {
+                    "id": "PLUGIN-ROOT-UNASSESSED",
+                    "effect": "degraded",
+                    "scope": "plugin",
+                    "message": "The plugin root could not be safely opened and searched; its contents were not read.",
+                    "source_path": str(root),
+                }
+            ],
+        }
+    compatibility = _compatibility_facts(root, inventory=harness is None)
+    if harness is None:
+        return compatibility
+    return discovered_plugin_facts(root, harness=harness, compatibility=compatibility)
 
 
 def evaluate_plugin(
@@ -707,9 +773,27 @@ def evaluate_plugin(
     for outcome in components.values():
         if not isinstance(outcome, str) or outcome not in OUTCOME_EFFECT:
             raise ValueError(f"{profile['harness']} profile: unknown plugin component outcome {outcome!r}")
-    findings: list[dict[str, str]] = []
-    worst = -1
-    for rule in section.get("rules", []):
+    findings: list[dict[str, str]] = [dict(finding) for finding in facts.get("discovery_findings", [])]
+    if not section:
+        findings.append(
+            {
+                "id": "PLUGIN-TARGET-UNASSESSED",
+                "effect": "degraded",
+                "scope": "plugin",
+                "message": "This harness profile has no plugin compatibility rules; plugin loading is unassessed.",
+                "source_path": str(facts.get("manifest_path") or facts.get("root") or ""),
+            }
+        )
+        facts = {**facts, "coverage": "unassessed", "discovery_complete": False}
+    worst = max((_EFFECT_RANK[f["effect"]] for f in findings), default=-1)
+    evaluation_performed = bool(section) and not (
+        facts.get("manifest_format") in {"bundle_yaml", "bundle_yml"}
+        or facts.get("schema_unassessed")
+        or facts.get("unsafe_root")
+        or facts.get("manifest_unchecked")
+    )
+    rules = section.get("rules", []) if evaluation_performed else []
+    for rule in rules:
         try:
             fires = _Rule.evaluate(str(rule["when"]), {**facts, "always": True})
         except KeyError as exc:
@@ -730,7 +814,12 @@ def evaluate_plugin(
         facts.get("openclaw_native_path") or facts.get("openclaw_manifest_unchecked")
     )
     claude_bundle_unconfirmed = profile["harness"] == "claude-code" and facts.get("unchecked_claude")
-    if worst < 2 and not (openclaw_bundle_unconfirmed or claude_bundle_unconfirmed):
+    if (
+        worst < 2
+        and section
+        and facts.get("coverage") != "unassessed"
+        and not (openclaw_bundle_unconfirmed or claude_bundle_unconfirmed)
+    ):
         first = (profile.get("rules") or section.get("rules") or [{"id": profile["harness"]}])[0]
         prefix = str(first["id"]).split("-")[0]
         for kind, outcome in components.items():
@@ -788,6 +877,8 @@ def evaluate_plugin(
             and not declares_components
             and not facts.get("other_files")
             and not any(facts["components"].values())
+            and facts.get("discovery_complete", True)
+            and facts.get("coverage", "assessed") == "assessed"
         ):
             findings.append(
                 {
@@ -811,4 +902,12 @@ def evaluate_plugin(
         version=str(verified.get("version", "")),
         verified_date=str(verified.get("date", "")),
         findings=findings,
+        catalog={
+            "scope": "plugin",
+            "evaluation_performed": evaluation_performed,
+            "coverage": facts.get("coverage", "assessed"),
+            "discovery_complete": facts.get("discovery_complete", True),
+            "manifest_path": facts.get("manifest_path"),
+            "manifest_format": facts.get("manifest_format"),
+        },
     )

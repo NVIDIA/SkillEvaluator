@@ -49,7 +49,7 @@ def branch_for(version: str, candidate: str) -> str:
     return f"release/pin-v{version}-{candidate}"
 
 
-def bundle_paths(version: str) -> set[str]:
+def bundle_paths(version: str, *, include_all_tiers: bool = False) -> set[str]:
     prefix = f"ci/bundles/{version}"
     names = {file.name for file in product_release.render_templates.TEMPLATES.glob("*.yml")}
     names.update(
@@ -62,10 +62,13 @@ def bundle_paths(version: str) -> set[str]:
             product_release.names_for(version)[2],
         }
     )
+    stable_paths = stable_channel.STABLE_PATHS
+    if include_all_tiers:
+        stable_paths = stable_paths | stable_channel.ALL_TIER_PATHS
     return (
         {f"{prefix}/{name}" for name in names}
         | {f"{product_release.PACKAGE}/{name}" for name in product_release.DESCRIPTORS}
-        | set(product_release.STABLE_PATHS.values())
+        | set(stable_paths.values())
     )
 
 
@@ -92,7 +95,7 @@ def require_reviewed_candidate(version: str, candidate: str, main: set[str]) -> 
 
 
 def verify_bundle_commit(version: str, candidate: str, image: str, source: str) -> None:
-    paths = bundle_paths(version)
+    paths = bundle_paths(version, include_all_tiers=product_release.has_all_tier_pins(candidate))
     entries = git("ls-tree", "-r", "-z", "--format=%(objectmode) %(path)", source, "--", *sorted(paths))
     if set(entries.decode().split("\0")) != {"", *(f"100644 {path}" for path in paths)}:
         raise ValueError("The release bundle commit must contain regular generated files at the expected paths.")
@@ -106,7 +109,7 @@ def verify_bundle_commit(version: str, candidate: str, image: str, source: str) 
         raise ValueError("The release bundle does not pin the selected image candidate and digest.")
 
 
-def checked_bundle(version: str, directory: Path) -> dict[str, bytes]:
+def checked_bundle(version: str, directory: Path, *, include_all_tiers: bool) -> dict[str, bytes]:
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("The CI bundle must be a regular artifact directory.")
     files = {}
@@ -116,7 +119,7 @@ def checked_bundle(version: str, directory: Path) -> dict[str, bytes]:
             raise ValueError(f"Unexpected non-regular CI bundle artifact entry {path}.")
         if entry.is_file():
             files[path] = entry
-    if set(files) != bundle_paths(version):
+    if set(files) != bundle_paths(version, include_all_tiers=include_all_tiers):
         raise ValueError("The CI bundle artifact does not contain exactly the expected generated files.")
     return {path: file.read_bytes() for path, file in files.items()}
 
@@ -244,7 +247,8 @@ def open_pull(version: str, candidate: str, image: str, bundle: Path) -> int:
     else:
         if pull is not None:
             raise ValueError("The open bundle PR is missing its release branch.")
-        source = bundle_commit(version, candidate, checked_bundle(version, bundle))
+        files = checked_bundle(version, bundle, include_all_tiers=product_release.has_all_tier_pins(candidate))
+        source = bundle_commit(version, candidate, files)
         verify_bundle_commit(version, candidate, image, source)
         git(*GIT_CREDENTIALS, "push", "origin", f"{source}:refs/heads/{branch}")
 

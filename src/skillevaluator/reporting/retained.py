@@ -70,8 +70,69 @@ def _strings(value: Any, field: str) -> list[str]:
     return list(value)
 
 
+def _quality_record(quality: dict, *, aggregate: bool) -> None:
+    """Accept the producer's distinct singleton and folder-summary contracts."""
+    _require(isinstance(quality, dict), "Invalid quality record")
+    _text(quality.get("grade"), "quality.grade")
+    for key in ("overall_score", "score"):
+        if key == "overall_score" or key in quality:
+            score = quality.get(key)
+            _require(type(score) in (int, float) and 0 <= score <= 100, f"Invalid quality.{key}")
+    if aggregate:
+        count = quality.get("skill_count")
+        _require(type(count) is int and count > 0, "Invalid quality.skill_count")
+        _require("skill_name" not in quality and "metrics" not in quality, "Invalid aggregate quality shape")
+    else:
+        _require("skill_count" not in quality, "Invalid member quality shape")
+        _text(quality.get("skill_name"), "quality.skill_name")
+        if "skill_type" in quality:
+            _text(quality["skill_type"], "quality.skill_type")
+        metrics = quality.get("metrics")
+        _require(isinstance(metrics, dict), "Invalid quality.metrics")
+        for key, value in metrics.items():
+            if key.startswith("has_"):
+                _require(type(value) is bool, f"Invalid quality.metrics.{key}")
+            elif key in {
+                "total_tokens",
+                "estimated_tokens",
+                "recommended_max_tokens",
+                "frontmatter_tokens",
+                "instructions_tokens",
+                "script_count",
+            }:
+                _require(type(value) is int and value >= 0, f"Invalid quality.metrics.{key}")
+            elif key == "estimate_method":
+                _text(value, f"quality.metrics.{key}")
+    dimensions = quality.get("dimensions")
+    _require(isinstance(dimensions, dict), "Invalid quality.dimensions")
+    for dimension in dimensions.values():
+        _require(isinstance(dimension, dict), "Invalid quality dimension")
+        for key, maximum in (("score", 100), ("weight", 1)):
+            value = dimension.get(key)
+            _require(type(value) in (int, float) and 0 <= value <= maximum, f"Invalid dimension.{key}")
+        count = dimension.get("issues_count")
+        _require(type(count) is int and count >= 0, "Invalid dimension issues_count")
+        if not aggregate or "issues" in dimension:
+            issues = dimension.get("issues")
+            _require(isinstance(issues, list) and len(issues) == count, "Invalid dimension issues")
+            for issue in issues:
+                _require(isinstance(issue, dict), "Invalid quality issue")
+                _require(issue.get("severity") in ("error", "warning", "info"), "Invalid quality issue severity")
+                _text(issue.get("message"), "quality issue message")
+                _text(issue.get("suggestion"), "quality issue suggestion", optional=True)
+                deduction = issue.get("deduction")
+                _require(type(deduction) in (int, float) and deduction >= 0, "Invalid quality issue deduction")
+
+
 def _typed_metadata(metadata: dict) -> None:
     """Validate nested containers dereferenced by native report templates."""
+    compatibility = metadata.get("harness_compatibility", {})
+    for rows in compatibility.values():
+        _require(isinstance(rows, list), "Invalid harness_compatibility rows")
+        for row in rows:
+            _require(isinstance(row, dict), "Invalid harness_compatibility row")
+            _text(row.get("harness"), "harness_compatibility.harness")
+            _require(row.get("status") in ("loads", "degraded", "not_loaded"), "Invalid harness_compatibility.status")
     workflow = metadata.get("workflow")
     if workflow is not None:
         stages = workflow.get("stages", {})
@@ -82,28 +143,13 @@ def _typed_metadata(metadata: dict) -> None:
                 _text(stage["reason"], "workflow reason")
     quality = metadata.get("quality_scores")
     if quality is not None:
-        for key in ("skill_name", "grade"):
-            _text(quality.get(key), f"quality.{key}")
-        score = quality.get("overall_score")
-        _require(type(score) in (int, float) and 0 <= score <= 100, "Invalid quality overall_score")
-        for key in ("dimensions", "metrics"):
-            _require(isinstance(quality.get(key), dict), f"Invalid quality.{key}")
-        for dimension in quality["dimensions"].values():
-            _require(isinstance(dimension, dict), "Invalid quality dimension")
-            for key in ("score", "weight"):
-                _require(type(dimension.get(key)) in (int, float), f"Invalid dimension.{key}")
-            _require(
-                0 <= dimension["score"] <= 100 and 0 <= dimension["weight"] <= 1, "Invalid dimension score or weight"
-            )
-            _require(
-                type(dimension.get("issues_count")) is int and dimension["issues_count"] >= 0,
-                "Invalid dimension issues_count",
-            )
-            _require(
-                isinstance(dimension.get("issues"), list)
-                and all(isinstance(issue, dict) for issue in dimension["issues"]),
-                "Invalid dimension issues",
-            )
+        _quality_record(quality, aggregate="skill_count" in quality)
+    members = metadata.get("quality_scores_all")
+    if members is not None:
+        _require(isinstance(members, list) and bool(members), "Invalid quality_all")
+        _require(quality is not None and quality.get("skill_count") == len(members), "Invalid quality_all member count")
+        for member in members:
+            _quality_record(member, aggregate=False)
     policy = metadata.get("policy")
     if policy is not None:
         for key in ("profile", "audience", "digest", "source"):
@@ -196,6 +242,7 @@ def retained_results(
         "llm_analysis": "llm_analysis",
         "work_limit": "work_limit",
         "plugin_context_budget": "plugin_context_budget",
+        "harness_compatibility": "harness_compatibility",
         "tier3": "agent_eval",
         "skillspector_applicability": "skillspector_applicability",
         "skillspector_baseline": "skillspector_baseline",
@@ -276,6 +323,10 @@ def retained_results(
         for source, dest in mappings.items():
             if source in row:
                 metadata[dest] = mapping(row[source], source)
+        if "quality_all" in row:
+            members = row["quality_all"]
+            _require(isinstance(members, list), "Invalid quality_all: expected array")
+            metadata["quality_scores_all"] = copy.deepcopy(members) if copy_metadata else members
         if "skillspector_version" in row:
             metadata["skillspector_version"] = _text(row["skillspector_version"], "skillspector_version")
         # Revalidated like every report boundary; a non-canonical record is left out.
@@ -370,12 +421,6 @@ def retained_results(
                 and type(metadata["gating"].get("blocking")) is bool,
                 f"Invalid Tier {tier} gating",
             )
-        if "quality_scores" in metadata:
-            quality = metadata["quality_scores"]
-            _require(isinstance(quality.get("skill_name"), str), "Invalid quality skill_name")
-            for key in ("overall_score", "score"):
-                if key in quality:
-                    _require(type(quality[key]) in (int, float) and 0 <= quality[key] <= 100, "Invalid quality score")
         expected_status = result_status(result).value
         _require(row.get("status", expected_status) == expected_status, "Result status contradicts evidence")
         verdict_consistent = (
@@ -419,7 +464,7 @@ def render_retained_report(
     context: dict | None = None,
     scan_root: str | None = None,
 ) -> str:
-    """Render a single skill from retained evidence without inspecting its paths.
+    """Render retained skill or aggregate evidence without inspecting its paths.
 
     *scan_root* is the folder the scanners ran on. It is only compared with
     recorded finding paths, never opened.

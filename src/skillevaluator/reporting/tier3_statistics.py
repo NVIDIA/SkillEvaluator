@@ -3,16 +3,18 @@
 """Table rows for the advisory Tier 3 run statistics, shared by every report.
 
 The terminal, the Markdown report and the HTML report render the same cells
-from these tables. The statistics are the per-agent ``lift_uncertainty`` and
-``reliability`` blocks. They are advisory: nothing here changes a score,
-verdict or exit code. Every value is read defensively, since a saved run's
-``statistics.json`` is untrusted input; a value that is missing or out of range
-shows as ``N/A``. Each renderer escapes agent names for its own format.
+from these tables. The statistics are the per-agent ``lift_uncertainty``,
+``power_planning`` and ``reliability`` blocks. They are advisory: nothing here
+changes a score, verdict or exit code. Every value is read defensively, since a
+saved run's ``statistics.json`` is untrusted input; a value that is missing or
+out of range shows as ``N/A``, except that a withheld minimum detectable lift
+is described by the block's ``reason``. Each renderer escapes agent names for
+its own format.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from typing import TYPE_CHECKING, Any
@@ -20,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from rich.table import Table
 from rich.text import Text
 
-from skillevaluator.constants import LIFT_BOOTSTRAP_CONFIDENCE
+from skillevaluator.constants import LIFT_BOOTSTRAP_CONFIDENCE, LIFT_CI_MIN_PAIRED_CASES
 from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.harbor.metrics import finite_number
 
@@ -29,12 +31,20 @@ if TYPE_CHECKING:
 
 #: Title of the terminal, Markdown and HTML tables for the paired-case lift interval.
 LIFT_TITLE = "Lift Uncertainty (advisory)"
+#: The same for the advisory power plan derived from the same paired differences.
+POWER_TITLE = "Power Analysis (advisory)"
 #: The same for pass^k beside pass@k.
 RELIABILITY_TITLE = "Reliability (advisory)"
 #: The explanation printed with the statistics tables.
 STATISTICS_NOTE = (
     "Advisory statistics. Intervals resample whole cases and describe this run only. "
     "The paired-case lift estimate can differ from the scored Skill Lift when cases are scored on different metrics."
+)
+#: The extra caveat printed only when the power plan has a row.
+POWER_NOTE = (
+    "The power plan is an approximation from this run's own spread and is rough at small case counts. "
+    "The minimum detectable lift describes the design: do not compare it with the observed lift to decide "
+    "whether that lift is real; the interval above answers that question."
 )
 LIFT_HEADERS = (
     "Agent",
@@ -43,6 +53,7 @@ LIFT_HEADERS = (
     "Precision",
     "Paired cases",
 )
+POWER_HEADERS = ("Agent", "Paired cases", "Minimum detectable lift", "Cases for target lift")
 RELIABILITY_HEADERS = ("Agent", "Arm", "pass@k", "pass^k", "Attempts (k)")
 _ARMS = (("with_skill", "With skill"), ("without_skill", "Baseline"))
 _PRECISIONS = frozenset({"insufficient", "low", "adequate"})
@@ -67,6 +78,13 @@ class StatisticsTable:
     headers: tuple[str, ...]
     rows: list[StatisticsRow]
     left_columns: int
+
+
+def statistics_note(tables: Sequence[StatisticsTable]) -> str:
+    """The advisory note, with the power-plan caveat only when that table has rows."""
+    if any(table.title == POWER_TITLE for table in tables):
+        return f"{STATISTICS_NOTE} {POWER_NOTE}"
+    return STATISTICS_NOTE
 
 
 def _mapping(value: object) -> Mapping[str, Any]:
@@ -119,6 +137,44 @@ def _lift_row(name: str, agent: Mapping[str, Any]) -> StatisticsRow | None:
     return StatisticsRow(name, cells, note)
 
 
+def _power_row(name: str, agent: Mapping[str, Any]) -> StatisticsRow | None:
+    """The advisory power plan: its paired cases, minimum detectable lift and target-lift case count."""
+    block = _mapping(agent.get("power_planning"))
+    if not block:
+        return None
+    cases = _count(block.get("n_cases"))
+    if cases is None:
+        # Only unknown keys: no row, as for a lift block without an estimate.
+        return None
+    reason = block.get("reason")
+    detectable = _number(block.get("minimum_detectable_lift"), 0.0, 10.0)
+    if reason == "too_few_pairs":
+        detectable_text = f"too few paired cases (n<{LIFT_CI_MIN_PAIRED_CASES})"
+    elif detectable is not None:
+        detectable_text = "> 1.00 (not detectable at this size)" if detectable > 1.0 else f"{detectable:.2f}"
+    elif "minimum_detectable_lift" in block and block["minimum_detectable_lift"] is None and reason == "no_spread":
+        detectable_text = "no spread in paired differences"
+    else:
+        detectable_text = _NA
+    required = _mapping(block.get("required_cases"))
+    target = _number(required.get("target_lift"), 0.0, 1.0)
+    needed = _count(required.get("n"))
+    planned = _count(required.get("n_unfloored"))
+    if needed is None:
+        needed_text = _NA
+    elif target is None:
+        needed_text = str(needed)
+    elif planned is not None and planned != needed:
+        needed_text = f"{needed} (unfloored {planned}, target {target:+.2f})"
+    else:
+        needed_text = f"{needed} (target {target:+.2f})"
+    expected = _count(block.get("expected_cases"))
+    note = None
+    if block.get("partial") is True:
+        note = f"partial: {cases} of {expected} expected cases" if expected else "partial"
+    return StatisticsRow(name, (str(cases), detectable_text, needed_text), note)
+
+
 def _reliability_rows(name: str, agent: Mapping[str, Any]) -> list[StatisticsRow]:
     """One row per arm that made more than one attempt per case and has a pass^k.
 
@@ -138,17 +194,21 @@ def _reliability_rows(name: str, agent: Mapping[str, Any]) -> list[StatisticsRow
 
 
 def statistics_tables(agents: object) -> list[StatisticsTable]:
-    """Return the paired-case lift and reliability tables for agents with usable rows."""
+    """Return the paired-case lift, power plan and reliability tables for agents with usable rows."""
     lift: list[StatisticsRow] = []
+    power: list[StatisticsRow] = []
     reliability: list[StatisticsRow] = []
     for name, agent in _agent_items(agents):
         if row := _lift_row(name, agent):
             lift.append(row)
+        if row := _power_row(name, agent):
+            power.append(row)
         reliability.extend(_reliability_rows(name, agent))
     return [
         StatisticsTable(title, headers, rows, left_columns)
         for title, headers, rows, left_columns in (
             (LIFT_TITLE, LIFT_HEADERS, lift, 1),
+            (POWER_TITLE, POWER_HEADERS, power, 1),
             (RELIABILITY_TITLE, RELIABILITY_HEADERS, reliability, 2),
         )
         if rows
@@ -179,7 +239,7 @@ def render_statistics_tables(console: Console, agents: object, *, text: Callable
         for row in statistics.rows:
             if row.note:
                 console.print(Text(f"  {text(row.agent)}: {row.note}", style="dim"))
-    console.print(Text(f"  {reword(STATISTICS_NOTE)}", style="dim"))
+    console.print(Text(f"  {reword(statistics_note(tables))}", style="dim"))
     return True
 
 
@@ -196,7 +256,7 @@ def statistics_markdown_lines(
     tables = statistics_tables(agents)
     if not tables:
         return []
-    out = [heading, "", reword(STATISTICS_NOTE), ""]
+    out = [heading, "", reword(statistics_note(tables)), ""]
     for table in tables:
         rule = (
             "|" + "|".join("---" if index < table.left_columns else "---:" for index in range(len(table.headers))) + "|"
@@ -217,4 +277,4 @@ def _row(cells: tuple[str, ...]) -> str:
 def statistics_section(agents: object) -> dict[str, Any] | None:
     """Return the HTML report's statistics tables and note, or ``None`` without anything to show."""
     tables = statistics_tables(agents)
-    return {"tables": tables, "note": reword(STATISTICS_NOTE)} if tables else None
+    return {"tables": tables, "note": reword(statistics_note(tables))} if tables else None

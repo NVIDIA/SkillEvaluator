@@ -1448,8 +1448,12 @@ def _copy_trial_artifacts(
 
     def copy_one(src: Path, artifact_name: str) -> bool | None:
         """Copy one artifact; None when ``src`` is absent, else whether it was copied."""
-        if not (src.exists() or src.is_symlink()):
+        try:
+            src.lstat()
+        except FileNotFoundError:
             return None
+        except OSError:
+            pass  # present but not statable: the copy below records stat_failed
         ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
         if ok:
             copied.append(artifact_name)
@@ -1479,8 +1483,8 @@ def _copy_trial_artifacts(
             continue
         if agent_logs_metadata is not None and copy_one(agent_logs / artifact_name, artifact_name) is not None:
             continue
-        # A trial can keep a text log at its root instead of agent/. A log under agent/ is the only one
-        # collected, even when it is skipped; trajectory.json has no trial-root fallback.
+        # A trial can keep a text log at its root instead of agent/. When agent/ is usable, a log under it is
+        # the only one collected, even when it is skipped; trajectory.json has no trial-root fallback.
         if artifact_name != "trajectory.json":
             copy_one(trial_dir / artifact_name, artifact_name)
     if manifest["skipped"]:

@@ -32,6 +32,13 @@ All notable changes to SkillEvaluator are documented in this file.
   and leaves out `null` values, both for `--url` and for an OpenAPI
   operation's query string. They went out as Python values, `True`, `None` and
   `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
+- Tier 3 pass summaries group recovered timeout attempts once instead of
+  rescanning every recovery for every case. Pass rates and the accounting of
+  recovered, missing, and intentionally skipped attempts stay unchanged.
+- Quality scoring reports unreadable or non-UTF-8 manifests per skill and
+  keeps quality results for healthy members of the same directory. Unreadable
+  members, including manifests that disappear after discovery, fail validation
+  without receiving a numeric quality score.
 - Parallel catalog validation records worker exceptions, abrupt worker exits,
   and rejected jobs as failed members in the catalog summary. Completed
   members keep their reports, and the command still fails the validation gate.
@@ -130,6 +137,11 @@ All notable changes to SkillEvaluator are documented in this file.
   leave the directory unknown. Each other command of the sequence keeps
   its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
   or `sh -c`, and traces that create links keep the finding.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
+  property, or a property with a null `description`. It stopped with a
+  traceback instead, so no operations were listed. A boolean schema is listed
+  as `"schema": true` or `"schema": false`, as for parameters.
 
 ## 1.4.0 - 2026-12-02
 

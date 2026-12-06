@@ -32,6 +32,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 SkillSpector LLM security scan forwards
+  `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
+  This lets gateways that require a routing header accept scan requests.
+  Header-routed scans use SkillSpector's `openai_compatible` adapter with
+  the pinned release's OpenAI model registry, preserving per-model input
+  and output token limits. An explicit `SKILLSPECTOR_MODEL_REGISTRY` still
+  takes precedence. Header forwarding requires SkillSpector 2.13.5 or
+  later. Managed installs and the Tier 1 CI image pin 2.13.7.
 - Retained Tier 3 baselines are invalidated when a staged file or directory's
   owner permissions or kind changes, including a script losing its executable bit or
   an input directory becoming read-only with unchanged contents. The digest also

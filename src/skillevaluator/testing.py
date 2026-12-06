@@ -11,7 +11,6 @@ in :mod:`skillevaluator.pytest_plugin` and is loaded only by pytest.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from itertools import pairwise
 from pathlib import Path
 
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_VARIANTS
@@ -89,10 +88,17 @@ def nearest_skill_root(path: str | Path) -> Path | None:
     except (OSError, RuntimeError):
         return None
     with_manifest = [ancestor for ancestor in (start, *start.parents) if _has_skill_manifest(ancestor)]
-    for inner, outer in pairwise(with_manifest):
-        if not any(part in SCAN_EXCLUDED_DIRS for part in inner.relative_to(outer).parts):
-            return inner
-    return with_manifest[-1] if with_manifest else None
+    if not with_manifest:
+        return None
+    # Walk from the outermost manifest inward and stop before entering an
+    # excluded subtree, so a fixture nested inside another fixture still
+    # resolves to the skill that encloses both.
+    root, *inner_manifests = reversed(with_manifest)
+    for inner in inner_manifests:
+        if any(part in SCAN_EXCLUDED_DIRS for part in inner.relative_to(root).parts):
+            break
+        root = inner
+    return root
 
 
 def _roots_for_path(raw: str | Path, cwd: Path) -> list[Path]:

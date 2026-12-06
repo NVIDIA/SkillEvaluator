@@ -11,7 +11,7 @@ import pytest
 
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE
 from skillevaluator.precommit import CHECKS, run_precommit
-from skillevaluator.testing import assert_skill, skill_roots_from_paths
+from skillevaluator.testing import assert_skill, nearest_skill_root, skill_roots_from_paths
 
 REFERENCE_SKILLS = Path(__file__).resolve().parents[1] / "src" / "skillevaluator" / "tier3" / "reference_skills"
 _PLUGIN = ("-p", "no:skillevaluator", "-p", "skillevaluator.pytest_plugin")
@@ -219,6 +219,25 @@ def test_skill_roots_from_a_directory_skip_eval_fixtures(tmp_path: Path) -> None
     other = _write_skill(tmp_path / "skills", "other")
 
     assert skill_roots_from_paths([tmp_path / "skills"], cwd=tmp_path) == [skill.resolve(), other.resolve()]
+
+
+@pytest.mark.parametrize("excluded", ["evals", ".versions"])
+def test_nearest_skill_root_skips_nested_manifests_under_an_excluded_folder(tmp_path: Path, excluded: str) -> None:
+    outer = _write_skill(tmp_path, "outer", body=_BROKEN_SKILL_MD)
+    fixture = _write_skill(outer / excluded, "fixture")
+    nested = _write_skill(fixture, "nested")
+
+    assert nearest_skill_root(nested) == outer.resolve()
+    assert nearest_skill_root(fixture / "notes.md") == outer.resolve()
+    with pytest.raises(AssertionError):
+        assert_skill(nested)
+
+
+def test_nearest_skill_root_returns_the_innermost_skill_outside_excluded_folders(tmp_path: Path) -> None:
+    outer = _write_skill(tmp_path, "outer")
+    inner = _write_skill(outer / "parts", "inner")
+
+    assert nearest_skill_root(inner / "SKILL.md") == inner.resolve()
 
 
 def test_assert_skill_passes_a_valid_skill_and_matches_precommit_on_failure(tmp_path: Path) -> None:

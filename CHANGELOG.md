@@ -11,7 +11,8 @@ All notable changes to SkillEvaluator are documented in this file.
   extra dependency), skips the same excluded directories, symlinks, and
   reparse points as the pre-commit hook, and checks only the skill folders
   that changed. `--interval` (default 0.5 seconds) debounces a burst of saves
-  into one run. Ctrl-C exits 0. A missing path is a startup error.
+  into one run, separately for each skill, so a skill that keeps changing does
+  not hold back a settled edit in another. Ctrl-C exits 0. A missing path is a startup error.
 
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,

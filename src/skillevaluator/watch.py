@@ -91,11 +91,13 @@ def watch_loop(
 ) -> int:
     """Run offline checks once, then rerun them for skill roots whose files change.
 
-    *interval* is the poll period and the debounce window: a change is checked
-    after a later poll sees the same mtimes and sizes, so a burst of saves
-    becomes one run. With no *paths*, the current directory is watched.
-    ``KeyboardInterrupt`` (Ctrl-C) returns 0. A missing path returns 1 before
-    any check runs. A failing check is printed and does not change the exit code.
+    *interval* is the poll period and the debounce window: a changed skill is
+    checked after a later poll sees the same mtimes and sizes for its files, so
+    a burst of saves becomes one run. Each skill settles on its own, so a skill
+    that keeps changing does not hold back a stable edit in another one. With
+    no *paths*, the current directory is watched. ``KeyboardInterrupt``
+    (Ctrl-C) returns 0. A missing path returns 1 before any check runs. A
+    failing check is printed and does not change the exit code.
 
     Each poll observes the watched tree once: a single walk discovers the
     skill roots and records the file stamps together.
@@ -111,43 +113,75 @@ def watch_loop(
     try:
         roots, before = _scan(watch_paths)
         _run_checks(roots, min_score=min_score, console=console)
+        baseline = _group(before, roots)
+        pending: dict[Path, dict[Path, FileStamp]] = {}
         _, after = _scan(watch_paths)
-        baseline, pending = _advance(before, after)
+        _advance(baseline, pending, roots, _group(after, roots))
         cycles = 0
         while max_cycles is None or cycles < max_cycles:
             sleep(interval)
             cycles += 1
             roots, current = _scan(watch_paths)
-            if current == baseline:
-                pending = None
+            current_groups = _group(current, roots)
+            baseline = _group(_flatten(baseline), roots)
+            pending = {root: files for root, files in pending.items() if root in current_groups}
+            ready: list[Path] = []
+            for root in roots:
+                files = current_groups.get(root, {})
+                if files == baseline.get(root, {}):
+                    pending.pop(root, None)
+                elif pending.get(root) != files:
+                    pending[root] = files
+                else:
+                    ready.append(root)
+            # Files outside every root, including those of a skill that
+            # disappeared, are never checked; keep the baseline current.
+            baseline[None] = current_groups.get(None, {})
+            if not ready:
                 continue
-            if pending != current:
-                pending = current
-                continue
-            affected = changed_roots(baseline, current, roots)
-            if not affected:
-                baseline = current
-                pending = None
-                continue
-            _run_checks(affected, min_score=min_score, console=console)
+            for root in ready:
+                baseline[root] = current_groups.get(root, {})
+                pending.pop(root, None)
+            _run_checks(ready, min_score=min_score, console=console)
             _, after = _scan(watch_paths)
-            baseline, pending = _advance(current, after)
+            _advance(baseline, pending, ready, _group(after, roots))
     except KeyboardInterrupt:
         return 0
     return 0
 
 
-def _advance(
-    before: dict[Path, FileStamp], after: dict[Path, FileStamp]
-) -> tuple[dict[Path, FileStamp], dict[Path, FileStamp] | None]:
-    """Return the baseline and any snapshot that still needs a quiet poll.
+def _group(stamps: dict[Path, FileStamp], roots: Sequence[Path]) -> dict[Path | None, dict[Path, FileStamp]]:
+    """Split *stamps* by owning skill root; files outside every root go under ``None``."""
+    groups: dict[Path | None, dict[Path, FileStamp]] = {root: {} for root in roots}
+    for path, stamp in stamps.items():
+        groups.setdefault(_owning_root(path, roots), {})[path] = stamp
+    return groups
 
-    Files that change while checks run stay pending, so the next quiet poll
-    checks them once instead of treating the newer mtimes as already seen.
+
+def _flatten(groups: dict[Path | None, dict[Path, FileStamp]]) -> dict[Path, FileStamp]:
+    flat: dict[Path, FileStamp] = {}
+    for files in groups.values():
+        flat.update(files)
+    return flat
+
+
+def _advance(
+    baseline: dict[Path | None, dict[Path, FileStamp]],
+    pending: dict[Path, dict[Path, FileStamp]],
+    checked: Sequence[Path],
+    after: dict[Path | None, dict[Path, FileStamp]],
+) -> None:
+    """Mark checked roots that changed while their checks ran as pending.
+
+    *baseline* already holds what each checked root looked like when its
+    checks started. A root whose files moved during the run stays pending, so
+    the next quiet poll checks it once instead of treating the newer mtimes
+    as already seen.
     """
-    if after == before:
-        return after, None
-    return before, after
+    for root in checked:
+        files = after.get(root, {})
+        if files != baseline.get(root, {}):
+            pending[root] = files
 
 
 def _coerce_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:

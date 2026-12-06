@@ -16,6 +16,7 @@ import pytest
 from skillevaluator.tier3 import generate_dataset
 from skillevaluator.tier3.generate_dataset import (
     _discover_trajectories,
+    _extract_eval_hints,
     _generate_full,
     _run_agent_collect_trajectories,
     _to_agentskills_dataset,
@@ -391,6 +392,44 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
 
     assert result.cases_count == 4
     assert any(case["id"].endswith("-neg-001") for case in result.dataset["evals"])
+
+
+@pytest.mark.parametrize(
+    ("heading", "section"),
+    [
+        ("## Questions", "questions"),
+        ("## Prompts", "questions"),
+        ("## Prompt notes", "notes"),
+        ("## Behaviors", "behaviors"),
+        ("## Behaviours", "behaviors"),
+        ("## Negative Cases", "negatives"),
+        ("## Edge Cases", "notes"),
+    ],
+)
+def test_eval_heading_selects_section(heading, section):
+    hints = _extract_eval_hints(f"{heading}\n- A line.\n")
+
+    assert hints[section] == ["A line."]
+
+
+def test_main_keeps_prompt_notes_out_of_the_prompt_and_keeps_behaviours(tmp_path):
+    skill = tmp_path / "demo"
+    evals = skill / "evals"
+    evals.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Count the words in supplied text.\n---\n# Demo\nCount words.\n",
+        encoding="utf-8",
+    )
+    (evals / "EVAL.md").write_text(
+        "## Prompt notes\n- Keep answers short.\n\n## Behaviours\n- The response reports the word count.\n",
+        encoding="utf-8",
+    )
+
+    result = generate_dataset.main([str(skill), "--no-llm"])
+
+    (case,) = result.dataset["evals"]
+    assert case["prompt"] != "Keep answers short."
+    assert "The response reports the word count." in case["assertions"]
 
 
 def test_force_write_failure_preserves_existing_dataset(tmp_path, monkeypatch):

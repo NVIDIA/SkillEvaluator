@@ -10,7 +10,7 @@ from html import escape
 from html.parser import HTMLParser
 from inspect import signature
 from pathlib import PureWindowsPath
-from unicodedata import normalize
+from unicodedata import category, normalize
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
@@ -238,6 +238,59 @@ def _walk_tokens(tokens: Iterable[Token]) -> Iterator[Token]:
         yield token
         if token.children and token.type != "image":
             yield from _walk_tokens(token.children)
+
+
+def _has_visible_characters(text: str) -> bool:
+    return any(not char.isspace() and category(char) != "Cf" for char in text)
+
+
+class _TitleImageParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.visible = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "img":
+            self.visible = any(
+                _has_visible_characters(value.replace(",", "") if name == "srcset" else value)
+                for name, value in attrs
+                if value is not None and name in {"src", "srcset", "alt"}
+            )
+
+
+def _has_visible_image_alt(image: Token) -> bool:
+    for child in image.children or []:
+        if child.type == "text" and _has_visible_characters(child.content):
+            return True
+        if child.type == "image" and _has_visible_image_alt(child):
+            return True
+    return False
+
+
+def _title_token_visible(token: Token) -> bool:
+    if token.type == "image":
+        return _has_visible_characters(token.attrGet("src") or "") or _has_visible_image_alt(token)
+    if token.type == "html_inline":
+        if not token.content.lower().startswith("<img"):
+            return False
+        parser = _TitleImageParser()
+        parser.feed(token.content)
+        return parser.visible
+    return _has_visible_characters(token.content)
+
+
+def markdown_has_atx_title(body: str) -> bool:
+    """Find a top-level ATX H1 containing visible text or an image source or fallback."""
+    tokens = _MARKDOWN_PARSER.parse(body)
+    return any(
+        token.type == "heading_open"
+        and token.level == 0
+        and token.tag == "h1"
+        and token.markup == "#"
+        and index + 1 < len(tokens)
+        and any(_title_token_visible(child) for child in tokens[index + 1].children or [])
+        for index, token in enumerate(tokens)
+    )
 
 
 def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, str]]:

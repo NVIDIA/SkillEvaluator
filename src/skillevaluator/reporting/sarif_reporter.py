@@ -23,6 +23,7 @@ from urllib.parse import quote
 from skillevaluator import __version__
 from skillevaluator.constants import SKILL_MANIFEST_VARIANTS
 from skillevaluator.reporting.base import ReporterBase
+from skillevaluator.reporting.harness_compatibility import harness_compatibility
 from skillevaluator.reporting.run_status import resolve_run_status
 
 if TYPE_CHECKING:
@@ -489,6 +490,8 @@ class SARIFReporter(ReporterBase):
             "results": sarif_results,
             "properties": {"status": resolve_run_status(results).headline.value},
         }
+        if compatibility := harness_compatibility(results):
+            run["properties"]["harness_compatibility"] = compatibility
         if self.include_timestamp or _collect_incomplete_scans(results):
             run["invocations"] = [_build_invocation(results)]
 

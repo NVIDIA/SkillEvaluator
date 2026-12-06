@@ -91,6 +91,8 @@ agent runtime preflight fails. The extra execution is disabled by default.
 
 Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `bedrock`, or `openai-compatible`. The selected provider determines which credential SkillEvaluator reads. Each ships a default evaluator model that `SKILL_EVAL_LLM_MODEL` overrides.
 
+For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `SKILL_EVAL_LLM_REASONING_MODEL` to the underlying GPT-5 or GPT-6 model (for example `gpt-5-mini`). SkillEvaluator sends the deployment name from `SKILL_EVAL_LLM_MODEL` (for example `judge-prod`) and uses the underlying model to determine which reasoning options apply. Azure OpenAI v1 reasoning requests use `max_completion_tokens` and omit custom `temperature`. Judge and fallback requests to a different deployment keep their own model identity.
+
 <Tabs>
   <Tab title="OpenAI" language="openai">
     ```bash title="OpenAI setup"
@@ -137,6 +139,8 @@ Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `bedr
     ```
 
     Default model: `us.anthropic.claude-opus-5-5` on the AWS Bedrock Runtime (US geo inference profile for Claude Opus 5.5).
+
+    When `SKILL_EVAL_LLM_MODEL` is an application inference profile ARN (`arn:aws:bedrock:REGION:ACCOUNT:application-inference-profile/ID`), the ARN does not name the model behind it, so SkillEvaluator sends no `temperature`. A model behind the profile that accepts one then runs at its own default instead of the configured temperature.
   </Tab>
   <Tab title="OpenAI-compatible" language="openai-compatible">
     ```bash title="OpenAI-compatible setup"

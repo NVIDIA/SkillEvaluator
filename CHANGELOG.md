@@ -36,6 +36,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
   whole-file text copies alongside parsed rows. A row beyond the JSON decoder
   nesting limit is reported as unreadable while healthy rows remain available.
+- The api-caller reference skill's `call_api.py` fills OpenAPI path parameters
+  from JSON `--params` in the OpenAPI `simple` style: booleans as `true`/`false`
+  and a list joined with commas (`a,b`). They went out as Python values, so
+  `{"id": true}` requested `/items/True`. A `null`, empty-list or object path
+  value is now an input error instead of `/items/None`.
 - The Tier 1 PII check reads source files (`.c`, `.cc`, `.cpp`, `.cu`, `.go`,
   `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, `.tsx`) and extensionless Python,
   `sh`, `bash`, or `zsh` scripts that start with a `#!` line, in addition to the

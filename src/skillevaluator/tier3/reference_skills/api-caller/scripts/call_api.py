@@ -233,11 +233,9 @@ def main():
 
     # If using direct URL with params, append query parameters
     if url and params and not args.spec:
-        # Check if URL already has query params
-        if "?" in url:
-            url += "&" + _encode_query(params)
-        else:
-            url += "?" + _encode_query(params)
+        query = _encode_query(params)
+        if query:
+            url += ("&" if "?" in url else "?") + query
 
     # If using OpenAPI spec
     if args.spec and args.operation:

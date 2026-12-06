@@ -290,9 +290,11 @@ def test_call_api_keeps_caller_content_type_for_json_bodies(
     ],
     ids=["scalars", "booleans", "lists", "nulls-dropped", "nothing-to-encode"],
 )
+@pytest.mark.parametrize("existing_query", ["", "page=1"], ids=["bare-url", "url-with-query"])
 def test_call_api_encodes_json_query_values(
     params: dict[str, object],
     query: str,
+    existing_query: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _load_script("call_api")
@@ -303,15 +305,16 @@ def test_call_api_encodes_json_query_values(
         requests.append(request)
         return _SuccessfulResponse()
 
+    base = "https://example.invalid/v1/items"
+    url = base + (f"?{existing_query}" if existing_query else "")
+    full_query = "&".join(part for part in (existing_query, query) if part)
+
     monkeypatch.setattr(module, "urlopen", fake_urlopen)
-    monkeypatch.setattr(
-        sys, "argv", ["call_api.py", "--url", "https://example.invalid/v1/items", "--params", json.dumps(params)]
-    )
+    monkeypatch.setattr(sys, "argv", ["call_api.py", "--url", url, "--params", json.dumps(params)])
 
     with pytest.raises(SystemExit, match="0"):
         module.main()
 
-    expected = "https://example.invalid/v1/items" + (f"?{query}" if query else "")
-    assert module.build_url_from_spec(spec, "/items", params) == expected
+    assert module.build_url_from_spec(spec, "/items", params) == base + (f"?{query}" if query else "")
     assert len(requests) == 1
-    assert requests[0].full_url == expected
+    assert requests[0].full_url == base + (f"?{full_query}" if full_query else "")

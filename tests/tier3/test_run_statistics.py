@@ -133,6 +133,16 @@ def test_required_cases_reproduces_the_t_sample_size(spread: float, expected: in
     assert z_count == expected - 2
 
 
+def test_required_cases_takes_the_first_sufficient_count() -> None:
+    # The t iteration oscillates 3-to-8 here: five is the first
+    # self-consistent count, not the cycle's upper end.
+    block = stats.required_cases_for_lift([0.0, 0.1, 0.2], 0.2)
+
+    assert block is not None
+    assert block["n_unfloored"] == 5
+    assert block["n"] == 5
+
+
 def test_power_helpers_refuse_a_sample_they_cannot_describe() -> None:
     assert stats.minimum_detectable_lift([]) is None
     assert stats.minimum_detectable_lift([0.4]) is None

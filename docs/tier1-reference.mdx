@@ -480,13 +480,13 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     - `skillspector_llm_provenance`: SkillSpector's provider adapter, the model and SkillSpector revision behind each LLM analyzer, the requested and forwarded temperature, seed, and reasoning-effort controls, and a determinism classification. Provider output is never guaranteed to be identical.
     - `skillspector_provider_id` records the SkillEvaluator provider the scan
-      was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`,
-      or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build` provider and
-      model registry with OpenAI-compatible transport. The bridge maps
-      `openai-compatible` to SkillSpector's `openai` provider. The field is
-      omitted when `SKILLSPECTOR_PROVIDER` directly selects `anthropic`,
-      `bedrock`, or `openai`, or names an unsupported provider.
-      `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
+      was bridged from (`nv_build`, `openai`, `openai-compatible`, `aimlapi`,
+      `anthropic`, or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build`
+      provider and model registry with OpenAI-compatible transport. The bridge
+      maps `openai-compatible` and `aimlapi` to SkillSpector's `openai`
+      provider. The field is omitted when `SKILLSPECTOR_PROVIDER` directly
+      selects `anthropic`, `bedrock`, or `openai`, or names an unsupported
+      provider. `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
 
     The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
 

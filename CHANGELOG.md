@@ -6,6 +6,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
+  `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
+  Tier 3 live agents and the Tier 3 judge do not accept this provider. The
+  provider is used only when selected explicitly: `AIMLAPI_API_KEY` does not
+  take part in auto-selection or turn on Tier 1 LLM checks by default.
+
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
   retain child skills' parent-plugin loading prerequisites, and expose assessed,

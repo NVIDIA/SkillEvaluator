@@ -3,7 +3,8 @@
 Set exactly one provider. If `SKILL_EVAL_LLM_PROVIDER` is unset and exactly
 one of `NVIDIA_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` is exported,
 it is auto-selected; with more than one, LLM commands fail until the
-provider is set.
+provider is set. `AIMLAPI_API_KEY` is never auto-selected; it needs
+`SKILL_EVAL_LLM_PROVIDER=aimlapi`.
 
 | Provider | Variables | Notes |
 | --- | --- | --- |
@@ -11,6 +12,7 @@ provider is set.
 | `openai` | `OPENAI_API_KEY` | Default agent `codex` |
 | `anthropic` | `ANTHROPIC_API_KEY` | Default agent `claude-code`; Tier 2 needs a separate embedding provider |
 | `bedrock` | AWS credential chain, `AWS_REGION` | Tier 2 needs a separate embedding provider |
+| `aimlapi` | `AIMLAPI_API_KEY` | Fixed AI/ML API endpoint; Tier 1 LLM, Tier 2 embeddings; no Tier 3 agents (use `openai-compatible` for Tier 3) |
 | `openai-compatible` | `SKILL_EVAL_LLM_BASE_URL`, `SKILL_EVAL_LLM_API_KEY` | Any gateway; override models whose catalog IDs differ |
 
 Overrides: `SKILL_EVAL_LLM_MODEL` (evaluator and judge),

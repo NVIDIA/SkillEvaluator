@@ -808,6 +808,11 @@ class LLMClient:
         if config.provider == "openai-compatible" and config.extra_headers:
             client_kwargs["default_headers"] = config.extra_headers_dict()
         client = OpenAI(**client_kwargs)
+        if config.provider == "aimlapi":
+            # The SDK reads OPENAI_ORG_ID and OPENAI_PROJECT_ID from the
+            # environment; they belong to OpenAI and must not reach AI/ML API.
+            client.organization = None
+            client.project = None
         if (
             config.base_url is not None
             and not _is_canonical_openai_base_url(config.base_url)

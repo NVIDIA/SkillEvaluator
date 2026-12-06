@@ -587,7 +587,8 @@ def test_paths_are_relative_to_scanned_root(tmp_path: Path) -> None:
     assert "skills/demo/SKILL.md:2" in (failure.text or "")
 
 
-def test_paths_preserve_leading_spaces_in_filenames(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_scan_root", [True, False], ids=["scan-root", "no-scan-root"])
+def test_paths_preserve_leading_spaces_in_filenames(tmp_path: Path, with_scan_root: bool) -> None:
     result = ValidationResult(validator_name="QUALITY")
     for filename in (" notes.md", "notes.md"):
         (tmp_path / filename).touch()
@@ -602,7 +603,7 @@ def test_paths_preserve_leading_spaces_in_filenames(tmp_path: Path) -> None:
             )
         )
 
-    reporter = JUnitReporter(workspace_root=tmp_path, scan_root=tmp_path)
+    reporter = JUnitReporter(workspace_root=tmp_path, scan_root=tmp_path) if with_scan_root else JUnitReporter()
     cases = _cases(ET.fromstring(reporter.render(result)))
     assert [case.attrib["file"] for case in cases] == ["%20notes.md", "notes.md"]
     assert [case.attrib["name"] for case in cases] == ["spacing (%20notes.md:2)", "spacing (notes.md:2)"]

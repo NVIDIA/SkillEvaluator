@@ -6,7 +6,7 @@
 Based on SkillEvaluator HOW_TO_CONTRIBUTE_SKILLS.md, HOW_TO_CONTRIBUTE_WORKFLOW_RULES.md specifications.
 """
 
-from skillevaluator.provider_config import CHAT_DEFAULT_OPENAI, EMBEDDING_DEFAULT_NVIDIA, MAX_COMPLETION_TOKENS
+from skillevaluator.provider_config import CHAT_DEFAULT_OPENAI, MAX_COMPLETION_TOKENS
 
 # =============================================================================
 # SKILLS CONSTANTS
@@ -125,7 +125,7 @@ MAX_WORKFLOWS_MDC_LINES = 1000  # Workflows can be longer
 
 # Naming conventions
 # Name must be: lowercase, alphanumeric + hyphens, no leading/trailing/consecutive hyphens
-KEBAB_CASE_PATTERN = r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+KEBAB_CASE_PATTERN = r"^[a-z][a-z0-9]*(-[a-z0-9]+)*\Z"
 
 # Content types for auto-detection
 CONTENT_TYPE_SKILL = "skill"
@@ -180,6 +180,15 @@ BANNED_PACKAGES = [
 
 # File extensions to scan
 SCANNABLE_EXTENSIONS = {".py", ".sh", ".yaml", ".yml", ".json", ".md", ".mdc", ".txt"}
+
+# Source languages whose line comments start with "//" and not "#".
+SLASH_COMMENT_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx"})
+
+# File extensions the PII scan reads: the ones above, those source languages and Ruby.
+PII_SCANNABLE_EXTENSIONS = frozenset(SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"})
+
+# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment.
+LINE_COMMENT_PREFIXES = {".rb": ("#",), **dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",))}
 
 # Directories to skip at any depth during Tier 1 file-tree walks (scan artifact roots, version snapshots, build caches).
 SCAN_EXCLUDED_DIRS = frozenset(
@@ -258,8 +267,8 @@ SIMILARITY_LOW_THRESHOLD = 0.50  # LOOSELY_RELATED
 # Default --threshold flag: reports CRITICAL + HIGH + MEDIUM by default
 SIMILARITY_DEFAULT_THRESHOLD = 0.75
 
-# Embedding model configuration
-SIMILARITY_DEFAULT_MODEL = EMBEDDING_DEFAULT_NVIDIA
+# Fallback for explicit embedding endpoints other than NVIDIA Build.
+SIMILARITY_DEFAULT_MODEL = "nvidia/nemotron-3-embed-1b"
 SIMILARITY_CHUNK_SIZE = 512  # tokens per chunk for full-body mode
 SIMILARITY_CHUNK_OVERLAP = 64  # token overlap between chunks
 
@@ -320,6 +329,9 @@ SIMILARITY_DEFAULT_MAX_SCALAR_COMPARISONS = 128_000_000
 # Reasoning effort for the dedup verdict model (GPT-6 and Claude 5.5 or later only):
 # a DUPLICATE verdict creates a blocking finding, so precision outweighs latency.
 CONTENT_DEDUP_LLM_REASONING_EFFORT = "medium"
+# Output ceiling for a dedup verdict reply. GPT-5 and GPT-6 reasoning models are
+# raised to REASONING_MAX_COMPLETION_TOKENS by completion_token_limit.
+CONTENT_DEDUP_LLM_MAX_TOKENS = MAX_COMPLETION_TOKENS
 
 CONTENT_DEDUP_SCANNABLE_EXTENSIONS = frozenset({".md", ".mdc", ".py", ".sh"})
 CONTENT_DEDUP_BINARY_EXTENSIONS = frozenset(
@@ -408,12 +420,10 @@ QUALITY_SCORE_WEIGHTS = {
 
 QUALITY_GRADE_THRESHOLDS = [(90, "A"), (80, "B"), (70, "C"), (60, "D"), (0, "F")]
 QUALITY_DEFAULT_MIN_SCORE = 70
-QUALITY_RECOMMENDED_MAX_TOKENS = 5000
 # Tier 1 estimates tokens as characters / QUALITY_CHARS_PER_TOKEN; it does not run a tokenizer.
 QUALITY_CHARS_PER_TOKEN = 4
 QUALITY_MAX_BODY_LINES = 500
 
-QUALITY_RESERVED_NAMES = ["anthropic", "claude"]
 
 QUALITY_EXCLUDED_DIRS = frozenset(
     {

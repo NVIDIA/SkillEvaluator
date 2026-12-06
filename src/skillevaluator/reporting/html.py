@@ -33,9 +33,9 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from jinja2 import BaseLoader, Environment, pass_context
 
@@ -97,9 +97,11 @@ from skillevaluator.reporting.finding_summary import (
 )
 from skillevaluator.reporting.finding_verification import finding_verification
 from skillevaluator.reporting.harbor_viewer import harbor_job_display_links, normalize_agent_eval_harbor_links
+from skillevaluator.reporting.harness_compatibility import harness_compatibility
 from skillevaluator.reporting.insights_view import build_insights_view
 from skillevaluator.reporting.native_evidence import build_native_evidence
 from skillevaluator.reporting.plugin_evidence import build_plugin_evidence
+from skillevaluator.reporting.plugin_static import _clean_text
 from skillevaluator.reporting.presentation import (
     FinalRenderContext,
     TierPresentation,
@@ -109,16 +111,18 @@ from skillevaluator.reporting.presentation import (
 )
 from skillevaluator.reporting.run_status import Status, result_status, result_tier
 from skillevaluator.reporting.telemetry_view import build_telemetry_view
-from skillevaluator.reporting.tier2_views import tier2_scope_views
+from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views, tier2_target_label
 from skillevaluator.reporting.tier3_scope import (
     completed_agent_result,
     tolerated_baseline_agents,
     validate_report_scope,
 )
+from skillevaluator.reporting.tier3_statistics import statistics_section
 from skillevaluator.reporting.tier3_token_usage import token_usage_table
 from skillevaluator.reporting.trial_charts import steps_by_case_chart
 from skillevaluator.skillspector_provenance import skillspector_provenance_records
 from skillevaluator.source_identity import recorded_evaluated_source
+from skillevaluator.subject_wording import reword, reword_filter, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
@@ -619,7 +623,9 @@ def _sanitize_tier3_dimension_comparison(
         explanations = {
             "baseline_only": "Baseline-only run; the with-skill arm was not run, so no skill comparison is available.",
             "with_skill_skipped": "The with-skill arm was explicitly skipped; no skill comparison is available.",
-            "never_activated": "Skill never activated; scores are diagnostic only and no skill comparison is available.",
+            "never_activated": reword(
+                "Skill never activated; scores are diagnostic only and no skill comparison is available."
+            ),
         }
         comparison.update(
             status="inconclusive" if reason_code == "never_activated" else "unavailable",
@@ -1182,7 +1188,7 @@ def _tier3_metric_comparison_view(payload: object) -> dict[str, Any]:
             reason = "The with-skill arm was explicitly skipped; no skill comparison is available."
         elif comparison_block_reason == "never_activated":
             lift = None
-            reason = "Skill never activated; scores are diagnostic only."
+            reason = reword("Skill never activated; scores are diagnostic only.")
         elif score is None:
             lift = None
             reason = "No with-skill measurement was recorded."
@@ -1606,14 +1612,14 @@ class _Tier3PreviewBudget:
     omitted_items: int = 0
 
 
-def _compact_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+def _compact_json(value: object, *, ensure_ascii: bool = False) -> str:
+    return json.dumps(value, ensure_ascii=ensure_ascii, separators=(",", ":"), allow_nan=False)
 
 
-def _script_safe_json(value: object) -> str:
+def _script_safe_json(value: object, *, ensure_ascii: bool = False) -> str:
     """Serialize JSON for an HTML raw-text script element without expansion attacks."""
     return (
-        _compact_json(value)
+        _compact_json(value, ensure_ascii=ensure_ascii)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
@@ -2193,6 +2199,10 @@ def _validated_ci_context(context: dict[str, str] | None) -> dict[str, str]:
     return result
 
 
+# An absolute marker cannot be an authored bundle-relative member path.
+_BUNDLE_ROOT_SCOPE = "/"
+
+
 class HTMLReporter(ReporterBase):
     """HTML report generator using Jinja2 templates."""
 
@@ -2224,12 +2234,14 @@ class HTMLReporter(ReporterBase):
         requested_tiers: tuple[int, ...] | None = None,
         displayed_tiers: tuple[int, ...] | None = None,
         presentation_context: FinalRenderContext | None = None,
+        target_label: str | None = None,
     ) -> None:
         self.include_timestamp = include_timestamp
         self.title = title or "SkillEvaluator Validation Report"
         self.tabs = list(tabs) if tabs is not None else list(self.DEFAULT_TABS)
         self._tabs_explicit = tabs is not None
         self.target_path = target_path
+        self.target_label = _clean_text(target_label)[0] if target_label else None
         self.content_label = content_label
         # Active validation policy (e.g. "default" or a custom policy name). Surfaced
         # in the report header so reviewers can tell which audience the
@@ -2268,11 +2280,15 @@ class HTMLReporter(ReporterBase):
         environment.filters["related_paths"] = _related_paths
         environment.filters["finding_verification"] = finding_verification
         environment.filters["additional_errors"] = additional_errors
+        environment.filters["catalog_setup_record"] = is_catalog_setup_record
+        environment.filters["tier2_target_label"] = tier2_target_label
         environment.filters["adaptive_percent"] = _adaptive_percent
         environment.filters["adaptive_interval_percent"] = _adaptive_interval_percent
         environment.filters["skip_reason"] = get_skip_reason
         environment.filters["not_applicable_reason"] = _tier3_not_applicable_reason
         environment.filters["tier3_backend_label"] = _tier3_backend_label
+        environment.filters["reword"] = reword_filter
+        environment.globals["subject_word"] = subject_word
         return environment
 
     @staticmethod
@@ -2299,16 +2315,22 @@ class HTMLReporter(ReporterBase):
         return "Standalone HTML reports for archiving/sharing"
 
     def _is_single_skill_mode(self, results: list[ValidationResult]) -> str | None:
-        """Detect if results are from a single-skill run (not folder-of-skills).
+        """Return a single skill name, or None for member-oriented results.
 
-        In folder mode, findings have ``[skill-name] path`` prefixes from
-        ``merge_with_prefix`` and success_details use the skill name as
-        ``check_name``.  In single-skill mode neither of these holds; instead
-        success_detail check_names are validator-internal IDs like
-        ``manifest_exists``.
-
-        Returns the inferred skill name if single-skill mode, else None.
+        Aggregate quality and prefixed findings preserve folder mode; otherwise
+        use the explicit name or infer it from manifests and metadata.
         """
+        if any(
+            "skill_count" in result.metadata.get("quality_scores", {})
+            or any(
+                detail.check_name == "skill_discovery"
+                and type(count := detail.metadata.get("skill_count")) is int
+                and count > 0
+                for detail in result.success_details
+            )
+            for result in results
+        ):
+            return None
         if self.explicit_skill_name is not None:
             return self.explicit_skill_name
 
@@ -2431,20 +2453,24 @@ class HTMLReporter(ReporterBase):
 
         return {skill_name: skill_data}
 
-    def _reorganize_by_skill(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
-        """Reorganize validation results by skill instead of by validator.
+    def _reorganize_bundle_checks(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
+        checks_by_scope: dict[str, list[ValidationResult]] = {}
+        for result in results:
+            member = result.metadata.get("plugin_member")
+            scope = member if isinstance(member, str) and member else _BUNDLE_ROOT_SCOPE
+            checks_by_scope.setdefault(scope, []).append(result)
 
-        Returns a dict like:
-        {
-            "skill-name": {
-                "passed": True/False,
-                "validators": {
-                    "SCHEMA": {"passed": True, "details": [...], "findings": [...]},
-                    "SECURITY": {"passed": True, "details": [...], "findings": [...]},
-                }
-            }
+        scopes = {
+            scope: self._reorganize_single_skill(checks, scope)[scope] for scope, checks in checks_by_scope.items()
         }
-        """
+        if _BUNDLE_ROOT_SCOPE in scopes:
+            scopes[_BUNDLE_ROOT_SCOPE]["display_name"] = "Bundle checks"
+        if "Bundle checks" in scopes:
+            scopes["Bundle checks"]["display_name"] = "./Bundle checks"
+        return scopes
+
+    def _reorganize_by_skill(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
+        """Group member outcomes, findings and check details under each skill."""
         # Detect single-skill mode and use the dedicated path
         single_skill = self._is_single_skill_mode(results)
         if single_skill:
@@ -2466,8 +2492,11 @@ class HTMLReporter(ReporterBase):
                     "team_skills_directory",
                     "pii_scan_start",
                     "pii_detection",
+                    "harness_profile_evaluation",
                 ):
                     continue
+                if skill_name.startswith("[") and "]" in skill_name:
+                    skill_name = skill_name[1 : skill_name.index("]")]
 
                 if skill_name not in skills:
                     skills[skill_name] = {"passed": True, "validators": {}}
@@ -2495,26 +2524,25 @@ class HTMLReporter(ReporterBase):
                 skill_name = None
                 if file_path.startswith("[") and "]" in file_path:
                     skill_name = file_path[1 : file_path.index("]")]
-                else:
-                    # Try to extract from path
-                    parts = file_path.split("/")
-                    if len(parts) > 0:
-                        skill_name = parts[0]
+                elif not PureWindowsPath(file_path).anchor:
+                    # Only relative paths imply an owner; rooted paths remain
+                    # global evidence on both POSIX and Windows.
+                    skill_name = file_path.replace("\\", "/").split("/", 1)[0]
 
                 if skill_name:
                     if skill_name not in skills:
-                        skills[skill_name] = {"passed": False, "validators": {}, "issue_count": 0}
+                        skills[skill_name] = {"passed": True, "validators": {}, "issue_count": 0}
 
                     if validator_name not in skills[skill_name]["validators"]:
                         skills[skill_name]["validators"][validator_name] = {
-                            "passed": False,
+                            "passed": True,
                             "description": result.validator_description,
                             "details": [],
                             "findings": [],
                         }
 
-                    skills[skill_name]["validators"][validator_name]["passed"] = False
-                    skills[skill_name]["passed"] = False
+                    skills[skill_name]["validators"][validator_name]["passed"] &= finding.is_passing_advisory
+                    skills[skill_name]["passed"] &= finding.is_passing_advisory
 
                     # Clean file_path: strip redundant [skill-name] prefix
                     clean_path = file_path
@@ -2773,6 +2801,8 @@ class HTMLReporter(ReporterBase):
     def _extract_contributors(
         skills: dict[str, dict[str, Any]],
         results: list[ValidationResult],
+        *,
+        bundle: bool = False,
     ) -> list[dict[str, Any]]:
         """Extract contributor summary by mapping authors to their content items.
 
@@ -2799,6 +2829,9 @@ class HTMLReporter(ReporterBase):
         single_skill_author: str | None = None
 
         for result in results:
+            member = result.metadata.get("plugin_member") if bundle else None
+            if bundle and (not isinstance(member, str) or member not in skills):
+                continue
             # Check success_details for author info (passed skills)
             for detail in result.success_details:
                 skill_name = detail.check_name
@@ -2825,20 +2858,21 @@ class HTMLReporter(ReporterBase):
 
                 # Handle unprefixed author_format (single-skill runs):
                 # check_name is just "author_format" with author in message
-                if (
-                    detail.check_name == "author_format"
-                    and not detail.check_name.startswith("[")
-                    and single_skill_author is None
-                ):
-                    msg = detail.message
-                    if ": " in msg:
-                        single_skill_author = msg.split(": ", 1)[1]
+                if detail.check_name == "author_format" and ": " in detail.message:
+                    author = detail.message.split(": ", 1)[1]
+                    if member is not None:
+                        skill_authors.setdefault(member, author)
+                    elif single_skill_author is None:
+                        single_skill_author = author
 
             # Check findings for author info (failed skills with author metadata)
             for finding in result.findings:
                 if finding.check_name == "author_format" and finding.metadata:
                     current_author = finding.metadata.get("current_author")
                     if current_author:
+                        if member is not None:
+                            skill_authors[member] = current_author
+                            continue
                         # Extract skill name from prefixed file_path "[skill-name] path"
                         fp = finding.file_path
                         if fp.startswith("[") and "]" in fp:
@@ -2856,6 +2890,8 @@ class HTMLReporter(ReporterBase):
         # Group skills by author
         author_map: dict[str, list[dict[str, Any]]] = {}
         for skill_name, skill_data in skills.items():
+            if bundle and skill_name == _BUNDLE_ROOT_SCOPE:
+                continue
             author = skill_authors.get(skill_name, "Unknown")
             if author not in author_map:
                 author_map[author] = []
@@ -2901,7 +2937,7 @@ class HTMLReporter(ReporterBase):
         if not url or not url.startswith("https://"):
             return url or ""
         parsed = urlparse(url)
-        path = parsed.path.lstrip("/")
+        path = unquote(parsed.path).lstrip("/")
         if "/-/tree/" in path:
             repo_part, _, rest = path.partition("/-/tree/")
             branch_and_path = rest.split("/", 1)
@@ -2938,7 +2974,7 @@ class HTMLReporter(ReporterBase):
         path = target
         if path.startswith("https://"):
             parsed = urlparse(path)
-            path = parsed.path.lstrip("/")
+            path = unquote(parsed.path).lstrip("/")
             if "/-/tree/" in path:
                 _repo, _, rest = path.partition("/-/tree/")
                 branch_and_path = rest.split("/", 1)
@@ -3522,8 +3558,16 @@ class HTMLReporter(ReporterBase):
         if self.include_timestamp:
             timestamp = datetime.now(tz=UTC).strftime("%B %d, %Y at %I:%M %p UTC")
 
-        # Reorganize results by skill for the new view
-        skills_by_name = self._reorganize_by_skill(results)
+        bundle_report = self.content_label == "Plugin"
+        # Bundle reports group Tier 1 checks by recorded scope. Check IDs,
+        # catalog setup records, and member paths are never bundle counts.
+        skills_by_name = (
+            self._reorganize_bundle_checks(tier1_results) if bundle_report else self._reorganize_by_skill(results)
+        )
+        bundle_name = None
+        if bundle_report:
+            static = plugin_evidence["metadata"]["static"]
+            bundle_name = (static["name"] if static else None) or self.target_label
 
         # Count total skills
         total_skills = len(skills_by_name)
@@ -3534,7 +3578,7 @@ class HTMLReporter(ReporterBase):
         top_issues = self._compute_top_issues(skills_by_name)
 
         # Extract contributor summary (author -> skills mapping)
-        contributors = self._extract_contributors(skills_by_name, results)
+        contributors = self._extract_contributors(skills_by_name, results, bundle=bundle_report)
 
         # Compute severity breakdown from actual findings (summary counts may be
         # incomplete when merge_with_prefix is used, so count from findings directly)
@@ -3643,9 +3687,9 @@ class HTMLReporter(ReporterBase):
         # dedicated tabs; including an advisory Tier 3 skip here would make
         # the dashboard report a failure even though it does not gate Tier 1.
         tier1_display_results = tier1_results
-        tier1_skills = self._reorganize_by_skill(tier1_display_results)
+        tier1_skills = skills_by_name if bundle_report else self._reorganize_by_skill(tier1_display_results)
         tier1_top_issues = self._compute_top_issues(tier1_skills)
-        tier1_contributors = self._extract_contributors(tier1_skills, tier1_display_results)
+        tier1_contributors = self._extract_contributors(tier1_skills, tier1_display_results, bundle=bundle_report)
         tier1_display_skipped = sum(1 for result in tier1_display_results if is_cleanly_skipped(result))
         tier1_display_total = context.tiers[1].executed
         tier1_display_passed = context.tiers[1].passed
@@ -3752,11 +3796,11 @@ class HTMLReporter(ReporterBase):
         for r in results:
             qs = r.metadata.get("quality_scores") if r.metadata else None
             if qs and qs.get("dimensions"):
-                sname = qs.get("skill_name", "")
-                if sname:
-                    quality_scores_by_skill[sname] = qs
-            # Also check folder-level aggregation
-            qs_all = r.metadata.get("quality_scores_all") if r.metadata else None
+                scope = r.metadata.get("plugin_member") if bundle_report else qs.get("skill_name")
+                if isinstance(scope, str) and scope:
+                    quality_scores_by_skill[scope] = qs
+            # Also check folder-level aggregation for skill collections.
+            qs_all = r.metadata.get("quality_scores_all") if r.metadata and not bundle_report else None
             if qs_all:
                 for q in qs_all:
                     sname = q.get("skill_name", "")
@@ -3777,13 +3821,14 @@ class HTMLReporter(ReporterBase):
             # If no exact matches found, the report is for a single skill whose
             # name doesn't appear as a key. Attach to the first entry only to
             # avoid duplicating the quality panel across every check entry.
-            if not matched and quality_scores_by_skill and skills:
+            if not bundle_report and not matched and quality_scores_by_skill and skills:
                 single_qs = next(iter(quality_scores_by_skill.values()))
                 first_key = next(iter(skills))
                 skills[first_key]["quality"] = single_qs
 
         _attach_quality_scores(skills_by_name)
-        _attach_quality_scores(tier1_skills)
+        if tier1_skills is not skills_by_name:
+            _attach_quality_scores(tier1_skills)
 
         # The quality gate's minimum, shown next to every score it applies to.
         quality_min_score = next(
@@ -3830,6 +3875,7 @@ class HTMLReporter(ReporterBase):
             "",
         )
 
+        compatibility = harness_compatibility(results)
         report_data = {
             "title": self.title,
             "timestamp": timestamp,
@@ -3851,16 +3897,22 @@ class HTMLReporter(ReporterBase):
                 "distinct_finding_occurrences": finding_summary["distinct_occurrences"],
                 "duplicates_removed": finding_summary["duplicates_removed"],
                 "pass_percentage": pass_percentage,
-                "total_skills": total_skills,
-                "passed_skills": passed_skills,
-                "failed_skills": failed_skills,
+                **(
+                    {}
+                    if bundle_report
+                    else {"total_skills": total_skills, "passed_skills": passed_skills, "failed_skills": failed_skills}
+                ),
                 "publication_status": publication.status,
             },
             "results": self._results_to_dict(results),
             "finding_counts": finding_counts(finding_summary),
             "finding_groups": finding_summary["groups"],
             "message_counts": message_summary,
-            "skills": skills_by_name,
+            "skills": (
+                {name: group for name, group in skills_by_name.items() if name != _BUNDLE_ROOT_SCOPE}
+                if bundle_report
+                else skills_by_name
+            ),
             "top_issues": top_issues,
             "contributors": contributors,
             "quality_scores": quality_scores_by_skill,
@@ -3882,6 +3934,10 @@ class HTMLReporter(ReporterBase):
             "skillspector_versions": tier1_skillspector_versions,
             "skillspector_provenance": tier1_skillspector_provenance,
         }
+        if bundle_report and _BUNDLE_ROOT_SCOPE in skills_by_name:
+            report_data["bundle_checks"] = skills_by_name[_BUNDLE_ROOT_SCOPE]
+        if compatibility:
+            report_data["harness_compatibility"] = compatibility
         if plugin_evidence["static"] is not None:
             report_data["plugin_static"] = plugin_evidence["static"]
         if plugin_evidence["runtime"] is not None:
@@ -3890,12 +3946,7 @@ class HTMLReporter(ReporterBase):
         # nothing on them reads an embedded copy. Only standalone reports embed it.
         report_json = None
         if not self.ci_context.get("canonical_json_url"):
-            report_json = (
-                json.dumps(report_data, separators=(",", ":"), allow_nan=False)
-                .replace("<", "\\u003c")
-                .replace(">", "\\u003e")
-                .replace("&", "\\u0026")
-            )
+            report_json = _script_safe_json(report_data, ensure_ascii=True)
 
         # Dynamically add Tier 3 tab when agent eval data is present
         active_tabs = list(self.tabs)
@@ -3924,7 +3975,19 @@ class HTMLReporter(ReporterBase):
         active_tabs.sort(key=lambda tab: tab["id"])
         template = self._env.get_template("report.html.j2")
         cl = self.content_label
+        plugin_report_notices = tuple(
+            dict.fromkeys(
+                notice
+                for result in results
+                for key in ("plugin_runtime_report_error", "plugin_static_report_error")
+                if isinstance(notice := result.metadata.get(key), str) and notice
+            )
+        )
+        tier3_status_reason = publication.tier3.reason
+        if publication.tier3.status == "inconclusive" and tier3_status_reason:
+            tier3_status_reason = reword(tier3_status_reason)
         return template.render(
+            harness_compatibility=compatibility,
             report_scope=self.report_scope,
             presentation=context,
             completed_agent=completed_agent,
@@ -3941,12 +4004,16 @@ class HTMLReporter(ReporterBase):
             target_path=self.target_path,
             target_display=target_display,
             friendly_label=friendly_label,
+            bundle_name=bundle_name,
+            bundle_report=bundle_report,
             profile=self.profile or self._infer_profile_from_results(results),
             all_passed=all_passed,
             has_incomplete=has_incomplete,
             overall_status=overall_status,
             publication_status=publication.status,
-            publication_reasons=publication.reasons,
+            publication_reasons=tuple(
+                tier3_status_reason if reason == publication.tier3.reason else reason for reason in publication.reasons
+            ),
             tier3_effective_status=(
                 tier3_data.get("verdict")
                 if self.report_scope == "tier3" and isinstance(tier3_data, dict) and tier3_data.get("verdict")
@@ -3995,6 +4062,7 @@ class HTMLReporter(ReporterBase):
             remaining_insight_steps=remaining_insight_steps,
             insights_case_fix_count=insights_case_fix_count,
             plugin_evidence=plugin_evidence,
+            plugin_report_notices=plugin_report_notices,
             tier3_display_dimensions=_tier3_html_dimensions(tier3_data),
             tier3_metric_comparison_rows=tier3_metric_comparison["rows"],
             tier3_metric_comparison_omitted=tier3_metric_comparison["omitted"],
@@ -4019,6 +4087,7 @@ class HTMLReporter(ReporterBase):
             tier3_token_usage=token_usage_table(
                 tier3_data.get("token_usage") if isinstance(tier3_data, dict) else None
             ),
+            tier3_statistics=statistics_section(tier3_data.get("agents") if isinstance(tier3_data, dict) else None),
             # From the full display payload: the bounded preview can cap rows
             # unevenly per condition and blank identity fields of late rows.
             steps_by_case_chart=steps_by_case_chart(
@@ -4036,7 +4105,7 @@ class HTMLReporter(ReporterBase):
             tier1_contributors=tier1_contributors,
             tier1_display_summary=tier1_display_summary,
             tier2_results=tier2_results,
-            tier2_scopes=tier2_scope_views(tier2_results),
+            tier2_scopes=tier2_scope_views(tier2_results, bundle=bundle_report),
             harbor_jobs=harbor_job_display_links(tier3_data or {}),
             dataset_provenance=agent_eval_publication_dataset_provenance(tier3_data),
             evaluated_source=recorded_evaluated_source(result.metadata for result in results),
@@ -4050,7 +4119,7 @@ class HTMLReporter(ReporterBase):
             advisory_fail_word=ADVISORY_FAIL_WORD,
             nonblocking_tiers=nonblocking_tiers,
             publication_words=PUBLICATION_WORDS,
-            tier3_status_reason=publication.tier3.reason,
+            tier3_status_reason=tier3_status_reason,
             tier1_failed_checks=tier1_failed_checks,
             tier1_incomplete_scans=list(dict.fromkeys(tool for r in tier1_results for tool in r.incomplete_scans)),
             tier1_scanners_missing=tier1_scanners_missing,

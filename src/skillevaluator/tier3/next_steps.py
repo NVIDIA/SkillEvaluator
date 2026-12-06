@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from rich.text import Text
 
 from skillevaluator.reporting.terminal_styles import AMBER
+from skillevaluator.subject_wording import subject_word
 from skillevaluator.tier3.case_summary import (
     _CLEAR_EFFECT_PP,
     _VARIANTS,
@@ -130,6 +131,7 @@ def next_steps(
     fixes: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """Return up to three distinct run-level next steps, most blocking first."""
+    subject = subject_word()
     raw_agents = result.get("agents")
     raw_agents = raw_agents if isinstance(raw_agents, Mapping) else {}
     total_agent_count = len(raw_agents)
@@ -163,7 +165,7 @@ def next_steps(
                 "evaluation",
                 problem + ", so the verdict and the steps below rest on partial evidence",
                 _listed(missing_cases) if missing_cases else _listed(unavailable),
-                "Re-run the evaluation before changing the skill or the cases; "
+                f"Re-run the evaluation before changing the {subject} or the cases; "
                 "if the same attempts fail again, check the agent and gateway logs in the run directory.",
                 "Every planned attempt has a score and the verdict is no longer inconclusive.",
                 SUPPORTED,
@@ -184,12 +186,12 @@ def next_steps(
                 f"{len(mixed)} case result(s) passed on some attempts and failed on others",
                 _listed(mixed),
                 f"Re-run with more attempts per case (`{attempt_flags}`) "
-                "before editing the skill or the cases, so one lucky or unlucky attempt does not decide the change.",
+                f"before editing the {subject} or the cases, so one lucky or unlucky attempt does not decide the change.",
                 "Each case passes or fails consistently and the verdict keeps its direction.",
                 observed,
             )
         )
-    elif most_attempts == 1:
+    elif most_attempts == 1 and not partial:
         steps.append(
             _step(
                 "single attempt",
@@ -212,10 +214,10 @@ def next_steps(
                 _step(
                     "agent-dependent effect",
                     "agent",
-                    f"the skill's effect depends on the agent: {best} {changes[best]:+.0f} pp, "
+                    f"the {subject}'s effect depends on the agent: {best} {changes[best]:+.0f} pp, "
                     f"{worst} {changes[worst]:+.0f} pp",
                     ", ".join(f"{name} {delta:+.0f} pp" for name, delta in changes.items()),
-                    f"Test the hypothesis that {worst} follows the skill differently: compare its failing "
+                    f"Test the hypothesis that {worst} follows the {subject} differently: compare its failing "
                     f"trajectories with {best}'s on the same cases, and re-run {worst} alone with more attempts "
                     "before changing SKILL.md for every agent.",
                     f"{worst}'s pass-rate change moves toward {best}'s without lowering {best}'s.",
@@ -247,12 +249,12 @@ def next_steps(
             _step(
                 "negative controls",
                 "dataset",
-                "the dataset has no negative-control case, so the run cannot show that the skill stays out of "
-                "unrelated requests",
+                f"the dataset has no negative-control case, so the run cannot show that the {subject} stays "
+                "out of unrelated requests",
                 f"{len(routed)} case(s), none with `expected_skill: null` or `should_trigger: false`",
                 'Add one or two unrelated requests with `"expected_skill": null` to evals/evals.json; '
-                "the agent should complete them without loading the skill.",
-                "The negative controls pass with the skill installed.",
+                f"the agent should complete them without loading the {subject}.",
+                f"The negative controls pass with the {subject} installed.",
                 observed,
             )
         )
@@ -264,12 +266,12 @@ def next_steps(
                 _step(
                     "agent experiment",
                     "agent",
-                    f"only {name} was evaluated and the skill showed no clear gain ({delta:+.0f} pp), so it is "
+                    f"only {name} was evaluated and the {subject} showed no clear gain ({delta:+.0f} pp), so it is "
                     "unknown whether the result depends on the agent or model",
                     f"{name} {delta:+.0f} pp",
                     f"As an experiment, run the same cases with a second agent (`--agents {name},<agent>`) or "
                     "another model (`--agent-model AGENT=MODEL`), keeping the dataset unchanged.",
-                    "A second agent with the same direction points at the skill; "
+                    f"A second agent with the same direction points at the {subject}; "
                     "a different direction points at agent-specific guidance.",
                     HYPOTHESIS,
                 )

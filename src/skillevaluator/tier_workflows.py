@@ -75,6 +75,7 @@ def run_tier1_workflow(
     previous_version: str | None,
     pii_waivers: Path | None = None,
     skillspector_baseline: Path | None = None,
+    hook_waivers: Path | None = None,
     skip: str | None = None,
     prepare_scanners: Callable[[], None] | None = None,
 ) -> list[ValidationResult]:
@@ -108,6 +109,7 @@ def run_tier1_workflow(
         content_type="skill",
         continue_on_failure=True,
         skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
         skip=skip,
     )
     apply_policy(results, profile)
@@ -160,11 +162,12 @@ def run_tier2_workflow(
             EmbeddingRegistry(EmbeddingClient(), full_body=full_body).load_catalog(catalog)
         except (OSError, ValueError) as exc:
             raise click.ClickException(sanitize_path_text(str(exc), (skill_path, catalog))) from exc
-    results = tier2.run_context_optimization_check(skill_path, threshold=threshold)
+    results = tier2.run_context_optimization_check(skill_path, content_type="skill", threshold=threshold)
     stages = {"intra_skill": _stage(results)}
     if catalog is not None:
         inter_results = tier2.run_similarity_check(
             skill_path,
+            content_type="skill",
             catalog=catalog,
             threshold=similarity_threshold,
             full_body=full_body,

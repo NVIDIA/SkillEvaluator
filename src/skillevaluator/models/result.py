@@ -132,6 +132,26 @@ class Finding:
             return f"[{self.category}-{self.severity.value.upper()}]"
         return f"[{self.category}-{str(self.severity).upper()}]"
 
+    @property
+    def is_blocking(self) -> bool:
+        """Whether this finding fails a result.
+
+        HIGH and CRITICAL do, and so does a MEDIUM whose metadata sets ``fail_on_medium``.
+        """
+        severity = self.severity if isinstance(self.severity, Severity) else Severity(str(self.severity).lower())
+        fail_on_medium = isinstance(self.metadata, dict) and self.metadata.get("fail_on_medium") is True
+        return severity.is_error(fail_on_medium=fail_on_medium)
+
+    @property
+    def is_passing_advisory(self) -> bool:
+        """Whether a member finding can be advisory and currently blocks nothing.
+
+        Folder producers mark severity-governed members with ``collection_skill``;
+        independent gate failures remain unmarked. Policy can raise or lower a
+        marked finding's severity without losing the member's current outcome.
+        """
+        return isinstance(self.metadata, dict) and "collection_skill" in self.metadata and not self.is_blocking
+
     @staticmethod
     def _normalize_identity_text(value: object) -> str:
         """Normalize human text without coupling identity to formatting."""
@@ -214,12 +234,16 @@ class Finding:
         give each of them an ID this way. At the finding's own location and
         line content it equals ``occurrence_id``.
         """
+        # Skills of a folder can share a name, so the skill's folder path is part
+        # of the location when a finding records it.
+        skill_path = self.metadata.get("collection_skill_path") if isinstance(self.metadata, dict) else None
         identity = "\x1f".join(
             (
                 self.finding_id,
                 ("" if file_path is None else str(file_path)).replace("\\", "/"),
                 str(line_number) if line_number is not None else "",
                 self._normalize_identity_text(line_content),
+                *([str(skill_path)] if skill_path else []),
             )
         )
         digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
@@ -346,8 +370,6 @@ class ValidationSummary:
         }
 
 
-
-
 def prefix_finding(finding: Finding, prefix: str, extra_metadata: dict | None = None) -> Finding:
     """Copy *finding* with *prefix* applied to every location it names.
 
@@ -356,26 +378,35 @@ def prefix_finding(finding: Finding, prefix: str, extra_metadata: dict | None = 
     member each finding came from. *extra_metadata* is merged on top, for a
     caller that can also name the member in a machine-readable field.
     """
-    metadata = finding.metadata
+    metadata = dict(finding.metadata) if isinstance(finding.metadata, dict) else {}
+    if (
+        isinstance(finding.file_path, str)
+        and finding.file_path.strip()
+        and "artifact_path" not in metadata
+        and "member_label" not in metadata
+    ):
+        metadata["artifact_path"] = finding.file_path
+    if isinstance(prefix, str) and prefix.strip():
+        existing_label = metadata.get("member_label")
+        metadata["member_label"] = (
+            f"{prefix}/{existing_label}" if isinstance(existing_label, str) and existing_label.strip() else prefix
+        )
     for key in ("occurrences", "skillspector_occurrences"):
-        listed = metadata.get(key) if isinstance(metadata, dict) else None
+        listed = metadata.get(key)
         if not isinstance(listed, list):
             continue
         # A check that folds repeats (the PII scan) lists each location
         # in metadata, and a SkillSpector AE1 finding lists the lines
         # that name its file; prefix those like file_path so the
         # finding's own location still matches its first listed one.
-        metadata = {
-            **metadata,
-            key: [
-                {**item, "file": f"[{prefix}] {item['file']}"}
-                if isinstance(item, dict) and isinstance(item.get("file"), str)
-                else item
-                for item in listed
-            ],
-        }
+        metadata[key] = [
+            {**item, "file": f"[{prefix}] {item['file']}"}
+            if isinstance(item, dict) and isinstance(item.get("file"), str)
+            else item
+            for item in listed
+        ]
     if extra_metadata:
-        metadata = {**metadata, **extra_metadata} if isinstance(metadata, dict) else dict(extra_metadata)
+        metadata.update(extra_metadata)
     return Finding(
         category=finding.category,
         severity=finding.severity,
@@ -387,6 +418,7 @@ def prefix_finding(finding: Finding, prefix: str, extra_metadata: dict | None = 
         suggestion=finding.suggestion,
         metadata=metadata,
     )
+
 
 @dataclass
 class ValidationResult:
@@ -586,10 +618,8 @@ class ValidationResult:
             )
             self.summary.tally_severity(sev)
 
-            fail_on_medium = isinstance(finding.metadata, dict) and finding.metadata.get("fail_on_medium") is True
-            is_error = sev.is_error(fail_on_medium=fail_on_medium)
             legacy_msg = finding.to_legacy_string()
-            if is_error:
+            if finding.is_blocking:
                 self.errors.append(legacy_msg)
                 self.passed = False
                 self.summary.errors += 1
@@ -628,12 +658,20 @@ class ValidationResult:
         """
         self.recalculate_from_findings()
         if keep_all_errors or self.is_incomplete:
+            seen_errors = set(self.errors)
             for error in errors:
-                if error not in self.errors:
+                if error not in seen_errors:
                     self.add_error(error)
-        for warning in warnings:
-            if keep_repeated_warnings or warning not in self.warnings:
+                    seen_errors.add(error)
+        if keep_repeated_warnings:
+            for warning in warnings:
                 self.add_warning(warning)
+        else:
+            seen_warnings = set(self.warnings)
+            for warning in warnings:
+                if warning not in seen_warnings:
+                    self.add_warning(warning)
+                    seen_warnings.add(warning)
 
     def _finding_legacy_lines(self) -> set[str]:
         """Return the legacy error and warning lines that only repeat a structured finding."""
@@ -641,7 +679,7 @@ class ValidationResult:
         for finding in self.findings:
             # merge_with_prefix puts skill labels before legacy messages but inside
             # structured finding paths. Recognize both forms, including nested merges.
-            location = finding.location
+            location = finding.location or ""
             prefix = ""
             while location.startswith("[") and "] " in location:
                 label, _, location = location.partition("] ")
@@ -758,6 +796,7 @@ class ValidationResult:
             self.metadata.get("skillspector_completeness"),
             other.metadata.get("skillspector_completeness"),
             prefix=prefix,
+            reuse_projected_left=True,
         )
         if completeness:
             self.metadata["skillspector_completeness"] = completeness
@@ -811,10 +850,16 @@ class ValidationResult:
             )
 
         # Merge summary
+        self.summary.files_scanned += other.summary.files_scanned
+        self.summary.checks_performed += other.summary.checks_performed
         self.summary.errors += other.summary.errors
         self.summary.warnings += other.summary.warnings
+        self.summary.critical_count += other.summary.critical_count
+        self.summary.high_count += other.summary.high_count
+        self.summary.medium_count += other.summary.medium_count
+        self.summary.low_count += other.summary.low_count
 
-    def merge_advisories_with_prefix(self, other: ValidationResult, prefix: str) -> None:
+    def merge_advisories_with_prefix(self, other: ValidationResult, prefix: str, skill_path: str = "") -> None:
         """Carry a *passing* sub-result's nonblocking findings into this one.
 
         ``merge_with_prefix`` is for a sub-result that failed. A member can
@@ -826,10 +871,15 @@ class ValidationResult:
         advisory and cannot fail the collection. The member is named both in
         the finding's location and in ``metadata.collection_skill``, so a
         consumer does not have to parse the ``[prefix]`` location to tell
-        where the finding came from.
+        where the finding came from. A caller that knows the member's folder
+        under this result's root passes it as *skill_path*, recorded as
+        ``metadata.collection_skill_path``. With ``metadata.artifact_path``,
+        the file relative to the member, it names the real file, which the
+        ``[prefix]`` label does not, and it keeps members of one name apart.
         """
+        extra = {"collection_skill": prefix, **({"collection_skill_path": skill_path} if skill_path else {})}
         for finding in other.findings:
-            self.findings.append(prefix_finding(finding, prefix, {"collection_skill": prefix}))
+            self.findings.append(prefix_finding(finding, prefix, extra))
             self.summary.tally_severity(finding.severity)
         for warning in other.warnings:
             self.warnings.append(f"[{prefix}] {warning}")

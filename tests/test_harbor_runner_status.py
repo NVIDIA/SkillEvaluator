@@ -21,6 +21,11 @@ import pytest
 
 from skillevaluator.tier3.harbor import collector, runner
 
+# On Windows the venv launcher waits for a separate Python process. Killing
+# that process can make the launcher exit before taskkill reaches it. These
+# standard-library fixtures can make the interpreter the actual process root.
+_HARBOR_FIXTURE_PYTHON = sys._base_executable if os.name == "nt" else sys.executable
+
 
 def test_published_execution_errors_are_redacted_bounded_and_counted() -> None:
     github_token = "ghp_" + ("A" * 36)
@@ -171,7 +176,7 @@ def test_bounded_harbor_process_drops_partial_secret_at_output_limit() -> None:
     script = f"import os,time; os.write(2, {(prefix + secret + '|overflow').encode()!r}); time.sleep(30)"
 
     result = runner._run_bounded_harbor_process(
-        [sys.executable, "-c", script],
+        [_HARBOR_FIXTURE_PYTHON, "-c", script],
         env=dict(os.environ),
         cwd=Path.cwd(),
         stdin_text=None,
@@ -191,7 +196,7 @@ def test_bounded_harbor_process_timeout_includes_blocked_stdin_delivery() -> Non
 
     with pytest.raises(RuntimeError, match="timed out"):
         runner._run_bounded_harbor_process(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
+            [_HARBOR_FIXTURE_PYTHON, "-c", "import time; time.sleep(30)"],
             env=dict(os.environ),
             cwd=Path.cwd(),
             stdin_text="x" * (1024 * 1024),
@@ -209,7 +214,7 @@ def test_bounded_harbor_process_contains_tree_after_stdin_delivery_error() -> No
 
     with pytest.raises(RuntimeError, match="stdin delivery failed"):
         runner._run_bounded_harbor_process(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
+            [_HARBOR_FIXTURE_PYTHON, "-c", "import time; time.sleep(30)"],
             env=dict(os.environ),
             cwd=Path.cwd(),
             stdin_text="\udcff",
@@ -259,7 +264,7 @@ def test_bounded_harbor_process_timeout_preserves_redacted_diagnostic_tail(
 
     with pytest.raises(RuntimeError, match="timed out") as raised:
         runner._run_bounded_harbor_process(
-            [sys.executable, "-c", script],
+            [_HARBOR_FIXTURE_PYTHON, "-c", script],
             env=dict(os.environ),
             cwd=Path.cwd(),
             stdin_text=None,
@@ -280,7 +285,7 @@ def test_bounded_harbor_process_redacts_secret_created_by_timeout_message() -> N
 
     with pytest.raises(runner._HarborRunTimeoutError) as raised:
         runner._run_bounded_harbor_process(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
+            [_HARBOR_FIXTURE_PYTHON, "-c", "import time; time.sleep(30)"],
             env=dict(os.environ),
             cwd=Path.cwd(),
             stdin_text=None,
@@ -509,10 +514,22 @@ def _cancel_when_ready(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX SIGTERM delivery")
-def test_bounded_harbor_process_cancellation_lets_harbor_finish_cleanup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cleanup_reports_failure", [False, True])
+def test_bounded_harbor_process_cancellation_lets_harbor_finish_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_reports_failure: bool
+) -> None:
     # Harbor maps SIGTERM to KeyboardInterrupt and then stops its trial
     # environments. Cancellation must wait for that instead of killing the
     # group after the short timeout grace.
+    secret = "fixture-cleanup-secret"
+    if cleanup_reports_failure:
+        terminate = runner._terminate_harbor_process_tree
+
+        def report_cleanup_failure(*args, **kwargs) -> None:
+            terminate(*args, **kwargs)
+            raise RuntimeError(f"cleanup boundary: could not stop process, token={secret}")
+
+        monkeypatch.setattr(runner, "_terminate_harbor_process_tree", report_cleanup_failure)
     ready_path = tmp_path / "ready"
     cleanup_marker = tmp_path / "cleanup-finished"
     script = _sigterm_handling_harbor_script(
@@ -535,13 +552,19 @@ def test_bounded_harbor_process_cancellation_lets_harbor_finish_cleanup(tmp_path
             timeout_seconds=None,
             max_output_bytes=4096,
             diagnostic_tail_chars=128,
-            secret_values=set(),
+            secret_values={secret},
             cancellation=cancellation,
         )
     canceller.join(timeout=5)
 
     assert cleanup_marker.read_text(encoding="utf-8") == "done"
-    assert not getattr(exc_info.value, "__notes__", [])
+    notes = getattr(exc_info.value, "__notes__", [])
+    if cleanup_reports_failure:
+        assert len(notes) == 1
+        assert "could not stop process" in notes[0]
+        assert secret not in notes[0]
+    else:
+        assert not notes
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX SIGTERM delivery")
@@ -648,6 +671,7 @@ def test_run_harbor_checks_cancellation_before_refreshing_credentials(
 def test_bounded_harbor_process_failure_reaps_windows_descendants(
     tmp_path: Path,
     failure_mode: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import ctypes
     from ctypes import wintypes
@@ -655,62 +679,91 @@ def test_bounded_harbor_process_failure_reaps_windows_descendants(
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
 
-    child_pid_path = tmp_path / f"{failure_mode}-windows-child-pid"
-    child_marker = tmp_path / f"{failure_mode}-windows-child-survived"
-    child_script = f"import pathlib,time;time.sleep(1);pathlib.Path({str(child_marker)!r}).write_text('survived')"
+    ready_path = tmp_path / "process-ids"
+    child_script = "import time; time.sleep(120)"
     parent_script = (
-        "import os,pathlib,subprocess,sys,time;"
-        f"child=subprocess.Popen([{sys.executable!r},'-c',{child_script!r}]);"
-        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(child.pid));"
+        "import os,pathlib,subprocess,time;"
+        f"child=subprocess.Popen([{_HARBOR_FIXTURE_PYTHON!r},'-c',{child_script!r}]);"
+        f"ready=pathlib.Path({str(ready_path)!r});pending=ready.with_suffix('.pending');"
+        "pending.write_text(f'{os.getpid()} {child.pid}',encoding='ascii');pending.replace(ready);"
         + ("os.write(1,b'a'*3000);os.write(2,b'b'*3000);" if failure_mode == "output" else "")
-        + "time.sleep(30)"
+        + "time.sleep(120)"
     )
+    fixture_command = [_HARBOR_FIXTURE_PYTHON, "-c", parent_script]
+    real_popen = runner.subprocess.Popen
+    child_handle = None
+    synchronize_and_terminate = 0x00100001
 
-    if failure_mode == "timeout":
-        with pytest.raises(RuntimeError, match="timed out"):
-            runner._run_bounded_harbor_process(
-                [sys.executable, "-c", parent_script],
+    def launch_when_ready(command: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        nonlocal child_handle
+        process = real_popen(command, **kwargs)
+        if command != fixture_command:
+            return process
+        # Start the measured timeout after the child exists. Keep its handle so
+        # the assertion checks the original process even if its PID is reused.
+        deadline = time.monotonic() + 10
+        try:
+            while True:
+                try:
+                    process_ids = ready_path.read_text(encoding="ascii")
+                except (FileNotFoundError, PermissionError) as exc:
+                    # The renamed file can be visible before Windows lets us open it.
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("Windows process-tree fixture did not become ready") from exc
+                    time.sleep(0.01)
+                else:
+                    break
+            parent_pid, child_pid = map(int, process_ids.split())
+            child_handle = kernel32.OpenProcess(synchronize_and_terminate, False, child_pid)
+            if not child_handle:
+                raise ctypes.WinError(ctypes.get_last_error())
+            assert parent_pid == process.pid, "The fixture must launch Python directly"
+        except BaseException:
+            with contextlib.suppress(OSError, RuntimeError):
+                runner._terminate_harbor_process_tree(process)
+            if process.stdout is not None:
+                with contextlib.suppress(OSError):
+                    process.stdout.close()
+            raise
+        return process
+
+    monkeypatch.setattr(runner.subprocess, "Popen", launch_when_ready)
+    expected = (
+        pytest.raises(runner._HarborRunTimeoutError, match="timed out")
+        if failure_mode == "timeout"
+        else contextlib.nullcontext()
+    )
+    wait_object_0 = 0
+    try:
+        with expected:
+            result = runner._run_bounded_harbor_process(
+                fixture_command,
                 env=dict(os.environ),
                 cwd=Path.cwd(),
                 stdin_text=None,
-                timeout_seconds=1,
+                timeout_seconds=1 if failure_mode == "timeout" else 5,
                 max_output_bytes=4096,
                 diagnostic_tail_chars=128,
                 secret_values=set(),
             )
-    else:
-        result = runner._run_bounded_harbor_process(
-            [sys.executable, "-c", parent_script],
-            env=dict(os.environ),
-            cwd=Path.cwd(),
-            stdin_text=None,
-            timeout_seconds=5,
-            max_output_bytes=4096,
-            diagnostic_tail_chars=128,
-            secret_values=set(),
+            assert result.output_exceeded is True
+        assert child_handle is not None
+        assert kernel32.WaitForSingleObject(child_handle, 5000) == wait_object_0, (
+            "Harbor descendant survived Windows process-tree containment"
         )
-        assert result.output_exceeded is True
-
-    child_pid = int(child_pid_path.read_text(encoding="ascii"))
-    process_query_limited_information = 0x1000
-    deadline = time.monotonic() + 1
-    while time.monotonic() < deadline:
-        handle = kernel32.OpenProcess(
-            process_query_limited_information,
-            False,
-            child_pid,
-        )
-        if not handle:
-            break
-        kernel32.CloseHandle(handle)
-        time.sleep(0.01)
-    else:
-        pytest.fail("Harbor descendant survived Windows process-tree containment")
-    time.sleep(1.05)
-    assert not child_marker.exists()
+    finally:
+        if child_handle:
+            if kernel32.WaitForSingleObject(child_handle, 0) != wait_object_0:
+                kernel32.TerminateProcess(child_handle, 1)
+                kernel32.WaitForSingleObject(child_handle, 5000)
+            kernel32.CloseHandle(child_handle)
 
 
 def test_windows_tree_cleanup_uses_verified_system32_taskkill_despite_path_and_cwd(
@@ -804,6 +857,170 @@ def test_windows_tree_cleanup_fails_closed_when_taskkill_misses_an_exited_root(
         runner._terminate_harbor_process_tree(root_process)  # type: ignore[arg-type]
 
     assert root_process.killed is False
+
+
+class _FinishedWindowsProcess:
+    """A Windows process that has already exited with ``returncode``."""
+
+    def __init__(self, *, pid: int, returncode: int) -> None:
+        self.pid = pid
+        self.returncode = returncode
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def kill(self) -> None:
+        raise AssertionError("a finished process must not be killed")
+
+    def wait(self, timeout: float | None = None) -> int:
+        del timeout
+        return self.returncode
+
+
+def _clean_up_windows_tree_with_taskkill_report(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    returncode: int,
+    report: bytes,
+) -> list[dict[str, object]]:
+    """Run the Windows tree cleanup against a ``taskkill`` that prints ``report`` and exits with ``returncode``."""
+
+    class WindowsOs:
+        name = "nt"
+
+    launches: list[dict[str, object]] = []
+
+    def fake_popen(_command: list[str], **kwargs: object) -> _FinishedWindowsProcess:
+        launches.append(kwargs)
+        stdout = kwargs["stdout"]
+        if stdout is not subprocess.DEVNULL:
+            stdout.write(report)  # type: ignore[attr-defined]
+            stdout.flush()  # type: ignore[attr-defined]
+        return _FinishedWindowsProcess(pid=99, returncode=returncode)
+
+    monkeypatch.setattr(runner, "os", WindowsOs())
+    monkeypatch.setattr(runner, "_verified_windows_taskkill_path", lambda: Path("/trusted/taskkill.exe"))
+    monkeypatch.setattr(runner.subprocess, "Popen", fake_popen)
+    runner._terminate_harbor_process_tree(_FinishedWindowsProcess(pid=4242, returncode=0))  # type: ignore[arg-type]
+    return launches
+
+
+def test_windows_tree_cleanup_error_says_how_taskkill_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cleanup error used to hide taskkill's exit code and message, so a failure could not be diagnosed."""
+    report = (
+        b"ERROR: The process with PID 77 (child process of PID 4242) could not be terminated.\r\n"
+        b"Reason: Access is denied.\r\n"
+    )
+
+    with pytest.raises(RuntimeError, match="process-tree cleanup could not be confirmed") as exc_info:
+        _clean_up_windows_tree_with_taskkill_report(monkeypatch, returncode=1, report=report)
+
+    message = str(exc_info.value)
+    assert "taskkill exited with code 1" in message
+    assert "(child process of PID 4242) could not be terminated. Reason: Access is denied." in message
+    # One line, so it stays readable in a progress line or a log.
+    assert "\n" not in message
+    assert "\r" not in message
+
+
+@pytest.mark.parametrize(
+    ("report", "expected_end"),
+    [
+        (b"", "taskkill exited with code 128"),
+        (b" \r\n\t ", "taskkill exited with code 128"),
+        (b"\xff\xfe not text \x00 Reason: gone", "Reason: gone"),
+    ],
+)
+def test_windows_tree_cleanup_error_survives_an_empty_or_undecodable_taskkill_report(
+    monkeypatch: pytest.MonkeyPatch,
+    report: bytes,
+    expected_end: str,
+) -> None:
+    with pytest.raises(RuntimeError, match="process-tree cleanup could not be confirmed") as exc_info:
+        _clean_up_windows_tree_with_taskkill_report(monkeypatch, returncode=128, report=report)
+
+    assert str(exc_info.value).endswith(expected_end)
+
+
+def test_windows_tree_cleanup_error_keeps_a_long_taskkill_report_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    report = b"ERROR: The process with PID 1 could not be terminated.\r\n" * 5_000
+
+    with pytest.raises(RuntimeError, match="process-tree cleanup could not be confirmed") as exc_info:
+        _clean_up_windows_tree_with_taskkill_report(monkeypatch, returncode=1, report=report)
+
+    message = str(exc_info.value)
+    assert "taskkill exited with code 1: ERROR: The process with PID 1 could not be terminated." in message
+    assert len(message) < 600
+
+
+def test_windows_tree_cleanup_retains_the_final_reason_in_a_long_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    report = b"SUCCESS: A child process terminated.\r\n" * 100
+    report += b"ERROR: The root process could not be terminated.\r\nReason: Access is denied.\r\n"
+
+    with pytest.raises(RuntimeError, match="process-tree cleanup could not be confirmed") as exc_info:
+        _clean_up_windows_tree_with_taskkill_report(monkeypatch, returncode=1, report=report)
+
+    message = str(exc_info.value)
+    assert "SUCCESS: A child process terminated." in message
+    assert "Reason: Access is denied." in message
+    assert len(message) < 600
+
+
+def test_windows_tree_cleanup_ignores_the_report_of_a_taskkill_that_succeeded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    launches = _clean_up_windows_tree_with_taskkill_report(
+        monkeypatch,
+        returncode=0,
+        report=b"SUCCESS: The process with PID 4242 has been terminated.\r\n",
+    )
+
+    # The report goes to a file, not a pipe: nobody reads a pipe while taskkill
+    # runs, so a tree large enough to fill one would stall the kill.
+    assert launches[0]["stdout"] is not subprocess.DEVNULL
+    assert launches[0]["stdout"] is not subprocess.PIPE
+    assert launches[0]["stderr"] is subprocess.STDOUT
+    assert launches[0]["stdin"] is subprocess.DEVNULL
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_windows_tree_cleanup_still_runs_taskkill_when_its_report_cannot_be_captured(
+    monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
+) -> None:
+    """Stopping the tree matters more than explaining a failure, so no scratch file must not stop the kill."""
+
+    def no_scratch_file(*_args: object, **_kwargs: object) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(runner.tempfile, "TemporaryFile", no_scratch_file)
+
+    if returncode == 0:
+        launches = _clean_up_windows_tree_with_taskkill_report(monkeypatch, returncode=0, report=b"")
+        assert [launch["stdout"] for launch in launches] == [subprocess.DEVNULL]
+        assert launches[0]["stderr"] is subprocess.DEVNULL
+    else:
+        with pytest.raises(RuntimeError, match=r"could not be confirmed: taskkill exited with code 1$"):
+            _clean_up_windows_tree_with_taskkill_report(monkeypatch, returncode=1, report=b"unused")
+
+
+def test_windows_tree_cleanup_error_says_when_taskkill_could_not_be_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class WindowsOs:
+        name = "nt"
+
+    def unverified() -> Path:
+        raise OSError("Windows taskkill executable could not be verified")
+
+    monkeypatch.setattr(runner, "os", WindowsOs())
+    monkeypatch.setattr(runner, "_verified_windows_taskkill_path", unverified)
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"could not be confirmed: Windows taskkill executable could not be verified$",
+    ):
+        runner._terminate_harbor_process_tree(_FinishedWindowsProcess(pid=4242, returncode=0))  # type: ignore[arg-type]
 
 
 class _SimulatedClock:
@@ -908,7 +1125,7 @@ def test_windows_tree_cleanup_gives_taskkill_longer_than_a_plain_reap(
         assert max(taskkill_process.wait_timeouts) <= poll_seconds
     else:
         # A taskkill that never returns is still stopped, and cleanup still fails closed.
-        with pytest.raises(RuntimeError, match="process-tree cleanup could not be confirmed"):
+        with pytest.raises(RuntimeError, match=r"process-tree cleanup could not be confirmed: .*timed out after"):
             runner._terminate_harbor_process_tree(root_process)  # type: ignore[arg-type]
 
         assert taskkill_process.killed is True
@@ -980,7 +1197,8 @@ def test_windows_tree_cleanup_stops_waiting_for_taskkill_once_cancellation_is_fo
     # Noticed within a poll slice of the second Ctrl+C, nowhere near the 30 s budget.
     assert clock.now - started == pytest.approx(expected_slices * poll_seconds)
     assert clock.now - started < runner._HARBOR_WINDOWS_TREE_KILL_SECONDS / 10
-    assert isinstance(exc_info.value.__cause__, subprocess.TimeoutExpired)
+    assert "taskkill wait interrupted by forced cancellation" in str(exc_info.value)
+    assert not isinstance(exc_info.value.__cause__, subprocess.TimeoutExpired)
     # taskkill is stopped and reaped on the short budget, and so is the root.
     assert taskkill_process.killed is True
     assert taskkill_process.wait_timeouts[-1] == runner._HARBOR_RUN_REAP_SECONDS
@@ -1258,6 +1476,62 @@ def test_agent_pair_launches_nothing_after_cancellation(
 
     assert len(launched) == 1
     assert "-with" in launched[0]
+
+
+@pytest.mark.parametrize("stop_on_pass", [False, True])
+def test_agent_pair_preserves_parallel_cancellation_cleanup_notes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stop_on_pass: bool,
+) -> None:
+    ready = threading.Barrier(2)
+    cancellation = runner._HarborRunCancellation()
+    clean = runner._HarborRunCancelledError("clean cancellation")
+    cleanup_detail = "Harbor process-tree cleanup also failed: taskkill exited with code 5"
+
+    def _run_harbor(**kwargs: object) -> tuple[bool, str]:
+        needs_cleanup_note = (
+            kwargs["include_task_names"] == ["other"]
+            if stop_on_pass
+            else str(kwargs["job_name"]).endswith("-without")
+        )
+        ready.wait(timeout=10)
+        cancellation.requested.set()
+        if needs_cleanup_note:
+            error = runner._HarborRunCancelledError("cancellation with cleanup failure")
+            error.add_note(cleanup_detail)
+            raise error from RuntimeError("raw taskkill diagnostic")
+        raise clean
+
+    monkeypatch.setattr(runner, "_run_harbor", _run_harbor)
+    # Observe the clean cancellation first even if both futures finish together.
+    monkeypatch.setattr(runner, "as_completed", iter)
+
+    with pytest.raises(runner._HarborRunCancelledError) as caught:
+        runner._run_agent_pair(
+            skill_name="demo",
+            agent="opencode",
+            model="test-model",
+            env_mode="docker",
+            with_skill=tmp_path / "with",
+            baseline=tmp_path / "without",
+            jobs_dir=tmp_path / "jobs",
+            run_env={},
+            n_attempts=2,
+            n_concurrent=2,
+            timeout_multiplier=1.0,
+            override_cpus=None,
+            override_memory_mb=None,
+            override_storage_mb=None,
+            expected_trials=4,
+            stop_on_pass=stop_on_pass,
+            task_names=["first", "other"],
+            cancellation=cancellation,
+        )
+
+    assert caught.value is clean
+    assert getattr(caught.value, "__notes__", []) == [cleanup_detail]
+    assert caught.value.__cause__ is None
 
 
 _UNSAFE_LINK = r"symlink|reparse"
@@ -1616,6 +1890,44 @@ def test_merge_attempt_jobs_preserves_regular_trial_artifacts(tmp_path: Path) ->
     assert parsed_result.trial_results[0] == parsed_trial
     assert parsed_config is not None
     assert parsed_config.job_name == aggregate_dir.name
+
+
+def test_merge_attempt_jobs_is_discoverable_by_installed_harbor_analyzer(tmp_path: Path) -> None:
+    from harbor.analyze.analyzer import _resolve_trial_dirs
+    from harbor.viewer.scanner import JobScanner
+
+    attempts = [tmp_path / "attempt-001", tmp_path / "attempt-002"]
+    for index, job_dir in enumerate(attempts, start=1):
+        _write_current_harbor_attempt(
+            job_dir,
+            trial_name=f"case-{index:03d}__trial",
+            root_completed=1,
+            result_id=index * 10,
+        )
+        (job_dir / f"case-{index:03d}__trial" / "trial.log").write_text("Retained source trial log\n", encoding="utf-8")
+    aggregate_dir = tmp_path / "aggregate"
+
+    runner._merge_attempt_jobs(attempts, aggregate_dir)
+
+    scanner = JobScanner(tmp_path)
+    expected_trials = [aggregate_dir / name for name in scanner.list_trials(aggregate_dir.name)]
+    assert len(expected_trials) == 2
+    assert _resolve_trial_dirs(aggregate_dir, filter_passing=None, n_trials=None) == expected_trials
+    aggregate_result = scanner.get_job_result(aggregate_dir.name)
+    assert aggregate_result is not None
+    provenance = json.loads((aggregate_dir / "job.log").read_text(encoding="utf-8"))
+    assert provenance["kind"] == "skillevaluator_retained_aggregate"
+    assert provenance["job_name"] == aggregate_dir.name
+    assert provenance["job_id"] == str(aggregate_result.id)
+    assert provenance["execution"] == "Trials retained from source jobs; no independent Harbor execution."
+    assert provenance["n_total_trials"] == aggregate_result.n_total_trials
+    assert provenance["source_jobs"] == [
+        {
+            "name": job_dir.name,
+            "id": json.loads((job_dir / "result.json").read_text(encoding="utf-8"))["id"],
+        }
+        for job_dir in attempts
+    ]
 
 
 def test_merge_attempt_jobs_normalizes_mixed_naive_and_aware_timestamps(tmp_path: Path) -> None:

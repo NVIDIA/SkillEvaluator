@@ -3,14 +3,17 @@
 
 """Tests for skillevaluator.utils module."""
 
+import errno
 import os
 import subprocess
 import sys
-from pathlib import Path
-from unittest.mock import patch
+from pathlib import Path, PureWindowsPath
+from unittest.mock import Mock, patch
 
 import pytest
 
+from skillevaluator._ci_onboarding_git import repository_root
+from skillevaluator.tier3.grader_validation import _verifier_git_provenance
 from skillevaluator.tier3.results_location import git_root_for
 from skillevaluator.utils import find_skills_in_directory, get_skill_name_from_path
 from skillevaluator.utils.helpers import (
@@ -269,12 +272,97 @@ def test_every_git_root_lookup_names_a_non_ascii_root(tmp_path: Path, monkeypatc
     assert lookup(repo_root / "skills") == repo_root.resolve()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows strips trailing whitespace in directory names")
+@pytest.mark.parametrize("folder", ["repo ", "repo\t", "repo\n", "repo\r"])
+@pytest.mark.parametrize("lookup", [resolve_git_root, find_git_repo_root, git_root_for], ids=lambda f: f.__name__)
+def test_every_git_root_lookup_preserves_trailing_whitespace(tmp_path: Path, folder: str, lookup) -> None:
+    repo_root = tmp_path / folder
+    _init_git_repo(repo_root, "git@github.com:example/project.git")
+    skill_dir = repo_root / "skills"
+    skill_dir.mkdir()
+
+    assert lookup(skill_dir) == repo_root.resolve()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows strips trailing whitespace in directory names")
+@pytest.mark.parametrize("folder", ["repo ", "repo\t", "repo\n", "repo\r"])
+@pytest.mark.parametrize("consumer", ["ci-onboarding", "verifier-provenance"])
+def test_additional_git_root_consumers_preserve_trailing_whitespace(tmp_path: Path, folder: str, consumer) -> None:
+    repo_root = tmp_path / folder
+    commit = _init_git_repo(repo_root, "git@github.com:example/project.git")
+    if consumer == "ci-onboarding":
+        assert repository_root(repo_root) == repo_root.resolve()
+    else:
+        tracked = repo_root / "README.md"
+        assert _verifier_git_provenance([tracked]) == {"verifier_git_commit": commit, "verifier_git_dirty": False}
+        tracked.write_text("changed content\n")
+        assert _verifier_git_provenance([tracked]) == {"verifier_git_commit": commit, "verifier_git_dirty": True}
+
+
 class TestResolveGitRemoteUrl:
     """Tests for the Git remote URL resolver used in HTML report links."""
 
     def test_returns_none_for_non_git_path(self, tmp_path: Path):
         """A path outside any git repo (and no source_url) returns ``None``."""
         assert resolve_git_remote_url(tmp_path) is None
+
+    @pytest.mark.parametrize(
+        ("remote", "tree_segment"),
+        [
+            ("https://github.com/example/project.git", "/tree/"),
+            ("https://gitlab.com/example/project.git", "/-/tree/"),
+        ],
+    )
+    def test_source_link_quotes_ref_and_relative_path(self, tmp_path: Path, remote: str, tree_segment: str) -> None:
+        repo_root = tmp_path / "repo"
+        _init_git_repo(repo_root, remote)
+        subprocess.run(["git", "checkout", "-b", "feature/#100%"], cwd=repo_root, check=True, capture_output=True)
+        sub_dir = repo_root / "skills" / "café #100%"
+        sub_dir.mkdir(parents=True)
+
+        with patch.dict("os.environ", _clean_ci_env(), clear=True):
+            url = resolve_git_remote_url(sub_dir)
+
+        assert url == f"{remote.removesuffix('.git')}{tree_segment}feature/%23100%25/skills/caf%C3%A9%20%23100%25"
+
+    def test_source_link_uses_forward_slashes_for_windows_relative_paths(self, tmp_path: Path) -> None:
+        local_path = Mock()
+        local_path.resolve.return_value.relative_to.return_value = PureWindowsPath("skills", "my skill")
+        with (
+            patch("skillevaluator.utils.helpers.resolve_git_root", return_value=tmp_path),
+            patch("skillevaluator.utils.helpers._git_output", return_value="https://github.com/example/project.git"),
+            patch.dict("os.environ", _clean_ci_env(GITHUB_REF_NAME="main"), clear=True),
+        ):
+            url = resolve_git_remote_url(local_path)
+
+        assert url == "https://github.com/example/project/tree/main/skills/my%20skill"
+
+    def test_source_link_quotes_surrogate_escaped_branch_bytes(self, tmp_path: Path) -> None:
+        repo_root = tmp_path / "repo"
+        _init_git_repo(repo_root, "https://github.com/example/project.git")
+        sub_dir = repo_root / "skills"
+        sub_dir.mkdir()
+        with patch.dict("os.environ", _clean_ci_env(GITHUB_REF_NAME="feature-\udcff"), clear=True):
+            url = resolve_git_remote_url(sub_dir)
+
+        assert url == "https://github.com/example/project/tree/feature-%FF/skills"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="non-UTF-8 path bytes are a POSIX filesystem case")
+    def test_source_link_quotes_original_filename_bytes(self, tmp_path: Path) -> None:
+        repo_root = tmp_path / "repo"
+        _init_git_repo(repo_root, "https://github.com/example/project.git")
+        sub_dir = repo_root / os.fsdecode(b"skill-\xff")
+        try:
+            sub_dir.mkdir()
+        except OSError as exc:
+            if exc.errno == errno.EILSEQ:
+                pytest.skip("filesystem rejects non-UTF-8 filename bytes")
+            raise
+
+        with patch.dict("os.environ", _clean_ci_env(GITHUB_REF_NAME="main"), clear=True):
+            url = resolve_git_remote_url(sub_dir)
+
+        assert url == "https://github.com/example/project/tree/main/skill-%FF"
 
     @patch("skillevaluator.utils.helpers.subprocess.check_output")
     def test_builds_https_tree_url_from_ssh_remote(self, mock_check_output, tmp_path: Path):
@@ -363,4 +451,4 @@ class TestResolveGitRemoteUrl:
         with patch.dict("os.environ", _clean_ci_env(), clear=True):
             url = resolve_git_remote_url(sub_dir)
 
-        assert url == "https://github.com/example/Ýōrk/tree/feature/café/skills"
+        assert url == "https://github.com/example/Ýōrk/tree/feature/caf%C3%A9/skills"

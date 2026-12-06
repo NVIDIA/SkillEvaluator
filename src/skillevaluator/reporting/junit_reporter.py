@@ -37,9 +37,11 @@ from skillevaluator.reporting.base import (
 )
 from skillevaluator.reporting.run_status import Status, finding_blocks, result_status
 from skillevaluator.reporting.sarif_reporter import (
+    _locating_path,
     _positive_start_line,
     _quote_uri_path,
     _resolve_artifact_path,
+    _resolve_for_reporting,
     _workspace_relative_path,
 )
 
@@ -102,7 +104,9 @@ def _junit_file_path(
             return _quote_uri_path(relative.as_posix())
     if scan_root is not None:
         try:
-            return _quote_uri_path(path.resolve().relative_to(scan_root.resolve()).as_posix())
+            return _quote_uri_path(
+                _resolve_for_reporting(path).relative_to(_resolve_for_reporting(scan_root)).as_posix()
+            )
         except ValueError:
             pass
     if path.is_absolute() or path.root:
@@ -181,14 +185,15 @@ def _finding_case_name(check_name: str, file_path: str, line: int | None) -> str
     return f"{stem} ({location})"
 
 
-def _unique_name(base: str, used: set[str]) -> str:
+def _unique_name(base: str, used: dict[str, int]) -> str:
     stem = base or "check"
     name = stem
-    index = 2
+    index = used.get(stem, 2)
     while name in used:
         name = f"{stem}-{index}"
         index += 1
-    used.add(name)
+    used[stem] = index
+    used[name] = 2
     return name
 
 
@@ -276,7 +281,7 @@ def _cases_for_result(
 ) -> list[_Case]:
     validator = _xml_text(result.validator_name) or "check"
     classname = _qualified(target, validator)
-    used: set[str] = set()
+    used: dict[str, int] = {}
     # A skip that run status reports as failed (a blocking gate that did not run)
     # falls through to the gate_failure case below rather than a <skipped> case.
     if is_cleanly_skipped(result) and result_status(result) == Status.SKIPPED:
@@ -292,7 +297,8 @@ def _cases_for_result(
 
     cases: list[_Case] = []
     for finding in result.findings:
-        file_path = _junit_file_path(finding.file_path, workspace_root, scan_root)
+        located_path, located_root = _locating_path(finding, scan_root)
+        file_path = _junit_file_path(located_path, workspace_root, located_root)
         line = _positive_start_line(finding.line_number)
         failed = finding_blocks(result, finding)
         name = _unique_name(_finding_case_name(_xml_text(finding.check_name), file_path, line), used)

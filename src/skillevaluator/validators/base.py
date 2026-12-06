@@ -18,7 +18,11 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import posixpath
+import re
+import stat
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -43,7 +47,11 @@ __all__ = [
     "ValidationSummary",
     "ValidatorBase",
     "continue_on_failure_scope",
+    "is_package_path_value",
+    "iter_outside_symlinks",
     "iter_scannable_files",
+    "path_resolves_inside",
+    "script_suffix",
 ]
 
 # When enabled (via ``run_validation`` honoring ``--continue-on-failure``),
@@ -70,11 +78,51 @@ def continue_on_failure_scope(enabled: bool) -> Iterator[None]:
         _CONTINUE_ON_FAILURE.reset(token)
 
 
+_PYTHON_INTERPRETER = re.compile(r"python(?:\d+(?:\.\d+)*)?")
+_SHEBANG_READ_BYTES = 256
+
+
+def script_suffix(first_line: str) -> str:
+    """Return ``.py`` or ``.sh`` when a ``#!`` first line runs Python, sh, bash or zsh, else an empty string.
+
+    ``env``, its options and its ``NAME=value`` words are skipped, so ``#!/usr/bin/env -S python3 -u`` and
+    ``#!/usr/bin/env LC_ALL=C python3`` give ``.py``.
+    """
+    if not first_line.startswith("#!"):
+        return ""
+    words = first_line[2:].split()
+    if words and posixpath.basename(words[0]) == "env":
+        words = [word for word in words[1:] if not word.startswith("-") and "=" not in word]
+    name = posixpath.basename(words[0]) if words else ""
+    if _PYTHON_INTERPRETER.fullmatch(name):
+        return ".py"
+    return ".sh" if name in {"sh", "bash", "zsh"} else ""
+
+
+def _is_shebang_script(path: Path) -> bool:
+    """True for a regular file without an extension whose first line is a Python or shell shebang.
+
+    Reads at most 256 bytes, and never opens a pipe, socket or device.
+    """
+    if path.suffix:
+        return False
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return False
+        with path.open("rb") as handle:
+            first_line = handle.read(_SHEBANG_READ_BYTES).decode("utf-8", errors="ignore").split("\n", 1)[0]
+    except OSError:
+        return False
+    return bool(script_suffix(first_line))
+
+
 def iter_scannable_files(
     root: Path,
     extensions: Iterable[str],
     excluded_dirs: Iterable[str] | None = None,
     excluded_files: Iterable[str] | None = None,
+    *,
+    include_shebang_scripts: bool = False,
 ) -> list[Path]:
     """Walk ``root`` and return files matching any of ``extensions``.
 
@@ -86,10 +134,21 @@ def iter_scannable_files(
     directories are not followed.
     Skips generated publishing artifacts listed in ``excluded_files`` (defaults
     to :data:`SCAN_EXCLUDED_FILES`) by basename, case-insensitively.
+    Skips symlinked files whose target resolves outside ``root`` (or does not
+    exist), so that Tier 1 readers never open content that lives outside the
+    skill being scanned. Symlinks that resolve inside ``root`` are returned
+    like regular files. Windows directory junctions are never descended into,
+    for the same reason symlinked directories are not followed. Use
+    :func:`iter_outside_symlinks` to report the entries this filter left out.
 
     If ``root`` is itself a file, returns ``[root]`` when its suffix matches
     one of ``extensions`` and its basename is not excluded (no directory walk
     performed).
+
+    With ``include_shebang_scripts``, a file without an extension is returned
+    as well when its first line is a Python or shell shebang (see
+    :func:`script_suffix`). The other rules apply to it unchanged, and a
+    symlink that leaves ``root`` is not opened.
 
     Args:
         root: Directory or file path to scan.
@@ -116,7 +175,7 @@ def iter_scannable_files(
     if root.is_file():
         if matches_filesystem_name(root, excluded_basenames):
             return []
-        return [root] if root.suffix in ext_set else []
+        return [root] if root.suffix in ext_set or (include_shebang_scripts and _is_shebang_script(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
     # output: a skill that has been through Tier 3 can hold tens of
@@ -127,14 +186,130 @@ def iter_scannable_files(
     out: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         base = Path(dirpath)
-        dirnames[:] = [d for d in dirnames if not matches_filesystem_name(base / d, excluded)]
+        dirnames[:] = [
+            d for d in dirnames if not matches_filesystem_name(base / d, excluded) and not os.path.isjunction(base / d)
+        ]
         for name in filenames:
-            if not name.endswith(suffixes):
+            by_extension = name.endswith(suffixes)
+            if not by_extension and not (include_shebang_scripts and not Path(name).suffix):
                 continue
-            if matches_filesystem_name(base / name, excluded_basenames):
+            candidate = base / name
+            if matches_filesystem_name(candidate, excluded_basenames):
                 continue
-            out.append(Path(dirpath) / name)
+            if _is_outside_link(candidate, root):
+                continue
+            if by_extension or _is_shebang_script(candidate):
+                out.append(candidate)
     return out
+
+
+def path_resolves_inside(path: Path, root: Path) -> bool:
+    """Return True when ``path`` resolves to a location inside the resolved ``root``.
+
+    Both paths are resolved strictly, so a dangling symlink or an unreadable
+    target counts as outside. ``root`` itself counts as inside.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+        boundary = root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return resolved == boundary or resolved.is_relative_to(boundary)
+
+
+def _is_outside_link(path: Path, root: Path) -> bool:
+    """Return True for a symlink or Windows junction whose target is outside ``root`` or missing."""
+    return (path.is_symlink() or os.path.isjunction(path)) and not path_resolves_inside(path, root)
+
+
+def iter_outside_symlinks(root: Path, excluded_dirs: Iterable[str] | None = None) -> list[Path]:
+    """Return symlinks and Windows junctions under ``root`` whose target is outside ``root`` or missing.
+
+    Symlinked files, symlinked directories and directory junctions are
+    reported, so a caller can tell users which entries the Tier 1 walkers left
+    out. The walk never follows symlinked directories or junctions and prunes
+    ``excluded_dirs`` (defaults to :data:`SCAN_EXCLUDED_DIRS`) the same way
+    :func:`iter_scannable_files` does. The result is sorted and holds the link
+    paths, never their targets.
+    """
+    excluded = SCAN_EXCLUDED_DIRS if excluded_dirs is None else frozenset(excluded_dirs)
+    if not root.is_dir():
+        return []
+
+    out: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        base = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not matches_filesystem_name(base / d, excluded)]
+        for name in (*dirnames, *filenames):
+            candidate = base / name
+            if _is_outside_link(candidate, root):
+                out.append(candidate)
+        # ``os.walk`` withholds symlinked directories but enters a junction as if
+        # it were a plain directory, so drop junctions before the walk descends.
+        dirnames[:] = [d for d in dirnames if not os.path.isjunction(base / d)]
+    return sorted(out)
+
+
+# The characters of a path to a package file (a file name and the directories before it), and a package suffix.
+# Every suffix starts with a letter or 7, so the look-ahead passes over the dots between numbers quickly.
+_PACKAGE_PATH = re.compile(r"(?i)[a-z0-9_./+\\-]*")
+_PACKAGE_SUFFIX = re.compile(
+    r"(?i)\.(?=[a-z7])(?:7z|apk|conda|crate|deb|egg|gem|jar|nupkg|rpm|tgz|tbz2|txz|whl|zip|"
+    r"tar\.(?:bz2|gz|xz|zst))"
+)
+# Characters read after a value: a file name is at most 255 bytes, and 512 leaves room for directories between the
+# value and the file name.
+_PACKAGE_PATH_WINDOW = 512
+
+
+def is_package_path_value(match: re.Match[str], line: str) -> bool:
+    """Return whether a value sits in a package file name, as in ``pkg-1.2.3.4-py3-none-any.whl``.
+
+    The name must end with a package suffix. The value may also sit in a directory before the file, as in
+    ``dl/1.2.3.4/pkg-1.2.3.4.whl``, when the file name holds the same value. Only the run of path characters that
+    follows the value is read, up to ``_PACKAGE_PATH_WINDOW`` characters.
+    """
+    value, start = match.group(), match.start()
+    end = _PACKAGE_PATH.match(line, match.end(), match.end() + _PACKAGE_PATH_WINDOW).end()
+    for suffix in _PACKAGE_SUFFIX.finditer(line, match.end(), end):
+        # The file name follows the last "/": the value is in it, or a copy of the value is.
+        slash = line.rfind("/", start, suffix.start())
+        if slash < 0 or line.find(value, slash, suffix.start()) >= 0:
+            return True
+    return False
+
+
+def find_layout_folder(path: Path, general: str, team: str) -> int | None:
+    """Return the index in ``path.parts`` of the folder that decides the layout, or None.
+
+    The nearest ``general`` or ``team`` folder above ``path`` decides. A ``team``
+    folder directly inside another one is a team named like the folder, unless the
+    outer one is the Git checkout's own folder (or above it) and the inner one
+    already holds ``<team>/<name>/``. A ``team`` folder above the checkout with
+    ``path`` directly inside it decides nothing: ``path`` is then a standalone
+    checkout in a nonstandard location.
+    """
+    parts = path.parts
+    checkout = _checkout_index(path)
+    idx = next((i for i in range(len(parts) - 2, -1, -1) if parts[i] in (general, team)), None)
+    if idx is None:
+        return None
+    depth = len(parts) - idx - 1
+    if idx > 0 and parts[idx - 1] == parts[idx] == team and (idx - 1 > checkout or depth < 2):
+        return idx - 1
+    if idx < checkout and parts[idx] == team and depth < 2:
+        return None
+    return idx
+
+
+def _checkout_index(path: Path) -> int:
+    """Return the index in ``path.parts`` of the nearest folder holding ``.git``, or -1."""
+    resolved = path.resolve()
+    for depth, folder in enumerate((resolved, *resolved.parents)):
+        # A file for worktrees and submodules, a folder otherwise
+        if (folder / ".git").exists():
+            return max(len(path.parts) - 1 - depth, -1)
+    return -1
 
 
 class ValidatorBase(ABC):
@@ -205,15 +380,15 @@ class ValidatorBase(ABC):
     def _find_all_skills(self, root_path: Path) -> list[Path]:
         """Recursively find all skill directories containing SKILL.md files.
 
-        Manifests beneath any directory in :data:`SCAN_EXCLUDED_DIRS` (e.g.
-        ``evals/``, ``results/``, ``.versions/``) are skipped so that
-        evaluation snapshots and version archives do not get scanned as
-        live skills.
+        Manifests beneath an excluded directory below ``root_path`` (e.g.
+        ``evals/``, ``results/``, ``.versions/`` in :data:`SCAN_EXCLUDED_DIRS`)
+        are skipped so that evaluation snapshots and version archives do not
+        get scanned as live skills.
         """
         skill_dirs: set[Path] = set()
         for manifest_name in SKILL_MANIFEST_VARIANTS:
             for skill_md in root_path.rglob(manifest_name):
-                if any(part in SCAN_EXCLUDED_DIRS for part in skill_md.parts):
+                if any(part in SCAN_EXCLUDED_DIRS for part in skill_md.relative_to(root_path).parts):
                     continue
                 skill_dirs.add(skill_md.parent)
         return sorted(skill_dirs)
@@ -221,6 +396,15 @@ class ValidatorBase(ABC):
     def _is_skill_directory(self, path: Path) -> bool:
         """Check if path is a skill directory (contains SKILL.md)."""
         return self._find_skill_manifest(path) is not None
+
+    @staticmethod
+    def _member_labels(root: Path, members: list[Path]) -> dict[Path, str]:
+        """Keep unique names short and qualify collisions consistently across checks."""
+        counts = Counter(member.name for member in members)
+        return {
+            member: member.name if counts[member.name] == 1 else member.resolve().relative_to(root.resolve()).as_posix()
+            for member in members
+        }
 
     def _validate_folder_or_skill(
         self,
@@ -262,11 +446,13 @@ class ValidatorBase(ABC):
             skill_count=len(skill_dirs),
         )
 
+        labels = self._member_labels(skill_path, skill_dirs)
         for skill_dir in skill_dirs:
             skill_result = single_skill_validator(skill_dir)
-            skill_name = skill_dir.name
+            skill_name = labels[skill_dir]
 
             if skill_result.passed:
+                result.summary.files_scanned += skill_result.summary.files_scanned
                 # Collect detailed check information from the skill result
                 check_details = [
                     {
@@ -284,12 +470,25 @@ class ValidatorBase(ABC):
                     for detail in skill_result.success_details
                     if detail.check_name == "skillspector_baseline" or "suppressed_count" in detail.metadata
                 ]
+                # A policy that validate applies later can raise an advisory to
+                # blocking, so a skill with advisories reports its pre-policy outcome.
+                advisories = len(skill_result.findings)
+                summary = (
+                    f"No blocking findings before policy ({advisories} advisory finding(s) listed separately)"
+                    if advisories
+                    else "All checks passed"
+                )
                 result.add_success(
                     check_name=skill_name,
-                    message="All checks passed" + (f"; {'; '.join(notes)}" if notes else ""),
+                    message=summary + (f"; {'; '.join(notes)}" if notes else ""),
                     checks=check_details,
                     total_checks=len(check_details),
                 )
+                # Advisories of a passing skill stay in the folder report,
+                # named after the skill and located by its path under the
+                # folder. Its successes are summarized above.
+                skill_rel = skill_dir.relative_to(skill_path).as_posix()
+                result.merge_advisories_with_prefix(skill_result, skill_name, skill_rel)
             else:
                 result.merge_with_prefix(skill_result, skill_name)
 

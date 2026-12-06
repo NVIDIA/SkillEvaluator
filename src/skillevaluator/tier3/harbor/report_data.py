@@ -23,7 +23,7 @@ from typing import Any
 
 from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
-from skillevaluator.tier3.harbor import baseline_timeouts
+from skillevaluator.tier3.harbor import baseline_timeouts, stats
 from skillevaluator.tier3.harbor.metrics import (
     CUSTOM_ONLY_METRIC_SET,
     DEFAULT_METRIC_SET,
@@ -858,6 +858,14 @@ def _withheld_attempt_usage(rewards: list[dict[str, Any]]) -> list[dict[str, Any
     return rows
 
 
+def _load_statistics(agent_dir: Path) -> dict[str, Any]:
+    """Read ``statistics.json`` silently: a missing, oversize, linked or malformed file gives no blocks."""
+    raw = _load_bounded_json(agent_dir / "statistics.json", [], artifact="statistics")
+    if not isinstance(raw, dict):
+        return {}
+    return {field: raw[field] for field in stats.RUN_STATISTICS_FIELDS if isinstance(raw.get(field), dict)}
+
+
 def load_agent_data(
     results_dir: Path,
     *,
@@ -1026,6 +1034,8 @@ def load_agent_data(
             custom_lift = _load_bounded_json(custom_lift_file, agent_diagnostics, artifact="custom_lift")
             if custom_lift is not _INVALID_JSON:
                 agent_info["custom_lift"] = custom_lift if isinstance(custom_lift, dict) else {}
+
+        agent_info.update(_load_statistics(agent_dir))
 
         tolerance_record: Any = None
         tolerance_file = agent_dir / baseline_timeouts.RECORD_ARTIFACT
@@ -1272,7 +1282,7 @@ def load_dataset(skill_path: Path | None) -> list[dict[str, Any]]:
         candidate = evals_dir / name
         if candidate.exists():
             try:
-                from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
+                from skillevaluator.tier3.dataset_utils import normalize_dataset_entries, parse_dataset_text
 
                 if candidate.suffix.lower() == ".json":
                     payload = _load_bounded_json(candidate, diagnostics, artifact="dataset")
@@ -1285,9 +1295,7 @@ def load_dataset(skill_path: Path | None) -> list[dict[str, Any]]:
                     if candidate.suffix.lower() == ".jsonl":
                         payload = _load_bounded_jsonl(raw, diagnostics)
                     else:
-                        import yaml
-
-                        payload = yaml.safe_load(raw)
+                        payload = parse_dataset_text(raw.decode("utf-8"), candidate.suffix)
                         try:
                             _validate_json_tree(payload)
                         except _JSONLimitError as exc:
@@ -1335,6 +1343,8 @@ def load_staged_harbor_dataset(results_dir: Path) -> list[dict[str, Any]]:
         entry = _load_bounded_json(entry_file, diagnostics, artifact="staged_entry")
         if not isinstance(entry, dict):
             continue
+        # A planted credential canary is verifier-only: its token must never reach a dataset snapshot or a report.
+        entry.pop("skilleval_canary", None)
         entry_id = entry.get("id")
         identity = f"id:{entry_id}" if entry_id is not None else f"payload:{json.dumps(entry, sort_keys=True)}"
         if identity in seen:

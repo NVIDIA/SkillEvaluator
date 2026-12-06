@@ -45,16 +45,19 @@ from skillevaluator.constants import (
     LIFT_BOOTSTRAP_CONFIDENCE,
     LIFT_BOOTSTRAP_RESAMPLES,
     LIFT_BOOTSTRAP_SEED,
+    LIFT_CI_LOW_PRECISION_WIDTH,
+    LIFT_CI_MIN_PAIRED_CASES,
     QUALITY_CHARS_PER_TOKEN,
     QUALITY_DEFAULT_MIN_SCORE,
     QUALITY_GRADE_THRESHOLDS,
-    QUALITY_RECOMMENDED_MAX_TOKENS,
     QUALITY_SCORE_WEIGHTS,
     TIER3_LIFT_FAIL_THRESHOLD,
     TIER3_LIFT_PASS_THRESHOLD,
     TOKEN_EFFICIENCY_HALF_LIFE,
 )
-from skillevaluator.quality_config import load_quality_config_with_provenance
+from skillevaluator.evaluation.tier3_report import LIFT_INTERVAL_WARNING_TITLE
+from skillevaluator.quality_config import load_quality_config, load_quality_config_with_provenance
+from skillevaluator.reporting.tier3_statistics import LIFT_TITLE, RELIABILITY_TITLE
 from skillevaluator.tier3 import dataset_sufficiency
 from skillevaluator.tier3.eval_core.llm_judge import _ACCURACY_CRITERIA
 from skillevaluator.tier3.harbor.collector import (
@@ -62,7 +65,11 @@ from skillevaluator.tier3.harbor.collector import (
     _wilson_score_interval,
 )
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS, LEGACY_SCORE_POLICY
-from skillevaluator.tier3.harbor.stats import token_efficiency_score
+from skillevaluator.tier3.harbor.stats import (
+    LIFT_CI_ADEQUATE_MIN_CASES,
+    RUN_STATISTICS_FIELDS,
+    token_efficiency_score,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 DOC_PATH = REPO / "docs/metrics-reference.mdx"
@@ -315,6 +322,34 @@ def test_bootstrap_parameters_match_constants() -> None:
     assert int(confidence) / 100 == pytest.approx(LIFT_BOOTSTRAP_CONFIDENCE)
 
 
+def test_lift_precision_thresholds_match_the_code() -> None:
+    match = _one(
+        r"`insufficient` below (\d+) paired cases, `low` below (\d+) paired cases "
+        r"or when the interval is wider than ([\d.]+), and `adequate` otherwise"
+    )
+    insufficient_below, adequate_from, widest = match.groups()
+
+    assert int(insufficient_below) == LIFT_CI_MIN_PAIRED_CASES
+    assert int(adequate_from) == LIFT_CI_ADEQUATE_MIN_CASES
+    assert float(widest) == LIFT_CI_LOW_PRECISION_WIDTH
+
+
+def test_run_statistics_are_documented_where_the_reports_show_them() -> None:
+    assert "<run>/<agent>/statistics.json" in FLAT
+    for field in RUN_STATISTICS_FIELDS:
+        assert f"`{field}" in FLAT, f"the page no longer names the {field} block"
+    # The page quotes the table titles and the warning the reports print.
+    assert f'"{LIFT_TITLE}"' in FLAT
+    assert f'"{RELIABILITY_TITLE}"' in FLAT
+    assert f'"{LIFT_INTERVAL_WARNING_TITLE}"' in FLAT
+
+    rows = _table_rows("Number")
+    shown_in = {name: cells[0] for name, cells in rows.items()}
+    for name in ("Paired-case lift interval", "pass^k"):
+        row = next(cells for label, cells in shown_in.items() if name in label)
+        assert "statistics.json" in row, name
+
+
 def test_pass_rate_difference_units_match_the_artifact() -> None:
     """The JSON row must advertise a fraction, because that is what is written."""
     rows = _table_rows("Number")
@@ -396,7 +431,12 @@ def test_quality_grades_and_minimum_match_constants() -> None:
 def test_token_estimate_divisor_matches_constants() -> None:
     assert int(_every(r"`len\(SKILL\.md\) // (\d+)`", DOC)) == QUALITY_CHARS_PER_TOKEN
     budget = int(_one(r"Over the ([\d,]+) estimated-token budget").group(1).replace(",", ""))
-    assert budget == QUALITY_RECOMMENDED_MAX_TOKENS
+    assert budget == load_quality_config()["efficiency"]["token_budget"]["max_tokens"]
+
+
+def test_description_minimum_matches_the_packaged_quality_config() -> None:
+    minimum = int(_one(r"Description under (\d+) characters").group(1))
+    assert minimum == load_quality_config()["discoverability"]["description_too_short"]["min_chars"]
 
 
 def _quality_score_functions() -> dict[str, ast.FunctionDef]:
@@ -464,7 +504,7 @@ def _deduction_amounts_by_area() -> dict[str, set[int]]:
             if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "deduct"):
                 continue
             if not (call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, int)):
-                continue  # config-driven amount; covered by the reliability test instead
+                continue  # config-driven amount; the tests add it from the packaged quality config
             target = call.func.value
             if isinstance(target, ast.Attribute) and target.attr in areas:
                 amounts[target.attr].add(call.args[0].value)
@@ -480,6 +520,10 @@ def _documented_amounts(cell: str) -> set[int]:
 def test_tier1_deduction_amounts_are_fully_documented() -> None:
     """Every deduction size the scorer can apply appears in the page, and vice versa."""
     source = _deduction_amounts_by_area()
+    # Rule sections named after an area take their deduction from the packaged quality config.
+    packaged = load_quality_config()
+    for area in ("correctness", "discoverability", "efficiency"):
+        source[area] |= {int(rule["points"]) for rule in packaged.get(area, {}).values()}
     rows = _table_rows("Area")
     documented = {area.lower(): _documented_amounts(cells[1]) for area, cells in rows.items() if len(cells) > 1}
 
@@ -504,6 +548,11 @@ def test_type_specific_table_lists_every_type_specific_deduction() -> None:
     from the page while another check of the same size keeps the size present.
     """
     source = Counter(_literal_deduct_amounts(_quality_score_functions()["_check_type_specific"]))
+    # The resource-documentation checks take their deduction from the packaged quality config.
+    correctness = load_quality_config()["correctness"]
+    source.update(
+        int(correctness[rule]["points"]) for rule in ("resource_docs", "lib_resource_docs", "script_docs", "api_docs")
+    )
 
     documented: Counter[int] = Counter()
     for cells in _table_rows("Skill type").values():

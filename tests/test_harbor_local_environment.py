@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -15,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
+from harbor.environments.factory import EnvironmentFactory
 from harbor.models.task.config import ArtifactConfig, EnvironmentConfig
 from harbor.models.task.task import Task
 from harbor.models.trial.config import AgentConfig
@@ -23,8 +25,16 @@ from harbor.trial.artifact_handler import ArtifactHandler
 from harbor.trial.trial import Trial
 from harbor.verifier.verifier import Verifier
 
-from skillevaluator.tier3.harbor import local_sandbox
+from skillevaluator.tier3.harbor import LOCAL_ENV_IMPORT_PATH, local_sandbox
 from skillevaluator.tier3.harbor.local_environment import SkillEvaluatorLocalEnvironment
+
+
+def test_harbor_preflight_accepts_the_local_runtime_options() -> None:
+    EnvironmentFactory.run_preflight(
+        type=None,
+        import_path=LOCAL_ENV_IMPORT_PATH,
+        kwargs={"runtime_agent": "codex", "sandbox_mode": "seatbelt"},
+    )
 
 
 @pytest.fixture
@@ -33,7 +43,8 @@ def local_output_environment(tmp_path: Path) -> SkillEvaluatorLocalEnvironment:
     environment_dir.mkdir()
     runtime_root = tmp_path / "runtime"
     runtime_root.mkdir()
-    paths = TrialPaths(tmp_path / "trial")
+    # Host paths can contain the same components as the virtual runtime roots.
+    paths = TrialPaths(tmp_path / "workspace" / "tests" / "trial")
     paths.mkdir()
     return SkillEvaluatorLocalEnvironment(
         environment_dir=environment_dir,
@@ -417,6 +428,79 @@ def test_raw_path_rewrite_ignores_url_and_local_path_suffixes(tmp_path: Path) ->
     assert rewritten == f'"{local_tests}{os.sep}api" "https://example.invalid/tests/api" "{local_tests}/api"'
 
 
+@pytest.mark.skipif(os.name == "nt", reason="local subprocess backend requires POSIX")
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "option,suffix", [("", "/answer.txt"), ("-I", "/include"), ("-C", ""), ("-o", "/a.out"), ("-abc", "/answer.txt")]
+)
+def test_shell_paths_are_mapped_once_with_overlapping_roots(
+    local_output_environment: SkillEvaluatorLocalEnvironment,
+    tmp_path: Path,
+    quote: str,
+    reverse: bool,
+    option: str,
+    suffix: str,
+) -> None:
+    environment = local_output_environment
+    target = tmp_path / "workspace" / "tests" / "quote ' \" $ `"
+    mappings = [("/logs", target / "logs"), ("/logs/agent", target / "agent"), ("/workspace", target / "workspace")]
+    environment._path_map = lambda: list(reversed(mappings)) if reverse else mappings
+    operands = [f"{quote}{option}{remote}{suffix}{quote}" for remote, _ in mappings]
+    rewritten = environment._rewrite_command("printf '%s\\n' " + " ".join(operands))
+
+    result = subprocess.run(["bash", "-c", rewritten], capture_output=True, text=True, timeout=10)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"{option}{local}{suffix}" for _, local in mappings]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="local subprocess backend requires POSIX")
+def test_shell_paths_preserve_host_paths_and_adjacent_text(
+    local_output_environment: SkillEvaluatorLocalEnvironment,
+) -> None:
+    environment = local_output_environment
+    operands = [
+        str(environment._tmp / "tests" / "archive.tar"),
+        str(environment._workspace / "logs" / "answer.txt"),
+        str(environment._runtime_root / "workspace" / "bin"),
+        "-I" + str(environment._workspace / "include"),
+        "https://example.invalid/tests/eval.py",
+        "https://example.invalid/-I/workspace/include",
+        "prefix/workspace/answer.txt",
+        "prefix-I/workspace/include",
+        "./-I/workspace/include",
+        "--include/workspace/include",
+        "项目/workspace/answer.txt",
+        "/workspace-other/answer.txt",
+        "/testsuite/eval.py",
+    ]
+    command = "printf '%s\\n' " + " ".join(shlex.quote(operand) for operand in operands)
+
+    result = subprocess.run(
+        ["bash", "-c", environment._rewrite_command(command)], capture_output=True, text=True, timeout=10
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == operands
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal POSIX host roots")
+def test_resolve_path_preserves_host_root_before_virtual_mapping(
+    local_output_environment: SkillEvaluatorLocalEnvironment,
+) -> None:
+    environment = local_output_environment
+    environment._root = Path("/workspace/ci/run")
+    environment._workspace = environment._root / "workspace"
+    environment.trial_paths = TrialPaths(environment._root / "trial")
+    host_path = environment.trial_paths.trial_dir / "agent" / "work"
+
+    assert environment._resolve_path(str(host_path)) == host_path
+    assert environment._resolve_path("/workspace/other/x") == environment._workspace / "other/x"
+    with pytest.raises(ValueError, match="outside the local run directory"):
+        environment._resolve_path("/workspace/ci/run/trial/../../../etc/passwd")
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(os.name == "nt", reason="local subprocess backend requires POSIX")
 @pytest.mark.parametrize("secret_name", ["SANDBOX_TOKEN", "MYSECRET", "SOMEKEY", "AUTHENTICATION"])
@@ -614,6 +698,46 @@ def test_real_contained_filtered_download_preserves_literal_names_and_source(
                 }
             )
             assert _contained_transfer_files(target) == {**expected, "retained.txt": b"existing unrelated output\n"}
+            assert _contained_transfer_files(source) == payload
+            assert set(environment._root.rglob("*")) == before
+        finally:
+            await environment.stop(delete=False)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS bsdtar generates AppleDouble metadata entries")
+@pytest.mark.parametrize("method", ["download_dir_with_exclusions", "download_dir_filtered"])
+def test_contained_download_keeps_authored_dot_underscore_files_without_generated_metadata(
+    local_output_environment: SkillEvaluatorLocalEnvironment, tmp_path: Path, method: str
+) -> None:
+    environment = local_output_environment
+    payload = {"keep.txt": b"selected contents\n", "._authored.txt": b"user-authored contents\n"}
+    target = tmp_path / "downloaded"
+    target.mkdir()
+    (target / "retained.txt").write_bytes(b"existing unrelated output\n")
+
+    async def exercise() -> None:
+        await environment.start()
+        try:
+            source = environment._resolve_path("/workspace/export")
+            source.mkdir()
+            for name, data in payload.items():
+                (source / name).write_bytes(data)
+            # Directory metadata creates a synthetic ._. member; selected-file
+            # metadata creates ._keep.txt even though no such source file exists.
+            for path in (source, source / "keep.txt"):
+                subprocess.run(
+                    ["/usr/bin/xattr", "-w", "com.skillevaluator.transfer-test", "metadata", str(path)],
+                    check=True,
+                    capture_output=True,
+                )
+            before = set(environment._root.rglob("*"))
+            options = {"exclude": []} if method == "download_dir_with_exclusions" else {"include": ["*.txt"]}
+
+            await getattr(environment, method)(source_dir="/workspace/export", target_dir=target, **options)
+
+            assert _contained_transfer_files(target) == {**payload, "retained.txt": b"existing unrelated output\n"}
             assert _contained_transfer_files(source) == payload
             assert set(environment._root.rglob("*")) == before
         finally:

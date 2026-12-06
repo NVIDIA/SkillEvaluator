@@ -46,6 +46,9 @@ from skillevaluator.tier3.case_ids import (
     validate_output_directory_path,
 )
 from skillevaluator.tier3.harbor import DEFAULT_LLM_VERIFIER_TIMEOUT_SEC
+from skillevaluator.tier3.harbor.credential_policy import (
+    VERIFIER_JUDGE_MODEL_ENV_VARS as _VERIFIER_JUDGE_MODEL_ENV_VARS,
+)
 from skillevaluator.tier3.harbor.secure_copy import (
     copy_file_secure,
     copytree_secure,
@@ -67,6 +70,7 @@ from skillevaluator.utils.path_security import (
 from skillevaluator.utils.process_environment import child_process_env
 from skillevaluator.utils.redaction import is_sensitive_key, redact_sensitive_text
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -83,10 +87,16 @@ _VERIFIER_FILES = (
     _EVAL_CORE_DIR / "checks.py",
     _EVAL_CORE_DIR / "secret_redaction.py",
     _EVAL_CORE_DIR / "codex_tool_call_normalizer.py",
+    _EVAL_CORE_DIR / "hermes_tool_call_normalizer.py",
     _EVAL_CORE_DIR / "character_facts.py",
     _EVAL_CORE_DIR.parent.parent / "evidence.py",
 )
 _EVALUATOR_TESTS_SUBDIR = "skill_evaluator"
+# The verifier-only entry key that carries a planted credential canary. Kept as a literal so task generation never
+# imports the scanner; tests pin it to plugin_security.CANARY_ENTRY_KEY.
+_CANARY_ENTRY_KEY = "skilleval_canary"
+# The canary scanner is staged beside the verifier only for tasks that plant a canary.
+_CANARY_SCANNER_FILE = _EVAL_CORE_DIR / "plugin_security.py"
 # Harbor's agent setup checks each prerequisite command (curl, bash, pgrep, rg,
 # stdbuf) in every trial and apt-installs the missing ones. Claude Code's setup
 # needs pgrep, so procps in every generated image removes that per-trial apt
@@ -241,7 +251,6 @@ _COMPOSE_ALLOWED_BUILD_KEYS = frozenset(
 )
 _COMPOSE_ALLOWED_NETWORK_KEYS = frozenset({"attachable", "enable_ipv4", "enable_ipv6", "internal", "labels"})
 _COMPOSE_ALLOWED_VOLUME_KEYS = frozenset({"labels"})
-_VERIFIER_JUDGE_MODEL_ENV_VARS = frozenset({"LLM_JUDGE_MODEL", "SKILL_EVAL_JUDGE_MODEL"})
 # Fallback models and the opt-in fallback and retry policies of the standard judges.
 _VERIFIER_JUDGE_FALLBACK_ENV_VARS = frozenset(
     {
@@ -260,6 +269,8 @@ _VERIFIER_BUDGET_ENV_VARS = frozenset(
         "SKILL_EVAL_BEHAVIOR_CHECK_BUDGET",
         "SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT",
         "SKILL_EVAL_GOAL_ACCURACY_BUDGET",
+        "SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC",
+        "SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC",
     }
 )
 _VERIFIER_RETRY_ENV_VARS = frozenset(
@@ -858,6 +869,28 @@ def _is_runtime_evaluator_directory(path: Path) -> bool:
     return any(os.path.lexists(path / f"dataset{extension}") for extension in DATASET_EXTENSIONS)
 
 
+def _is_member_dataset_path(path: Path, source_root: Path) -> bool:
+    """Return whether *path* is in an evaluator directory of *source_root* or of a skill inside it.
+
+    Applies the agent-visible skill copy's rule (see ``_runtime_skill_copy_ignore``)
+    to an authored source staged as repository context: ``evals/``, or a legacy
+    ``eval/`` holding a dataset, directly under the source root or under any
+    directory with a skill manifest.
+    """
+    root = Path(os.path.abspath(source_root))  # noqa: PTH100 -- lexical, as the repository walk
+    try:
+        parts = Path(os.path.abspath(path)).relative_to(root).parts  # noqa: PTH100
+    except ValueError:
+        return False
+    owner = root
+    for part in parts:
+        candidate = owner / part
+        if (owner == root or _skill_manifest(owner) is not None) and _is_runtime_evaluator_directory(candidate):
+            return True
+        owner = candidate
+    return False
+
+
 def _runtime_skill_copy_ignore(skill_root: Path, excluded_roots: Sequence[Path] = ()):
     """Build a root-aware ignore callback for an agent-visible skill copy."""
 
@@ -1305,6 +1338,15 @@ def _stage_repo_context(
     if not source_skill_path:
         return {"mode": "none", "files": []}
 
+    authored_source = False
+    if mode == "full":
+        from skillevaluator.tier3.plugin_execution import runtime_source_path
+
+        authored = runtime_source_path(source_skill_path)
+        if authored != source_skill_path:
+            authored_source = True
+            excluded_roots = (*excluded_roots, authored / "evals")
+        source_skill_path = authored
     source_skill_path = source_skill_path.resolve()
     skill_md = _skill_manifest(source_skill_path)
     repo_root = resolve_repo_context_root(source_skill_path)
@@ -1342,7 +1384,10 @@ def _stage_repo_context(
             repo_root,
             authenticated_output_roots,
             resolved_excluded_roots,
-            lambda path: publication_source_path_is_excluded(source_skill_path, path),
+            lambda path: (
+                publication_source_path_is_excluded(source_skill_path, path)
+                or (authored_source and _is_member_dataset_path(path, source_skill_path))
+            ),
         ):
             if _is_excluded_output(src):
                 continue
@@ -1749,21 +1794,10 @@ def prebuild_task_environments(dataset_dirs: list[Path]) -> int:
 
 def _load_evals(evals_path: Path) -> list[dict[str, Any]]:
     """Load normalized dataset entries from evals.json/jsonl/yaml."""
-    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
+    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries, parse_dataset_text
 
     payload = _read_regular_evals_file(evals_path).decode("utf-8")
-    suffix = evals_path.suffix.casefold()
-    if suffix == ".jsonl":
-        data: Any = [json.loads(line) for raw_line in payload.splitlines() if (line := raw_line.strip())]
-    elif suffix in {".yaml", ".yml"}:
-        import yaml
-
-        data = yaml.safe_load(payload)
-    elif suffix == ".json":
-        data = json.loads(payload)
-    else:
-        raise ValueError(f"Unsupported dataset format: {suffix}")
-    return normalize_dataset_entries(data)
+    return normalize_dataset_entries(parse_dataset_text(payload, evals_path.suffix))
 
 
 def _evaluator_node_fingerprint(metadata: os.stat_result) -> tuple[int, int, int, int, int, int, int]:
@@ -2221,6 +2255,7 @@ def _write_task_toml(
     task_resources: dict[str, int] | None = None,
     agent_workdir: str | None = None,
     arm_suffix: str = "",
+    canary_env: dict[str, str] | None = None,
 ) -> None:
     entry_id = entry.get("id", "unknown")
     expected_skill = entry.get("expected_skill") or "none"
@@ -2268,7 +2303,9 @@ network_mode = "public"
 skills_dir = "/workspace/skills"
 """
 
-    content += _runtime_env_toml_block(runtime_env)
+    # The planted canary variable reaches the agent's environment only: MCP validation below and the verifier
+    # environment keep the operator's own variables.
+    content += _runtime_env_toml_block({**(runtime_env or {}), **(canary_env or {})})
     content += _pre_agent_setup_healthcheck_toml_block(pre_agent_setup)
 
     if mcp_servers:
@@ -2359,6 +2396,7 @@ def _write_entry_json(
     custom_grader: bool = False,
     evaluated_skill: str | None = None,
     agent_workdir: str | None = "/workspace",
+    canary: dict[str, Any] | None = None,
 ) -> None:
     tests_dir = task_dir / "tests"
     tests_dir.mkdir(parents=True, exist_ok=True)
@@ -2368,7 +2406,8 @@ def _write_entry_json(
             raise ValueError("SkillEvaluator default grading requires a trusted evaluated skill identity")
         trusted_identity["evaluated_skill"] = evaluated_skill
     entry_with_flag = {
-        **entry,
+        # Only the evaluator plants a canary: the verifier reads this key, so an authored one is never kept.
+        **{key: value for key, value in entry.items() if key != _CANARY_ENTRY_KEY},
         **trusted_identity,
         "has_skill": has_skill,
         "skill_workspace_mode": workspace_mode,
@@ -2379,6 +2418,8 @@ def _write_entry_json(
         # determines the security check's immutable output-directory scope.
         "agent_workdir": _validated_agent_workdir(agent_workdir),
     }
+    if canary is not None:
+        entry_with_flag[_CANARY_ENTRY_KEY] = canary
     (tests_dir / "entry.json").write_text(json.dumps(entry_with_flag, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -2431,12 +2472,16 @@ def _replace_evaluator_tests_dir(task_dir: Path) -> Path:
     return evaluator_dir
 
 
-def _copy_verifier(task_dir: Path) -> None:
-    """Copy verifier code into a clean evaluator-owned tests subdirectory."""
+def _copy_verifier(task_dir: Path, *, canary_scanner: bool = False) -> None:
+    """Copy verifier code into a clean evaluator-owned tests subdirectory.
+
+    ``canary_scanner`` also stages the credential canary scanner, for tasks that plant a canary.
+    """
     tests_dir = task_dir / "tests"
     tests_dir.mkdir(parents=True, exist_ok=True)
     evaluator_dir = _replace_evaluator_tests_dir(task_dir)
-    for src in _VERIFIER_FILES:
+    sources = (*_VERIFIER_FILES, _CANARY_SCANNER_FILE) if canary_scanner else _VERIFIER_FILES
+    for src in sources:
         if src.exists():
             shutil.copy2(src, evaluator_dir / src.name)
         else:
@@ -2969,8 +3014,6 @@ def _dockerfile_resolved_build_context_sources(
 
 def _compose_build_arg_overrides(env_dir: Path, dockerfile: Path) -> dict[str, str | None]:
     """Return literal build-arg overrides for Compose services that build *dockerfile*."""
-    import yaml
-
     compose_files = [env_dir / name for name in ("docker-compose.yaml", "docker-compose.yml")]
     compose_files = [compose for compose in compose_files if compose.is_file()]
     if not compose_files:
@@ -2979,8 +3022,8 @@ def _compose_build_arg_overrides(env_dir: Path, dockerfile: Path) -> dict[str, s
     overrides: dict[str, str | None] = {}
     for compose in compose_files:
         try:
-            content = yaml.safe_load(compose.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError) as exc:
+            content = load_bounded_yaml(compose.read_text(encoding="utf-8"), last_key_wins=True)
+        except (OSError, StructuredDataError) as exc:
             raise ValueError(f"Cannot safely resolve custom Docker Compose build args: {exc}") from exc
         services = content.get("services", {}) if isinstance(content, dict) else {}
         if not isinstance(services, dict):
@@ -3182,9 +3225,7 @@ def _ensure_empty_compose_input_compatibility(env_dir: Path, *, has_input: bool)
     compose_path = _custom_compose_path(env_dir)
     if compose_path is None:
         return
-    import yaml
-
-    content = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    content = load_bounded_yaml(compose_path.read_text(encoding="utf-8"), last_key_wins=True)
     services = content.get("services", {}) if isinstance(content, dict) else {}
     recipes: list[tuple[Path, Path | None, str | None, dict[str, str | None], bool, set[str]]] = []
     for service in services.values():
@@ -3454,11 +3495,9 @@ def _validate_and_sanitize_custom_compose(
     don't need host ports — the main container reaches them via the compose
     network hostname (e.g. ``postgres:5432``).
     """
-    import yaml
-
     try:
-        content = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+        content = load_bounded_yaml(compose_path.read_text(encoding="utf-8"), last_key_wins=True)
+    except (OSError, StructuredDataError) as exc:
         raise ValueError(f"Custom Docker Compose file cannot be read safely: {exc}") from exc
     if not isinstance(content, dict):
         raise ValueError("Custom Docker Compose file must contain a top-level mapping")
@@ -3548,6 +3587,8 @@ def _validate_and_sanitize_custom_compose(
     _validate_compose_interpolation(content, allowed_env)
 
     if changed and sanitize:
+        import yaml
+
         compose_path.write_text(yaml.dump(content, default_flow_style=False), encoding="utf-8")
 
 
@@ -4205,6 +4246,7 @@ def _write_dockerfile(
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     grading_mode: str = "default",
+    canary: dict[str, Any] | None = None,
 ) -> None:
     """Generate a Dockerfile that installs skills into the container.
 
@@ -4213,6 +4255,9 @@ def _write_dockerfile(
       2. Pre-built base image (when *base_image* is set) -- only COPY layers
       3. ``scripts/requirements.txt`` + ``scripts/apt-packages.txt`` -- auto-detected deps
       4. Default generic Dockerfile
+
+    ``canary`` is a planted credential canary spec: its decoy is staged into the build context and copied into the
+    workspace by every one of these Dockerfiles.
     """
     env_dir = task_dir / "environment"
     env_dir.mkdir(parents=True, exist_ok=True)
@@ -4303,12 +4348,21 @@ def _write_dockerfile(
         if skill_path is not None
         else None
     )
+    if canary is not None:
+        from skillevaluator.tier3.plugin_canary import CANARY_CONTEXT_DIR, stage_canary_context
+
+        # These lines reach every Dockerfile flavor, including after the final input projection.
+        agent_config_lines += stage_canary_context(env_dir, canary)
 
     if custom_env_dir and custom_env_dir.exists():
         private_custom_env = tempfile.TemporaryDirectory(prefix="skillevaluator-custom-environment-")
         staged_custom_env = Path(private_custom_env.name) / "environment"
         try:
             copytree_secure(custom_env_dir, staged_custom_env, allowed_root=evals_dir)
+            if canary is not None and (staged_custom_env / CANARY_CONTEXT_DIR).exists():
+                raise ValueError(
+                    f"Authored environment/{CANARY_CONTEXT_DIR} conflicts with the planted credential canary"
+                )
             if not has_skill and skill_path:
                 _check_custom_environment_does_not_stage_target(staged_custom_env, skill_path)
 
@@ -4597,6 +4651,15 @@ def _prepare_native_environment(
     """Stage SkillEvaluator runtime additions into a copied native Harbor task."""
     env_dir = task_dir / "environment"
     env_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        (env_dir / "repo-context.json").lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError(
+            f"native Harbor task '{task_dir.name}' environment must not contain repo-context.json; "
+            "that path is reserved for generated repository-context metadata"
+        )
     if not has_skill and not baseline_aliases_prevalidated:
         _check_baseline_skill_candidates_do_not_alias_target(
             skill_path,
@@ -6218,6 +6281,8 @@ def _generate_harbor_tasks_into(
     agent_workdir: str | None = None,
     baseline_aliases_prevalidated: bool = False,
     arm_suffix: str = "",
+    plant_canary: bool = False,
+    canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
     """Generate Harbor task directories inside a private output directory.
 
@@ -6246,6 +6311,9 @@ def _generate_harbor_tasks_into(
             defaults.
         agent_workdir: Optional default working directory for agent command
             execution inside the Harbor task environment.
+        plant_canary: Plant a random credential canary in every generated task: a decoy file in the workspace, an
+            environment variable and a verifier-only entry that the verifier scores. Off by default.
+        canary_mcp_servers: Names of the MCP servers a planted canary's spec covers.
 
     Returns:
         List of generated task directory paths.
@@ -6305,6 +6373,18 @@ def _generate_harbor_tasks_into(
             shutil.rmtree(task_dir)
         task_dir.mkdir(parents=True)
 
+        # Every task gets its own token. The decoy's roots are /workspace and a non-root agent working directory.
+        canary = None
+        if plant_canary:
+            from skillevaluator.tier3.plugin_canary import prepare_canary_entry
+
+            canary = prepare_canary_entry(
+                {},
+                plant=True,
+                workspace_roots=("/workspace", *((agent_workdir,) if agent_workdir not in (None, "/") else ())),
+                mcp_servers=canary_mcp_servers,
+            )
+
         _write_instruction(task_dir, normalized_entry.get("question", ""))
         _write_task_toml(
             task_dir,
@@ -6317,8 +6397,9 @@ def _generate_harbor_tasks_into(
             task_resources=task_resources,
             agent_workdir=agent_workdir,
             arm_suffix=arm_suffix,
+            canary_env=canary.environment if canary is not None else None,
         )
-        _copy_verifier(task_dir)
+        _copy_verifier(task_dir, canary_scanner=canary is not None)
         custom_grader = _copy_custom_grader(task_dir, skill_path, grading_mode, evals_dir=evals_dir)
         _write_entry_json(
             task_dir,
@@ -6330,6 +6411,7 @@ def _generate_harbor_tasks_into(
             custom_grader=custom_grader,
             evaluated_skill=(skill_path.name if grading_mode in ("default", "default_plus_custom") else None),
             agent_workdir=agent_workdir or "/workspace",
+            canary=canary.spec if canary is not None else None,
         )
         _write_test_sh(task_dir, grading_mode=grading_mode, custom_grader=custom_grader)
 
@@ -6352,6 +6434,7 @@ def _generate_harbor_tasks_into(
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             grading_mode=grading_mode,
+            canary=canary.spec if canary is not None else None,
         )
 
         task_dirs.append(case_id)
@@ -6487,11 +6570,9 @@ def _native_projection_entry_ids(native_dir: Path) -> tuple[str, ...]:
 
 def _decode_projection_config(payload: bytes) -> tuple[dict[str, Any], bool]:
     """Decode only the source-selection hint from already-secured config bytes."""
-    import yaml
-
     try:
-        raw = yaml.safe_load(payload.decode("utf-8"))
-    except (UnicodeError, yaml.YAMLError):
+        raw = load_bounded_yaml(payload.decode("utf-8"), last_key_wins=True)
+    except (UnicodeError, StructuredDataError):
         return {}, False
     if not isinstance(raw, dict):
         return {}, False
@@ -6508,9 +6589,7 @@ def _evaluator_projection_selection(
     bind_full_evidence_sources: bool,
 ) -> _EvaluatorProjectionSelection:
     """Resolve the evaluator projection and a post-copy selection signature."""
-    import yaml
-
-    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries
+    from skillevaluator.tier3.dataset_utils import normalize_dataset_entries, parse_dataset_text
     from skillevaluator.tier3.evals_config import CONFIG_FILENAMES, MAX_EVALS_CONFIG_BYTES
 
     evals_dir = skill_path / "evals"
@@ -6539,18 +6618,9 @@ def _evaluator_projection_selection(
         dataset_payload = _read_regular_evals_file(dataset_path, allowed_root=evals_dir)
         dataset_digest = hashlib.sha256(dataset_payload).hexdigest()
         try:
-            decoded = dataset_payload.decode("utf-8")
-            suffix = dataset_path.suffix.casefold()
-            if suffix == ".jsonl":
-                raw_entries: Any = [json.loads(line) for raw_line in decoded.splitlines() if (line := raw_line.strip())]
-            elif suffix in {".yaml", ".yml"}:
-                raw_entries = yaml.safe_load(decoded)
-            elif suffix == ".json":
-                raw_entries = json.loads(decoded)
-            else:
-                raise ValueError(f"Unsupported dataset format: {suffix}")
+            raw_entries = parse_dataset_text(dataset_payload.decode("utf-8"), dataset_path.suffix)
             entries = normalize_dataset_entries(raw_entries)
-        except (UnicodeError, TypeError, ValueError, yaml.YAMLError):
+        except (UnicodeError, TypeError, ValueError):
             # Invalid datasets do not have a meaningful fixture selection. Copy
             # the dataset itself and let normal task staging report its error.
             dataset_valid = False
@@ -6755,8 +6825,13 @@ def generate_harbor_tasks(
     evaluator_skill_path: Path | None = None,
     _baseline_alias_validation: _BaselineAliasValidation | None = None,
     arm_suffix: str = "",
+    plant_canary: bool = False,
+    canary_mcp_servers: Sequence[str] = (),
 ) -> list[Path]:
-    """Generate tasks from one private evals snapshot, then publish exactly."""
+    """Generate tasks from one private evals snapshot, then publish exactly.
+
+    ``plant_canary`` plants a random credential canary in every task (see ``_generate_harbor_tasks_into``).
+    """
     _reject_baseline_pre_agent_setup(with_skill=with_skill, pre_agent_setup=pre_agent_setup)
 
     if not isinstance(arm_suffix, str):
@@ -6786,6 +6861,8 @@ def generate_harbor_tasks(
                 evaluator_skill_path=private_skill_path,
                 _baseline_alias_validation=_baseline_alias_validation,
                 arm_suffix=arm_suffix,
+                plant_canary=plant_canary,
+                canary_mcp_servers=canary_mcp_servers,
             )
     if find_evals_file(evaluator_skill_path) is None:
         raise FileNotFoundError(f"No evals dataset found in {evaluator_skill_path / 'evals'}")
@@ -6855,6 +6932,8 @@ def generate_harbor_tasks(
             agent_workdir=agent_workdir,
             baseline_aliases_prevalidated=baseline_aliases_prevalidated,
             arm_suffix=arm_suffix,
+            plant_canary=plant_canary,
+            canary_mcp_servers=canary_mcp_servers,
         )
         relative_tasks = [task.relative_to(private_output) for task in private_tasks]
         if output_requires_provenance:

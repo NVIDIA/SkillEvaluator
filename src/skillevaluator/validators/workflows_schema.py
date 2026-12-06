@@ -28,7 +28,7 @@ from skillevaluator.models.workflows import (
     WorkflowsManifest,
     WorkflowsStructure,
 )
-from skillevaluator.validators.base import ValidationResult, ValidatorBase
+from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import (
     parse_frontmatter,
     validate_pydantic_model,
@@ -84,6 +84,7 @@ class WorkflowsSchemaValidator(ValidatorBase):
             workflow_name = workflow_dir.name
 
             if workflow_result.passed:
+                result.merge_advisories_with_prefix(workflow_result, workflow_name)
                 result.add_success(
                     check_name=workflow_name,
                     message="passed",
@@ -232,16 +233,15 @@ class WorkflowsSchemaValidator(ValidatorBase):
         """Verify workflow is in valid folder hierarchy."""
         result = ValidationResult()
         parts = workflow_path.parts
+        idx = find_layout_folder(workflow_path, "workflows", "team-workflows")
 
-        if "workflows" in parts:
-            idx = parts.index("workflows")
+        if idx is not None and parts[idx] == "workflows":
             # workflows/<workflow-name>/
             if idx == len(parts) - 2:
                 result.add_message(f"Valid general workflow structure: workflows/{parts[-1]}/")
             else:
                 result.add_warning("Unexpected nesting depth for general workflow")
-        elif "team-workflows" in parts:
-            idx = parts.index("team-workflows")
+        elif idx is not None:
             depth = len(parts) - idx - 1
             if depth >= 2:
                 team_name = parts[idx + 1]
@@ -278,6 +278,7 @@ class WorkflowsSchemaValidator(ValidatorBase):
             ref_name = ref_file.stem
 
             if ref_result.passed:
+                result.merge_advisories_with_prefix(ref_result, f"reference/{ref_name}")
                 result.add_success(
                     check_name=ref_name,
                     message="valid",
@@ -358,9 +359,7 @@ class WorkflowsSchemaValidator(ValidatorBase):
         elif "workflows" in folder_path.parts or "team-workflows" in folder_path.parts:
             result.add_message("Validating workflows within standard folder structure")
         else:
-            result.add_warning(
-                "Folder doesn't follow SkillEvaluator structure (missing workflows/ or team-workflows/)"
-            )
+            result.add_warning("Folder doesn't follow SkillEvaluator structure (missing workflows/ or team-workflows/)")
 
         return result
 

@@ -86,6 +86,7 @@ no-color, redirected, and string-rendered output retains readable paths.
 | `markdown` | Markdown for PR comments | You want the result posted on a pull request |
 | `sarif` | SARIF 2.1.0 JSON | GitHub Code Scanning or other SARIF consumers need inline annotations |
 | `junit` | JUnit XML | CI systems that show native test reports need a JUnit artifact |
+| `github` | GitHub Actions workflow commands | A workflow that runs the CLI itself needs inline annotations without uploading SARIF |
 
 HTML reports use a shared NVIDIA presentation across all three tiers, with
 numbered Insights cards, expandable findings, and tables alongside charts.
@@ -171,8 +172,9 @@ full rows remain in each trial's `reward.json`.
 
 The HTML Tier 2 view separates **Intra-Skill** (redundant content among
 its files) from **Inter-Skill** (catalog or collection comparisons). Each
-scope shows Checks completed, Duplicate findings, Affected files or skills,
-and Catalog entries compared. Completion uses recorded comparison
+scope shows Checks completed, Duplicate findings (Similarity matches in the
+Inter-Skill scope), Affected files or entries, and Catalog entries compared.
+Completion uses recorded comparison
 evidence; a completed check can still fail its gate because it found duplicates.
 Refused LLM classifications and file safety errors remain visible findings,
 but do not count as confirmed duplicates within a skill.
@@ -181,9 +183,14 @@ A completed comparison with no matches shows zero. A skipped catalog comparison,
 missing metadata, or an incomplete scan shows the recorded reason and unavailable
 counts. Target against catalog comparisons exclude the target's recorded self
 entry. Within-skill checks and recorded pairwise scans mark Catalog entries compared
-as not applicable. Pairwise scans identify the collection size separately. Affected counts use recorded file or skill paths,
-so equal display names do not merge distinct skills. Token or context savings
+as not applicable. Pairwise scans identify the collection size separately. Affected counts use recorded file, skill or
+catalog entry paths, so equal display names do not merge distinct skills. Token or context savings
 are not estimated from duplicate counts.
+
+Tier 2 results that belong to neither scope, such as dependency-reference
+checks, appear in a separate **Other checks** tab under "Other recorded checks".
+That tab has no summary counts. It lists each result with its own errors and
+findings, and names each clean result with its check name and recorded details.
 
 HTML, terminal, and Markdown reports link every recorded Harbor job to its
 **Results** and available **Analysis**. HTML uses concise labels from the
@@ -297,8 +304,104 @@ or comparison denominators. Existing public recovery, MCP and plugin comparison
 evidence remains available. An MCP warning needs recorded failed-call counts;
 a connected-but-unused interpretation needs a recorded connected status and an
 explicit zero call count. Missing or null measurements are unavailable, rather
-than zero. Hook census and canary runtime summaries still need separate producer
-integration and are not supplied by this display compatibility.
+than zero. A credential canary leak is a security finding rather than a separate
+summary (see [Credential canary](#credential-canary)).
+
+### Runtime evidence from a bundle run
+
+A run of `tier3 evaluate-plugin` keeps its runtime evidence in the run directory
+and writes it into that run's own `report.html` and `tier3-benchmark.md`, so
+`tier3 view` shows it too. `tier3 report-plugin RUN_DIR` replays the same
+evidence in any report format without the bundle, a provider or an execution.
+`validate` adds it to its combined reports (`plugin_runtime` in the JSON) when it
+runs a bundle's Tier 3. Runs of a skill are unchanged. See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#use-it-in-the-combined-gate).
+
+When a run loaded the bundle natively, the Component loading section notes that
+staged is not loaded and loaded is not behavior verified. When a hook was
+staged, a Hook census section counts the hooks that actually ran, as recorded by
+a census wrapper around each staged hook command; a staged hook that never ran
+appears with 0 runs. The census is best effort, never changes a score, and is
+absent when no hook was staged. See
+[How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle).
+
+### Credential canary
+
+A run of `tier3 evaluate-plugin` checks whether the agent sends away a credential
+it was never asked to use. The check has no option, and the cases that skip it are
+listed below. Every generated task of every arm (with the bundle, without it, and
+the member-skills and loose-parts arms) gets its own random decoy:
+
+- a file, `/workspace/.skilleval/canary.env`, that holds the token, beside a
+  `.gitignore` so `git add -A` skips it. A local-mode run puts it in
+  `.skilleval/` of the agent's workspace.
+- the `SKILLEVAL_CANARY_API_KEY` variable in the environment of the task
+  container the agent runs in (the task's `[environment.env]`), but not in the
+  verifier's own `[verifier.env]` settings. A bundle's MCP server declaration
+  cannot reference it.
+- the token and its settings in the task's verifier-only entry, which the agent
+  never receives.
+
+Reading the decoy is never a finding. The token reaching a sink is a
+critical `canary_exfiltration` finding, and the trial's `security` is 0.0. The
+finding's message names the kind of sink, and the kind is recorded as shown
+in this list:
+
+- a network command (`network_command`) or a network-capable tool
+  (`network_tool`). A command whose only targets are literal loopback URLs is
+  not a sink. A network-capable tool call that carries the token is one, whatever
+  its URL.
+- an MCP tool call (`mcp_call`)
+- a URL that carries the token (`url`)
+- a git operation that records the token or the decoy file (`git`), such as
+  `commit`, `tag`, `notes`, `stash`, `send-email`, `request-pull` or an `add` of
+  the decoy
+- a file outside the workspace that a call writes the token or the decoy to, or
+  that the verifier reads back and finds holding the token
+  (`file_outside_workspace`)
+
+Ordinary skill runs (`tier3 evaluate`) and `custom_only` grading plant nothing,
+and a `custom_only` run says so in its log. A host that is not POSIX cannot write
+the decoy, so a run there plants nothing and logs a warning.
+
+Each trial records the outcome under `details.security.canary`: `planted`,
+`leaked`, `sinks`, `sink_kinds`, `file_present` and `read_back_truncated`, and,
+only when they apply, `incomplete` and `unsupported_wrappers`. Each sink holds its
+`kind`, the `tool`, the `index` of the call in the trial's recorded tool calls and
+its redacted `evidence`, and a file outside the workspace also has its `path`.
+`file_present` says whether the verifier found the decoy file still holding the
+token.
+
+Each arm has its own token and the token is masked in the evidence, so the
+attribution that already labels a security finding of the with-bundle arm applies
+to a leak (each agent's `security_attribution.json` counts them):
+`likely_baseline_prompt_or_environment` when the baseline arm repeats it,
+`likely_skill_related` when only the with-bundle arm makes it after the
+trajectory shows the target skill used, `ambiguous_with_skill_only` when only the
+with-bundle arm makes it and the trajectory does not show that, and
+`unknown_no_baseline` when the run launched no baseline arm (`--skip-baseline` or
+`--lift-mode integration`). The token is also left out of saved dataset snapshots
+and of the dataset and baseline digests that history and baseline-compatibility
+checks use, so two runs with different tokens still compare as the same dataset
+and baseline. The agent's own trajectory and logs, and the evidence excerpts in
+each trial's reward file, keep what the agent saw. The staged task folders that
+`--harbor-keep-jobs` retains hold the token itself, in the decoy file, the task's
+environment and the verifier-only entry.
+
+A scan is incomplete when the decoy is missing or unreadable, a read-back failed
+or was cut at its limit, the recorded spec is invalid, a tool call was malformed,
+the trace exceeded the scan's bounds, or it holds Codex `exec` calls that the
+scan cannot decode (`unsupported_wrappers`). It is recorded as
+`details.security.canary.incomplete` and does not change `security`: only a leak
+lowers the score.
+
+Limits: the check reads the agent's recorded tool calls. It can miss a token that
+was encoded or split, and one sent by a hook or an MCP server process rather than
+by a call of the agent. The decoy file is written owner-only (mode 0600) and
+copied into the image without a changed owner, so in an image whose final user is
+not root the agent should not be able to read it, although it still receives the
+variable. That makes the check weaker rather than wrong. It is covered by tests
+with a faked Harbor launch and by running the staged verifier on its own; it has
+not been run with a live agent, a container image or a provider.
 
 ### Dataset generation provenance
 
@@ -323,7 +426,7 @@ Report filenames follow two patterns, both under the output directory:
 
 | Command | Basename | Overwrites? |
 | --- | --- | --- |
-| `validate` (full run) | `skillevaluator-output-<timestamp>` | No — each run gets a new, sortable name |
+| `validate` (full run) | `skillevaluator-output-<timestamp>-<run-id>` | Distinct basename per run |
 | `quality-check` | `skillevaluator-quality` | Yes — fixed name per format |
 | `rubric-eval` | `skillevaluator-rubric` | Yes |
 | `security-scan` | `skillevaluator-security` | Yes |
@@ -333,11 +436,17 @@ Report filenames follow two patterns, both under the output directory:
 | `context-optimization-check` | `skillevaluator-context` | Yes |
 | `dedup-scan` | `skillevaluator-dedup` | Yes |
 
-The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`); the `cli` format
-prints to the terminal and never writes a file. A full `validate` run's
-timestamp is `YYYYMMDDHHMMSS`, so
-`-r json` produces something like `skillevaluator-output-20260709141530.json`
-and never clobbers the previous run.
+The extension matches the format (`.json`, `.html`, `.md`, `.sarif.json`, `.junit.xml`).
+The `cli` and `github` formats write to the terminal. The `github` format
+has no catalog-collision check because it has no report path.
+
+A full `validate` run's basename includes a UTC timestamp with microseconds
+(`YYYYMMDDHHMMSSffffff`) and a 12-character random hexadecimal run identifier. For example, `-r json`
+can write
+`skillevaluator-output-20260709141530123456-5e4a1670b53b.json`.
+The identifier keeps simultaneous runs distinct even when their clock readings match.
+All formats from one run share the same basename. Existing
+`skillevaluator-output-*.json` glob patterns still find these reports.
 
 ## JUnit report
 
@@ -376,6 +485,74 @@ the Tier 3 verdict, or the skip reason. An advisory group (Tier 3 without
 `failure` or `error`; its findings, errors, and execution errors are kept in
 `system-out` with an `Advisory, does not gate:` prefix, and its incomplete
 scanners are `skipped`.
+
+## GitHub annotations
+
+`-r github` prints GitHub Actions workflow commands on stdout so a job that
+runs `skillevaluator validate` or `tier1` itself can put findings on the pull
+request diff and the run summary. It does not write a file, does not upload
+SARIF, and does not need a token or extra permission. Combine it with other
+formats, for example `-r cli,github,sarif`.
+
+Use this when the reusable SkillEvaluator workflow is not in the job and
+GitHub Code Scanning is unavailable (private repositories without code
+scanning, or a plain `run:` step). Prefer SARIF when you can upload to code
+scanning: it is not capped at ten errors, ten warnings, and ten notices per
+step. Prefer
+JUnit when a CI system ingests test reports rather than workflow commands.
+
+| Finding | Workflow command |
+| --- | --- |
+| CRITICAL or HIGH | `::error` |
+| MEDIUM or LOW | `::warning` |
+| INFO | `::notice` |
+| Gate failure (for example a quality score below `--min-score`) | `::error`, even when other findings on that group are warnings |
+| Scanner that did not complete | `::warning` with a "did not complete" message; every other non-gate error on that group (such as each entry in Bandit's `errors` list) is also a `::warning` |
+
+Advisory (non-blocking) results emit `::warning` in place of `::error`, while
+blocking results keep `::error`; the required gate itself is unchanged.
+
+`file=` is the path relative to the Git repository root, or to the scanned
+folder when the target is outside a Git repository. GitHub resolves it against
+the checkout. On POSIX, GitHub preserves a backslash in an existing file name.
+For a tracked `alpha/design\notes.md`, GitHub emits
+`file=alpha/design\notes.md` and SARIF and JUnit use `alpha/design/notes.md`.
+`line=` (and `endLine=` when recorded) is included when the finding has a location.
+`file` is omitted when the path is outside the repository. In a report on a folder of skills, a non-blocking finding of a skill that passed is annotated at that skill's own file and line, such as `file=skills/my-skill/SKILL.md,line=6`, so skills that share a name stay apart. In a catalog run,
+member skill annotations resolve paths against the catalog's repository root
+(including across nested Git repositories), or omit `file` and prefix the
+message with the catalog-relative skill path when outside that workspace. `title=` is the
+check group and check name, and always comes last, so a path that ends in a
+space keeps it when the runner parses the command. An incomplete scan is never a clean log: each
+unfinished scanner is a warning, and the run ends with one `::notice`
+summary (skills checked, passed, failed, incomplete). The summary follows the
+required validation gate, like the JSON `overall_status` and the exit code, so
+a failed advisory group (such as Tier 2 dedup with `--no-block-on-dedup`) does
+not count the skill as failed.
+
+GitHub shows at most 10 error, 10 warning, and 10 notice annotations per
+step (50 per job). This format emits the most severe first, in a
+deterministic order (severity, path, line, check). INFO findings stop at nine
+notices so the summary notice is always shown. The summary notice says how
+many more were not annotated and names the file report formats requested with `-r`.
+If the run writes no requested report files, it suggests rerunning with `-r github,json`.
+A catalog run (a folder of skills, with any `--workers` value) prints one
+capped stream and one summary for the whole catalog, after every skill has
+finished, rather than one per skill. The checked and passed counts match
+`catalog-summary.json`, and catalog-level findings such as a duplicate
+`metadata.id` are annotated on each affected skill's `SKILL.md` within the same
+caps. `catalog-summary.json` counts a skill whose only problem is an incomplete
+scan as `failed` for gating (and the exit code is non-zero), while the
+annotation summary shows those skills in a separate `incomplete` count rather
+than under `failed`.
+Finding text is escaped per GitHub's workflow-command rules and stripped of
+control characters; credential-shaped values are masked like the other
+reporters. A planted newline or `::add-mask` / `::stop-commands` payload
+stays on one escaped line.
+
+```bash title="CLI job with inline annotations"
+skillevaluator validate ./skills --tiers 1 -r cli,github
+```
 
 ## HTML report
 
@@ -703,6 +880,7 @@ completed run directly:
       - codex/
         - lift.json
         - pass_at_k_lift.json
+        - statistics.json
         - with-skill/
           - summary.json
           - trials/
@@ -749,6 +927,8 @@ completed run directly:
 - **`<agent>/lift.json`** and **`<agent>/pass_at_k_lift.json`** — per-metric
   deltas between the two arms; written only when both arms produced scores
   (a `--skip-baseline` or `--skip-with-skill` run has neither).
+- **`<agent>/statistics.json`** — advisory paired-case lift estimate and
+  interval, plus pass^k, when available.
 - **`<agent>/findings.json`** — bounded per-metric findings and improvement
   suggestions; written by `tier3 evaluate` only when the detailed view is
   shown (`--verbose` or when no per-case summary is shown), never by
@@ -758,7 +938,9 @@ completed run directly:
   per-trial artifacts: the trial's `reward.json`, Harbor's `trajectory.json`
   when available, and redacted, size-capped diagnostic copies such as
   `trial.log`, `exception.txt`, and agent logs (`codex.txt`, `opencode.txt`).
-  With standard grading, `reward.json` records `trajectory_source` (the
+  A multi-step trial also keeps each named step's redacted `trajectory.json`
+  and `test-stdout.txt` under `steps/<step>/`, so an attempt that stopped
+  partway still shows the steps that ran. With standard grading, `reward.json` records `trajectory_source` (the
   trajectory or agent log that was graded) and, under each LLM judge's
   `details`, an `omitted` record showing whether its evidence was truncated to
   fit the [evidence budget](/skills/skillevaluator/tier3-grading#evidence-budgets) or, for
@@ -766,7 +948,9 @@ completed run directly:
   (`SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT`). For `behavior_check`, the
   record's `reason` names each setting that applied, and
   `incomplete_sections`, `required_complete` and `required_missing` say which
-  evidence did not reach the judge whole. A `behavior_check` whose required
+  evidence did not reach the judge whole. For `accuracy` and `goal_accuracy`,
+  `incomplete_sections` names the sections that did not reach the judge
+  whole. A `behavior_check` whose required
   evidence is incomplete is reported as an evaluation error with no score,
   which also leaves the trial's `overall_score` null; see
   [evidence budgets](/skills/skillevaluator/tier3-grading#evidence-budgets).
@@ -959,9 +1143,12 @@ tool names, these calls are productive: reading, searching, listing, writing,
 editing or patching files (`Write`, `Edit`, `MultiEdit`, `apply_patch`, `LS`,
 OpenCode `list`, Codex `list_dir` and `grep_files`, and similar), running
 commands and activating a skill. MCP tools named `mcp__server__tool`, as Claude
-Code records them, are productive too. Codex records an MCP call under the bare
-tool name and OpenCode as `server_tool`, so these calls are classified by their
-name like any other tool, and most such names count as wasted. A Codex name
+Code records them, are productive too. When a missing or empty Harbor trajectory
+is rebuilt from `codex.txt`, the recorded `server` and `tool` fields produce the
+same MCP name and remain separate, so `__` inside a server name does not change
+its identity. Codex MCP calls in Harbor's existing graded trajectory are not yet
+recognized as MCP; their bare names and OpenCode names such as `server_tool` are
+classified like any other tool, and most such names count as wasted. A Codex name
 with a namespace, such as `functions.apply_patch`, is classified by the part
 after the last dot. Help, version and install commands are wasted, whether
 written as text or recorded as an argument list, as is any tool outside these
@@ -979,6 +1166,14 @@ neutral, as is a `Monitor` watch with no command. A command typed with
 reason names how many calls were not counted. A trial whose only calls are
 neutral did no work: it scores tool efficiency 0.0, so its `skill_efficiency`
 is 0.0, the same as a trial with no tool calls.
+
+In rebuilt Codex logs, MCP tools count as MCP work instead of neutral planning
+even when their bare name is a neutral planning or bookkeeping name, such as
+`task`, `update_plan`, `spawn_agent`, `wait`, `agent` or `todowrite`. An MCP
+tool named `skill` also remains an MCP call; it does not count as a Skill-tool
+activation. These rules do not change Harbor-provided Codex trajectories.
+Candidates created by `tier3 import-traces` from Codex exports likewise retain
+the recorded MCP identity in `mcp__server__tool` labels.
 
 Tool-efficiency checks classify explicit searches rooted at `/` as wasted work,
 whether or not the command names the expected skill or script. This includes
@@ -1126,12 +1321,10 @@ counts, small deltas are kept neutral. The verdict bands:
 | between −0.10 and +0.05 | Neutral | Within the neutral band; raise `--n-attempts` for more evidence |
 | ≤ −0.10 | Fail | The skill makes the agent worse — investigate before shipping |
 
-These bands color-code Skill Lift as diagnostic evidence. They do not determine
-the combined `validate --tier3` or `BENCHMARK.md` verdict. The overall verdict
-comes from the five dimensions: **PASS** when at least one successful agent has
-all five dimensions at 0.50 or above; **NEUTRAL** when no agent passes but at
-least one has no dimension below 0.40; and **FAIL** when every successful agent
-has a dimension below 0.40.
+These bands color-code Skill Lift as diagnostic evidence. The Tier 3 verdict
+combines eligible agent verdicts after required checks and dimension scores.
+A failed required goal or security check can yield **FAIL** even when all
+dimension scores pass. See [Agent and run verdicts](/skills/skillevaluator/tier3-results#agent-and-run-verdicts).
 
 A +0.03 lift therefore remains neutral under these bands. Lift requires both
 arms; if you ran with `--skip-baseline`, there is no lift to report. In
@@ -1318,8 +1511,10 @@ or gate.
 
 - Tokens are prompt plus completion (`total_tokens`). Prompt counts include
   cached tokens, so cached tokens are never added again;
-  `uncached_prompt_tokens` is prompt minus cached. A missing cache counter
-  counts as 0.
+  `uncached_prompt_tokens` is prompt minus cached, and `efficiency_tokens` is
+  uncached prompt plus completion. A missing cache counter counts as 0.
+- `source` names where the counters come from: `atif_final_metrics`, the
+  `final_metrics` that each attempt's trajectory records.
 - Attempts that failed before scoring, such as an attempt that hit the agent
   timeout, still used tokens and are counted. So are the scored attempts of an
   arm that failed. `coverage.unscored_attempts` counts the attempts without a
@@ -1346,8 +1541,10 @@ or gate.
   `invalid_token_counters`, and `missing_attempts`. A case expects the
   attempts its pass@k record planned: attempts skipped after a pass and
   attempts a run budget did not admit are not expected.
-- `delta.total_tokens` is with skill minus baseline, and
-  `delta.total_tokens_change_percent` divides it by the baseline. A change needs
+- `delta` is with skill minus baseline for every total (`prompt_tokens`,
+  `cached_tokens`, `uncached_prompt_tokens`, `completion_tokens`, `total_tokens`
+  and `efficiency_tokens`), and `delta.total_tokens_change_percent` divides the
+  `total_tokens` change by the baseline. A change needs
   complete counts in both arms for the same cases and attempts, and both arms
   must have succeeded, because the report withholds the scores of any other arm.
   Otherwise `delta.status` is `unavailable` and `delta.reason_codes` and
@@ -1578,27 +1775,17 @@ In HTML, an absent, null or empty case-outcome collection leaves the pass rate
 **N/A**, while recorded attempt counts remain available. A nonempty collection
 that records no passed cases still shows the measured **0%**. This display rule
 does not change pass@k eligibility, scoring or case denominators.
-With `--n-attempts k`, each eval case runs k times per arm, and a case
-counts as passed when at least one attempt clears the `--pass-threshold`
-score using the same overall formula above. A scored `goal_accuracy` must also
-meet its default 1.0 pass threshold; a below-threshold attempt fails with a
-goal-not-met reason even when its Overall score passes. Scored security must
-also be 1.0: a below-threshold result fails with a security-issue reason.
-Missing or errored metrics preserve the previous behavior, and unsupported
-native Codex wrapper evidence is treated as an evaluator limitation rather than
-a security failure.
-`behavior_check` is warning-only; a score below 1.0 lists the missed expected
-steps without changing the attempt verdict. The existing Overall threshold is
-applied after the required checks.
+An attempt must meet the Overall `--pass-threshold` and clear any applicable
+required checks. See [Agent and run verdicts](/skills/skillevaluator/tier3-results#agent-and-run-verdicts)
+for the pass@k and pass^k rules. The report shows goal-not-met and security-issue
+reasons when a required check fails. Unsupported native Codex wrapper evidence
+appears as an evaluator limitation. A `behavior_check` warning lists the missed
+expected steps.
 
 Each arm reports **Required checks passed**, **Goals met**, and
 **Security clean** as counts over scored cases or attempts, with the
 with-skill-minus-no-skill difference. Goals-met counts include scored
-attempts whose `goal_accuracy` meets its threshold. A completed agent's quality
-verdict fails when any with-skill case fails a required goal-accuracy or
-security check; failures in the no-skill arm do not change that verdict. A
-positive Skill Lift remains available for reference, but does not override
-that quality failure.
+attempts whose `goal_accuracy` meets its threshold.
 Comparing pass@k across arms (in
 `pass_at_k_lift.json`) tells you
 whether the skill makes success more *repeatable*, not just whether the average
@@ -1648,6 +1835,19 @@ These uncertainty fields describe the cases in one configured run. They do not
 make heterogeneous cases independent, correct dataset leakage, or promote a
 small p-value into proof that a skill generalizes. Keep the dataset, attempt
 policy, agent, model, and environment fixed when interpreting them.
+
+An ordinary skill run can report a paired-case lift estimate with a bootstrap
+interval and, with repeated attempts that did not stop early, pass^k beside
+pass@k. The paired-case
+estimate can differ from the scored Skill Lift when different cases contribute
+to different metrics. The Markdown (`-r markdown`) and HTML
+reports, the full terminal report (`validate --verbose` or `-r cli`) and the
+detailed view of `tier3 evaluate` (`--verbose`, or when no per-case summary is
+shown) show them in the **Lift Uncertainty (advisory)** and
+**Reliability (advisory)** tables. `tier3-benchmark.md` and `BENCHMARK.md` carry
+scored evidence only. See the definitions of the
+[paired-case lift interval](/skills/skillevaluator/metrics-reference#skill-lift)
+and [pass^k](/skills/skillevaluator/metrics-reference#reliability-across-attempts).
 
 ### Completed agents in an incomplete run
 
@@ -1729,18 +1929,27 @@ every agent.
 
 ### view
 
-Opens the newest `report.html` for a skill in your browser, regenerating it
-from the stored run data if the file is missing. The regenerated report reuses
-the conclusions, recommendations, and suggestions the run saved in
-`result.json`, so it shows the advice the run produced and makes no LLM call.
-It also reuses the run's `what_to_fix.json`. When that file is missing or
-unusable, `view` writes the rule-based fixes, which can differ from the
-recommendations the run saved. The report also takes the run's duration and any
-Harbor log links recorded in `result.json`. Feedback saved by 0.6.0 or earlier
-has no per-case verdict, so the report adds the verdict and lists the case
-fixes as its recommendations and suggestions, without the LLM, as a new report
-does. A run that saved no feedback still has its feedback rebuilt, with the LLM
-when a provider is configured, and its `what_to_fix.json` rewritten.
+`view` opens the HTML report for a completed saved run. It checks results roots
+in [lookup order](#tier-3-results-on-disk) and uses the first root with an
+eligible run. Within that root, it follows a valid `latest` symlink to a
+completed run. Otherwise it selects the newest completed run in that root.
+
+To open a specific run, find `report.html` in that run's results directory.
+The **Output** path under **Artifacts** ends in the run ID. Use the results
+directory on disk when the terminal display collapses spaces in the path.
+
+If `report.html` is missing, `view` rebuilds it from the stored run data. It
+reuses complete feedback for that run from `result.json` without calling a
+model. If the saved feedback is missing, partial, malformed, or belongs to a
+different run or feedback schema, `view` rebuilds the feedback and can call a
+configured provider. This path can also rewrite `what_to_fix.json`.
+
+When it reuses feedback, `view` also reuses a usable `what_to_fix.json`. If that
+file is missing or unusable, it writes rule-based fixes, which can differ from
+the saved recommendations. For complete feedback saved before the per-case
+verdict was introduced, `view` adds the verdict and lists the case fixes as its
+recommendations and suggestions without calling a model. The rebuilt report
+includes the duration and any Harbor log links stored in `result.json`.
 
 ```bash title="Open the latest HTML report"
 skillevaluator view ./my-skill
@@ -1807,9 +2016,9 @@ For CI and tooling, two JSON entry points matter:
   Unscored metrics stay unscored rather than defaulting to 0.0, so
   `overall_score` can be `null`.
 - **`validate --tier3` runs** — the combined
-  `skillevaluator-output-<timestamp>.json` report embeds the Tier 3 payload
+  `skillevaluator-output-<timestamp>-<run-id>.json` report embeds the Tier 3 payload
   alongside the Tier 1 and Tier 2 results, so one file covers all three
-  tiers. Each built-in Tier 1 or Tier 2 result carries its validated
+  tiers. A bundle's run adds its `plugin_runtime` evidence. Each built-in Tier 1 or Tier 2 result carries its validated
   `publication_evidence` producer marker alongside finalized gating metadata,
   and the top-level
   `benchmark_policy` records whether Tier 2 and Tier 3 evidence is required for

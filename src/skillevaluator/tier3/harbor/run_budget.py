@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.subject_wording import reword
+
 
 class BudgetConfigurationError(ValueError):
     """Raised when a run budget or price file is invalid."""
@@ -29,6 +31,15 @@ class Price:
     cached_input_per_mtok: float | None = None
 
 
+def _unique_price_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key {key!r} in price file")
+        result[key] = value
+    return result
+
+
 @dataclass(frozen=True)
 class PriceBook:
     prices: dict[str, Price]
@@ -39,8 +50,8 @@ class PriceBook:
     def load(cls, path: Path) -> PriceBook:
         try:
             contents = path.read_bytes()
-            raw = json.loads(contents.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raw = json.loads(contents.decode("utf-8"), object_pairs_hook=_unique_price_object)
+        except (OSError, ValueError) as exc:
             raise BudgetConfigurationError(f"{path}: invalid price file: {exc}") from exc
         if not isinstance(raw, dict) or not raw:
             raise BudgetConfigurationError(f"{path}: price file must be a non-empty object")
@@ -48,10 +59,17 @@ class PriceBook:
         for model, value in raw.items():
             if not isinstance(model, str) or not isinstance(value, dict):
                 raise BudgetConfigurationError(f"{path}: each model price must be an object")
+            if any(
+                isinstance(value.get(field), bool)
+                for field in ("input_per_mtok", "output_per_mtok", "cached_input_per_mtok")
+            ):
+                raise BudgetConfigurationError(f"{path}: {model} prices must not be booleans")
             try:
                 input_price = float(value["input_per_mtok"])
                 output_price = float(value["output_per_mtok"])
                 cached_input_price = float(value.get("cached_input_per_mtok", input_price))
+            except OverflowError as exc:
+                raise BudgetConfigurationError(f"{path}: {model} prices must be finite and non-negative") from exc
             except (KeyError, TypeError, ValueError) as exc:
                 raise BudgetConfigurationError(
                     f"{path}: {model} must provide input_per_mtok and output_per_mtok, with optional cached_input_per_mtok"
@@ -160,8 +178,9 @@ class BudgetController:
                     raise BudgetCancelledError("Run budget admission cancelled")
                 if len(set(keys)) != len(keys) or any(key in self._in_flight for key in keys):
                     raise ValueError("Attempt is already reserved")
-                self.exhausted_limit = self._admission_limit(len(attempts))
-                if self.exhausted_limit is not None:
+                limit = self._admission_limit(len(attempts))
+                if limit is not None:
+                    self.exhausted_limit = limit
                     return self._deny(attempts)
                 bounded = (
                     ("agent_tokens", self.max_agent_tokens, self.used_agent_tokens),
@@ -212,7 +231,10 @@ class BudgetController:
         return False
 
     def _admission_limit(self, unit_size: int) -> str | None:
-        if self.exhausted_limit is not None:
+        # The attempt cap is checked for every request. A unit that did not fit
+        # the slots left says nothing about a smaller one, so that denial does
+        # not stop later admission the way the other limits do.
+        if self.exhausted_limit not in (None, "attempts"):
             return self.exhausted_limit
         if self.max_attempts_total is not None and self._started + unit_size > self.max_attempts_total:
             return "attempts"
@@ -474,7 +496,7 @@ def budget_incomplete_reason(metadata: object) -> str | None:
     return (
         f"run budget left {len(metadata['not_run'])} of "
         f"{_budget_number(metadata.get('planned_attempts'), missing='unknown')} planned attempts not run; "
-        "scores and Skill Lift cover only admitted attempts"
+        f"scores and {reword('Skill Lift')} cover only admitted attempts"
     )
 
 

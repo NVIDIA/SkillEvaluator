@@ -66,10 +66,20 @@ a negative interaction means less; zero means additive. For example, baseline
 below baseline. For more than two skills this is total departure from additive
 individual gains, rather than an isolated higher-order interaction.
 
-These signs describe the observed estimate, without a confidence interval or
-statistical significance test. A small interaction can reflect trial noise;
-with one attempt on ten binary-outcome cases, one outcome changing in an
-individual or combined configuration moves the interaction by 0.10. Configurations
+These signs describe the observed estimate. JSON and terminal reports also
+include an advisory 95% expanded-percentile case-bootstrap interval, its case
+count, the number of cases with non-zero interaction, and a precision label.
+All arms stay paired: attempts are averaged within a case, its interaction is
+calculated, then whole cases are resampled together with a recorded seed and
+resample count. No interval is reported for a single case. The interval
+measures variation across the reviewed cases, not all provider or trial noise;
+a zero-width interval on identical case interactions is not proof of certainty.
+Precision uses the lift thresholds: fewer than five cases is `insufficient`;
+fewer than ten cases or an interval wider than 0.20 is `low`. Interactions can
+span a wider range than lifts, so their precision can be `low` more often.
+A sign alone is not a significance test. On ten cases at `--n-attempts 1`,
+one binary outcome flipping in an individual or combined configuration moves
+the interaction by 0.10. Configurations
 run sequentially: baseline, each individual, then combined. Provider changes,
 rate limiting, or timeouts during a long experiment can therefore align with
 configuration order. Repeat the experiment before interpreting a small
@@ -106,9 +116,10 @@ cases, and retain a versioned dataset with these four buckets:
 | Negative | `expected_skill: null` | An unrelated request succeeds without invoking it. |
 | Edge | Explicit skill name or `null`, chosen before running | A boundary input follows the skill's documented scope; retain the expected refusal, recovery or output. |
 
-Template generation with `--no-llm --full` needs an authored negative prompt in
-`evals/EVAL.md` to produce the negative bucket. Add the edge case yourself and
-make each `expected_skill` explicit. An authored `should_trigger` takes
+Template generation with `--no-llm --full` needs an authored negative prompt
+to produce the negative bucket. Put it in the file passed to `--prompt` or in
+`evals/EVAL.md`. Add the edge case yourself and make each `expected_skill`
+explicit. An authored `should_trigger` takes
 precedence, including `false` without a skill name. Unlabeled expectations and
 positive routing without a target identity remain unknown. Keep task correctness
 assertions outcome-oriented; a correct answer alone cannot demonstrate skill use.
@@ -161,8 +172,17 @@ task, model, harness, environment and grading identities. Review paired task
 outcomes for useful, no-benefit or harmful results, and retain the observed
 result even when it contradicts the expectation.
 
+Run the Bash recipe with the Python interpreter that has SkillEvaluator
+installed. In an activated pip environment, the recipe uses `python` from
+that environment. For a `uv tool install` on macOS or Linux, select the tool
+environment's interpreter first:
+
+```bash title="Select Python for a uv tool installation"
+SKILLEVALUATOR_PYTHON="$(uv tool dir)/skillevaluator/bin/python"
+```
+
 ```bash title="Export activation acceptance evidence"
-python - ./my-skill ./my-skill/evals/results/RUN_ID > activation-validation.json <<'PY'
+"${SKILLEVALUATOR_PYTHON:-python}" - ./my-skill ./my-skill/evals/results/RUN_ID > activation-validation.json <<'PY'
 import json
 import sys
 from pathlib import Path

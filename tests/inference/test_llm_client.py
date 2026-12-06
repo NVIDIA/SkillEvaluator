@@ -1425,11 +1425,25 @@ class TestChat:
             assert LLMClient().chat(_CHAT_HISTORY) == "ok"
 
         call_kwargs = mock_anthropic.messages.create.call_args.kwargs
-        assert call_kwargs["system"] == "Use run evidence"
+        # Every turn resends the system text, so the native endpoint caches it.
+        assert call_kwargs["system"] == [
+            {"type": "text", "text": "Use run evidence", "cache_control": {"type": "ephemeral"}}
+        ]
         assert call_kwargs["messages"] == _CHAT_HISTORY[1:]
         # Server-side refusal fallback still applies to chat on the native endpoint.
         assert call_kwargs["extra_headers"] == {"anthropic-beta": ANTHROPIC_SERVER_SIDE_FALLBACK_BETA}
         assert call_kwargs["extra_body"] == {"fallbacks": [{"model": ANTHROPIC_REFUSAL_FALLBACK_MODEL}]}
+
+    def test_anthropic_gateway_receives_plain_system_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _use_provider(monkeypatch, "anthropic", "claude-opus-5-5")
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example")
+        mock_anthropic = MagicMock()
+        mock_anthropic.messages.create.return_value = _anthropic_response("ok")
+
+        with patch("anthropic.Anthropic", return_value=mock_anthropic):
+            assert LLMClient().chat(_CHAT_HISTORY) == "ok"
+
+        assert mock_anthropic.messages.create.call_args.kwargs["system"] == "Use run evidence"
 
     def test_bedrock_history_is_sent_through_litellm(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _use_provider(monkeypatch, "bedrock", "us.anthropic.claude-opus-5-5")

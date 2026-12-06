@@ -27,6 +27,23 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- GPT-5 and GPT-6 reasoning deployments behind Azure OpenAI's `openai-compatible`
+  provider (`https://<resource>.openai.azure.com/openai/v1` or
+  `https://<resource>.cognitiveservices.azure.com/openai/v1`) send
+  `max_completion_tokens` instead of `max_tokens`, matching what native OpenAI
+  reasoning models already required. Previously only the literal
+  `api.openai.com` endpoint got this treatment, so Tier 2/3 requests against an
+  Azure-hosted reasoning deployment failed with `unsupported_parameter:
+  max_tokens`. A deployment with an arbitrary name (for example `judge-prod`)
+  isn't recognized as a reasoning model by name alone; set the new
+  `SKILL_EVAL_LLM_REASONING_MODEL` to the underlying model (for example
+  `gpt-5-mini`) to get the same request shaping -- `max_completion_tokens` and
+  no custom `temperature` -- without renaming the deployment.
+  `SKILL_EVAL_LLM_MODEL` keeps going out on the wire unchanged, and the override
+  is bound to that one deployment: a distinct judge model or fallback model on
+  the same gateway keeps its own identity. Applies to the shared public-provider
+  client and both Tier 3 judge paths (the in-process judge and the sandboxed
+  Harbor judge).
 - Advisory script lint reports a Python parser recursion limit for the affected
   file and continues checking the remaining scripts, preserving their findings
   instead of aborting the entire lint result.

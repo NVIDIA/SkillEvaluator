@@ -27,6 +27,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Concurrent Tier 2 verdict requests initialize one shared provider SDK
+  client and connection pool. Initialization failures remain retryable, and
+  completion requests continue to run concurrently.
 - Declarative `output_matches` preflight reports regex compiler limits as
   invalid-pattern diagnostics. Deep nesting, oversized repetition counts, and
   decimal-conversion limits no longer abort dataset validation or coverage.

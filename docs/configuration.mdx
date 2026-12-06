@@ -137,6 +137,8 @@ Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `bedr
     ```
 
     Default model: `us.anthropic.claude-opus-5-5` on the AWS Bedrock Runtime (US geo inference profile for Claude Opus 5.5).
+
+    When `SKILL_EVAL_LLM_MODEL` is an application inference profile ARN (`arn:aws:bedrock:REGION:ACCOUNT:application-inference-profile/ID`), the ARN does not name the model behind it, so SkillEvaluator sends no `temperature`. A model behind the profile that accepts one then runs at its own default instead of the configured temperature.
   </Tab>
   <Tab title="OpenAI-compatible" language="openai-compatible">
     ```bash title="OpenAI-compatible setup"

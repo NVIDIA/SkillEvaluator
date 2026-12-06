@@ -716,7 +716,7 @@ def validate_harbor_job_result(
 def _read_json_text(text: str) -> Any:
     try:
         return json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # bad JSON, an integer over the digit limit, or nesting too deep
         return None
 
 
@@ -1445,15 +1445,25 @@ def _copy_trial_artifacts(
 ) -> list[str]:
     copied: list[str] = []
     manifest: dict[str, Any] = {"copied": [], "skipped": []}
+
+    def copy_one(src: Path, artifact_name: str) -> bool | None:
+        """Copy one artifact; None when ``src`` is absent, else whether it was copied."""
+        try:
+            src.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass  # present but not statable: the copy below records stat_failed
+        ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
+        if ok:
+            copied.append(artifact_name)
+            manifest["copied"].append(record)
+        elif record:
+            manifest["skipped"].append(record)
+        return ok
+
     for artifact_name in TRIAL_DIAGNOSTIC_ARTIFACTS:
-        src = trial_dir / artifact_name
-        if src.exists() or src.is_symlink():
-            ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
-            if ok:
-                copied.append(artifact_name)
-                manifest["copied"].append(record)
-            elif record:
-                manifest["skipped"].append(record)
+        copy_one(trial_dir / artifact_name, artifact_name)
 
     agent_logs = trial_dir / "agent"
     try:
@@ -1467,18 +1477,16 @@ def _copy_trial_artifacts(
         stat_is_link_or_reparse(agent_logs_metadata) or not stat.S_ISDIR(agent_logs_metadata.st_mode)
     ):
         manifest["skipped"].append({"name": "agent", "reason": "not_regular_directory"})
-    elif agent_logs_metadata is not None:
-        for artifact_name in AGENT_LOG_ARTIFACTS:
-            if artifact_name == "trajectory.json" and not include_root_trajectory:
-                continue
-            src = agent_logs / artifact_name
-            if src.exists() or src.is_symlink():
-                ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
-                if ok:
-                    copied.append(artifact_name)
-                    manifest["copied"].append(record)
-                elif record:
-                    manifest["skipped"].append(record)
+        agent_logs_metadata = None
+    for artifact_name in AGENT_LOG_ARTIFACTS:
+        if artifact_name == "trajectory.json" and not include_root_trajectory:
+            continue
+        if agent_logs_metadata is not None and copy_one(agent_logs / artifact_name, artifact_name) is not None:
+            continue
+        # A trial can keep a text log at its root instead of agent/. When agent/ is usable, a log under it is
+        # the only one collected, even when it is skipped; trajectory.json has no trial-root fallback.
+        if artifact_name != "trajectory.json":
+            copy_one(trial_dir / artifact_name, artifact_name)
     if manifest["skipped"]:
         _write_artifact_manifest(trial_out, manifest)
     return copied
@@ -5333,6 +5341,11 @@ def _pass_summary(
 
     published_case_ids = set(case_order[:PUBLISHED_CASE_DETAILS_MAX])
     published_attempt_details = 0
+    recovered_by_case: dict[str, list[dict[str, Any]]] = {}
+    for item in recovered_attempts or []:
+        recovered_case = item["case_id"]
+        if isinstance(recovered_case, str):
+            recovered_by_case.setdefault(recovered_case, []).append(item)
 
     for entry_id in case_order:
         attempts = grouped.get(entry_id, [])
@@ -5397,7 +5410,8 @@ def _pass_summary(
             security_failed_cases += int(security_failed)
         if is_expected_case:
             attempts_used += len(attempts)
-        recovered_count = sum(item["case_id"] == entry_id for item in (recovered_attempts or []))
+        case_recovered = recovered_by_case.get(entry_id, [])
+        recovered_count = len(case_recovered)
         expected_attempt_count = (
             expected_attempts_by_case.get(entry_id, n_attempts) if expected_attempts_by_case is not None else n_attempts
         )
@@ -5411,11 +5425,7 @@ def _pass_summary(
                 _unscored_attempts_before_first_pass(
                     first_pass_attempt,
                     scored_ordinals,
-                    {
-                        item["attempt"]
-                        for item in recovered_attempts or []
-                        if item["case_id"] == entry_id and type(item["attempt"]) is int
-                    },
+                    {item["attempt"] for item in case_recovered if type(item["attempt"]) is int},
                     (expected_attempt_ordinals_by_case or {}).get(entry_id),
                 ),
             )

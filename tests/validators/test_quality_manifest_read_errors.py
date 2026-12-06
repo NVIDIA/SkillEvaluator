@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.models.result import Severity
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 from skillevaluator.validators.quality_score import QualityScoreValidator
 
 
@@ -101,3 +103,7 @@ def test_all_unreadable_members_do_not_produce_an_aggregate_grade(tmp_path, monk
         assert len(result.gate_failures) == 2
     assert "quality_scores" not in result.metadata
     assert "quality_scores_all" not in result.metadata
+
+    apply_policy([result], ValidationPolicy(severity_overrides={"QUALITY.*": Severity.INFO}))
+
+    assert result.passed is False

@@ -456,6 +456,7 @@ class QualityScoreValidator(ValidatorBase):
                     check_name="skill_manifest",
                     message="SKILL.md not found",
                     file_path=str(skill_path),
+                    metadata={"severity_locked": True},
                 )
             )
             return result

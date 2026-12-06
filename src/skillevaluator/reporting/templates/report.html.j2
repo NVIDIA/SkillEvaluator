@@ -1887,6 +1887,7 @@
             {{ render_plugin_evidence(plugin_evidence, tab.id) }}
             {% if not (passive_preflight and tab.id == 'tier1') %}<section class="tier-empty"><h2>{{ tab.label }} · {{ presentation.tiers[tab.number].summary }}</h2><p>No check evidence was recorded for this tier.</p></section>{% endif %}
         {% elif tab.id == 'tier1' %}
+        {% if harness_compatibility %}{% include "harness_compatibility.html.j2" %}{% endif %}
         {% set results = tier1_display_results %}
         {% set skills = tier1_skills %}
         {% set top_issues = tier1_top_issues %}
@@ -1907,12 +1908,7 @@
             {% set t1_class = {'pass': 'pass', 'fail': 'fail'}.get(t1_key, 'warn') %}
             {% set t1_all_checks = total_validators + ui_t1_na + (skipped_count or 0) %}
             {% set qualities = skills.values() | selectattr('quality', 'defined') | map(attribute='quality') | selectattr('overall_score', 'defined') | list %}
-            <div class="dashboard tier1-statistics">
-                <div class="dashboard-card"><h3 class="dashboard-card-title">Validators Run</h3><p class="dashboard-card-value">{{ total_validators }}</p><p class="dashboard-card-subtitle">{{ skipped_count }} skipped · {{ ui_t1_na }} not applicable</p></div>
-                <div class="dashboard-card success"><h3 class="dashboard-card-title">Passed</h3><p class="dashboard-card-value">{{ passed_count }}</p><p class="dashboard-card-subtitle">{{ pass_percentage ~ '% success rate' if total_validators else 'No executed checks' }}</p></div>
-                <div class="dashboard-card{{ ' danger' if failed_count else '' }}"><h3 class="dashboard-card-title">Failed</h3><p class="dashboard-card-value">{{ failed_count }}</p><p class="dashboard-card-subtitle">{{ incomplete_count }} incomplete</p></div>
-                <div class="dashboard-card"><h3 class="dashboard-card-title">Findings</h3><p class="dashboard-card-value">{{ tier1_summary.issue_count or 0 }}</p><p class="dashboard-card-subtitle">{% set severity_separator = joiner(' · ') %}{% for level in ['critical', 'high', 'medium', 'low'] %}{% if tier1_summary[level] %}{{ severity_separator() }}{{ tier1_summary[level] }} {{ level }}{% endif %}{% endfor %}{% if not tier1_summary.issue_count %}None reported{% endif %}</p></div>
-            </div>
+            {% include "tier1_statistics.html.j2" %}
             <details class="t3-details"><summary>Tier 1 result and next steps</summary>
             <section class="exec-summary {{ t1_class }}" aria-labelledby="exec-summary-title">
                 <div class="exec-verdict">

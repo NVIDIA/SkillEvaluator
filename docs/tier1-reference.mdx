@@ -340,7 +340,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     `opencode`. The current GitHub source adds `pi`. See
     [Harness Check](/skills/skillevaluator/harness-check) for example output.
 
-    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. On plugin targets, `validate` records this check as not applicable. Run `harness-check PLUGIN_ROOT` for [manifests that support the standalone plugin panel](/skills/skillevaluator/harness-check#plugin-compatibility).
+    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. Plugin targets receive the same static compatibility assessment in Tier 1. The public bundle validator retains its mandatory schema check even with `--checks harness`. The standalone `harness-check PLUGIN_ROOT` uses the same evaluator; see [plugin compatibility](/skills/skillevaluator/harness-check#plugin-compatibility).
 
     The profiles ship with the package and come from repeated runs of each harness in which the request sent to the model was captured. The check doesn't change pass/fail: its findings are MEDIUM (`not_loaded`), LOW (`degraded`) or INFO (`advisory`), so it never fails a run unless a policy raises those severities. Install-location rules apply only when the skill sits under a harness root such as `.claude/skills` or `.agents/skills`. Use `--harness-profiles DIR` to try newer profile YAMLs without a release.
 
@@ -361,6 +361,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Invocation rules: `disable-model-invocation` (ignored by Codex, Hermes and OpenCode), Codex's `agents/openai.yaml` implicit-invocation policy (Codex only), `allowed-tools`, Claude Code-only fields, and Hermes project trust. A skill's `agents/openai.yaml` is read within the same structure limits; a file over a limit gives no finding, and the Codex implicit-invocation policy is simply not applied.
 
     Gate rules: Hermes `platforms` and OpenClaw `metadata.openclaw.requires` hide the skill on hosts that don't match.
+
+    Plugins also receive the `harness` check in Tier 1, including when selected explicitly with `--checks harness`. The standalone `harness-check` command uses the same evaluation. Package rows cover format acceptance and component discovery; child-skill rows preserve the parent loading prerequisite. Manifest-declared paths and inline components are checked alongside the format's defaults. Missing, unsafe or unreadable components and unassessed formats produce explicit findings; they are not evidence of successful loading. See [Check a plugin](/skills/skillevaluator/harness-check#plugin-compatibility) for commands and report examples.
 
     `harness-check` shows a plugin compatibility panel when the target folder has a recognized plugin manifest. A folder containing only default components such as `.mcp.json` does not trigger the panel. The panel provides static compatibility estimates for each harness and runs separately from the Tier 1 schema check. It flags bundles with no declared or discovered components.
 

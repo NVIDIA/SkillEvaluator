@@ -27,6 +27,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Advisory script lint reports a Python parser recursion limit for the affected
+  file and continues checking the remaining scripts, preserving their findings
+  instead of aborting the entire lint result.
 - Context deduplication stops expanding nested shell functions when the skill or
   aggregate bundle chunk limit is exceeded, before creating embeddings. Oversized
   scans retain their incomplete status without first allocating every overlapping body.

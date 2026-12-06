@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import threading
 import tomllib
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -351,6 +352,23 @@ def test_provider_environment_forwards_each_host_retry_or_pattern_limit_override
     assert environment.get(name) == expected
 
 
+@pytest.mark.parametrize("provider_name", ["openai", "openai-compatible", "anthropic", "bedrock", "nv_build"])
+def test_provider_environment_forwards_a_declared_reasoning_model(provider_name: str) -> None:
+    config = replace(_provider(provider_name), reasoning_model="gpt-5-mini")
+
+    environment = runner._provider_environment(config)
+
+    assert environment["SKILL_EVAL_LLM_REASONING_MODEL"] == "gpt-5-mini"
+    assert environment["SKILL_EVAL_LLM_MODEL"] == "test-model"
+
+
+@pytest.mark.parametrize("provider_name", ["openai", "openai-compatible", "anthropic", "bedrock", "nv_build"])
+def test_provider_environment_omits_reasoning_model_when_unset(provider_name: str) -> None:
+    environment = runner._provider_environment(_provider(provider_name))
+
+    assert "SKILL_EVAL_LLM_REASONING_MODEL" not in environment
+
+
 def test_resolve_agent_runtime_plan_retains_retry_settings_in_subprocess_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -616,6 +634,54 @@ def test_judge_model_config_records_the_judge_reasoning_effort(
     config = runner._judge_model_config(provider, {"LLM_JUDGE_MODEL": judge_model}, "default")
 
     assert config["reasoning_effort"] == effort
+
+
+@pytest.mark.parametrize("judge_override", [None, "LLM_JUDGE_MODEL", "SKILL_EVAL_JUDGE_MODEL"])
+def test_judge_model_config_records_the_reasoning_effort_sent_for_a_declared_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+    judge_override: str | None,
+) -> None:
+    """An Azure deployment named "judge-prod" sends reasoning_effort=medium once
+    SKILL_EVAL_LLM_REASONING_MODEL names its real GPT-6 identity -- the recorded judge
+    configuration must classify that sent effort, not the deployment name itself."""
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-6.1-sol")
+    for name in ("LLM_JUDGE_MODEL", "SKILL_EVAL_JUDGE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    if judge_override:
+        monkeypatch.setenv(judge_override, "judge-prod")
+    provider = ProviderConfig(
+        provider="openai-compatible",
+        model="judge-prod",
+        api_key="provider-key",
+        base_url="https://my-resource.openai.azure.com/openai/v1",
+        litellm_model="openai/judge-prod",
+        reasoning_model="gpt-6.1-sol",
+    )
+
+    config = runner._judge_model_config(provider, runner._provider_environment(provider), "default")
+
+    assert config["model"] == "judge-prod"
+    assert config["reasoning_effort"] == "medium"
+    assert config["source"] == (judge_override or "SKILL_EVAL_LLM_MODEL")
+
+
+def test_judge_model_config_ignores_the_declared_deployment_for_an_independent_judge_model() -> None:
+    """LLM_JUDGE_MODEL names its own model, independently of the primary deployment's
+    SKILL_EVAL_LLM_REASONING_MODEL override, so it must not inherit that classification."""
+    provider = ProviderConfig(
+        provider="openai-compatible",
+        model="judge-prod",
+        api_key="provider-key",
+        base_url="https://my-resource.openai.azure.com/openai/v1",
+        litellm_model="openai/judge-prod",
+        reasoning_model="gpt-6.1-sol",
+    )
+
+    config = runner._judge_model_config(provider, {"LLM_JUDGE_MODEL": "gpt-4o"}, "default")
+
+    assert config["model"] == "gpt-4o"
+    assert config["reasoning_effort"] is None
 
 
 def test_mixed_agents_receive_disjoint_credentials(monkeypatch: pytest.MonkeyPatch) -> None:

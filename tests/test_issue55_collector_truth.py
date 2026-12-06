@@ -3989,22 +3989,24 @@ def test_agent_log_copy_rejects_symlinked_trial_root_log(tmp_path: Path, target_
         ("dangling-log-link", [], "not_regular_file"),
         ("log-over-bound", [], "exceeds_max_bytes"),
         ("log-not-utf8", [], "read_failed"),
-        pytest.param(
-            "unsearchable-dir",
-            [],
-            "stat_failed",
-            marks=pytest.mark.skipif(
-                os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
-                reason="needs POSIX permissions that bind the current user",
-            ),
-        ),
+        ("unsearchable-dir", [], "stat_failed"),
         ("directory-link", ["codex.txt"], "not_regular_directory"),
+        ("regular-file", ["codex.txt"], "not_regular_directory"),
+    ),
+    ids=(
+        "log-link",
+        "dangling-log-link",
+        "log-over-bound",
+        "log-not-utf8",
+        "unsearchable-dir",
+        "directory-link",
+        "regular-file",
     ),
 )
 def test_agent_log_copy_with_an_unusable_agent_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent_entry: str, copied_names: list[str], reason: str
 ) -> None:
-    """A skipped ``agent/`` log is recorded and not replaced by the trial-root log; an unusable ``agent/`` is."""
+    """A skipped ``agent/`` log is recorded and not replaced by the trial-root log; an unusable ``agent`` is."""
     trial_dir = tmp_path / "trial"
     trial_out = tmp_path / "collected"
     external = tmp_path / "external"
@@ -4015,6 +4017,8 @@ def test_agent_log_copy_with_an_unusable_agent_entry(
     agent_dir = trial_dir / "agent"
     if agent_entry == "directory-link":
         agent_dir.symlink_to(external, target_is_directory=True)
+    elif agent_entry == "regular-file":
+        agent_dir.write_text("not a directory", encoding="utf-8")
     else:
         agent_dir.mkdir()
         agent_log = agent_dir / "codex.txt"
@@ -4032,6 +4036,13 @@ def test_agent_log_copy_with_an_unusable_agent_entry(
             agent_dir.chmod(0)
 
     try:
+        if agent_entry == "unsearchable-dir":
+            try:
+                agent_log.lstat()
+            except OSError:
+                pass
+            else:
+                pytest.skip("directory permissions do not bind this user")
         copied = _copy_trial_artifacts(trial_dir, trial_out)
     finally:
         if agent_entry == "unsearchable-dir":
@@ -4044,7 +4055,7 @@ def test_agent_log_copy_with_an_unusable_agent_entry(
     manifest = json.loads((trial_out / "artifact_manifest.json").read_text(encoding="utf-8"))
     skipped = manifest["skipped"]
     assert {record["reason"] for record in skipped} == {reason}
-    assert ("agent" if agent_entry == "directory-link" else "codex.txt") in {record["name"] for record in skipped}
+    assert ("agent" if copied_names else "codex.txt") in {record["name"] for record in skipped}
     assert "external-agent-log-marker" not in json.dumps(manifest)
 
 

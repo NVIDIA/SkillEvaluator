@@ -47,9 +47,14 @@ def _load_script(module_name: str):
         ("café", "caf%C3%A9"),
         ("a/b?#c%", "a%2Fb%3F%23c%25"),
         ("a%2Fb", "a%252Fb"),
+        (True, "true"),
+        (False, "false"),
+        (1.5, "1.5"),
+        (["a", "b"], "a,b"),
+        ([1, True, "x/y z"], "1,true,x%2Fy%20z"),
     ],
 )
-def test_openapi_path_values_are_encoded_as_segments(value: str | int, encoded: str) -> None:
+def test_openapi_path_values_are_encoded_as_segments(value: object, encoded: str) -> None:
     caller = _load_script("call_api")
     spec = {"servers": [{"url": "https://example.invalid/v1"}]}
 
@@ -64,6 +69,15 @@ def test_openapi_path_dot_segments_are_rejected(value: str) -> None:
     spec = {"servers": [{"url": "https://example.invalid/v1"}]}
 
     with pytest.raises(ValueError, match=r"Path parameter 'id' must not be '\.' or '\.\.'"):
+        caller.build_url_from_spec(spec, "/items/{id}", {"id": value})
+
+
+@pytest.mark.parametrize("value", [None, [], [None], [["a"]], {"a": 1}])
+def test_openapi_path_values_without_a_segment_form_are_rejected(value: object) -> None:
+    caller = _load_script("call_api")
+    spec = {"servers": [{"url": "https://example.invalid/v1"}]}
+
+    with pytest.raises(ValueError, match="Path parameter 'id' must be a string, number, boolean or a non-empty list"):
         caller.build_url_from_spec(spec, "/items/{id}", {"id": value})
 
 

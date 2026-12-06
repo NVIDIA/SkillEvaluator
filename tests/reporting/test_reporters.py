@@ -535,6 +535,38 @@ class TestJSONReporter:
         assert data["total_validators"] == 2
         assert len(data["results"]) == 2
 
+    def test_catalog_per_skill_scores_survive_a_reload(self, tmp_path: Path) -> None:
+        """A saved catalog report rewritten from JSON keeps the scores report-diff reads."""
+        from skillevaluator.reporting.report_diff import diff_reports
+        from skillevaluator.reporting.retained import RetainedReportError, retained_results
+        from skillevaluator.validators.quality_score import QualityScoreValidator
+
+        for name in ("alpha", "beta"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Process {name} files. Use when you need {name}.\n---\n\n# {name}\n",
+                encoding="utf-8",
+            )
+        result = QualityScoreValidator().validate(tmp_path)
+        reporter = JSONReporter(include_timestamp=False)
+        first = json.loads(reporter.render_all([result]))
+        assert "skill_name" not in first["results"][0]["quality"]
+        members = first["results"][0]["quality_all"]
+        assert [item["collection_skill_path"] for item in members] == ["alpha", "beta"]
+
+        restored = retained_results(first)
+        second = json.loads(reporter.render_all(restored))
+
+        assert restored[0].metadata["quality_scores_all"] == first["results"][0]["quality_all"]
+        assert second["results"][0]["quality_all"] == first["results"][0]["quality_all"]
+        skills = diff_reports(first, second).skills
+        assert [skill.name for skill in skills] == ["alpha", "beta"]
+        assert all(skill.base_score is not None and skill.base_score == skill.new_score for skill in skills)
+
+        first["results"][0]["quality_all"] = {"skill_name": "alpha"}
+        with pytest.raises(RetainedReportError, match="quality_all"):
+            retained_results(first)
+
     @staticmethod
     def _clean_schema_result() -> ValidationResult:
         """A single-skill schema result with no finding, as a clean skill gives."""

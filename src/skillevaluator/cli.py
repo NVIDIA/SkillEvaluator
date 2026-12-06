@@ -305,6 +305,7 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
         "Tier 3 · Live evaluation",
         ("create-eval-dataset", "init-custom-grader", "init-harbor-task", "compare", "view", "harbor-view"),
     ),
+    ("Reports", ("report-diff",)),
 )
 
 
@@ -3680,6 +3681,7 @@ def quality_check(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("quality"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("quality check failed")
@@ -3697,6 +3699,7 @@ def rubric_eval(target_path: Path, min_score: int, report_formats: tuple[str, ..
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("rubric"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("rubric evaluation failed")
@@ -3736,6 +3739,7 @@ def security_scan(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("security"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("security scan failed")
@@ -3760,6 +3764,7 @@ def pii_scan(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("pii"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("PII scan failed")
@@ -3776,6 +3781,7 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("script-lint"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("script lint failed")
@@ -5232,6 +5238,10 @@ tier3.add_command(
         context_settings=CONTEXT_SETTINGS,
     )
 )
+
+from skillevaluator.cli_report_diff import build_report_diff_command
+
+cli.add_command(build_report_diff_command(cli.command_class, CONTEXT_SETTINGS))
 
 from skillevaluator.tier3.decoy_commands import select_decoys_command
 from skillevaluator.tier3.grader_validation import validate_grader

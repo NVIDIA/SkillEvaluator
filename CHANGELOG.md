@@ -25,6 +25,51 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- `report-diff BASE NEW` compares two JSON reports and lists findings a change
+  introduced, findings it fixed, unchanged findings whose severity rose
+  (`changed` in `--json` and `Severity raised` in text), and per-skill quality
+  score movement. `--fail-on-new` exits 1 only for new findings at or above
+  `--min-severity` (default `low`); raised severities stay out of `new` and do
+  not fail `--fail-on-new`, so CI can gate on `changed` in the JSON.
+  `--json PATH` writes the diff. Unreadable,
+  non-report, or incomplete input (an unfinished scan, a failed rubric run, a
+  live Tier 3 run that did not finish, a result rated incomplete, or quality
+  without a score) exits 2. A version mismatch warns and still
+  compares. A finding whose line moved, or a scan from another checkout
+  directory, stays unchanged. Findings from validators that only one report ran
+  (or that the other report cleanly skipped) are excluded from `new` and `fixed`
+  with a warning. Standalone Tier 1 check reports pair across checkout
+  directories through their absolute `target_path` (see Changed). `validate`
+  (which records a Git remote URL inside a clone with a remote), `tier1`, and
+  `tier2` reports pair across checkout directories when both record the same
+  `target_path` and it appears once in each finding path, or through their
+  `SKILL.md` finding paths.
+- Catalog `quality-check` JSON records each member's folder relative to the
+  scanned root as `results[].quality_all[].collection_skill_path`.
+  `report-diff` pairs catalog quality scores on that path when both reports
+  record it, so a member whose label gains a parent folder still compares, and
+  falls back to pairing by skill name for older reports.
+### Changed
+
+- Commands that run the quality check, such as `quality-check` and `tier1`,
+  now report a skill whose frontmatter is too large to score with
+  `overall_status` and `publication_status` set to `incomplete` instead of
+  `failed` and `fail`, and list `quality` in `incomplete_scans`. The exit code
+  stays 1. Until now `incomplete` meant a scanner that produced no evidence;
+  here the cause is the skill's own frontmatter, and the scan stays incomplete
+  until that frontmatter is fixed. The skill has no quality score, so
+  `report-diff` refuses the report with exit 2 instead of listing its earlier
+  quality findings as fixed, also in a catalog report where other members
+  still have scores.
+- `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
+  `lint-scripts` on one skill folder list that skill once in the JSON `skills`
+  and `contributors` arrays, under its folder name, also when the run reports
+  no finding. A clean single-skill run used to write `[]` for `pii-scan`, one
+  entry named `skillspector` for `security-scan`, and one entry named `lint`
+  for `lint-scripts` on a skill without scripts. Their JSON `target_path` is
+  now the resolved absolute scan root instead of `null`, so `report-diff` pairs
+  their reports across checkout directories.
+
 ### Fixed
 
 - Full validation runs use distinct report basenames even when they finish at

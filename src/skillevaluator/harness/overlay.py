@@ -1468,7 +1468,8 @@ def model_config(profile: dict[str, Any], config: dict[str, Any] | None = None) 
     """Resolve the user's setup for one profile: ``context_tokens`` (0 = unknown), ``custom_provider`` and
     ``explicit_invocation`` (skills are activated by an explicit mention rather than opened by the model) and
     ``headless`` (a non-interactive run, e.g. ``claude -p``, with default permissions) and ``native_root``
-    (evaluate as if installed in each harness's own skills root, so root rules are skipped). ``harness_versions``
+    (evaluate as if installed in each harness's own skills root, so root rules are skipped). ``plugin_skill``
+    identifies a bundled plugin component so rules specific to installed skills can exclude it. ``harness_versions``
     maps a harness to the release the user runs; a release other than the profile's verified one adds an advisory.
 
     An unknown window falls back to the profile's ``config_defaults`` for a custom provider when one is set.
@@ -1489,6 +1490,7 @@ def model_config(profile: dict[str, Any], config: dict[str, Any] | None = None) 
         "explicit_invocation": explicit,
         "headless": headless,
         "native_root": native_root,
+        "plugin_skill": bool(config.get("plugin_skill", False)),
     }
 
 

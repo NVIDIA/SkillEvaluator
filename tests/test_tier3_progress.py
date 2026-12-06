@@ -3814,8 +3814,10 @@ def test_auto_with_native_only_custom_grading_skips_the_standard_judge_probe(
     monkeypatch.setattr(runner, "find_evals_file", lambda _path: None)
 
     def emit_native(_skill, output: Path, **_kwargs):
-        output.mkdir(parents=True, exist_ok=True)
-        return [output / "case-1"]
+        staged_task = output / "case-1"
+        staged_task.mkdir(parents=True)
+        (staged_task / "task.toml").write_bytes((native_task / "task.toml").read_bytes())
+        return [staged_task]
 
     monkeypatch.setattr(runner, "stage_native_harbor_tasks", emit_native)
 

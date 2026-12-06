@@ -78,10 +78,13 @@ def _identity() -> dict:
         ("attempt_policy", {"max_attempts": 3}, "attempt policy changed"),
         ("score_policy", "custom", "score policy changed"),
         ("evaluator_version", "2", "evaluator version changed"),
+        ("baseline_task_tree_digest", "sha256:new", "staged baseline task tree changed"),
+        ("baseline_task_tree_digest", "sha256-v2:new", "source run predates the current task-tree identity format"),
     ],
 )
 def test_identity_reasons(field: str, value: object, reason: str) -> None:
     old = _identity()
+    old["baseline_task_tree_digest"] = "sha256:old"
     current = copy.deepcopy(old)
     current[field] = value
     assert any(reason in item for item in baseline_store.comparison_mismatches(current, old))
@@ -258,6 +261,7 @@ def test_unplanted_baselines_hash_authored_canary_named_context_and_settings(tmp
         ("reused", {"mode": "reused"}, "source run reused a baseline"),
         ("skipped", {"mode": "skipped"}, "source run skipped its baseline"),
         ("missing", None, "source run predates baseline provenance"),
+        ("format", {"mode": "fresh"}, "source run predates the current task-tree identity format"),
     ],
 )
 def test_baseline_eligibility_explains_source_mode(tmp_path: Path, monkeypatch, mode, baseline, message) -> None:
@@ -285,10 +289,23 @@ def test_baseline_eligibility_explains_source_mode(tmp_path: Path, monkeypatch, 
     if baseline is not None:
         result["baseline"] = baseline
         config["baseline"] = baseline
+    if mode == "format":
+        identity["baseline_task_tree_digest"] = result["baseline_task_tree_digest"] = "sha256:old"
     _write(run_dir / "result.json", result)
     _write(run_dir / "run_config.json", config)
+    if mode == "format":
+        identity["baseline_task_tree_digest"] = "sha256-v2:new"
     reasons, _ = baseline_store.baseline_eligibility(run_dir, [], identity)
     assert any(message in reason for reason in reasons), (mode, reasons)
+    if mode == "format":
+        assert reasons == [message]
+        assert baseline_store.condition_eligibility(run_dir, [], identity, "with_skill")[0] == [message]
+        with pytest.raises(ValueError, match=message):
+            baseline_store.select_baseline(tmp_path, "run", [], identity)
+        monkeypatch.setattr(baseline_store, "ordered_run_directories", lambda *_args, **_kwargs: [run_dir])
+        selected = baseline_store.select_baseline(tmp_path, "latest", [], identity)
+        assert selected["mode"] == "fresh"
+        assert selected["rejected_candidates"] == [{"run_id": "run", "reasons": [message]}]
 
 
 @pytest.mark.parametrize(
@@ -572,6 +589,86 @@ def test_runner_fresh_reused_and_incompatible(
     assert {candidate["run_id"] for candidate in fallback["rejected_candidates"]} == {fresh["run_id"], reused["run_id"]}
     reward.unlink()
     assert baseline_store.baseline_eligibility(source, ["opencode"], identity)[0]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX verifier input modes")
+@pytest.mark.parametrize("scope", ["task", "step"])
+def test_native_verifier_input_mode_invalidates_baseline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scope: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    skill = tmp_path / "demo"
+    evals = skill / "evals"
+    task = evals / "harbor" / "case-001"
+    task.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Demo skill\n---\n# Demo\n", encoding="utf-8")
+    (evals / "config.yaml").write_text(
+        "schema_version: 1\nharbor:\n  task_source: native_harbor\ngrading:\n  mode: custom_only\n",
+        encoding="utf-8",
+    )
+    (task / "instruction.md").write_text("Solve the task.\n", encoding="utf-8")
+    task_config = 'schema_version = "1.3"\n[metadata]\nentry_id = "case-001"\n[task]\nname = "nvidia/case-001"\n'
+    if scope == "step":
+        task_config += '\n[[steps]]\nname = "step-one"\n[steps.verifier]\nenvironment_mode = "separate"\n'
+        step = task / "steps" / "step-one"
+        step.mkdir(parents=True)
+        (step / "instruction.md").write_text("Run step one.\n", encoding="utf-8")
+        context = step / "tests"
+    else:
+        task_config += '\n[verifier]\nenvironment_mode = "separate"\n'
+        context = task / "tests"
+    (task / "task.toml").write_text(task_config, encoding="utf-8")
+    context.mkdir()
+    (context / "Dockerfile").write_text(
+        "FROM scratch\nCOPY fixture.txt /fixture.txt\nUSER 10001:10001\n", encoding="utf-8"
+    )
+    (context / "test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    verifier_input = context / "fixture.txt"
+    verifier_input.write_text("unchanged input\n", encoding="utf-8")
+    verifier_input.chmod(0o644)
+
+    provider = ProviderConfig(
+        provider="openai",
+        model="test-model",
+        api_key="test-key",
+        base_url="https://provider.example/v1",
+        litellm_model="openai/test-model",
+    )
+    monkeypatch.setattr(runner, "resolve_llm_provider", lambda: provider)
+    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        runtime_preflight,
+        "probe_model",
+        lambda selected: runtime_preflight.ModelProbeResult(True, selected.provider, selected.model, "available"),
+    )
+    monkeypatch.setattr(runner, "render_agent_eval_html_report", lambda *_args, **_kwargs: tmp_path / "report.html")
+    launched = []
+
+    def launch(**kwargs):
+        launched.append(kwargs["baseline"] is not None)
+        for condition, suffix, score in (("with_skill", "with", 0.75), ("baseline", "without", 0.25)):
+            if kwargs[condition] is not None:
+                _job(kwargs["jobs_dir"] / f"demo-opencode-{suffix}", score, grading_mode="custom_only")
+        return []
+
+    monkeypatch.setattr(runner, "_run_agent_pair", launch)
+    kwargs = {
+        "output_dir": Path("results") if scope == "step" else tmp_path / "results",
+        "env_mode": "docker",
+        "agent_runtime_preflight": False,
+        "agent_models": {"opencode": "openai/test-model"},
+    }
+    fresh = runner.run_harbor_eval(skill, ["opencode"], **kwargs)
+    assert "error" not in fresh, fresh
+    reused = runner.run_harbor_eval(skill, ["opencode"], reuse_baseline=fresh["run_id"], **kwargs)
+    assert "error" not in reused, reused
+    assert reused["baseline"]["mode"] == "reused"
+
+    verifier_input.chmod(0o600)
+    changed = runner.run_harbor_eval(skill, ["opencode"], reuse_baseline=fresh["run_id"], **kwargs)
+
+    assert "staged baseline task tree changed" in str(changed.get("error"))
+    assert launched == [True, False]
 
 
 def test_usage_separates_missing_and_measured_counters(tmp_path: Path) -> None:

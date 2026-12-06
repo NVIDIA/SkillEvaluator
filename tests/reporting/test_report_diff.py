@@ -1530,6 +1530,21 @@ def test_non_string_tier3_status_is_a_malformed_report(tmp_path: Path, key: str,
         assert "Traceback" not in result.output
 
 
+@pytest.mark.parametrize("validator", [[], {}])
+def test_non_string_result_validator_is_a_malformed_report(tmp_path: Path, validator: object) -> None:
+    good = tmp_path / "good.json"
+    _write(good, _document([_stable()]))
+    report = _document([_stable()])
+    report["results"][0]["validator"] = validator
+    bad = tmp_path / "bad.json"
+    _write(bad, report)
+    with pytest.raises(ReportDiffError, match="validator must be a string"):
+        load_report(bad)
+    result = CliRunner().invoke(cli, ["report-diff", str(good), str(bad), "--fail-on-new"])
+    assert result.exit_code == 2, result.output
+    assert "Traceback" not in result.output
+
+
 def test_incomplete_status_makes_the_report_incomplete(tmp_path: Path) -> None:
     """An inconclusive Tier 3 verdict writes status incomplete and names no scan in incomplete_scans."""
     good = tmp_path / "good.json"
@@ -2347,7 +2362,16 @@ def test_raised_severity_lands_in_changed_not_new_and_does_not_fail_gate(tmp_pat
 
     result = CliRunner().invoke(
         cli,
-        ["report-diff", str(base_file), str(new_file), "--fail-on-new", "--min-severity", "high", "--json", str(diff_json)],
+        [
+            "report-diff",
+            str(base_file),
+            str(new_file),
+            "--fail-on-new",
+            "--min-severity",
+            "high",
+            "--json",
+            str(diff_json),
+        ],
     )
 
     assert result.exit_code == 0, result.output

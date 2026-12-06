@@ -492,7 +492,7 @@ skillevaluator lint-scripts ./my-skill
 
 ## watch
 
-Run the offline Tier 1 checks once, then poll and rerun them for each skill folder whose files changed. The checks are quality, schema, and script lint: the same offline checks the pre-commit hook runs, with no API key and no report files. Polling reads file mtimes and sizes. The walk skips the directories Tier 1 excludes (`.git`, `node_modules`, `evals`, and the rest of the scan exclusions), plus symlinks and reparse points, so edits there do not start a run. Saves that land within one poll interval produce one run. Ctrl-C exits 0. A missing path is a usage error and exits 2. A failing check is printed and the loop keeps running.
+Run the offline Tier 1 checks once, then poll and rerun them for each skill folder whose files changed. The checks are quality, schema, and script lint: the same offline checks the pre-commit hook runs, with no API key and no report files. Polling reads file mtimes and sizes. The walk skips the directories Tier 1 excludes (`.git`, `node_modules`, `evals`, and the rest of the scan exclusions), plus symlinks and reparse points, so edits there do not start a run. Saves that land within one poll interval produce one run. Each skill folder settles on its own, so a skill that keeps changing does not delay a finished edit in another. Ctrl-C exits 0. A missing path is a usage error and exits 2. A failing check is printed and the loop keeps running.
 
 ```bash title="Watch one skill"
 skillevaluator watch ./my-skill

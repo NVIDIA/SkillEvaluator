@@ -155,6 +155,35 @@ def test_watch_reruns_only_the_changed_skill(tmp_path: Path, monkeypatch: pytest
     assert console.lines.count("PASS  beta  schema") == 1
 
 
+def test_a_busy_skill_does_not_hold_back_a_stable_edit_in_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    beta = _write_skill(parent, "beta")
+    log = beta / "notes.txt"
+    log.write_text("start\n", encoding="utf-8")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            _append(alpha / "SKILL.md")
+        # Beta keeps changing for four polls, then pauses.
+        if phase["n"] <= 4:
+            _append(log)
+
+    code = watch_loop([parent], interval=0.2, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=6)
+
+    assert code == 0
+    rerun = [name for _check, name in calls[len(CHECKS) * 2 :]]
+    # Alpha reruns after its own quiet poll while beta is still changing;
+    # beta reruns once it pauses.
+    assert rerun == ["alpha"] * len(CHECKS) + ["beta"] * len(CHECKS)
+
+
 def test_watch_ignores_excluded_dirs_symlinks_and_files_outside_skills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

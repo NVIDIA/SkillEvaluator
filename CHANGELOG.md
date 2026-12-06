@@ -39,6 +39,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `create-eval-dataset` keeps model-written cases when the reply uses any
+  code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
+  prose. Generation no longer falls back to template cases for these replies,
+  and `--refine` no longer template-refines every case while reporting an
+  LLM refinement. A reply with no single clear JSON value still fails as before.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.

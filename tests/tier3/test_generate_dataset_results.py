@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from skillevaluator.evaluation.results import DatasetGenerationError
 from skillevaluator.tier3 import generate_dataset
 from skillevaluator.tier3.generate_dataset import (
     _discover_trajectories,
@@ -806,3 +807,82 @@ def test_llm_generation_falls_back_for_non_string_expected_script(tmp_path, monk
     assert cases
     assert cases[0]["expected_script"] is None
     assert "Warning: LLM generation failed: LLM configuration or response was invalid." in capsys.readouterr().out
+
+
+_REPLY_CASE = {
+    "id": "case-1",
+    "question": "Do useful work.",
+    "expected_skill": "my-skill",
+    "expected_script": None,
+    "ground_truth": "The work is complete.",
+    "expected_behavior": ["The agent reports the completed work."],
+}
+_REPLY = json.dumps([_REPLY_CASE])
+
+
+def _fake_llm_reply(monkeypatch, reply: str) -> None:
+    monkeypatch.setattr(
+        "skillevaluator.provider_config.resolve_llm_provider",
+        lambda: SimpleNamespace(provider="test", model="test-model"),
+    )
+
+    class FakeLLMClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def completions(self, *_args, **_kwargs):
+            return reply
+
+    monkeypatch.setattr("skillevaluator.inference.client.LLMClient", FakeLLMClient)
+
+
+@pytest.mark.parametrize(
+    ("reply", "parsed"),
+    [
+        pytest.param(_REPLY, True, id="bare-array"),
+        pytest.param(f"```json\n{_REPLY}\n```", True, id="json-fence"),
+        pytest.param(f"```\n{_REPLY}\n```", True, id="untagged-fence"),
+        pytest.param(f"```JSON\n{_REPLY}\n```", True, id="uppercase-fence"),
+        pytest.param(f"```jsonc\n{_REPLY}\n```", True, id="jsonc-fence"),
+        pytest.param(f"```javascript\n{_REPLY}\n```", True, id="javascript-fence"),
+        pytest.param(f"Here are the cases:\n{_REPLY}", True, id="prose-then-array"),
+        pytest.param(f"```json\n{_REPLY}\n```\nLet me know!", True, id="fence-then-prose"),
+        pytest.param(f"See note [1].\n```json\n{_REPLY}\n```", True, id="citation-before-fence"),
+        pytest.param(f"```json\n{_REPLY}\n```\nAlso tried [] first.", True, id="empty-array-after-fence"),
+        pytest.param(f"Options [a, b:\n```json\n{_REPLY}\n```", True, id="unclosed-bracket-before-fence"),
+        pytest.param('[{"id": "dup", ' + _REPLY[2:], True, id="duplicate-key-stays-lenient"),
+        pytest.param(f"{_REPLY}\n{_REPLY}", False, id="two-arrays-ambiguous"),
+        pytest.param(f"Case [1]:\n{_REPLY}", False, id="citation-in-unfenced-prose"),
+        pytest.param(json.dumps({"cases": [_REPLY_CASE]}), False, id="object-wrapper"),
+        pytest.param("", False, id="empty-reply"),
+    ],
+)
+def test_llm_generation_reads_cases_from_reply_shapes(tmp_path, monkeypatch, reply, parsed):
+    skill_path = tmp_path / "my-skill"
+    skill_path.mkdir()
+    (skill_path / "SKILL.md").write_text("---\nname: my-skill\ndescription: Does useful work\n---\n", encoding="utf-8")
+    _fake_llm_reply(monkeypatch, reply)
+
+    def generate():
+        skill = generate_dataset._parse_skill(skill_path)
+        return asyncio.run(
+            generate_dataset._generate_with_llm(skill, fallback_to_template=False, announce_provider=False)
+        )
+
+    if parsed:
+        assert [case["question"] for case in generate()] == ["Do useful work."]
+    else:
+        with pytest.raises(DatasetGenerationError):
+            generate()
+
+
+def test_llm_refinement_reads_cases_from_any_fence_tag(monkeypatch):
+    _fake_llm_reply(monkeypatch, f"```JSON\n{_REPLY}\n```")
+    authored = {**_REPLY_CASE, "expected_behavior": []}
+
+    refined = asyncio.run(
+        generate_dataset._refine_with_llm({"name": "my-skill"}, [authored], {"case-1": {"steps": []}})
+    )
+
+    assert "review" not in refined[0], refined[0].get("review")
+    assert refined[0]["expected_behavior"][0] == "The agent reports the completed work."

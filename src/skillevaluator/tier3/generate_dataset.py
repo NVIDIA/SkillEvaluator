@@ -684,6 +684,17 @@ def _generate_full(skill: dict[str, Any]) -> list[dict[str, Any]]:
     return _normalize_generated_cases(cases)
 
 
+def _parse_reply_json(text: str) -> Any:
+    """Parse a reply's first code fence (any tag), else the whole reply, else one JSON value inside prose."""
+    from skillevaluator.tier3.eval_core.llm_judge import _extract_json
+
+    fence = re.search(r"```[^\n]*\n(.*?)```", text, re.DOTALL)
+    try:
+        return json.loads(fence.group(1) if fence else text)
+    except json.JSONDecodeError:
+        return _extract_json(text)
+
+
 async def _generate_with_llm(
     skill: dict[str, Any],
     full: bool = False,
@@ -807,13 +818,7 @@ No other fields."""
             "You generate high-quality JSON evaluation datasets for AI agent skills.",
             prompt,
         )
-
-        # Extract JSON from response
-        if "```" in text:
-            text = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text, re.DOTALL)
-            text = text.group(1) if text else "[]"
-
-        cases = json.loads(text)
+        cases = _parse_reply_json(text)
         expected_count = 4 if full else 1
         if isinstance(cases, list):
             for case in cases:
@@ -1396,12 +1401,7 @@ Return ONLY the refined JSON array. No other text."""
             "You refine JSON evaluation datasets using execution evidence.",
             prompt,
         )
-
-        if "```" in text:
-            match = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text, re.DOTALL)
-            text = match.group(1) if match else "[]"
-
-        refined = json.loads(text)
+        refined = _parse_reply_json(text)
         if not isinstance(refined, list) or any(not isinstance(case, dict) for case in refined):
             raise ValueError("refinement output must be a list of case objects")
 

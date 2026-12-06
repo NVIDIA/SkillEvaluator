@@ -253,6 +253,7 @@ _SKILLSPECTOR_PROVIDER_MAP = {
     "openai": "openai",
     "openai-compatible": "openai",
 }
+_SKILLSPECTOR_OPENAI_REGISTRY = Path(__file__).resolve().parents[1] / "config" / "skillspector-openai-model-registry.yaml"
 _SKILLSPECTOR_PROCESS_ENV_NAMES = frozenset(
     {
         "COMSPEC",
@@ -772,6 +773,8 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
         if prefix == "SKILLSPECTOR_COMPAT":
             child_env["SKILLSPECTOR_PROVIDER"] = "openai_compatible"
             child_env["SKILLSPECTOR_COMPAT_HEADERS"] = json.dumps(provider.extra_headers_dict())
+            # Keep the OpenAI adapter's model budgets when only the transport changes.
+            child_env.setdefault("SKILLSPECTOR_MODEL_REGISTRY", str(_SKILLSPECTOR_OPENAI_REGISTRY))
         if provider.api_key:
             child_env[f"{prefix}_API_KEY"] = provider.api_key
         if provider.base_url:

@@ -32,6 +32,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 SkillSpector LLM security scan forwards
+  `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
+  This lets gateways that require a routing header accept scan requests.
+  Header-routed scans use SkillSpector's `openai_compatible` adapter with
+  the pinned release's OpenAI model registry, preserving per-model input
+  and output token limits. An explicit `SKILLSPECTOR_MODEL_REGISTRY` still
+  takes precedence. Header forwarding requires SkillSpector 2.13.5 or
+  later. Managed installs and the Tier 1 CI image pin 2.13.7.
 - Retained Tier 3 baselines are invalidated when a staged file or directory's
   owner permissions or kind changes, including a script losing its executable bit or
   an input directory becoming read-only with unchanged contents. The digest also
@@ -210,19 +218,6 @@ All notable changes to SkillEvaluator are documented in this file.
   unavailable.
 - Explain unverified activation in completed Tier 3 reports. The CLI shows
   that evaluation completed when it has an inconclusive activation result.
-- The Tier 1 SkillSpector LLM security scan now sends
-  `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider. Gateways
-  that require a routing header, such as `x-opencode-session`, previously
-  rejected every scan request and left the security check incomplete.
-  Header-routed scans run as SkillSpector's `openai_compatible` adapter, so
-  SkillSpector sizes requests from that adapter's model registry: models with
-  no `openai_compatible` entry (for example the `gpt-5`/`gpt-6` family or
-  `gemini-3.5-flash`) fall back to the default context budget and a smaller
-  output cap. Point `SKILLSPECTOR_MODEL_REGISTRY` at a complete custom
-  registry to restore per-model limits. Header forwarding requires
-  SkillSpector `>= 2.13.5` (managed installs and the Tier 1 CI image pin
-  `2.13.7`); an explicit `SKILLEVALUATOR_SKILLSPECTOR_PATH` override to an
-  older build ignores the headers.
 
 ### Added
 

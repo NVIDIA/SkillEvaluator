@@ -5620,6 +5620,7 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+        monkeypatch.delenv("SKILLSPECTOR_MODEL_REGISTRY", raising=False)
 
         child_env = _skillspector_child_env()
 
@@ -5632,6 +5633,9 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         if extra_headers:
             assert uuid.UUID(json.loads(child_env["SKILLSPECTOR_COMPAT_HEADERS"])["x-session"])
             assert "OPENAI_API_KEY" not in child_env
+            assert Path(child_env["SKILLSPECTOR_MODEL_REGISTRY"]).is_file()
+        else:
+            assert "SKILLSPECTOR_MODEL_REGISTRY" not in child_env
 
     def test_skillspector_header_routed_scan_uses_compat_adapter_for_openai_only_model(
         self, monkeypatch
@@ -5652,6 +5656,84 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         assert child_env["SKILLSPECTOR_MODEL"] == "gpt-6.1-sol"
         assert uuid.UUID(json.loads(child_env["SKILLSPECTOR_COMPAT_HEADERS"])["x-session"])
         assert "OPENAI_API_KEY" not in child_env
+
+    def test_pinned_skillspector_header_routing_preserves_model_budgets(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from importlib.metadata import version
+
+        from skillevaluator.utils.scanner_install import SKILLSPECTOR_VERSION
+
+        scanner_python = os.environ.get("SKILLSPECTOR_TEST_PYTHON")
+        if not scanner_python:
+            pytest.importorskip("skillspector")
+            if version("skillspector") != SKILLSPECTOR_VERSION:
+                pytest.skip(f"requires SkillSpector {SKILLSPECTOR_VERSION}")
+            scanner_python = sys.executable
+
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+        monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "compatible-test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://llm.example.test/v1")
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "gpt-6.1-sol")
+        for name in (
+            "SKILLSPECTOR_PROVIDER",
+            "SKILLSPECTOR_MODEL",
+            "SKILLSPECTOR_MODEL_REGISTRY",
+            "SKILL_EVAL_LLM_EXTRA_HEADERS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+        script = """
+import hashlib
+import json
+import sys
+from importlib.metadata import version
+from importlib.resources import files
+from skillspector.model_info import get_max_input_tokens, get_max_output_tokens
+from skillspector.providers import get_metadata_provider
+
+assert version("skillspector") == sys.argv[1]
+assert type(get_metadata_provider()).__name__ == sys.argv[2]
+native_registry = files("skillspector.providers.openai").joinpath("model_registry.yaml")
+print(json.dumps({
+    "registry_sha256": hashlib.sha256(native_registry.read_bytes()).hexdigest(),
+    "budgets": {
+        model: [get_max_input_tokens(model), get_max_output_tokens(model)]
+        for model in ("gpt-6.1-sol", "unlisted-model")
+    },
+}))
+"""
+
+        def probe(adapter: str, child_env: dict[str, str]):
+            result = subprocess.run(
+                [scanner_python, "-c", script, SKILLSPECTOR_VERSION, adapter],
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+
+        baseline = probe("OpenAIProvider", _skillspector_child_env())
+        assert baseline["budgets"]["gpt-6.1-sol"] == [787_500, 128_000]
+
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"x-session": "{uuid}"}')
+        routed_env = _skillspector_child_env()
+        assert probe("OpenAICompatibleProvider", routed_env)["budgets"] == baseline["budgets"]
+        bundled_registry = Path(routed_env["SKILLSPECTOR_MODEL_REGISTRY"])
+        assert hashlib.sha256(bundled_registry.read_bytes()).hexdigest() == baseline["registry_sha256"]
+
+        custom_registry = tmp_path / "models.yaml"
+        custom_registry.write_text(
+            '{"models": {"gpt-6.1-sol": {"context_length": 200000, "max_output_tokens": 20000}}}',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("SKILLSPECTOR_MODEL_REGISTRY", str(custom_registry))
+        custom_env = _skillspector_child_env()
+        assert custom_env["SKILLSPECTOR_MODEL_REGISTRY"] == str(custom_registry)
+        assert probe("OpenAICompatibleProvider", custom_env)["budgets"]["gpt-6.1-sol"] == [150_000, 20_000]
 
     def test_skillspector_extra_headers_without_api_key_runs_without_headers(
         self, monkeypatch, caplog

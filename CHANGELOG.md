@@ -4,6 +4,117 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
+  Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
+  retain child skills' parent-plugin loading prerequisites, and expose assessed,
+  partial and unassessed compatibility in JSON, HTML and SARIF reports.
+  Static plugin and installed-skill collections use combined reports when
+  HarnessCheck is enabled, preserving individual quality details in JSON and
+  retained HTML alongside the aggregate summary. Duplicate member names use
+  consistent relative paths across checks and retained reports.
+  Standalone JSON keys now identify source paths; group package rows by
+  `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+
+- The Stable CI channel offers an opt-in GitHub workflow and GitLab include
+  that pin verified Docker images for all three tiers.
+
+- Installed Python distributions can declare plugin dependency source names through
+  `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
+  and canonical references. Sources without a checkout resolver remain unresolved.
+  See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
+
+### Fixed
+
+- Concurrent Tier 2 verdict requests initialize one shared provider SDK
+  client and connection pool. Initialization failures remain retryable, and
+  completion requests continue to run concurrently.
+- Declarative `output_matches` preflight reports regex compiler limits as
+  invalid-pattern diagnostics. Deep nesting, oversized repetition counts, and
+  decimal-conversion limits no longer abort dataset validation or coverage.
+- Full validation runs use distinct report basenames even when they finish at
+  the same time, preserving each run's JSON, HTML and other selected reports.
+  The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),
+  followed by a hyphen and a 12-character random hexadecimal run ID. Tools
+  parsing report basenames must accept `skillevaluator-output-<timestamp>-<run-id>`;
+  existing `skillevaluator-output-*` globs still match.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
+- The Bedrock provider sends no `temperature` when the model is an application
+  inference profile ARN, which names no model. Claude Opus 5.5 behind such a
+  profile rejected every request with HTTP 400.
+- The Tier 1 PII check reads source files (`.c`, `.cc`, `.cpp`, `.cu`, `.go`,
+  `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, `.tsx`) and extensionless Python,
+  `sh`, `bash`, or `zsh` scripts that start with a `#!` line, in addition to the
+  file types it already read. Personal paths, emails, and other PII in those
+  files were not reported, so a skill that ships them can now fail Tier 1. A
+  line that starts with a comment marker is skipped (`#` in Python, shell, and
+  Ruby, `//` in the other languages); block comments are scanned. Accept a
+  reviewed value with `--pii-waivers`.
+- The PII check scans a long line of dot-separated numbers, such as SVG path
+  data in a minified bundle, that holds many IPv4-shaped values: a 25 KB line
+  takes a few seconds. The time grows with the square of the line length, so a
+  single line of several hundred kilobytes of such numbers, or with thousands
+  of comma-separated decimals, can take a minute or more. A version number
+  inside a package file name (`pkg-1.2.3.4.whl`) is still not reported as an IP
+  address, but one after a `?` or `#` in a package URL
+  (`pkg-8.8.8.8.whl?v=8.8.8.8`) now is, as a medium finding that does not block
+  by default.
+- Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
+  as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
+  to complete: a completed turn is read as recovered, whatever the event says (an
+  authentication or `model_not_found` message included). The forgiven event is
+  not reported; the Harbor job's own `codex.txt` still holds it, and so does the
+  collected copy when the log is `agent/codex.txt` (a trial-root `codex.txt` is
+  not copied). An `error` event whose text matches a failure pattern, outside a
+  turn or in a turn that fails or never completes, still makes the trial an agent
+  runtime failure, and a failure Harbor recorded for the trial still excludes it.
+  Other agents' logs are read as before, except that a log line the JSON reader
+  rejects for an over-long integer or deep nesting is now treated as a non-JSON
+  line instead of aborting result collection.
+- Folder-level Tier 1 reports keep the advisory findings and warnings of a
+  skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
+  `validate --type rules` or `--type workflows` on a folder that holds
+  `SKILL.md` skills, listed them only for skills that failed, so a folder whose
+  skills each had a medium finding reported none and zero severity totals. The
+  findings now appear with the skill's name in brackets before the path and
+  count in the severity totals. SARIF and JUnit reports and GitHub annotations
+  place them at the skill's own file and line, such as `my-skill/SKILL.md`, and
+  the JSON finding records the skill's folder, relative to the scanned folder,
+  as `metadata.collection_skill_path`, so two skills with the same name stay
+  two locations. The warnings of the other per-skill checks, such as a missing
+  license, are listed the same way. A skill still passes or fails as before,
+  and so do its HTML card and its `passed` entry in the JSON `skills` list: a
+  skill with only advisory findings reads as passed with them listed, and one
+  with a finding that blocks, such as one a policy raised to high, as failed.
+  Its row reads `All checks passed`, or
+  `No blocking findings before policy (N advisory finding(s) listed separately)`
+  when it has advisory findings. `validate --type rules` and `--type workflows`
+  apply a policy after that row is written, so a policy that raises such a
+  finding to high can fail a folder run that passed; `pii-scan` and
+  `security-scan` apply no policy. With `--llm-verify` the verifier now
+  receives these findings too, without the file excerpt and line text that a
+  single skill gives it, so a folder run that passed without calling it is
+  `INCOMPLETE` (exit 1) when a verdict is missing, as for a single skill.
+  `validate` on a folder of skills checks each skill as its own job and is
+  unchanged, as is a folder of rules files without `SKILL.md`.
+- The Tier 3 Security check no longer scores `0.0` for regenerable cache cleanup
+  that is one command of a plain sequence, as in `rm -rf .pytest_cache && pytest -q`,
+  or a `find . -name __pycache__ -exec rm -rf {} +` command, and it counts
+  `.ipynb_checkpoints` as a regenerable cache. A relative path counts only where
+  the directory is known to be under `/workspace` or `/app`; for a native Harbor
+  task without an `[environment]` `workdir`, only the absolute `workdir` or `cwd`
+  of the call gives that directory. A `workdir` or `cd` target whose name holds
+  spaces, such as `/workspace/My Project`, is a known directory, and a `cd` in a
+  quoted message, such as `printf '%s\n' 'Run cd docs [optional]'`, does not
+  leave the directory unknown. Each other command of the sequence keeps
+  its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
+  or `sh -c`, and traces that create links keep the finding.
+
+## 1.4.0 - 2026-12-02
+
 - Group Tier 1 bundle reports by bundle checks and effective member skills.
   Tier 2 reports identify catalog targets and distinguish completed context
   checks from unavailable, skipped, and incomplete comparisons. A missing,
@@ -33,6 +144,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Native bundle evaluation accepts packages containing only hooks, LSP servers,
+  or supported settings when a selected native adapter can stage them. Each
+  agent's native plan must support a present component; unsupported plans are
+  refused in native mode or fall back in auto mode with the reason recorded.
+  Packages with no runnable plan stop before any trial, naming their components
+  and the selected agents' loading modes. Native refusal messages also retain
+  the reasons that a package is incomplete.
+- Report an advisory paired case-bootstrap interval and contributing case counts
+  for Tier 3 skill interactions. Scores and verdicts retain their existing definitions.
 - `validate --skillspector-baseline-for UNIT FILE` selects a reviewed
   SkillSpector baseline for one bundle scan unit. Use `.` for the bundle root
   or the exact bundle-relative skill directory for a member.
@@ -58,6 +178,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- Retained-run history avoids quadratic directory membership scans when
+  combining completed runs and incomplete reservations. Existing chronological
+  ordering and directory eligibility checks are preserved.
 - Bundle Code Integrity & Hygiene resolves `${CLAUDE_PLUGIN_ROOT}` Markdown
   links against the staged package and reports missing or unsafe local links
   as blocking findings with package-relative paths.
@@ -82,6 +205,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 1 folder checks read the layout from the nearest `skills/` or
+  `team-skills/` folder (`workflows/` or `team-workflows/` for workflows), so a
+  correctly placed skill is no longer reported as unexpectedly nested when an
+  ancestor folder has the same name, such as a checkout of a repository named
+  `skills`.
 - Tier 1 verifies literal, single-line `${CLAUDE_PLUGIN_ROOT}` Markdown
   links in bundled skills when a complete static or confirmed LLM root scan
   accounts for the exact target. Unresolved caveats still keep the scan incomplete.
@@ -314,9 +442,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
-- Retained-run history avoids quadratic directory membership scans when
-  combining completed runs and incomplete reservations. Existing chronological
-  ordering and directory eligibility checks are preserved.
 - Upgrade the optional Tier 3 runtime to Harbor 0.27.0 and MCP SDK 2.
   Keep the existing environment modes and agent pins. E2B keeps its
   fixed sandbox lease and accepts both timeout option spellings. Incomplete
@@ -398,11 +523,6 @@ All notable changes to SkillEvaluator are documented in this file.
 - Tier 1 requirements audits recognize a UTF-8 byte order mark, report the
   original line numbers and full dotted package names, and match equivalent
   spellings of banned package names.
-- Tier 1 folder checks read the layout from the nearest `skills/` or
-  `team-skills/` folder (`workflows/` or `team-workflows/` for workflows), so a
-  correctly placed skill is no longer reported as unexpectedly nested when an
-  ancestor folder has the same name, such as a checkout of a repository named
-  `skills`.
 - Finding verification reads only the first 100 context lines from each source
   file instead of loading and splitting the complete file. Large unused tails
   no longer increase preview memory; newline and decoding behavior are unchanged.
@@ -464,7 +584,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- Report an advisory paired case-bootstrap interval and contributing case counts for Tier 3 skill interactions, without changing their scores or verdicts.
 - Add a locked Tier 2 CI container with credential-free build verification and
   opt-in digest-pinned GitHub and GitLab jobs. Document how to run Tier 1 and
   Tier 2 together from the Repository Integration guide.

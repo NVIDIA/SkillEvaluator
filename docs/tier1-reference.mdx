@@ -340,7 +340,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     `opencode`. The current GitHub source adds `pi`. See
     [Harness Check](/skills/skillevaluator/harness-check) for example output.
 
-    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. On plugin targets, `validate` records this check as not applicable. Run `harness-check PLUGIN_ROOT` for [manifests that support the standalone plugin panel](/skills/skillevaluator/harness-check#plugin-compatibility).
+    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. Plugin targets receive the same static compatibility assessment in Tier 1. The public bundle validator retains its mandatory schema check even with `--checks harness`. The standalone `harness-check PLUGIN_ROOT` uses the same evaluator; see [plugin compatibility](/skills/skillevaluator/harness-check#plugin-compatibility).
 
     The profiles ship with the package and come from repeated runs of each harness in which the request sent to the model was captured. The check doesn't change pass/fail: its findings are MEDIUM (`not_loaded`), LOW (`degraded`) or INFO (`advisory`), so it never fails a run unless a policy raises those severities. Install-location rules apply only when the skill sits under a harness root such as `.claude/skills` or `.agents/skills`. Use `--harness-profiles DIR` to try newer profile YAMLs without a release.
 
@@ -361,6 +361,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Invocation rules: `disable-model-invocation` (ignored by Codex, Hermes and OpenCode), Codex's `agents/openai.yaml` implicit-invocation policy (Codex only), `allowed-tools`, Claude Code-only fields, and Hermes project trust. A skill's `agents/openai.yaml` is read within the same structure limits; a file over a limit gives no finding, and the Codex implicit-invocation policy is simply not applied.
 
     Gate rules: Hermes `platforms` and OpenClaw `metadata.openclaw.requires` hide the skill on hosts that don't match.
+
+    Plugins also receive the `harness` check in Tier 1, including when selected explicitly with `--checks harness`. The standalone `harness-check` command uses the same evaluation. Package rows cover format acceptance and component discovery; child-skill rows preserve the parent loading prerequisite. Manifest-declared paths and inline components are checked alongside the format's defaults. Missing, unsafe or unreadable components and unassessed formats produce explicit findings; they are not evidence of successful loading. See [Check a plugin](/skills/skillevaluator/harness-check#plugin-compatibility) for commands and report examples.
 
     `harness-check` shows a plugin compatibility panel when the target folder has a recognized plugin manifest. A folder containing only default components such as `.mcp.json` does not trigger the panel. The panel provides static compatibility estimates for each harness and runs separately from the Tier 1 schema check. It flags bundles with no declared or discovered components.
 
@@ -502,6 +504,17 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     `pii-scan`, and the `pii` check inside `validate`, use configurable regex patterns to detect sensitive values.
     Instruction content in `.mdc` rules and workflow files is included, for both
     direct file inputs and directory scans.
+
+    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the source files `.c`,
+    `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, and `.tsx`; and files without an extension
+    that start with a `#!` line naming Python, `sh`, `bash`, or `zsh` within the first 256 bytes, such as
+    `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are skipped. Those scripts are read like
+    `.py` and `.sh` files.
+
+    A line that starts with a comment marker is skipped: `#` in Python, shell, and Ruby files, and `//` in the other
+    source languages, where a `#` line such as `#define` is scanned. Heredoc bodies, Python docstrings, and block
+    comments (`/* ... */`) are scanned, so a contact address in a license header is reported. Accept a reviewed value
+    with a [PII waiver](#pii-waivers).
 
     | Group | Examples | Notes |
     | --- | --- | --- |
@@ -833,9 +846,10 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     each skill's report lists its advisories. When one dependency check covers
     several skills, as with `validate --type rules` or `--type workflows` on a
     folder, or `DependencySecurityValidator().validate()` on a folder in
-    Python, a skill whose audit passes is summarized as one passed check, so
-    its medium or low advisories are not listed; validate that skill on its own
-    to see them. The finding metadata records:
+    Python, a skill whose audit passes is summarized as one passed check, and
+    its medium or low advisories are listed with the skill's name in brackets
+    before the file path, such as `[my-skill] requirements.txt`. The finding
+    metadata records:
 
     - `package_name` and `resolved_version`: the package and version the
       scanner checked.
@@ -879,11 +893,11 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     A policy overlay can change one advisory with `DEPENDENCY.<advisory-id>`,
     such as `DEPENDENCY.PYSEC-2020-176: low`, or every advisory with
     `DEPENDENCY.*`. When one dependency check covers several skills, the
-    overlay sees only the advisories that check lists, so it cannot raise a
-    medium or low advisory of a skill whose audit passed. The warnings that say
-    why an audit is `INCOMPLETE`, such as a line without an exact pin, still
-    appear in the CLI and Markdown reports next to the advisories, and after a
-    policy overlay changes an advisory's severity.
+    overlay sees every advisory that check lists, including a medium or low
+    advisory of a skill whose audit passed, so it can raise one and fail the
+    run. The warnings that say why an audit is `INCOMPLETE`, such as a line
+    without an exact pin, still appear in the CLI and Markdown reports next to
+    the advisories, and after a policy overlay changes an advisory's severity.
 
     ```bash title="Opt-in dependency audit"
     skillevaluator validate ./my-skill --tiers 1 --checks dependency
@@ -1027,7 +1041,7 @@ For a single-skill target, when SkillSpector is installed, JSON reports record t
 
 Markdown and HTML reports show the same outcome as a `skillspector_baseline` line in the Security result, with the file name and digest, and a scan whose only findings were suppressed reads "No active security findings; N finding(s) suppressed by the requested baseline" rather than a clean result.
 
-`security-scan` and `tier1 security-scan` on a folder of skills write one merged report without the JSON field. When a skill in the folder passes, its outcome is appended to that skill's "All checks passed" line in the Markdown and HTML reports. `validate` on a folder validates each skill as its own job, so each skill's JSON report records the field. The field keeps the `fingerprint_version_mismatch` and `llm_stage_unmatched` messages even when a later `--llm-verify` downgrade or policy severity override rebuilds the error and warning lists. See the [SkillSpector suppression reference](https://github.com/NVIDIA/SkillSpector/blob/v2.13.3/docs/SUPPRESSION.md) for the full baseline schema.
+`security-scan` and `tier1 security-scan` on a folder of skills write one merged report without the JSON field. When a skill in the folder passes, its outcome is appended to that skill's summary line in the Markdown and HTML reports. `validate` on a folder validates each skill as its own job, so each skill's JSON report records the field. The field keeps the `fingerprint_version_mismatch` and `llm_stage_unmatched` messages even when a later `--llm-verify` downgrade or policy severity override rebuilds the error and warning lists. See the [SkillSpector suppression reference](https://github.com/NVIDIA/SkillSpector/blob/v2.13.3/docs/SUPPRESSION.md) for the full baseline schema.
 
 ## Reviewed command hook waivers
 

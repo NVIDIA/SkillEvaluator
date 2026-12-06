@@ -16,8 +16,8 @@ The shared image applies one default validation policy to public and private
 repositories. No `internal`/`external` variable is needed. Older image reports
 label the same policy `external`; repository access still controls scan artifacts.
 
-Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.3.1/gitlab-skill-checks.yml)
-from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.3.1).
+Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/gitlab-skill-checks.yml)
+from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.4.0).
 It includes the pinned shared configuration and scanner image. You do not need
 a GitLab mirror or a local onboarding CLI.
 
@@ -133,7 +133,7 @@ skill-junit:
 ```
 
 `skillevaluator validate` on a folder of skills writes one file per skill
-instead, as `reports/<skill>/skillevaluator-output-<timestamp>.junit.xml`;
+instead, as `reports/<skill>/skillevaluator-output-<timestamp>-<run-id>.junit.xml`;
 point `junit:` at `reports/**/*.junit.xml` to include nested skill folders.
 
 The [public examples](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/examples/README.md)

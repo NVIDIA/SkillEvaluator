@@ -251,9 +251,9 @@ Content types (--type):
 
 Report formats (-r/--report):
   cli        Rich terminal output (default)
-  json       Machine-readable JSON (skillevaluator-output-<timestamp>.json)
-  html       Standalone HTML report (skillevaluator-output-<timestamp>.html)
-  markdown   Markdown for PR comments (skillevaluator-output-<timestamp>.md)
+  json       Machine-readable JSON (skillevaluator-output-<timestamp>-<run-id>.json)
+  html       Standalone HTML report (skillevaluator-output-<timestamp>-<run-id>.html)
+  markdown   Markdown for PR comments (skillevaluator-output-<timestamp>-<run-id>.md)
 
 Tiers:
   Tier 1  Static, security, and quality validation (gates the exit code).
@@ -2932,16 +2932,20 @@ def validate(
     _record_validate_json_report(None)
     require_probe_for_grants(click.get_current_context(), bundle_run)
     requested_path = target_path
-    if harness:
-        from skillevaluator.harness import load_profiles
+    from skillevaluator.cli_validation_scope import (
+        plan_validation_scope,
+        select_validation_target,
+        validate_harness_profiles,
+    )
 
-        try:
-            load_profiles(harness, harness_profiles)
-        except ValueError as exc:
-            raise click.BadParameter(str(exc), param_hint="--harness") from exc
+    validate_harness_profiles(harness, harness_profiles)
     if dedup:
         _reject_linked_tier2_root(target_path)
-    target_path = target_path.resolve()
+    selection = select_validation_target(requested_path, content_type)
+    target_path, resolved_type = selection.path, selection.content_type
+    if dedup:
+        for root in selection.tier2_roots:
+            _reject_linked_tier2_root(root)
     from skillevaluator.publication_identity import publication_target_name
 
     # A case- or normalization-insensitive filesystem lets an alias such as
@@ -2954,13 +2958,10 @@ def validate(
         evaluator_container_revision,
     )
 
-    from skillevaluator.cli_core import detect_content_type, resolve_plugin_path
     from skillevaluator.constants import (
         CONTENT_TYPE_RULES,
         CONTENT_TYPE_SKILL,
         CONTENT_TYPE_WORKFLOWS,
-        SKILL_MANIFEST_FILE,
-        WORKFLOWS_MANIFEST_FILE,
     )
     from skillevaluator.reporting import CLIReporter
     from skillevaluator.reporting.naming import REPORT_PREFIX
@@ -2977,24 +2978,6 @@ def validate(
 
     block_on_dedup_effective = True if block_on_dedup is None else block_on_dedup
     block_on_agent_eval_effective = False if block_on_agent_eval is None else block_on_agent_eval
-
-    # A file passed as SKILL.md or workflow-rules.mdc is a manifest by the name it was passed
-    # under. Auto-detection must not read the file a link points to: SKILL.md may be a link
-    # to shared/guide.md, which names no content type.
-    manifest_type = None
-    if target_path.is_file():
-        if requested_path.name.upper() == SKILL_MANIFEST_FILE.upper():
-            manifest_type = CONTENT_TYPE_SKILL
-        elif requested_path.name == WORKFLOWS_MANIFEST_FILE:
-            manifest_type = CONTENT_TYPE_WORKFLOWS
-    if content_type != "auto":
-        resolved_type = content_type
-    elif manifest_type is not None:
-        resolved_type = manifest_type
-    else:
-        resolved_type = detect_content_type(requested_path.absolute())
-        if requested_path.is_symlink() and resolved_type != CONTENT_TYPE_PLUGIN:
-            resolved_type = detect_content_type(target_path)
 
     plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
     scoped_baselines = dict(skillspector_baseline_for)
@@ -3030,26 +3013,10 @@ def validate(
     # Only skills own an evals/ task source and the skill-directory preflight. Rules and
     # workflows still run Tier 3 through the skill engine; a bundle's Tier 3 is its own workflow.
     preflight_tier3_source = resolved_type == CONTENT_TYPE_SKILL
-    # A SKILL.md or workflow-rules.mdc argument stands for its folder, as a SKILL.md already
-    # does for Tier 3, so every tier, the report names, and the default report location
-    # match the directory form. Take the folder from the path as given: resolving first
-    # would move a linked manifest to the folder its link points into. That folder is
-    # now the Tier 2 root, so refuse a linked one as the directory form does.
-    if manifest_type is not None and resolved_type == manifest_type:
-        if dedup:
-            _reject_linked_tier2_root(requested_path.absolute().parent)
-        target_path = requested_path.absolute().parent.resolve()
-        publication_name = publication_target_name(target_path) or target_path.name
-    scan_source = target_path
-    tier3_target = target_path
+    scan_source, tier3_target = selection.scan_source, selection.tier3_target
     static_options = {}
     tier2_options = {}
     if plugin_scan:
-        scan_source = requested_path.absolute()
-        target_path = resolve_plugin_path(scan_source)
-        if dedup:
-            _reject_linked_tier2_root(target_path)
-        publication_name = publication_target_name(target_path) or target_path.name
         static_options = {
             "repo_root": repo_root,
             "resolve_endpoints": resolve_endpoints,
@@ -3100,19 +3067,10 @@ def validate(
         policy=policy,
     )
 
-    from skillevaluator.constants import CONTENT_TYPE_UNKNOWN, SKILL_MANIFEST_VARIANTS
-    from skillevaluator.utils.helpers import find_skills_in_directory
-
-    catalog_skill_dirs: list[Path] = []
-    discovery_problems: dict[Path, str] = {}
-    if (
-        resolved_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
-        and target_path.is_dir()
-        and not any(
-            (target_path / name).exists() or (target_path / name).is_symlink() for name in SKILL_MANIFEST_VARIANTS
-        )
-    ):
-        catalog_skill_dirs = find_skills_in_directory(target_path, problems=discovery_problems)
+    scope = plan_validation_scope(
+        selection, checks=checks, skip=skip, dedup=dedup, agent_eval=agent_eval, previous_version=previous_version
+    )
+    catalog_skill_dirs, discovery_problems = scope.catalog_skills, scope.discovery_problems
     is_catalog = bool(catalog_skill_dirs)
     # Quiet (default) swaps the implicit CLI reporter for HTML+JSON, while an
     # explicit -r cli normally writes no report files. Skill, catalog, and
@@ -3237,6 +3195,8 @@ def validate(
         on_check=_on_check if quiet else None,
         harness=harness,
         harness_profiles=harness_profiles,
+        harness_target=selection.harness_target,
+        skill_member_scope=scope.member_scope,
         skip=skip,
         **static_options,
     )
@@ -3648,9 +3608,9 @@ def harness_check(
     headless: bool,
     harness_versions: tuple[str, ...],
 ) -> None:
-    """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
+    """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
+    from skillevaluator.cli_validation_scope import standalone_harness_target
     from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.plugin import ROOT_MANIFESTS, plugin_root_for
     from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
 
@@ -3669,15 +3629,7 @@ def harness_check(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",
                 param_hint="--harness-version",
             )
-        skill_manifest = None
-        # Resolve skill-file aliases without losing the lexical owner of a linked plugin manifest.
-        if target_path.name.casefold() not in ROOT_MANIFESTS and target_path.is_file():
-            resolved = target_path.resolve()
-            if resolved.name.casefold() == "skill.md":
-                skill_manifest = resolved
-        target = (
-            skill_manifest.parent if skill_manifest is not None else plugin_root_for(target_path, resolve_path=True)
-        )
+        target, skill_manifest = standalone_harness_target(target_path)
         block = run_harness_check(
             target,
             harness,
@@ -3690,7 +3642,7 @@ def harness_check(
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
-        raise click.ClickException(f"No skills found in {target_path.resolve()}")
+        raise click.ClickException(f"No skills or plugins found in {target_path.resolve()}")
     for hint in schema_hints(block, target, skill_manifest):
         click.echo(hint)
     if json_path is not None:

@@ -695,6 +695,102 @@ def test_responses_api_not_found_invalidates_agent_trial_rewards(tmp_path: Path)
     }
 
 
+_TURN = {"type": "turn.started"}
+_ANSWER = {"type": "item.completed", "item": {"id": "i-1", "type": "agent_message", "text": "All checks pass."}}
+_DONE = {"type": "turn.completed", "usage": {"input_tokens": 7, "output_tokens": 3}}
+_FAILED = {"type": "turn.failed", "error": {"message": "stream disconnected before completion"}}
+_FAILED_401 = {"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized"}}
+_RECONNECT = {"type": "error", "message": "Reconnecting... 1/5 (unexpected status 401 Unauthorized)"}
+_MCP_START = {"type": "error", "message": "MCP client for `docs` failed to start: 401 Unauthorized"}
+_MODEL_GONE = {"type": "error", "message": "model_not_found: the model gpt-x does not exist"}
+_STDERR = "ERROR responses_websocket: HTTP error: 405 Method Not Allowed"
+_QUOTED_DONE = {"type": "item.completed", "item": {"type": "agent_message", "text": '{"type": "turn.completed"}'}}
+
+
+def _write_codex_log(path: Path, *events: dict[str, object] | str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = (event if isinstance(event, str) else json.dumps(event) for event in events)
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("log_name", "events", "failed"),
+    [
+        pytest.param("agent/codex.txt", [_TURN, _ANSWER, _DONE], False, id="clean-turn"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _ANSWER, _DONE], False, id="reconnect-then-completed"),
+        pytest.param("codex.txt", [_STDERR, "[1]", _TURN, _RECONNECT, _DONE, _STDERR], False, id="root-log-with-noise"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _DONE, _TURN, _RECONNECT, _DONE], False, id="two-turns"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _RECONNECT, _DONE], False, id="consecutive-notices"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _ANSWER, _RECONNECT, _DONE], False, id="spread-notices"),
+        pytest.param("agent/codex.txt", [_TURN, _MODEL_GONE, _DONE], False, id="notice-text-is-not-checked"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _FAILED], True, id="reconnect-then-turn-failed"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT], True, id="turn-never-ends"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _TURN, _DONE], True, id="turn-restarted-without-ending"),
+        pytest.param("agent/codex.txt", [_MCP_START, _TURN, _ANSWER, _DONE], True, id="error-before-first-turn"),
+        pytest.param("agent/codex.txt", [_MCP_START, _DONE], True, id="error-then-done-without-turn-start"),
+        pytest.param("codex.txt", [_TURN, _ANSWER, _DONE, _RECONNECT], True, id="error-after-completed-turn"),
+        pytest.param("codex.txt", [_TURN, _DONE, _RECONNECT, _TURN, _DONE], True, id="error-between-turns"),
+        pytest.param("codex.txt", [_TURN, _DONE, _RECONNECT, _DONE], True, id="error-then-second-done-event"),
+        pytest.param(
+            "agent/codex.txt", [_TURN, _RECONNECT, _DONE, _TURN, _RECONNECT], True, id="error-after-last-turn"
+        ),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _FAILED, _DONE], True, id="failed-turn-then-done-event"),
+        pytest.param(
+            "agent/codex.txt",
+            [_TURN, _RECONNECT, _FAILED, _TURN, _ANSWER, _DONE],
+            True,
+            id="failed-turn-then-next-done",
+        ),
+        pytest.param("agent/codex.txt", [_TURN, _FAILED_401], False, id="turn-failed-is-not-an-error-event"),
+        pytest.param(
+            "agent/codex.txt", [_TURN, _RECONNECT, _DONE, _TURN, _FAILED], False, id="done-then-bare-turn-failed"
+        ),
+        pytest.param("agent/codex.txt", [_TURN, {**_RECONNECT, "type": "ERROR"}], True, id="event-type-case"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _QUOTED_DONE], True, id="quoted-turn-completed"),
+        pytest.param("agent/opencode.txt", [_TURN, _RECONNECT, _DONE], True, id="only-codex-logs-recover"),
+        pytest.param("agent/opencode.txt", [_RECONNECT, "1" * 5000, "[" * 200000], True, id="unreadable-lines"),
+    ],
+)
+def test_codex_error_event_invalidates_a_trial_unless_its_own_turn_completes(
+    tmp_path: Path, log_name: str, events: list[dict[str, object] | str], failed: bool
+) -> None:
+    trial_dir = tmp_path / "case-001__attempt"
+    _write_codex_log(trial_dir / log_name, *events)
+
+    reason = _agent_runtime_failure_reason(trial_dir)
+
+    assert bool(reason) is failed
+    assert not failed or "Unauthorized" in reason
+
+
+@pytest.mark.parametrize("exception_type", [None, "AgentAuthenticationError"])
+def test_recovered_codex_reconnect_keeps_a_scored_trial_unless_harbor_recorded_a_failure(
+    tmp_path: Path, exception_type: str | None
+) -> None:
+    jobs_dir = tmp_path / "jobs"
+    job_dir = jobs_dir / "demo-codex-with"
+    trial_name = _write_actual_harbor_022_result(job_dir, reward=1.0, exception_type=exception_type)
+    _write_codex_log(job_dir / trial_name / "agent" / "codex.txt", _TURN, _RECONNECT, _ANSWER, _DONE)
+
+    results = collect_harbor_results(
+        skill_name="demo",
+        agents=["codex"],
+        output_dir=tmp_path / "results",
+        jobs_dir=jobs_dir,
+        skip_baseline=True,
+        expected_cases=1,
+        expected_case_ids=["case-001"],
+        expected_trials=1,
+    )
+
+    codex = results["agents"]["codex"]
+    scored = exception_type is None
+    assert results["execution_status"] == ("succeeded" if scored else "failed")
+    assert codex["num_trials_with"] == int(scored)
+    failures = codex["agent_runtime_failures"]["with_skill"]
+    assert [failure["trial"] for failure in failures] == ([] if scored else [trial_name])
+
+
 def test_agent_timeout_invalidates_reward_and_is_reported_as_trial_failure(tmp_path: Path) -> None:
     """A timeout can leave verifier rewards behind, but it is not a valid scored trial."""
     jobs_dir = tmp_path / "jobs"

@@ -95,22 +95,22 @@ LLM stages are skipped in this walkthrough. The quality threshold defaults to
 ## Validate a plugin bundle
 
 Use a [current GitHub source install](/skills/skillevaluator/installation#install)
-for this workflow. Point both commands at your candidate plugin folder, here
+for this workflow. Point validation at your candidate plugin folder, here
 `./candidate-plugin`. For a Claude Code bundle, that folder contains
 `.claude-plugin/plugin.json` and can contain member skills such as
 `skills/summarize-notes/SKILL.md`.
 
-```bash title="Validate a candidate plugin and check native loading"
+```bash title="Validate a candidate plugin and assess compatibility"
 skillevaluator validate ./candidate-plugin --tiers 1 --no-llm \
-  -r cli,json,html -o reports/tier1-plugin
-skillevaluator harness-check ./candidate-plugin --harness claude-code
+  --harness claude-code -r cli,json,html -o reports/tier1-plugin
 ```
 
 The validation reports under `reports/tier1-plugin` include the component
 inventory and applicable checks on bundled skills. In the HTML report, the
 Tier 1 scope view groups bundle-level checks and shows member checks under
 each effective skill path. Read the Harness Check panel for Claude Code's
-predicted loading behavior.
+predicted loading behavior. To run the same static compatibility assessment
+on its own, use `skillevaluator harness-check ./candidate-plugin --harness claude-code`.
 [Supported manifests and policy options](/skills/skillevaluator/tier1-reference#content-types)
 
 Tier 1 can verify a member skill's literal, single-line `${CLAUDE_PLUGIN_ROOT}`

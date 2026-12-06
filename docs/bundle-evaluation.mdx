@@ -237,12 +237,17 @@ Where each adapter puts the bundle, inside the task container:
   finding does not make the adapter stage it: `native` refuses, and `auto` falls
   back. An agent that would not stage that type (Codex never stages hooks) is
   not affected.
+- A package with no portable runnable component when a selected agent cannot
+  stage any of its component types natively, for example only hooks with Codex.
+  `native` refuses the run if any selected agent cannot load a present type.
+  `auto` records a wrapper fallback for that agent and refuses the run if no
+  selected agent can load the package natively.
 
-A refusal or fallback is decided before any trial starts. A component the adapter
-cannot stage is a different case: it fails while the run stages its tasks, for
-example an MCP server that references a host environment variable the operator
-has not approved. That also stops the run before any trial, and `auto` does not
-fall back for it.
+A refusal or fallback is decided before any trial starts. An otherwise supported
+component can still fail while the run stages its tasks, for example an MCP
+server that references a host environment variable the operator has not approved.
+That also stops the run before any trial, and `auto` does not fall back for that
+staging error.
 
 ## Measure what the bundle adds
 
@@ -666,8 +671,49 @@ The exit status is unaffected by default, because an incomplete package can stil
 give useful scores. Add `--block-on-incomplete` to exit with status 1 when the
 package is incomplete. (`validate` has no such flag: see
 [Use it in the combined gate](#use-it-in-the-combined-gate).) A package with
-**nothing** to run, meaning no skill, rule, MCP server or text component, is
-refused before any trial.
+**nothing** to run is refused before any trial: no skill, rule, MCP server or
+text component, and no hook, LSP server or supported setting that a selected
+agent loads natively (`--plugin-load native` or `auto`; with `wrapper`, the
+default, hooks, LSP servers and settings never count).
+
+### Declaring dependency sources
+
+By default, `agent_plugin.yaml` accepts `github` and `git` dependency sources.
+To recognize another source, install a trusted Python distribution in the
+same environment as SkillEvaluator. Add the following entry to that distribution's
+`pyproject.toml` before building it.
+
+```toml
+[project.entry-points."skillevaluator.plugin_ref_sources"]
+catalog = "example_catalog"
+```
+
+The entry-point name is the source identifier. It must start with a lowercase
+ASCII letter and contain at most 64 lowercase ASCII letters, digits, underscores
+or hyphens. The evaluator reads installed metadata once per process and never
+imports the target. Restart a running SDK process after installing a declaration.
+
+The CLI and SDK then accept both `catalog::Owner/Repo::skills::example` and
+`{source: catalog, repo: Owner/Repo, path: skills/example}`. For a source with
+no built-in resolver, repository identifiers retain their case and any `.git`
+suffix. Tier 1 records these references as `unresolved` with the cause
+`unbound_source`. Tier 3 skips their content and marks the package incomplete.
+Components shipped inside the plugin can still run.
+
+A declared `gitlab` source uses the Git resolver only when the checkout's origin
+has the expected hostname and repository path. The default hostname is
+`gitlab.com`. To use a self-hosted service, set one hostname in trusted installed
+distribution metadata:
+
+```toml
+[project.entry-points."skillevaluator.plugin_ref_hosts.gitlab"]
+"forge.example.org" = "example_catalog"
+```
+
+The hostname can be a single label such as `gitlab`, and it must equal the
+hostname of the checkout's origin. A different origin, a malformed hostname or
+conflicting hostname declarations leave the reference unresolved. Custom source
+declarations alone never authorize staging files.
 
 ## Use it in the combined gate
 

@@ -9,6 +9,7 @@ import os
 import stat
 import time
 from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
@@ -67,8 +68,9 @@ def changed_roots(
     """
     changed = [path for path in set(prev) | set(cur) if prev.get(path) != cur.get(path)]
     owned: set[Path] = set()
+    root_set = frozenset(roots)
     for path in changed:
-        owner = _owning_root(path, roots)
+        owner = _owning_root(path, root_set)
         if owner is not None:
             owned.add(owner)
     selected: list[Path] = []
@@ -153,8 +155,9 @@ def watch_loop(
 def _group(stamps: dict[Path, FileStamp], roots: Sequence[Path]) -> dict[Path | None, dict[Path, FileStamp]]:
     """Split *stamps* by owning skill root; files outside every root go under ``None``."""
     groups: dict[Path | None, dict[Path, FileStamp]] = {root: {} for root in roots}
+    root_set = frozenset(roots)
     for path, stamp in stamps.items():
-        groups.setdefault(_owning_root(path, roots), {})[path] = stamp
+        groups.setdefault(_owning_root(path, root_set), {})[path] = stamp
     return groups
 
 
@@ -285,18 +288,18 @@ def _record_file(path: Path, stamps: dict[Path, FileStamp]) -> None:
     stamps[path] = (metadata.st_mtime_ns, metadata.st_size)
 
 
-def _owning_root(path: Path, roots: Sequence[Path]) -> Path | None:
-    best: Path | None = None
-    best_len = -1
-    for root in roots:
-        try:
-            path.relative_to(root)
-        except ValueError:
-            continue
-        if len(root.parts) > best_len:
-            best = root
-            best_len = len(root.parts)
-    return best
+def _owning_root(path: Path, roots: AbstractSet[Path]) -> Path | None:
+    """Return the deepest root in *roots* that holds *path*, or ``None``.
+
+    Walks *path*'s ancestors against the root set, so the lookup costs the
+    path depth instead of one containment check per skill root.
+    """
+    if path in roots:
+        return path
+    for parent in path.parents:
+        if parent in roots:
+            return parent
+    return None
 
 
 def _run_checks(roots: Sequence[Path], *, min_score: int, console: SupportsPrint) -> None:

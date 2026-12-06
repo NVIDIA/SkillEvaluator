@@ -22,6 +22,7 @@ import posixpath
 import re
 import stat
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -396,6 +397,15 @@ class ValidatorBase(ABC):
         """Check if path is a skill directory (contains SKILL.md)."""
         return self._find_skill_manifest(path) is not None
 
+    @staticmethod
+    def _member_labels(root: Path, members: list[Path]) -> dict[Path, str]:
+        """Keep unique names short and qualify collisions consistently across checks."""
+        counts = Counter(member.name for member in members)
+        return {
+            member: member.name if counts[member.name] == 1 else member.resolve().relative_to(root.resolve()).as_posix()
+            for member in members
+        }
+
     def _validate_folder_or_skill(
         self,
         skill_path: Path,
@@ -436,9 +446,10 @@ class ValidatorBase(ABC):
             skill_count=len(skill_dirs),
         )
 
+        labels = self._member_labels(skill_path, skill_dirs)
         for skill_dir in skill_dirs:
             skill_result = single_skill_validator(skill_dir)
-            skill_name = skill_dir.name
+            skill_name = labels[skill_dir]
 
             if skill_result.passed:
                 result.summary.files_scanned += skill_result.summary.files_scanned

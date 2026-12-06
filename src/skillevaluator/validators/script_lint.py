@@ -121,9 +121,16 @@ class ScriptLintValidator(ValidatorBase):
         if not skill_dirs:
             result.add_success(check_name="lint", message="No skills found to lint")
             return result
+        labels = self._member_labels(root, skill_dirs)
         for sd in skill_dirs:
             sub = self._lint_skill(sd)
-            result.merge_with_prefix(sub, sd.name)
+            if not sub.gate_failures:
+                for finding in sub.findings:
+                    finding.metadata.update(
+                        collection_skill=labels[sd],
+                        collection_skill_path=sd.resolve().relative_to(root.resolve()).as_posix(),
+                    )
+            result.merge_with_prefix(sub, labels[sd])
         return result
 
     def _lint_skill(self, skill_path: Path) -> ValidationResult:
@@ -189,6 +196,18 @@ class ScriptLintValidator(ValidatorBase):
         try:
             tree = ast.parse(content.removeprefix("\ufeff"), filename=script.name)
         except SyntaxError:
+            return
+        except RecursionError:
+            result.add_finding(
+                Finding(
+                    category="SCRIPT_LINT",
+                    severity=Severity.MEDIUM,
+                    check_name="parser_limit",
+                    message="Cannot lint file: Python parser recursion limit exceeded",
+                    file_path=str(script),
+                    suggestion="Split complex expressions into smaller intermediate values",
+                )
+            )
             return
 
         fname = script.name

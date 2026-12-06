@@ -12,7 +12,8 @@ their content -- a plugin *references* existing skills, rules, and MCP servers
 
 from __future__ import annotations
 
-from typing import Any, Literal, Union, get_args
+from functools import cache
+from typing import Any, Union
 
 from pydantic import (
     BaseModel,
@@ -22,6 +23,14 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import SchemaValidator, core_schema
+
+from skillevaluator.plugin_refs import DEFAULT_MANIFEST_REF_SOURCES, manifest_ref_sources, normalize_ref
+
+
+@cache
+def _source_validator(sources: tuple[str, ...]) -> SchemaValidator:
+    return SchemaValidator(core_schema.literal_schema(list(sources)))
 
 
 class PluginAuthor(BaseModel):
@@ -53,9 +62,18 @@ class PluginSelector(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    source: Literal["github", "git"] = Field(..., description="Source control system (github or git)")
+    source: str = Field(
+        ...,
+        description="Source control system",
+        json_schema_extra=lambda schema: schema.update(enum=list(manifest_ref_sources())),
+    )
     repo: str = Field(..., min_length=1, description="Repository identifier (must contain '/')")
     path: str = Field(..., min_length=1, description="In-repo path to the referenced resource")
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def source_must_be_declared(cls, value: Any) -> str:
+        return _source_validator(manifest_ref_sources()).validate_python(value)
 
     @field_validator("repo")
     @classmethod
@@ -78,18 +96,18 @@ class PluginSelector(BaseModel):
             )
         return v
 
+    @model_validator(mode="after")
+    def check_extension_ref(self) -> PluginSelector:
+        if self.source not in DEFAULT_MANIFEST_REF_SOURCES:
+            _validate_canonical_ref(normalize_ref(self) or "")
+        return self
+
 
 # A dependency ref is either a canonical ID string (``<source>::<repo>::...``)
 # or a selector dict. The before-validator on PluginDependencySection enforces
 # the canonical-ID source+repo invariants (mirroring PluginSelector); dict
 # entries are parsed into PluginSelector by the union.
 PluginRef = Union[str, PluginSelector]
-
-
-# Allowed source systems, derived from PluginSelector's own ``source`` Literal so
-# the canonical-ID string form and the selector-dict form share a single source
-# of truth and cannot drift apart.
-_ALLOWED_SELECTOR_SOURCES: tuple[str, ...] = get_args(PluginSelector.model_fields["source"].annotation)
 
 
 def _validate_canonical_ref(entry: str) -> None:
@@ -100,16 +118,24 @@ def _validate_canonical_ref(entry: str) -> None:
     ref forms consistent we enforce only the confidently supported invariants:
     ``source`` (1st segment) is an allowed system, ``repo`` (2nd segment) is a
     full logical name containing '/', and no segment is empty. The exact segment
-    count is intentionally not enforced.
+    count remains permissive for the original sources. Installed declarations
+    require all four canonical components.
     """
+    allowed_sources = manifest_ref_sources()
     segments = entry.split("::")
+    if (
+        segments[0] in allowed_sources
+        and segments[0] not in DEFAULT_MANIFEST_REF_SOURCES
+        and (len(segments) != 4 or not all(segment.strip().strip("/") for segment in segments))
+    ):
+        raise ValueError("canonical ref for an installed source must contain <source>::<repo>::<kind>::<name>")
     if (
         len(segments) < 2
         or any(seg == "" for seg in segments)
-        or segments[0] not in _ALLOWED_SELECTOR_SOURCES
+        or segments[0] not in allowed_sources
         or "/" not in segments[1]
     ):
-        allowed = ", ".join(_ALLOWED_SELECTOR_SOURCES)
+        allowed = ", ".join(allowed_sources)
         raise ValueError(
             f"canonical ref must be '<source>::<repo>::...' with source in "
             f"{{{allowed}}} and repo (2nd segment) containing '/'; got '{entry}'"

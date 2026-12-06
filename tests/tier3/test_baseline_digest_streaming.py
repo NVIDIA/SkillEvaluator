@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Large staged files must preserve baseline identity without full-file copies."""
+"""Large staged files must preserve versioned baseline identity without full-file copies."""
 
 import tracemalloc
 from pathlib import Path
@@ -27,22 +27,38 @@ def test_large_baseline_file_uses_bounded_memory(tmp_path: Path) -> None:
     finally:
         tracemalloc.stop()
 
-    # Recorded with the existing persisted identity format for this 16 MiB file.
-    assert observed == "sha256:072cda027309a53c3875eeb9a7a93c29e8944cf6e5253246664eb369982097ee"
+    assert observed == "sha256-v2:2bbaa45915944f7ce2c1acbb53a0616d94fad91938b54440fe5b9bb7cc097fef"
     assert peak < 2 * 1024 * 1024
 
 
 @pytest.mark.parametrize(
-    ("size", "expected"),
+    ("size", "expected_digest"),
     [
-        (0, "sha256:111ca93bec4a04f5e5779848d313702b8131c3a356b8ae147e5db9005b9da643"),
-        (1, "sha256:a8f0eab499d65e9a88fa69aa44a9b2394dcbfba2e3b5bd0ad26d4bc3f2727533"),
-        (65535, "sha256:d0f986b20c400729df580f6880ea54823b1d93c99effe68ab97839b1fe71be47"),
-        (65536, "sha256:61d122ed0bb5b8e03bff2c0eafde6c3f0c9e19aed594803fca5b44b07b6ee7af"),
-        (65537, "sha256:91e5cceafccc12ac81345994c0ff29f0399b4b8905597a208bfb0a98320f166f"),
+        (
+            0,
+            "sha256-v2:ed8276fe56e124d81b64d72d0c4adf23c964d8405bf7122fa08b6bfeda15e41b",
+        ),
+        (
+            1,
+            "sha256-v2:58285be1afb558f076d83aa6561e1ed1aa1422c0449a6955a31c96cc43faaf4b",
+        ),
+        (
+            65535,
+            "sha256-v2:51e8dc6087803e458c9fa5eec7847b957c1e9ec025fac89e9f594b6248cc3698",
+        ),
+        (
+            65536,
+            "sha256-v2:0e4b7f221bd5a273c321d4b216490f4b7d0865affd1213875d548eb4c95bca4e",
+        ),
+        (
+            65537,
+            "sha256-v2:28711970bf22bec28c162c32b5389b5d4002eff8b04840c9139a7c5eaa7fe3d3",
+        ),
     ],
 )
-def test_streaming_preserves_existing_binary_and_metadata_identity(tmp_path: Path, size: int, expected: str) -> None:
+def test_streaming_preserves_versioned_binary_and_metadata_identity(
+    tmp_path: Path, size: int, expected_digest: str
+) -> None:
     for arm in ("with", "without"):
         task = tmp_path / f"case-001-{arm}-skill"
         (task / "repo").mkdir(parents=True)
@@ -53,8 +69,7 @@ def test_streaming_preserves_existing_binary_and_metadata_identity(tmp_path: Pat
         (task / "environment" / "repo-context.json").write_text(f'{{"staged_path":"{arm}"}}', encoding="utf-8")
         (task / "repo" / "repo-context.json").write_text('{"fixture":"authored"}', encoding="utf-8")
         (task / "repo" / "assets.dat").write_bytes((bytes(range(256)) * 257)[:size])
-
-        assert baseline_task_tree_digest({"codex": [task]}) == expected
+        assert baseline_task_tree_digest({"codex": [task]}) == expected_digest
 
 
 @pytest.mark.parametrize("change", ["grow", "truncate"])

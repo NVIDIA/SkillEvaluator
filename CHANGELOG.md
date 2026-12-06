@@ -32,6 +32,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Retained Tier 3 baselines are invalidated when a staged file or directory's
+  owner permissions or kind changes, including a script losing its executable bit or
+  an input directory becoming read-only with unchanged contents. The digest also
+  records group and other permissions that survive staging for task inputs,
+  copied repository files, linked context, reference/workspace skills, custom or
+  native environment payloads, and dedicated native verifier build contexts.
+  Non-root Docker access changes invalidate reuse.
+  Newly generated runtime directories use mode 0755 and Dockerfiles use 0644;
+  copied authored modes are preserved, including Dockerfile/Compose controls
+  that can be copied into the runtime and projection roots used by local execution.
+  Other generated metadata and symlinks retain owner-only hashing to avoid
+  staging-umask and platform noise.
+  Digests carry a `sha256-v2:` format prefix, and comparisons against older
+  identities explain that the source predates the current task-tree format.
+  Baseline reuse requires a fresh no-skill baseline for runs that recorded the
+  older task-tree digest format. `tier3 evaluate --compare-to` and `tier3 compare-versions` also
+  require re-evaluating the prior revision's retained with-skill result in the new
+  format; refreshing only the no-skill baseline does not make an old-format
+  with-skill result comparable to a new run.
 - GPT-5 and GPT-6 reasoning deployments behind Azure OpenAI's `openai-compatible`
   provider (`https://<resource>.openai.azure.com/openai/v1` or
   `https://<resource>.cognitiveservices.azure.com/openai/v1`) send

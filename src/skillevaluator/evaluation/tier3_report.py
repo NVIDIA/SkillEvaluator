@@ -4951,13 +4951,16 @@ def _agent_model(name: str, info: dict[str, Any], run_config: dict[str, Any] | N
 
 
 def _case_selection(run_config: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Return the recorded ``max_cases`` counts so reports can flag a partial run."""
+    """Return the recorded case-selection counts so reports can flag a partial run."""
     if not isinstance(run_config, dict) or "case_selection" not in run_config:
         return None
     selection = run_config["case_selection"]
     if not isinstance(selection, dict):
         selection = {}
-    return {key: selection.get(key) for key in ("policy", "limit", "total", "selected", "skipped")}
+    summary = {key: selection.get(key) for key in ("policy", "limit", "total", "selected", "skipped")}
+    if isinstance(selection.get("source_run"), str):
+        summary["source_run"] = selection["source_run"]
+    return summary
 
 
 def _read_attempt_policy(run_dir: Path) -> dict[str, Any]:

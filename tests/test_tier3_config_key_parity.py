@@ -460,3 +460,59 @@ def test_cli_grading_mode_accepts_legacy_aliases() -> None:
     assert GRADING_MODE_CHOICE.convert("aces_plus_custom", None, None) == "default_plus_custom"
     assert GRADING_MODE_CHOICE.convert("aces_default", None, None) == "default"
     assert GRADING_MODE_CHOICE.convert("custom_only", None, None) == "custom_only"
+
+
+def test_harbor_cases_is_accepted_and_exclusive_with_max_cases(tmp_path: Path) -> None:
+    from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
+    from skillevaluator.tier3.evals_spec import EVALS_SPEC
+
+    skill = tmp_path / "skill"
+    (skill / "evals").mkdir(parents=True)
+    config_path = skill / "evals" / "config.yml"
+    config_path.write_text(
+        "schema_version: 1\nharbor:\n  cases:\n    - case-001\n    - api-*\n",
+        encoding="utf-8",
+    )
+    config, _path = load_evals_config(skill)
+    assert config["harbor"]["cases"] == ["case-001", "api-*"]
+
+    config_path.write_text(
+        "schema_version: 1\nharbor:\n  max_cases: 1\n  cases:\n    - case-001\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(EvalsConfigError, match=r"harbor\.cases and harbor\.max_cases are mutually exclusive"):
+        load_evals_config(skill)
+
+    config_path.write_text("schema_version: 1\nharbor:\n  cases: case-001\n", encoding="utf-8")
+    with pytest.raises(EvalsConfigError, match=r"harbor\.cases must be a list"):
+        load_evals_config(skill)
+
+    config_path.write_text("schema_version: 1\nharbor:\n  cases: []\n", encoding="utf-8")
+    with pytest.raises(EvalsConfigError, match=r"harbor\.cases must list at least one"):
+        load_evals_config(skill)
+
+    config_path.write_text('schema_version: 1\nharbor:\n  cases:\n    - "case\\t1"\n', encoding="utf-8")
+    with pytest.raises(EvalsConfigError, match=r"harbor\.cases: case id patterns must be non-empty"):
+        load_evals_config(skill)
+
+    notes = next(entry.validation_notes for entry in EVALS_SPEC if entry.rel_path == "evals/config.yml")
+    assert any("max_cases, cases" in note for note in notes)
+
+
+def test_harbor_cases_routes_the_single_staged_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  cases:\n    - case-001\n"
+    result, captured = _run_engine(monkeypatch, tmp_path, config)
+
+    assert "error" not in result
+    assert result["run_config"]["case_selection"]["policy"] == "by_id"
+    assert result["run_config"]["case_selection"]["selected_ids"] == ["case-001"]
+    assert captured["collect"]["expected_case_ids"] == ["case-001"]
+
+
+def test_harbor_cases_unknown_id_lists_the_staged_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  cases:\n    - missing\n"
+    result, _captured = _run_engine(monkeypatch, tmp_path, config)
+
+    assert result["error"]
+    assert "missing" in result["error"][0]
+    assert "case-001" in result["error"][0]

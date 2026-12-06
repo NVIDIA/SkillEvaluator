@@ -687,6 +687,11 @@ Example.
             "   # <br>",
             "   # \u200b",
             "   # <imgur></imgur>",
+            "# <img>",
+            '# <img src="" alt="">',
+            '# <img data-src="logo.png" title="Illustration">',
+            '# <img srcset=" , ">',
+            "# ![]()",
         ],
         ids=[
             "backtick-fence",
@@ -702,6 +707,11 @@ Example.
             "break-only-heading",
             "zero-width-heading",
             "img-prefixed-tag-heading",
+            "bare-img-heading",
+            "empty-raw-img-heading",
+            "raw-img-unrelated-attributes",
+            "raw-img-empty-srcset",
+            "empty-markdown-img-heading",
         ],
     )
     def test_hash_line_outside_markdown_heading_is_not_a_title(self, tmp_path: Path, hidden_title: str):
@@ -745,8 +755,13 @@ Example.
             "# <b>Titled</b> Skill",
             "# `titled-skill`",
             "# ![Titled Skill](logo.png)",
+            "# ![](logo.png)",
+            "# ![Titled Skill]()",
+            "# ![Titled Skill][logo]\n\n[logo]: logo.png",
             '# <img src="logo.png" alt="Titled Skill">',
             '   # <IMG SRC="logo.png"/>',
+            '# <img srcset="logo.png 1x">',
+            '# <img alt="Titled Skill">',
         ],
         ids=[
             "indented",
@@ -756,8 +771,13 @@ Example.
             "inline-html",
             "code",
             "image",
+            "image-source-only",
+            "image-with-fallback",
+            "reference-image",
             "raw-img",
             "indented-uppercase-raw-img",
+            "raw-img-srcset",
+            "raw-img-with-fallback",
         ],
     )
     def test_visible_title_is_accepted(self, tmp_path: Path, title: str):
@@ -772,6 +792,31 @@ Example.
         result = SchemaValidator().validate(skill_dir)
 
         assert not [f for f in result.findings if f.check_name == "body_heading"]
+
+    def test_title_parsing_uses_shared_inline_html_rule(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        from skillevaluator.validators import markdown
+
+        original = markdown.html_inline
+        seen = []
+
+        def observe_html_inline(state, silent):
+            if state.src.startswith("<strong>Titled Skill</strong>", state.pos):
+                seen.append(state.src)
+            return original(state, silent)
+
+        monkeypatch.setattr(markdown, "html_inline", observe_html_inline)
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a visible title\n---\n\n"
+            "# <strong>Titled Skill</strong>\n\n## Instructions\n\n1. Do things\n",
+            encoding="utf-8",
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+        assert seen
 
     def test_missing_examples_section_is_medium(self, tmp_path: Path):
         """Missing ## Examples produces a MEDIUM finding (recommended, not required)."""
@@ -1864,7 +1909,9 @@ def test_nested_alias_frontmatter_reports_complexity_finding(tmp_path: Path) -> 
 def test_yaml_syntax_finding_keeps_the_parser_line(tmp_path: Path) -> None:
     skill_dir = tmp_path / "demo-skill"
     skill_dir.mkdir()
-    (skill_dir / "SKILL.md").write_text("---\nname: demo-skill\ndescription: [unclosed\n---\n# Demo\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: [unclosed\n---\n# Demo\n", encoding="utf-8"
+    )
 
     result = SchemaValidator().validate(skill_dir)
 

@@ -14,8 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from markdown_it import MarkdownIt
-from markdown_it.token import Token
 from pydantic import ValidationError
 
 from skillevaluator.constants import (
@@ -46,6 +44,7 @@ from skillevaluator.utils.structured_data import (
 )
 from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN, format_validation_location
+from skillevaluator.validators.markdown import markdown_has_atx_title
 from skillevaluator.validators.policy import AUTHOR_SHAPE_PATTERN, ValidationPolicy, default_policy
 
 logger = get_logger(__name__)
@@ -229,50 +228,6 @@ def _duplicate_frontmatter_keys(frontmatter_yaml: str) -> list[tuple[str, int]]:
         elif isinstance(node, yaml.SequenceNode):
             stack.extend((item, prefix) for item in node.value)
     return sorted(duplicates, key=lambda item: item[1])
-
-
-_BODY_PARSER = MarkdownIt("commonmark")
-
-
-_RAW_IMAGE_TAG = re.compile(r"<img[\s/>]", re.IGNORECASE)
-
-
-def _has_visible_text(inline: Token) -> bool:
-    """Return whether a heading's inline content has visible text or an image.
-
-    Raw HTML, such as a comment or an empty tag, and invisible characters
-    such as a zero-width space do not count. A raw ``<img>`` tag counts like
-    a Markdown image.
-    """
-    return any(
-        child.type == "image"
-        or (child.type == "html_inline" and _RAW_IMAGE_TAG.match(child.content) is not None)
-        or (
-            child.type != "html_inline"
-            and any(not char.isspace() and unicodedata.category(char) != "Cf" for char in child.content)
-        )
-        for child in inline.children or []
-    )
-
-
-def _has_atx_title(body: str) -> bool:
-    """Return whether the body has a non-empty ``# Title`` heading.
-
-    Parsing the Markdown keeps a ``# comment`` line inside a fenced code
-    block or an HTML comment, or a heading nested in a blockquote or list
-    item, from counting as the skill's title. A heading that renders empty,
-    such as one holding only an HTML comment, does not count either.
-    """
-    tokens = _BODY_PARSER.parse(body)
-    return any(
-        token.type == "heading_open"
-        and token.level == 0
-        and token.tag == "h1"
-        and token.markup == "#"
-        and index + 1 < len(tokens)
-        and _has_visible_text(tokens[index + 1])
-        for index, token in enumerate(tokens)
-    )
 
 
 class SchemaValidator(ValidatorBase):
@@ -974,7 +929,7 @@ class SchemaValidator(ValidatorBase):
         match = FRONTMATTER_PATTERN.match(content)
         body = match.group(2) if match else content
 
-        if not _has_atx_title(body):
+        if not markdown_has_atx_title(body):
             result.add_finding(
                 Finding(
                     category="SCHEMA",

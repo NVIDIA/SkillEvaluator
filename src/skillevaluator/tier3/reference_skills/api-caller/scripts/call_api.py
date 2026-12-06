@@ -115,11 +115,12 @@ _HTTP_METHODS = ("get", "post", "put", "delete", "patch")
 
 
 def _encode_query(params: dict) -> str:
-    """URL-encode query parameters, writing non-string values as JSON and lists as repeated keys."""
+    """URL-encode query parameters, writing non-string values as JSON, lists as repeated keys and dropping nulls."""
     pairs = []
     for key, value in params.items():
         for item in value if isinstance(value, list) else [value]:
-            pairs.append((key, item if isinstance(item, str) else json.dumps(item)))
+            if item is not None:
+                pairs.append((key, item if isinstance(item, str) else json.dumps(item)))
     return urlencode(pairs)
 
 

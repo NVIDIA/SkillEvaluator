@@ -285,9 +285,9 @@ def test_call_api_keeps_caller_content_type_for_json_bodies(
         ({"q": "red blue", "limit": 2}, "q=red+blue&limit=2"),
         ({"active": True, "archived": False}, "active=true&archived=false"),
         ({"tags": ["a", "b"], "ids": [1, 2]}, "tags=a&tags=b&ids=1&ids=2"),
-        ({"cursor": None, "empty": []}, "cursor=null"),
+        ({"cursor": None, "empty": [], "flags": [None, True]}, "flags=true"),
     ],
-    ids=["scalars", "booleans", "lists", "null-and-empty-list"],
+    ids=["scalars", "booleans", "lists", "nulls-dropped"],
 )
 def test_call_api_encodes_json_query_values(
     params: dict[str, object],

@@ -27,6 +27,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Context deduplication stops expanding nested shell functions when the skill or
+  aggregate bundle chunk limit is exceeded, before creating embeddings. Oversized
+  scans retain their incomplete status without first allocating every overlapping body.
+  Saved report counts (`work_limit.actual`, `actual_chunks`, and `chunks_collected`)
+  now record the first excess chunk (limit + 1), rather than the offending file's
+  complete chunk count.
 - Tier 3 pass summaries group recovered timeout attempts once instead of
   rescanning every recovery for every case. Pass rates and the accounting of
   recovered, missing, and intentionally skipped attempts stay unchanged.

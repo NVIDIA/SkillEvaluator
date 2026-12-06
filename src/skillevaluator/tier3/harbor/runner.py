@@ -2086,6 +2086,7 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     environment = {
         "SKILL_EVAL_LLM_PROVIDER": config.provider,
         "SKILL_EVAL_LLM_MODEL": config.model,
+        "SKILL_EVAL_LLM_REASONING_MODEL": getattr(config, "reasoning_model", None) or "",
     }
     environment.update(
         {
@@ -3169,13 +3170,16 @@ def _judge_model_config(
         model = provider.model
         source = "SKILL_EVAL_LLM_MODEL" if os.environ.get("SKILL_EVAL_LLM_MODEL", "").strip() else "provider default"
         override_applied = False
+    # Use the configured reasoning identity only for requests to that deployment,
+    # including when a judge override explicitly selects it.
+    capability = (getattr(provider, "reasoning_model", None) or model) if model == provider.model else model
     configuration = {
         "enabled": True,
         "provider": provider.provider,
         "model": model,
         "source": source,
         "override_applied": override_applied,
-        "reasoning_effort": effective_reasoning_effort(provider.provider, model, JUDGE_REASONING_EFFORT),
+        "reasoning_effort": effective_reasoning_effort(provider.provider, capability, JUDGE_REASONING_EFFORT),
     }
     if character_facts := provider_env.get("SKILL_EVAL_JUDGE_CHARACTER_FACTS"):
         configuration["character_facts"] = character_facts

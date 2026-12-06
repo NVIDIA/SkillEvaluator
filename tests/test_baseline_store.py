@@ -591,6 +591,86 @@ def test_runner_fresh_reused_and_incompatible(
     assert baseline_store.baseline_eligibility(source, ["opencode"], identity)[0]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX verifier input modes")
+@pytest.mark.parametrize("scope", ["task", "step"])
+def test_native_verifier_input_mode_invalidates_baseline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scope: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    skill = tmp_path / "demo"
+    evals = skill / "evals"
+    task = evals / "harbor" / "case-001"
+    task.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Demo skill\n---\n# Demo\n", encoding="utf-8")
+    (evals / "config.yaml").write_text(
+        "schema_version: 1\nharbor:\n  task_source: native_harbor\ngrading:\n  mode: custom_only\n",
+        encoding="utf-8",
+    )
+    (task / "instruction.md").write_text("Solve the task.\n", encoding="utf-8")
+    task_config = 'schema_version = "1.3"\n[metadata]\nentry_id = "case-001"\n[task]\nname = "nvidia/case-001"\n'
+    if scope == "step":
+        task_config += '\n[[steps]]\nname = "step-one"\n[steps.verifier]\nenvironment_mode = "separate"\n'
+        step = task / "steps" / "step-one"
+        step.mkdir(parents=True)
+        (step / "instruction.md").write_text("Run step one.\n", encoding="utf-8")
+        context = step / "tests"
+    else:
+        task_config += '\n[verifier]\nenvironment_mode = "separate"\n'
+        context = task / "tests"
+    (task / "task.toml").write_text(task_config, encoding="utf-8")
+    context.mkdir()
+    (context / "Dockerfile").write_text(
+        "FROM scratch\nCOPY fixture.txt /fixture.txt\nUSER 10001:10001\n", encoding="utf-8"
+    )
+    (context / "test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    verifier_input = context / "fixture.txt"
+    verifier_input.write_text("unchanged input\n", encoding="utf-8")
+    verifier_input.chmod(0o644)
+
+    provider = ProviderConfig(
+        provider="openai",
+        model="test-model",
+        api_key="test-key",
+        base_url="https://provider.example/v1",
+        litellm_model="openai/test-model",
+    )
+    monkeypatch.setattr(runner, "resolve_llm_provider", lambda: provider)
+    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        runtime_preflight,
+        "probe_model",
+        lambda selected: runtime_preflight.ModelProbeResult(True, selected.provider, selected.model, "available"),
+    )
+    monkeypatch.setattr(runner, "render_agent_eval_html_report", lambda *_args, **_kwargs: tmp_path / "report.html")
+    launched = []
+
+    def launch(**kwargs):
+        launched.append(kwargs["baseline"] is not None)
+        for condition, suffix, score in (("with_skill", "with", 0.75), ("baseline", "without", 0.25)):
+            if kwargs[condition] is not None:
+                _job(kwargs["jobs_dir"] / f"demo-opencode-{suffix}", score, grading_mode="custom_only")
+        return []
+
+    monkeypatch.setattr(runner, "_run_agent_pair", launch)
+    kwargs = {
+        "output_dir": Path("results") if scope == "step" else tmp_path / "results",
+        "env_mode": "docker",
+        "agent_runtime_preflight": False,
+        "agent_models": {"opencode": "openai/test-model"},
+    }
+    fresh = runner.run_harbor_eval(skill, ["opencode"], **kwargs)
+    assert "error" not in fresh, fresh
+    reused = runner.run_harbor_eval(skill, ["opencode"], reuse_baseline=fresh["run_id"], **kwargs)
+    assert "error" not in reused, reused
+    assert reused["baseline"]["mode"] == "reused"
+
+    verifier_input.chmod(0o600)
+    changed = runner.run_harbor_eval(skill, ["opencode"], reuse_baseline=fresh["run_id"], **kwargs)
+
+    assert "staged baseline task tree changed" in str(changed.get("error"))
+    assert launched == [True, False]
+
+
 def test_usage_separates_missing_and_measured_counters(tmp_path: Path) -> None:
     assert all(value is None for value in baseline_store.measured_condition_usage(tmp_path).values())
     trial = tmp_path / "trials/one"

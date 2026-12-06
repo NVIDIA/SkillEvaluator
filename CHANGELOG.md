@@ -34,10 +34,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Retained Tier 3 baselines are invalidated when a staged file or directory's
   owner permissions or kind changes, including a script losing its executable bit or
-  an input directory becoming read-only with unchanged contents. Runtime context
-  retains group, other, and special permission bits, including task inputs,
-  copied repository files, linked context, reference/workspace skills, and custom
-  or native environment payloads. Non-root Docker access changes invalidate reuse.
+  an input directory becoming read-only with unchanged contents. The digest also
+  records group and other permissions that survive staging for task inputs,
+  copied repository files, linked context, reference/workspace skills, custom or
+  native environment payloads, and dedicated native verifier build contexts.
+  Non-root Docker access changes invalidate reuse.
   Newly generated runtime directories use mode 0755 and Dockerfiles use 0644;
   copied authored modes are preserved, including Dockerfile/Compose controls
   that can be copied into the runtime and projection roots used by local execution.

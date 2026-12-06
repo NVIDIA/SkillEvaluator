@@ -12,7 +12,7 @@ import math
 import os
 import re
 import stat
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -127,11 +127,17 @@ def _entry_without_canary(content: bytes) -> bytes:
     return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, planted_canary: bool = False) -> str:
+def baseline_task_tree_digest(
+    task_dirs_by_agent: dict[str, Sequence[Path]],
+    *,
+    planted_canary: bool = False,
+    verifier_contexts_by_task: Mapping[Path, Sequence[Path]] | None = None,
+) -> str:
     """Hash staged kinds, runtime-context permissions and contents, normalizing metadata and arm names."""
     digest = hashlib.sha256(b"skillevaluator-baseline-task-tree-v2\0")
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
         for task_dir in sorted(task_dirs, key=lambda path: path.name):
+            verifier_contexts = (verifier_contexts_by_task or {}).get(task_dir, ())
             task_name = _ARM_TASK_DIR_SUFFIX.sub("", task_dir.name)
             header = f"{agent}/{task_name}".encode()
             digest.update(len(header).to_bytes(8, "big"))
@@ -165,9 +171,10 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, 
                 # Plain Docker COPY exposes group/other bits to non-root users; local copy also preserves roots.
                 # Generated runtime directories and Dockerfiles have fixed modes; authored controls retain theirs.
                 # Other generated metadata and platform-dependent symlink modes remain umask-neutral.
-                mode_mask = (
-                    0o7777 if relative.startswith("environment/") and not stat.S_ISLNK(metadata.st_mode) else 0o700
+                runtime_context = relative.startswith("environment/") or any(
+                    path.is_relative_to(context) for context in verifier_contexts
                 )
+                mode_mask = 0o7777 if runtime_context and not stat.S_ISLNK(metadata.st_mode) else 0o700
                 digest.update((stat.S_IMODE(metadata.st_mode) & mode_mask).to_bytes(2, "big"))
                 if content is not None:
                     digest.update(len(content).to_bytes(8, "big"))

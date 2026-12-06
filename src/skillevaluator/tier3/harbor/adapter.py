@@ -5426,14 +5426,19 @@ def _native_verifier_passes(task_dir: Path, config: Any, paths: Any, steps: list
     return passes
 
 
-def _native_custom_only_tests_are_complete(task_dir: Path) -> bool:
-    """Return whether Harbor can resolve an authored test script for every pass."""
+def _read_native_verifier_passes(task_dir: Path) -> tuple[Any, Any, list[_NativeVerifierPass]]:
     config = _validated_native_task_model(
         task_dir,
         tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8")),
     )
     paths, steps = _validated_native_task_steps(task_dir, config)
-    for verifier_pass in _native_verifier_passes(task_dir, config, paths, steps):
+    return config, paths, _native_verifier_passes(task_dir, config, paths, steps)
+
+
+def _native_custom_only_tests_are_complete(task_dir: Path) -> bool:
+    """Return whether Harbor can resolve an authored test script for every pass."""
+    config, paths, verifier_passes = _read_native_verifier_passes(task_dir)
+    for verifier_pass in verifier_passes:
         definition = verifier_pass.definition
         task_os = definition.config.os if definition is not None else config.environment.os
         if definition is not None and definition.bundled_tests:
@@ -5452,16 +5457,26 @@ def _native_custom_only_tests_are_complete(task_dir: Path) -> bool:
 
 def _native_dedicated_verifier_scopes(task_dir: Path) -> list[str]:
     """Return verify passes whose dedicated image never receives uploaded tests."""
-    config = _validated_native_task_model(
-        task_dir,
-        tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8")),
-    )
-    paths, steps = _validated_native_task_steps(task_dir, config)
+    _, _, verifier_passes = _read_native_verifier_passes(task_dir)
     return [
         verifier_pass.scope
-        for verifier_pass in _native_verifier_passes(task_dir, config, paths, steps)
+        for verifier_pass in verifier_passes
         if verifier_pass.definition is not None and verifier_pass.definition.bundled_tests
     ]
+
+
+def _native_verifier_build_contexts(task_dir: Path) -> tuple[Path, ...]:
+    """Find staged context directories used by dedicated native verifiers."""
+    _, paths, verifier_passes = _read_native_verifier_passes(task_dir)
+    contexts: set[Path] = set()
+    for verifier_pass in verifier_passes:
+        definition = verifier_pass.definition
+        if definition is None or not definition.bundled_tests:
+            continue
+        # A Compose file can build sidecars even when the main image is prebuilt.
+        if not definition.config.docker_image or (definition.directory / "docker-compose.yaml").is_file():
+            contexts.add(task_dir / definition.directory.relative_to(paths.task_dir))
+    return tuple(sorted(contexts))
 
 
 def _reject_native_windows_execution(

@@ -1445,15 +1445,25 @@ def _copy_trial_artifacts(
 ) -> list[str]:
     copied: list[str] = []
     manifest: dict[str, Any] = {"copied": [], "skipped": []}
+
+    def copy_one(src: Path, artifact_name: str) -> bool | None:
+        """Copy one artifact; None when ``src`` is absent, else whether it was copied."""
+        try:
+            src.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass  # present but not statable: the copy below records stat_failed
+        ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
+        if ok:
+            copied.append(artifact_name)
+            manifest["copied"].append(record)
+        elif record:
+            manifest["skipped"].append(record)
+        return ok
+
     for artifact_name in TRIAL_DIAGNOSTIC_ARTIFACTS:
-        src = trial_dir / artifact_name
-        if src.exists() or src.is_symlink():
-            ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
-            if ok:
-                copied.append(artifact_name)
-                manifest["copied"].append(record)
-            elif record:
-                manifest["skipped"].append(record)
+        copy_one(trial_dir / artifact_name, artifact_name)
 
     agent_logs = trial_dir / "agent"
     try:
@@ -1467,18 +1477,16 @@ def _copy_trial_artifacts(
         stat_is_link_or_reparse(agent_logs_metadata) or not stat.S_ISDIR(agent_logs_metadata.st_mode)
     ):
         manifest["skipped"].append({"name": "agent", "reason": "not_regular_directory"})
-    elif agent_logs_metadata is not None:
-        for artifact_name in AGENT_LOG_ARTIFACTS:
-            if artifact_name == "trajectory.json" and not include_root_trajectory:
-                continue
-            src = agent_logs / artifact_name
-            if src.exists() or src.is_symlink():
-                ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
-                if ok:
-                    copied.append(artifact_name)
-                    manifest["copied"].append(record)
-                elif record:
-                    manifest["skipped"].append(record)
+        agent_logs_metadata = None
+    for artifact_name in AGENT_LOG_ARTIFACTS:
+        if artifact_name == "trajectory.json" and not include_root_trajectory:
+            continue
+        if agent_logs_metadata is not None and copy_one(agent_logs / artifact_name, artifact_name) is not None:
+            continue
+        # A trial can keep a text log at its root instead of agent/. When agent/ is usable, a log under it is
+        # the only one collected, even when it is skipped; trajectory.json has no trial-root fallback.
+        if artifact_name != "trajectory.json":
+            copy_one(trial_dir / artifact_name, artifact_name)
     if manifest["skipped"]:
         _write_artifact_manifest(trial_out, manifest)
     return copied

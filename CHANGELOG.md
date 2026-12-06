@@ -70,13 +70,23 @@ All notable changes to SkillEvaluator are documented in this file.
   to complete: a completed turn is read as recovered, whatever the event says (an
   authentication or `model_not_found` message included). The forgiven event is
   not reported; the Harbor job's own `codex.txt` still holds it, and so does the
-  collected copy when the log is `agent/codex.txt` (a trial-root `codex.txt` is
-  not copied). An `error` event whose text matches a failure pattern, outside a
-  turn or in a turn that fails or never completes, still makes the trial an agent
-  runtime failure, and a failure Harbor recorded for the trial still excludes it.
-  Other agents' logs are read as before, except that a log line the JSON reader
-  rejects for an over-long integer or deep nesting is now treated as a non-JSON
-  line instead of aborting result collection.
+  collected copy, which comes from `agent/codex.txt` or, when `agent/` has no
+  `codex.txt` or `agent` is a link or not a directory, from a trial-root
+  `codex.txt`. An `error` event whose text matches a failure pattern, outside a
+  turn or in a turn that fails or never completes, still makes the trial an
+  agent runtime failure, and a failure Harbor recorded for the trial still
+  excludes it. Other agents' logs are read as before, except that a log line the
+  JSON reader rejects for an over-long integer or deep nesting is now treated as
+  a non-JSON line instead of aborting result collection.
+- Tier 3 collects an agent's text log that a trial keeps at its root, such as
+  `codex.txt` or `opencode.txt`, into the trial's collected artifacts when
+  `agent/` has no log of that name, or when `agent` is a link or not a directory,
+  as it does a log under `agent/`. A log under a usable `agent/` is the only one
+  collected, even when it is skipped (a link, over the bound, unreadable, or in a
+  directory that cannot be searched, which `artifact_manifest.json` records), and
+  the same redaction, size bound and regular-file check apply. A trial-root log
+  that is a link or over the bound is left out and recorded there too.
+  `trajectory.json` is still collected from `agent/` only.
 - Folder-level Tier 1 reports keep the advisory findings and warnings of a
   skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
   `validate --type rules` or `--type workflows` on a folder that holds

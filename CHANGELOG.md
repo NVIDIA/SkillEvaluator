@@ -27,8 +27,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- JUnit reports preserve leading whitespace and whitespace-only filenames, so
-  CI findings point to the correct file when names differ only by whitespace.
+- JUnit reports preserve leading and trailing whitespace, including whitespace-only
+  filenames, so CI findings point to the correct file when names differ only by whitespace.
 - Tier 3 pass summaries group recovered timeout attempts once instead of
   rescanning every recovery for every case. Pass rates and the accounting of
   recovered, missing, and intentionally skipped attempts stay unchanged.

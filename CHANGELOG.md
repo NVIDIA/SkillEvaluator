@@ -27,6 +27,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The task-list reference helper's `list` and `next` operations leave saved state
+  unchanged, preserving notes and timestamps and avoiding file creation for an empty list.
 - GPT-5 and GPT-6 reasoning deployments behind Azure OpenAI's `openai-compatible`
   provider (`https://<resource>.openai.azure.com/openai/v1` or
   `https://<resource>.cognitiveservices.azure.com/openai/v1`) send

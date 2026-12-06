@@ -146,6 +146,29 @@ def test_task_list_with_only_cancelled_tasks_shows_them(tmp_path: Path) -> None:
     assert listed.stdout == "Task List (0/1 completed)\n\nCancelled:\n  - [task_1] Write docs\n"
 
 
+@pytest.mark.parametrize("operation", ["list", "next"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_task_read_operations_preserve_state(operation: str, existing: bool, tmp_path: Path) -> None:
+    state_path = tmp_path / "tasks" / "todo.md"
+    original = "# Tasks\n\n<!-- Keep the release notes here. -->\n- [ ] task_1: Ship the release (pending)\n"
+    if existing:
+        state_path.parent.mkdir()
+        state_path.write_text(original, encoding="utf-8")
+        os.utime(state_path, ns=(1_000_000_000, 1_000_000_000))
+
+    result = _run_script("tasks", operation, env={"TASK_LIST_STATE_PATH": str(state_path)})
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    if existing:
+        assert "Ship the release" in result.stdout
+        assert state_path.read_text(encoding="utf-8") == original
+        assert state_path.stat().st_mtime_ns == 1_000_000_000
+    else:
+        assert result.stdout == ("No tasks\n" if operation == "list" else "No pending tasks remaining\n")
+        assert not state_path.parent.exists()
+
+
 @pytest.mark.parametrize(
     ("operation", "content", "expected"),
     [

@@ -399,11 +399,21 @@ class QualityScoreValidator(ValidatorBase):
 
         result = ValidationResult(validator_name="QUALITY", validator_description=self.description)
         all_quality: list[dict] = []
+        labels = self._member_labels(root, skill_dirs)
         for skill_dir in skill_dirs:
             sub = self._validate_single_skill(skill_dir)
-            result.merge_with_prefix(sub, skill_dir.name)
+            name = labels[skill_dir]
+            if not sub.gate_failures:
+                # Policy can raise or lower these findings after aggregation.
+                # Independent score/parse gates must keep their failing member.
+                for finding in sub.findings:
+                    finding.metadata.update(
+                        collection_skill=name,
+                        collection_skill_path=skill_dir.resolve().relative_to(root.resolve()).as_posix(),
+                    )
+            result.merge_with_prefix(sub, name)
             if sub.metadata.get("quality_scores"):
-                all_quality.append(sub.metadata["quality_scores"])
+                all_quality.append({**sub.metadata["quality_scores"], "skill_name": name})
 
         if all_quality:
             result.metadata["quality_scores_all"] = all_quality

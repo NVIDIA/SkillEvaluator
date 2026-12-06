@@ -177,6 +177,9 @@ def run_public_plugin_validation(
     fail_fast=False,
     continue_on_failure=False,
     on_check=None,
+    harness=None,
+    harness_profiles=None,
+    harness_target=None,
     skillspector_baseline=None,
     skillspector_baselines: Mapping[str, Path] | None = None,
     hook_waivers=None,
@@ -497,7 +500,7 @@ def run_public_plugin_validation(
 
     def plan_progress(total):
         nonlocal progress_total
-        progress_total = total
+        progress_total = total + ("harness" in active)
 
     def notify(check):
         nonlocal progress_step, progress_started
@@ -559,16 +562,15 @@ def run_public_plugin_validation(
         if loaded_waivers.applied:
             waiver_result.add_message(f"PII waivers suppressed {len(loaded_waivers.applied)} reviewed PII value(s)")
         results.append(waiver_result)
-    if "harness" in active:
-        # Native-plugin profiles are exposed through harness-check; combined
-        # validation does not yet run that separate advisory.
-        harness = ValidationResult(validator_name="Harness Compatibility", metadata={"plugin_check": "harness"})
-        harness.add_success(
-            "harness_applicability",
-            "Not applicable in combined validation; use harness-check to assess native plugin loading.",
-            not_applicable=True,
-        )
-        results.append(harness)
+    if "harness" in active and not (
+        fail_fast and not continue_on_failure and any(not result.passed for result in results)
+    ):
+        notify("harness")
+        validator = public.HarnessValidator(harness, harness_profiles)
+        harness_result = validator.validate(harness_target if harness_target is not None else target_path)
+        harness_result.metadata["plugin_check"] = "harness"
+        results.append(harness_result)
+        complete_progress("harness", harness_result)
     public_names = {
         "Private Manifest and Component Checks": "Plugin Schema & Component Checks",
         "Private Tree Coverage": "Plugin Tree Coverage",

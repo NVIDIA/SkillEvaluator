@@ -1,0 +1,421 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Watch mode reruns offline checks for the skill roots whose files changed."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from skillevaluator.cli import cli
+from skillevaluator.models.result import ValidationResult
+from skillevaluator.precommit import CHECKS
+from skillevaluator.watch import changed_roots, snapshot, watch_loop
+
+_SKILL_MD = """\
+---
+name: {name}
+description: A {name} skill used to test watch mode.
+---
+
+# {name}
+"""
+
+
+class _Capture:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def print(self, message: str, **_kwargs: object) -> None:
+        self.lines.append(message)
+
+
+def _write_skill(parent: Path, name: str) -> Path:
+    skill = parent / name
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(_SKILL_MD.format(name=name), encoding="utf-8")
+    return skill
+
+
+def _append(path: Path, extra: str = "\nmore\n") -> None:
+    path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
+
+
+def _passing_check(calls: list[tuple[str, str]]):
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        calls.append((check, root.name))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    return run_check
+
+
+def test_snapshot_diff_selects_the_edited_skill(tmp_path: Path) -> None:
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    beta = _write_skill(parent, "beta")
+    before = snapshot([alpha, beta])
+
+    assert alpha / "SKILL.md" in before
+    assert beta / "SKILL.md" in before
+    assert changed_roots(before, before, [alpha, beta]) == []
+
+    _append(alpha / "SKILL.md")
+    edited = snapshot([alpha, beta])
+    assert changed_roots(before, edited, [alpha, beta]) == [alpha]
+
+    notes = beta / "notes.md"
+    notes.write_text("note\n", encoding="utf-8")
+    added = snapshot([alpha, beta])
+    assert changed_roots(edited, added, [alpha, beta]) == [beta]
+    notes.unlink()
+    assert changed_roots(added, snapshot([alpha, beta]), [alpha, beta]) == [beta]
+
+
+def test_changed_roots_prefers_the_nested_skill(tmp_path: Path) -> None:
+    outer = _write_skill(tmp_path, "outer")
+    inner = _write_skill(outer, "inner")
+    before = snapshot([outer, inner])
+
+    _append(inner / "SKILL.md")
+
+    assert changed_roots(before, snapshot([outer, inner]), [outer, inner]) == [inner]
+
+
+def test_snapshot_ignores_excluded_dirs_and_symlinks(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path, "alpha")
+    git_file = skill / ".git" / "config"
+    git_file.parent.mkdir()
+    git_file.write_text("bare\n", encoding="utf-8")
+    module = skill / "node_modules" / "pkg" / "index.js"
+    module.parent.mkdir(parents=True)
+    module.write_text("module\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    link = skill / "alias.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    before = snapshot([skill])
+
+    assert skill / "SKILL.md" in before
+    assert all(".git" not in path.parts and "node_modules" not in path.parts for path in before)
+    assert link not in before
+    assert outside not in before
+
+    _append(git_file, "\nchanged\n")
+    _append(module, "\nchanged\n")
+    _append(outside, "\nchanged\n")
+    link.unlink()
+    replacement = skill / "alias.txt"
+    replacement.symlink_to(outside)
+
+    assert snapshot([skill]) == before
+    assert changed_roots(before, snapshot([skill]), [skill]) == []
+
+
+def test_watch_reruns_only_the_changed_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    _write_skill(parent, "beta")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            _append(alpha / "SKILL.md")
+
+    console = _Capture()
+    code = watch_loop(
+        [parent],
+        interval=0.5,
+        min_score=70,
+        console=console,
+        sleep=fake_sleep,
+        max_cycles=2,
+    )
+
+    assert code == 0
+    initial = [name for _check, name in calls[: len(CHECKS) * 2]]
+    rerun = [name for _check, name in calls[len(CHECKS) * 2 :]]
+    assert sorted(initial) == sorted(["alpha", "beta"] * len(CHECKS))
+    assert rerun == ["alpha"] * len(CHECKS)
+    assert [name for _check, name in calls].count("beta") == len(CHECKS)
+    assert any(line.startswith("[") and line.endswith("UTC]") for line in console.lines)
+    assert "PASS  alpha  quality" in console.lines
+    assert "PASS  beta  schema" in console.lines
+    assert console.lines.count("PASS  beta  schema") == 1
+
+
+def test_a_busy_skill_does_not_hold_back_a_stable_edit_in_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    beta = _write_skill(parent, "beta")
+    log = beta / "notes.txt"
+    log.write_text("start\n", encoding="utf-8")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            _append(alpha / "SKILL.md")
+        # Beta keeps changing for four polls, then pauses.
+        if phase["n"] <= 4:
+            _append(log)
+
+    code = watch_loop([parent], interval=0.2, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=6)
+
+    assert code == 0
+    rerun = [name for _check, name in calls[len(CHECKS) * 2 :]]
+    # Alpha reruns after its own quiet poll while beta is still changing;
+    # beta reruns once it pauses.
+    assert rerun == ["alpha"] * len(CHECKS) + ["beta"] * len(CHECKS)
+
+
+def test_watch_ignores_excluded_dirs_symlinks_and_files_outside_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "skills"
+    skill = _write_skill(parent, "alpha")
+    readme = parent / "README.md"
+    readme.write_text("notes\n", encoding="utf-8")
+    git_file = skill / ".git" / "config"
+    git_file.parent.mkdir()
+    git_file.write_text("bare\n", encoding="utf-8")
+    module = skill / "node_modules" / "pkg" / "index.js"
+    module.parent.mkdir(parents=True)
+    module.write_text("module\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    link = skill / "alias.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        # Keep touching the places the loop must ignore on every poll. A
+        # wrongly counted edit keeps the snapshot unsettled, which would
+        # block the rerun the SKILL.md edit has to produce.
+        _append(readme)
+        _append(git_file, "\nchanged\n")
+        _append(module, "\nchanged\n")
+        _append(outside, "\nchanged\n")
+        if phase["n"] == 1:
+            _append(skill / "SKILL.md")
+
+    code = watch_loop([parent], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=3)
+
+    assert code == 0
+    # The initial run plus exactly one rerun for the SKILL.md edit: the
+    # churn in the ignored places neither triggers nor delays a run.
+    assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 2
+
+
+def test_edit_during_a_run_is_checked_on_the_next_quiet_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    calls: list[tuple[str, str]] = []
+    edited = {"done": False}
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        calls.append((check, root.name))
+        # The first rerun (after the initial pass over the one skill) sees another save.
+        if not edited["done"] and len(calls) == len(CHECKS) + 1:
+            edited["done"] = True
+            _append(alpha / "SKILL.md", "\nduring\n")
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            _append(alpha / "SKILL.md")
+
+    code = watch_loop([parent], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=3)
+
+    assert code == 0
+    assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 3
+
+
+def test_watch_loop_stops_after_max_cycles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = _write_skill(tmp_path, "alpha")
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check([]))
+    sleeps: list[float] = []
+
+    code = watch_loop(
+        [skill],
+        interval=0.5,
+        min_score=70,
+        console=_Capture(),
+        sleep=sleeps.append,
+        max_cycles=3,
+    )
+
+    assert code == 0
+    assert sleeps == [0.5, 0.5, 0.5]
+
+
+def test_ctrl_c_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_skill(tmp_path, "alpha")
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check([]))
+
+    def interrupt(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    assert watch_loop([tmp_path], interval=0.5, min_score=70, console=_Capture(), sleep=interrupt, max_cycles=5) == 0
+
+
+def test_missing_path_is_a_startup_error(tmp_path: Path) -> None:
+    console = _Capture()
+    missing = tmp_path / "missing"
+    slept = {"called": False}
+
+    def fake_sleep(_seconds: float) -> None:
+        slept["called"] = True
+
+    code = watch_loop([missing], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=1)
+
+    assert code == 1
+    assert slept["called"] is False
+    assert console.lines == [f"watch: path not found: {missing}"]
+
+
+def test_failing_checks_do_not_fail_the_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_skill(tmp_path, "alpha")
+
+    def fail(check: str, root: Path, *, min_score: int, quality_config: Path | None = None) -> list[ValidationResult]:
+        return [ValidationResult(validator_name=check, passed=False, errors=["broken skill"])]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", fail)
+    console = _Capture()
+
+    code = watch_loop([tmp_path], interval=0.5, min_score=80, console=console, max_cycles=0)
+
+    assert code == 0
+    assert "FAIL  alpha  schema  broken skill" in console.lines
+
+
+def test_watch_help_is_grouped_with_offline_checks() -> None:
+    result = CliRunner().invoke(cli, ["--help"])
+
+    assert result.exit_code == 0
+    tier1 = result.output.split("Tier 1 · Static and security:", 1)[1].split("Tier 2 · Deduplication:", 1)[0]
+    assert "\n  watch" in tier1 or "\nwatch " in tier1 or " watch " in tier1
+    assert any(line.split() and line.split()[0] == "watch" for line in tier1.splitlines())
+
+    command_help = CliRunner().invoke(cli, ["watch", "-h"])
+    assert command_help.exit_code == 0
+    assert "--interval" in command_help.output
+    assert "--min-score" in command_help.output
+    assert "0.5" in command_help.output
+
+
+def test_watch_command_forwards_options_and_rejects_a_bad_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_loop(paths, *, interval, min_score, console, sleep=None, max_cycles=None):
+        captured["paths"] = tuple(paths)
+        captured["interval"] = interval
+        captured["min_score"] = min_score
+        captured["max_cycles"] = max_cycles
+        return 0
+
+    monkeypatch.setattr("skillevaluator.watch.watch_loop", fake_loop)
+    result = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "1.25", "--min-score", "80"])
+
+    assert result.exit_code == 0, result.output
+    assert captured == {"paths": (tmp_path,), "interval": 1.25, "min_score": 80, "max_cycles": None}
+
+    missing = CliRunner().invoke(cli, ["watch", str(tmp_path / "missing")])
+    assert missing.exit_code == 2
+    rejected = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "-1", "--min-score", "101"])
+    assert rejected.exit_code == 2
+    # Zero would remove the debounce delay entirely, so the interval minimum is exclusive.
+    zero_interval = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "0"])
+    assert zero_interval.exit_code == 2
+
+
+def _rerun_after(watch: Path, edit, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:
+    """Watch *watch*, run *edit* on the first poll, and split check calls into initial and rerun names."""
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0, "initial": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            phase["initial"] = len(calls)
+            edit()
+
+    code = watch_loop([watch], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=3)
+
+    assert code == 0
+    names = [name for _check, name in calls]
+    return names[: phase["initial"]], names[phase["initial"] :]
+
+
+def test_file_target_keeps_watching_its_skill_after_the_file_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    script = alpha / "run.py"
+    script.write_text("print('hi')\n", encoding="utf-8")
+
+    def remove_then_edit() -> None:
+        script.unlink()
+        _append(alpha / "SKILL.md")
+
+    initial, rerun = _rerun_after(script, remove_then_edit, monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+    assert rerun == ["alpha"] * len(CHECKS)
+
+
+def test_file_target_under_an_excluded_ancestor_is_watched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skills = tmp_path / "results" / "project" / "skills"
+    alpha = _write_skill(skills, "alpha")
+
+    initial, rerun = _rerun_after(alpha / "SKILL.md", lambda: _append(alpha / "SKILL.md"), monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+    assert rerun == ["alpha"] * len(CHECKS)
+
+
+def test_file_target_skips_an_eval_fixture_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    fixture = _write_skill(alpha / "evals", "fixture")
+
+    initial, _rerun = _rerun_after(fixture / "SKILL.md", lambda: None, monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+
+
+def test_file_target_reruns_the_nested_skill_that_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    outer = _write_skill(tmp_path, "outer")
+    inner = _write_skill(outer, "inner")
+
+    initial, rerun = _rerun_after(outer / "SKILL.md", lambda: _append(inner / "SKILL.md"), monkeypatch)
+
+    assert sorted(initial) == sorted(["outer", "inner"] * len(CHECKS))
+    assert rerun == ["inner"] * len(CHECKS)

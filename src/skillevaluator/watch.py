@@ -1,0 +1,326 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Watch skill folders and rerun offline Tier 1 checks when files change."""
+
+from __future__ import annotations
+
+import os
+import stat
+import time
+from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Set as AbstractSet
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol
+
+from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS
+from skillevaluator.precommit import CHECKS, _has_skill_manifest, run_precommit, skill_root_for
+from skillevaluator.utils.tier2_paths import is_link_or_reparse
+
+# Poll period and debounce window. Editor save bursts that land inside one
+# interval produce a single rerun.
+DEFAULT_INTERVAL_SECONDS = 0.5
+
+FileStamp = tuple[int, int]
+
+
+class SupportsPrint(Protocol):
+    """The slice of ``rich.console.Console`` the watch loop prints through."""
+
+    def print(self, *objects: object, **kwargs: object) -> None: ...
+
+
+def snapshot(roots: Iterable[Path]) -> dict[Path, FileStamp]:
+    """Map each regular file under *roots* to ``(mtime_ns, size)``.
+
+    Skips ``SCAN_EXCLUDED_DIRS``, symlinks, and reparse points, matching the
+    pre-commit hook. A file that disappears between listing and stat is omitted.
+    """
+    stamps: dict[Path, FileStamp] = {}
+    for root in roots:
+        root = Path(root)
+        if root.name in SCAN_EXCLUDED_DIRS or is_link_or_reparse(root):
+            continue
+        if root.is_file():
+            _record_file(root, stamps)
+            continue
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            base = Path(dirpath)
+            dirnames[:] = sorted(name for name in dirnames if not _pruned_dir(base / name))
+            for name in filenames:
+                _record_file(base / name, stamps)
+    return stamps
+
+
+def changed_roots(
+    prev: dict[Path, FileStamp],
+    cur: dict[Path, FileStamp],
+    roots: Sequence[Path],
+) -> list[Path]:
+    """Return skill roots, in *roots* order, whose watched files differ.
+
+    Added, removed, and modified files all count. A path under nested roots
+    belongs to the deepest root. Files outside every root are ignored, which
+    drops a skill that disappeared between the two snapshots.
+    """
+    changed = [path for path in set(prev) | set(cur) if prev.get(path) != cur.get(path)]
+    owned: set[Path] = set()
+    root_set = frozenset(roots)
+    for path in changed:
+        owner = _owning_root(path, root_set)
+        if owner is not None:
+            owned.add(owner)
+    selected: list[Path] = []
+    seen: set[Path] = set()
+    for root in roots:
+        if root in owned and root not in seen:
+            seen.add(root)
+            selected.append(root)
+    return selected
+
+
+def watch_loop(
+    paths: Sequence[str | Path],
+    *,
+    interval: float = DEFAULT_INTERVAL_SECONDS,
+    min_score: int = QUALITY_DEFAULT_MIN_SCORE,
+    console: SupportsPrint,
+    sleep: Callable[[float], None] = time.sleep,
+    max_cycles: int | None = None,
+) -> int:
+    """Run offline checks once, then rerun them for skill roots whose files change.
+
+    *interval* is the poll period and the debounce window: a changed skill is
+    checked after a later poll sees the same mtimes and sizes for its files, so
+    a burst of saves becomes one run. Each skill settles on its own, so a skill
+    that keeps changing does not hold back a stable edit in another one. With
+    no *paths*, the current directory is watched. ``KeyboardInterrupt``
+    (Ctrl-C) returns 0. A missing path returns 1 before any check runs. A
+    failing check is printed and does not change the exit code.
+
+    Each poll observes the watched tree once: a single walk discovers the
+    skill roots and records the file stamps together.
+
+    *sleep* and *max_cycles* let tests advance the loop without waiting.
+    ``max_cycles`` counts polls after the initial run; ``None`` polls until interrupted.
+    """
+    watch_paths, error = _coerce_paths(paths)
+    if error is not None:
+        _print(console, error)
+        return 1
+
+    try:
+        roots, before = _scan(watch_paths)
+        _run_checks(roots, min_score=min_score, console=console)
+        baseline = _group(before, roots)
+        pending: dict[Path, dict[Path, FileStamp]] = {}
+        _, after = _scan(watch_paths)
+        _advance(baseline, pending, roots, _group(after, roots))
+        cycles = 0
+        while max_cycles is None or cycles < max_cycles:
+            sleep(interval)
+            cycles += 1
+            roots, current = _scan(watch_paths)
+            current_groups = _group(current, roots)
+            baseline = _group(_flatten(baseline), roots)
+            pending = {root: files for root, files in pending.items() if root in current_groups}
+            ready: list[Path] = []
+            for root in roots:
+                files = current_groups.get(root, {})
+                if files == baseline.get(root, {}):
+                    pending.pop(root, None)
+                elif pending.get(root) != files:
+                    pending[root] = files
+                else:
+                    ready.append(root)
+            # Files outside every root, including those of a skill that
+            # disappeared, are never checked; keep the baseline current.
+            baseline[None] = current_groups.get(None, {})
+            if not ready:
+                continue
+            for root in ready:
+                baseline[root] = current_groups.get(root, {})
+                pending.pop(root, None)
+            _run_checks(ready, min_score=min_score, console=console)
+            _, after = _scan(watch_paths)
+            _advance(baseline, pending, ready, _group(after, roots))
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+def _group(stamps: dict[Path, FileStamp], roots: Sequence[Path]) -> dict[Path | None, dict[Path, FileStamp]]:
+    """Split *stamps* by owning skill root; files outside every root go under ``None``."""
+    groups: dict[Path | None, dict[Path, FileStamp]] = {root: {} for root in roots}
+    root_set = frozenset(roots)
+    for path, stamp in stamps.items():
+        groups.setdefault(_owning_root(path, root_set), {})[path] = stamp
+    return groups
+
+
+def _flatten(groups: dict[Path | None, dict[Path, FileStamp]]) -> dict[Path, FileStamp]:
+    flat: dict[Path, FileStamp] = {}
+    for files in groups.values():
+        flat.update(files)
+    return flat
+
+
+def _advance(
+    baseline: dict[Path | None, dict[Path, FileStamp]],
+    pending: dict[Path, dict[Path, FileStamp]],
+    checked: Sequence[Path],
+    after: dict[Path | None, dict[Path, FileStamp]],
+) -> None:
+    """Mark checked roots that changed while their checks ran as pending.
+
+    *baseline* already holds what each checked root looked like when its
+    checks started. A root whose files moved during the run stays pending, so
+    the next quiet poll checks it once instead of treating the newer mtimes
+    as already seen.
+    """
+    for root in checked:
+        files = after.get(root, {})
+        if files != baseline.get(root, {}):
+            pending[root] = files
+
+
+def _coerce_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:
+    raw_paths: Sequence[str | Path] = list(paths) if paths else [Path.cwd()]
+    coerced: list[Path] = []
+    for raw in raw_paths:
+        path = Path(raw)
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        if not path.exists():
+            return [], f"watch: path not found: {path}"
+        if path.is_file() and not is_link_or_reparse(path):
+            path = _skill_dir_for_file(path) or path
+        if path not in coerced:
+            coerced.append(path)
+    return coerced, None
+
+
+def _skill_dir_for_file(path: Path) -> Path | None:
+    """Return the skill folder that holds the watched file *path*.
+
+    Resolved once at startup, so deleting or renaming the file keeps its skill
+    watched. Scan exclusions apply only inside the outermost enclosing skill:
+    an eval fixture manifest is skipped for its parent skill, while an
+    excluded folder above every skill (a checkout under ``results/``) is not.
+    """
+    ancestors = path.resolve().parents
+    outermost = next((a for a in reversed(ancestors) if _has_skill_manifest(a)), None)
+    if outermost is None:
+        return None
+    return skill_root_for(path, cwd=outermost)
+
+
+def _scan(paths: Sequence[Path]) -> tuple[list[Path], dict[Path, FileStamp]]:
+    """Return the skill roots under *paths* and the stamps of their files.
+
+    Each path is walked once: the same pass discovers the skill roots and
+    records the file stamps, so a poll costs one walk per watched path
+    instead of one walk to discover roots and another to stamp them. Files
+    outside every skill root are not stamped, matching ``snapshot`` over the
+    discovered roots.
+    """
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    stamps: dict[Path, FileStamp] = {}
+    for path in paths:
+        # File arguments were resolved to their skill folders at startup;
+        # a file left here is outside every skill and is not watched.
+        if is_link_or_reparse(path):
+            continue
+        if path.is_dir() and path.name not in SCAN_EXCLUDED_DIRS:
+            _scan_directory(path, roots, seen, stamps)
+    return roots, stamps
+
+
+def _scan_directory(
+    watch: Path,
+    roots: list[Path],
+    seen: set[Path],
+    stamps: dict[Path, FileStamp],
+) -> None:
+    """Walk *watch* once, stamping the files that sit inside a skill root.
+
+    A file belongs to the nearest ancestor directory with a skill manifest,
+    the same mapping ``skill_root_for`` applies to hook paths, and the search
+    stops at *watch*, so a manifest above it is not a watched skill. A root
+    is reported once it owns a regular file, the same file-driven discovery
+    ``collect_skill_roots`` performs; the shared caches list each directory
+    at most once per walk.
+    """
+    resolved = watch.resolve()
+    start_cache: dict[Path, Path | None] = {}
+    manifest_cache: dict[Path, bool] = {}
+    for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
+        base = Path(dirpath)
+        dirnames[:] = sorted(name for name in dirnames if not _pruned_dir(base / name))
+        root = skill_root_for(base, cwd=resolved, _cache=start_cache, _manifest_cache=manifest_cache)
+        for name in filenames:
+            candidate = base / name
+            if root is None or is_link_or_reparse(candidate):
+                continue
+            if root not in seen:
+                seen.add(root)
+                roots.append(root)
+            _record_file(candidate, stamps)
+
+
+def _pruned_dir(path: Path) -> bool:
+    return path.name in SCAN_EXCLUDED_DIRS or is_link_or_reparse(path)
+
+
+def _record_file(path: Path, stamps: dict[Path, FileStamp]) -> None:
+    if is_link_or_reparse(path):
+        return
+    try:
+        metadata = path.lstat()
+    except OSError:
+        return
+    if not stat.S_ISREG(metadata.st_mode):
+        return
+    stamps[path] = (metadata.st_mtime_ns, metadata.st_size)
+
+
+def _owning_root(path: Path, roots: AbstractSet[Path]) -> Path | None:
+    """Return the deepest root in *roots* that holds *path*, or ``None``.
+
+    Walks *path*'s ancestors against the root set, so the lookup costs the
+    path depth instead of one containment check per skill root.
+    """
+    if path in roots:
+        return path
+    for parent in path.parents:
+        if parent in roots:
+            return parent
+    return None
+
+
+def _run_checks(roots: Sequence[Path], *, min_score: int, console: SupportsPrint) -> None:
+    """Print one dated pass over *roots* by delegating to ``run_precommit``.
+
+    The hook's runner owns the per-root loop, the error lines, and the
+    script-lint findings, so watch prints exactly what ``precommit-run``
+    prints for the same skills. Its exit code is ignored: a failing check
+    keeps the loop running.
+    """
+    stamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    _print(console, f"[{stamp}]")
+    if not roots:
+        _print(console, "no skills found")
+        return
+    for root in roots:
+        for check in CHECKS:
+            _code, lines = run_precommit(check, [root], cwd=root, min_score=min_score)
+            for line in lines:
+                _print(console, line)
+
+
+def _print(console: SupportsPrint, message: str) -> None:
+    console.print(message, highlight=False, markup=False)

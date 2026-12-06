@@ -112,6 +112,7 @@ from skillevaluator.validators.pii_waivers import (
     load_pii_waivers,
     today_utc,
 )
+from skillevaluator.watch import DEFAULT_INTERVAL_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -296,7 +297,7 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
     ("Repository CI", ("ci",)),
     (
         "Tier 1 · Static and security",
-        ("quality-check", "rubric-eval", "security-scan", "pii-scan", "lint-scripts", "harness-check"),
+        ("quality-check", "rubric-eval", "security-scan", "pii-scan", "lint-scripts", "harness-check", "watch"),
     ),
     (
         "Tier 2 · Deduplication",
@@ -3794,6 +3795,34 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
         **_report_roots(target_path),
     ):
         raise click.ClickException("script lint failed")
+
+
+@cli.command("watch", context_settings=CONTEXT_SETTINGS)
+@click.argument("paths", nargs=-1, type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--min-score",
+    type=click.IntRange(0, 100),
+    default=QUALITY_DEFAULT_MIN_SCORE,
+    show_default=True,
+    help="Minimum quality score (0-100).",
+)
+@click.option(
+    "--interval",
+    type=_FiniteFloatRange(min=0, min_open=True),
+    default=DEFAULT_INTERVAL_SECONDS,
+    show_default=True,
+    help="Seconds between polls. Edits within one interval trigger one run.",
+)
+def watch(paths: tuple[Path, ...], min_score: int, interval: float) -> None:
+    """Rerun offline Tier 1 checks when skill files change.
+
+    Runs quality, schema, and script lint once, then polls file mtimes and
+    sizes and reruns those checks for each skill folder that changed.
+    Ctrl-C exits 0.
+    """
+    from skillevaluator.watch import watch_loop
+
+    raise SystemExit(watch_loop(paths, interval=interval, min_score=min_score, console=console))
 
 
 @cli.command("precommit-run", hidden=True)

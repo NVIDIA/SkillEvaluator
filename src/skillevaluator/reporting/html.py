@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import unquote, urlparse
 
@@ -97,6 +97,7 @@ from skillevaluator.reporting.finding_summary import (
 )
 from skillevaluator.reporting.finding_verification import finding_verification
 from skillevaluator.reporting.harbor_viewer import harbor_job_display_links, normalize_agent_eval_harbor_links
+from skillevaluator.reporting.harness_compatibility import harness_compatibility
 from skillevaluator.reporting.insights_view import build_insights_view
 from skillevaluator.reporting.native_evidence import build_native_evidence
 from skillevaluator.reporting.plugin_evidence import build_plugin_evidence
@@ -1611,14 +1612,14 @@ class _Tier3PreviewBudget:
     omitted_items: int = 0
 
 
-def _compact_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+def _compact_json(value: object, *, ensure_ascii: bool = False) -> str:
+    return json.dumps(value, ensure_ascii=ensure_ascii, separators=(",", ":"), allow_nan=False)
 
 
-def _script_safe_json(value: object) -> str:
+def _script_safe_json(value: object, *, ensure_ascii: bool = False) -> str:
     """Serialize JSON for an HTML raw-text script element without expansion attacks."""
     return (
-        _compact_json(value)
+        _compact_json(value, ensure_ascii=ensure_ascii)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
@@ -2314,16 +2315,22 @@ class HTMLReporter(ReporterBase):
         return "Standalone HTML reports for archiving/sharing"
 
     def _is_single_skill_mode(self, results: list[ValidationResult]) -> str | None:
-        """Detect if results are from a single-skill run (not folder-of-skills).
+        """Return a single skill name, or None for member-oriented results.
 
-        In folder mode, findings have ``[skill-name] path`` prefixes from
-        ``merge_with_prefix`` and success_details use the skill name as
-        ``check_name``.  In single-skill mode neither of these holds; instead
-        success_detail check_names are validator-internal IDs like
-        ``manifest_exists``.
-
-        Returns the inferred skill name if single-skill mode, else None.
+        Aggregate quality and prefixed findings preserve folder mode; otherwise
+        use the explicit name or infer it from manifests and metadata.
         """
+        if any(
+            "skill_count" in result.metadata.get("quality_scores", {})
+            or any(
+                detail.check_name == "skill_discovery"
+                and type(count := detail.metadata.get("skill_count")) is int
+                and count > 0
+                for detail in result.success_details
+            )
+            for result in results
+        ):
+            return None
         if self.explicit_skill_name is not None:
             return self.explicit_skill_name
 
@@ -2463,19 +2470,7 @@ class HTMLReporter(ReporterBase):
         return scopes
 
     def _reorganize_by_skill(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
-        """Reorganize validation results by skill instead of by validator.
-
-        Returns a dict like:
-        {
-            "skill-name": {
-                "passed": True/False,
-                "validators": {
-                    "SCHEMA": {"passed": True, "details": [...], "findings": [...]},
-                    "SECURITY": {"passed": True, "details": [...], "findings": [...]},
-                }
-            }
-        }
-        """
+        """Group member outcomes, findings and check details under each skill."""
         # Detect single-skill mode and use the dedicated path
         single_skill = self._is_single_skill_mode(results)
         if single_skill:
@@ -2497,8 +2492,11 @@ class HTMLReporter(ReporterBase):
                     "team_skills_directory",
                     "pii_scan_start",
                     "pii_detection",
+                    "harness_profile_evaluation",
                 ):
                     continue
+                if skill_name.startswith("[") and "]" in skill_name:
+                    skill_name = skill_name[1 : skill_name.index("]")]
 
                 if skill_name not in skills:
                     skills[skill_name] = {"passed": True, "validators": {}}
@@ -2526,11 +2524,10 @@ class HTMLReporter(ReporterBase):
                 skill_name = None
                 if file_path.startswith("[") and "]" in file_path:
                     skill_name = file_path[1 : file_path.index("]")]
-                else:
-                    # Try to extract from path
-                    parts = file_path.split("/")
-                    if len(parts) > 0:
-                        skill_name = parts[0]
+                elif not PureWindowsPath(file_path).anchor:
+                    # Only relative paths imply an owner; rooted paths remain
+                    # global evidence on both POSIX and Windows.
+                    skill_name = file_path.replace("\\", "/").split("/", 1)[0]
 
                 if skill_name:
                     if skill_name not in skills:
@@ -3878,6 +3875,7 @@ class HTMLReporter(ReporterBase):
             "",
         )
 
+        compatibility = harness_compatibility(results)
         report_data = {
             "title": self.title,
             "timestamp": timestamp,
@@ -3938,6 +3936,8 @@ class HTMLReporter(ReporterBase):
         }
         if bundle_report and _BUNDLE_ROOT_SCOPE in skills_by_name:
             report_data["bundle_checks"] = skills_by_name[_BUNDLE_ROOT_SCOPE]
+        if compatibility:
+            report_data["harness_compatibility"] = compatibility
         if plugin_evidence["static"] is not None:
             report_data["plugin_static"] = plugin_evidence["static"]
         if plugin_evidence["runtime"] is not None:
@@ -3946,12 +3946,7 @@ class HTMLReporter(ReporterBase):
         # nothing on them reads an embedded copy. Only standalone reports embed it.
         report_json = None
         if not self.ci_context.get("canonical_json_url"):
-            report_json = (
-                json.dumps(report_data, separators=(",", ":"), allow_nan=False)
-                .replace("<", "\\u003c")
-                .replace(">", "\\u003e")
-                .replace("&", "\\u0026")
-            )
+            report_json = _script_safe_json(report_data, ensure_ascii=True)
 
         # Dynamically add Tier 3 tab when agent eval data is present
         active_tabs = list(self.tabs)
@@ -3992,6 +3987,7 @@ class HTMLReporter(ReporterBase):
         if publication.tier3.status == "inconclusive" and tier3_status_reason:
             tier3_status_reason = reword(tier3_status_reason)
         return template.render(
+            harness_compatibility=compatibility,
             report_scope=self.report_scope,
             presentation=context,
             completed_agent=completed_agent,

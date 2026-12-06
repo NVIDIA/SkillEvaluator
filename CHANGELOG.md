@@ -109,6 +109,10 @@ All notable changes to SkillEvaluator are documented in this file.
   leave the directory unknown. Each other command of the sequence keeps
   its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
   or `sh -c`, and traces that create links keep the finding.
+- The Tier 1 schema check no longer treats a `# comment` inside a fenced code
+  block or an HTML comment, or a `#` heading that renders empty such as
+  `# <!-- Draft title -->`, as the SKILL.md title, so a skill without a visible
+  `# Title` heading gets the HIGH `body_heading` finding again.
 
 ## 1.4.0 - 2026-12-02
 

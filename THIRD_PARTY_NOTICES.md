@@ -6,11 +6,23 @@ records the exact resolved dependency set used for this release.
 
 | Dependency group | Packages and licenses |
 | --- | --- |
-| Base | Bandit (Apache-2.0), Click (BSD-3-Clause), IDNA (BSD-3-Clause), Jinja2 (BSD-3-Clause), Markdown-It-Py (MIT), Packaging (Apache-2.0 or BSD-2-Clause), Pydantic (MIT), PyYAML (MIT), regex (Apache-2.0 AND CNRI-Python), Rich (MIT), uv (Apache-2.0 or MIT) |
-| LLM | Anthropic (MIT), Boto3 (Apache-2.0), LiteLLM (MIT), OpenAI (Apache-2.0) |
+| Base | Bandit (Apache-2.0), Click (BSD-3-Clause), IDNA (BSD-3-Clause), Jinja2 (BSD-3-Clause), JSON5 (Apache-2.0), Markdown-It-Py (MIT), Packaging (Apache-2.0 or BSD-2-Clause), pathspec (MPL-2.0), Pydantic (MIT), PyYAML (MIT), regex (Apache-2.0 AND CNRI-Python), Rich (MIT), uv (Apache-2.0 or MIT) |
+| LLM | aiohttp (Apache-2.0 AND MIT), Anthropic (MIT), Boto3 (Apache-2.0), filelock (MIT), fsspec (BSD-3-Clause), LiteLLM (MIT), multidict (Apache-2.0), OpenAI (Apache-2.0), urllib3 (MIT) |
 | Tier 3 | Harbor (Apache-2.0), MCP (MIT), OAuthLib (BSD-3-Clause), PyJWT (MIT), python-dotenv (BSD-3-Clause) |
-| Security | pip-audit (Apache-2.0) |
-| Dashboard | Streamlit (Apache-2.0) |
+| Security | certifi (MPL-2.0), filelock (MIT), msgpack (Apache-2.0), pip (MIT), pip-audit (Apache-2.0), urllib3 (MIT) |
+| Registry overlap | Psycopg (LGPL-3.0-only) |
+| Dashboard | Streamlit (Apache-2.0), urllib3 (MIT) |
+
+## Registry overlap driver wheels
+
+The `registry` extra installs Psycopg and the platform-specific
+`psycopg-binary` wheel. The binary wheel's Python extension is
+LGPL-3.0-only. The bundled PostgreSQL client library, `libpq`, uses the
+PostgreSQL License. The bundled OpenSSL 3 libraries, `libssl` and
+`libcrypto`, use Apache-2.0.
+[Psycopg binary installation](https://www.psycopg.org/psycopg3/docs/basic/install.html#binary-installation) ·
+[PostgreSQL License](https://www.postgresql.org/about/licence/) ·
+[OpenSSL License](https://openssl-library.org/source/license/)
 
 ## Embedded report charts
 
@@ -57,8 +69,52 @@ license is retained at `/usr/local/share/licenses/gitleaks/LICENSE`.
 | Tool | Pinned source | License |
 | --- | --- | --- |
 | Semgrep | [v1.182.0](https://github.com/semgrep/semgrep/tree/v1.182.0) | LGPL-2.1 |
-| SkillSpector | [5482446](https://github.com/NVIDIA/SkillSpector/tree/54824463814a0be01360792523ec7245a69190fc) | Apache-2.0 |
+| SkillSpector | [c323ad4](https://github.com/NVIDIA/SkillSpector/tree/c323ad4c43e3c8f2de051572cc25b2711d11e648) | Apache-2.0 |
 | Gitleaks | [v8.30.0](https://github.com/gitleaks/gitleaks/tree/v8.30.0) | MIT |
+
+## Tier 3 CI container
+
+The Tier 3 controller includes these Apache-2.0 tools from the digest-pinned
+official Docker CLI image.
+
+| Tool | Upstream release |
+| --- | --- |
+| Docker CLI | [v29.10.1](https://github.com/docker/cli/tree/v29.10.1) |
+| Docker Buildx | [v0.39.1](https://github.com/docker/buildx/tree/v0.39.1) |
+| Docker Compose | [v5.8.0](https://github.com/docker/compose/tree/v5.8.0) |
+
+### Docker CLI upstream NOTICE
+
+```text
+Docker
+Copyright 2012-2017 Docker, Inc.
+
+This product includes software developed at Docker, Inc. (https://www.docker.com).
+
+This product contains software (https://github.com/creack/pty) developed
+by Keith Rarick, licensed under the MIT License.
+
+The following is courtesy of our legal counsel:
+
+
+Use and transfer of Docker may be subject to certain restrictions by the
+United States and other governments.
+It is your responsibility to ensure that your use and/or transfer does not
+violate applicable laws.
+
+For more information, see https://www.bis.doc.gov
+
+See also https://www.apache.org/dev/crypto.html and/or seek legal counsel.
+```
+
+### Docker Compose upstream NOTICE
+
+```text
+Docker Compose V2
+Copyright 2020 Docker Compose authors
+
+This product includes software developed at Docker, Inc. (https://www.docker.com).
+```
 
 ## Unicode security data
 

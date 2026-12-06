@@ -834,7 +834,7 @@ def test_finding_identity_is_semantic_and_occurrence_identity_is_location_bound(
     assert first.finding_id == second.finding_id
     assert re.fullmatch(r"SEF-[0-9a-f]{20}", first.finding_id)
     assert first.occurrence_id != second.occurrence_id
-    assert re.fullmatch(r"SEO-[0-9a-f]{20}", first.occurrence_id)
+    assert first.occurrence_id == "SEO-dd42ab6b8b6eac9b0bff"
     # IDs are part of the serialized finding and stable across processes.
     assert first.to_dict()["finding_id"] == first.finding_id
     assert first.to_dict()["occurrence_id"] == first.occurrence_id
@@ -1806,6 +1806,146 @@ class TestSARIFReporter:
         automation = merged["runs"][0]["automationDetails"]
         assert automation == {"id": "/skillevaluator/catalog"}
         assert "name" not in automation
+
+    @staticmethod
+    def _skill_wide_result(**reporter_kwargs: Path | None) -> dict:
+        result = ValidationResult(validator_name="DEPENDENCIES", validator_description="deps")
+        result.add_finding(
+            Finding(
+                category="CVE",
+                severity=Severity.HIGH,
+                check_name="python-vulnerability",
+                message="requests 2.0.0 has a known vulnerability",
+                file_path="",
+                line_number=7,
+            )
+        )
+        reporter = SARIFReporter(include_timestamp=False, **reporter_kwargs)
+        [item] = json.loads(reporter.render_all([result]))["runs"][0]["results"]
+        return item
+
+    def test_finding_without_a_file_is_reported_at_line_1_of_the_skill_manifest(self, tmp_path: Path) -> None:
+        skill = tmp_path / "repo" / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: demo\n---\n", encoding="utf-8")
+
+        item = self._skill_wide_result(workspace_root=tmp_path / "repo", scan_root=skill)
+
+        # GitHub annotates and fingerprints a result only at a file and line. The
+        # finding's own line number is meaningless without a file and is not used.
+        assert item["locations"] == [
+            {"physicalLocation": {"artifactLocation": {"uri": "skills/demo/SKILL.md"}, "region": {"startLine": 1}}}
+        ]
+        assert item["message"]["text"] == (
+            "requests 2.0.0 has a known vulnerability "
+            "This finding applies to the whole skill and is reported at its manifest."
+        )
+
+    def test_finding_naming_the_skill_directory_is_reported_at_the_manifest(self, tmp_path: Path) -> None:
+        skill = tmp_path / "repo" / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "skill.md").write_text("# demo\n", encoding="utf-8")
+        result = ValidationResult(validator_name="QUALITY", validator_description="quality")
+        result.add_finding(
+            Finding(
+                category="QUALITY",
+                severity=Severity.LOW,
+                check_name="quality_reliability",
+                message="No limitations documented",
+                suggestion="Add a Limitations section",
+                file_path=str(skill),
+            )
+        )
+        reporter = SARIFReporter(include_timestamp=False, workspace_root=tmp_path / "repo", scan_root=skill)
+
+        [item] = json.loads(reporter.render_all([result]))["runs"][0]["results"]
+
+        assert item["locations"] == [
+            {"physicalLocation": {"artifactLocation": {"uri": "skills/demo/skill.md"}, "region": {"startLine": 1}}}
+        ]
+        assert item["message"]["markdown"] == (
+            "No limitations documented This finding applies to the whole skill and is reported at its manifest."
+            "\n\n**Suggestion:** Add a Limitations section"
+        )
+
+    def test_finding_without_a_file_falls_back_to_the_directory_without_a_manifest(self, tmp_path: Path) -> None:
+        skill = tmp_path / "repo" / "plugins" / "demo"
+        skill.mkdir(parents=True)
+
+        item = self._skill_wide_result(workspace_root=tmp_path / "repo", scan_root=skill)
+
+        assert item["locations"] == [{"physicalLocation": {"artifactLocation": {"uri": "plugins/demo"}}}]
+        assert item["message"]["text"] == "requests 2.0.0 has a known vulnerability"
+
+    def test_finding_without_a_file_is_a_file_uri_outside_a_workspace(self, tmp_path: Path) -> None:
+        skill = tmp_path / "skills" / "demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# demo\n", encoding="utf-8")
+
+        item = self._skill_wide_result(workspace_root=None, scan_root=skill)
+
+        location = item["locations"][0]["physicalLocation"]
+        assert location["artifactLocation"]["uri"].startswith("file:///")
+        assert location["artifactLocation"]["uri"].endswith("/skills/demo/SKILL.md")
+        assert location["region"] == {"startLine": 1}
+
+    def test_finding_without_a_file_or_scan_root_has_no_location(self) -> None:
+        item = self._skill_wide_result(workspace_root=None, scan_root=None)
+
+        assert "locations" not in item
+
+    def test_rule_descriptor_does_not_carry_one_findings_message(self) -> None:
+        result = ValidationResult(validator_name="QUALITY", validator_description="quality")
+        for message in ("No troubleshooting section documented", "Scripts may lack error handling: lookup.py"):
+            result.add_finding(
+                Finding(
+                    category="QUALITY",
+                    severity=Severity.LOW,
+                    check_name="quality_reliability",
+                    message=message,
+                    file_path="SKILL.md",
+                )
+            )
+
+        run = json.loads(SARIFReporter(include_timestamp=False).render_all([result]))["runs"][0]
+
+        [rule] = run["tool"]["driver"]["rules"]
+        assert rule == {
+            "id": "QUALITY/quality_reliability",
+            "name": "quality_reliability",
+            "shortDescription": {"text": "quality_reliability"},
+            "defaultConfiguration": {"level": "note"},
+        }
+        assert [item["message"]["text"] for item in run["results"]] == [
+            "No troubleshooting section documented",
+            "Scripts may lack error handling: lookup.py",
+        ]
+
+    def test_merge_catalog_sarif_rule_descriptions_do_not_name_one_skill(self) -> None:
+        from skillevaluator.reporting.sarif_reporter import merge_catalog_sarif_documents
+
+        documents = []
+        for skill in ("alpha", "beta"):
+            result = ValidationResult(validator_name="HYGIENE", validator_description="hygiene")
+            result.add_finding(
+                Finding(
+                    category="HYGIENE",
+                    severity=Severity.MEDIUM,
+                    check_name="name-mismatch",
+                    message=f"Skill name '{skill}-x' does not match directory '{skill}'",
+                    file_path="SKILL.md",
+                )
+            )
+            documents.append(json.loads(SARIFReporter(include_timestamp=False).render_all([result])))
+
+        run = merge_catalog_sarif_documents(documents)["runs"][0]
+
+        [rule] = run["tool"]["driver"]["rules"]
+        assert "alpha" not in json.dumps(rule) and "beta" not in json.dumps(rule)
+        assert [item["message"]["text"] for item in run["results"]] == [
+            "Skill name 'alpha-x' does not match directory 'alpha'",
+            "Skill name 'beta-x' does not match directory 'beta'",
+        ]
 
     def test_merge_catalog_sarif_preserves_incomplete_invocation(self) -> None:
         result = ValidationResult(validator_name="BANDIT", validator_description="Bandit")
@@ -3152,8 +3292,10 @@ def test_cli_harbor_job_labels_remain_neutral_and_literal(colored):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="only POSIX file names carry undecodable bytes as surrogate escapes")
-@pytest.mark.parametrize("report_format", ["json", "markdown", "html", "sarif", "junit"])
-def test_reports_are_written_for_a_file_name_that_is_not_utf8(tmp_path: Path, report_format: str) -> None:
+@pytest.mark.parametrize("report_format", ["json", "markdown", "html", "sarif", "junit", "github"])
+def test_reports_are_written_for_a_file_name_that_is_not_utf8(
+    tmp_path: Path, report_format: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     # On Linux, os.listdir returns the name b"caf\xe9.md" as "caf\udce9.md".
     skill = tmp_path / "skill"
     skill.mkdir()
@@ -3180,6 +3322,14 @@ def test_reports_are_written_for_a_file_name_that_is_not_utf8(tmp_path: Path, re
         scan_root=skill,
         repository_root=tmp_path,
     )
+
+    if report_format == "github":
+        captured = capsys.readouterr()
+        assert "Unexpected" in captured.out
+        assert "file=" not in captured.out
+        assert r"skill/caf\xe9.md: Unexpected" in captured.out
+        assert not output_dir.exists() or list(output_dir.iterdir()) == []
+        return
 
     (report,) = [path for path in output_dir.iterdir() if path.name != "BENCHMARK.md"]
     text = report.read_text(encoding="utf-8")

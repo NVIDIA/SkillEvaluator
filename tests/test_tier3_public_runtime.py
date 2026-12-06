@@ -190,8 +190,8 @@ def test_native_environment_kwargs_round_trip_through_real_harbor_parser() -> No
 
 
 @pytest.mark.parametrize("env_mode", sorted(HARBOR_NATIVE_ENV_MODES - {"docker"}))
-def test_native_environment_kwargs_reject_unknown_harbor_022_names(env_mode: str) -> None:
-    with pytest.raises(ValueError, match=rf"Harbor 0\.25\.0 environment '{env_mode}'.*totally_ignored"):
+def test_native_environment_kwargs_reject_unknown_names(env_mode: str) -> None:
+    with pytest.raises(ValueError, match=rf"Harbor 0\.27\.0 environment '{env_mode}'.*totally_ignored"):
         build_harbor_run_command(
             dataset_path="/tmp/dataset",
             agent="codex",
@@ -576,9 +576,9 @@ def test_native_environment_required_kwargs_reject_whitespace_padded_ec2_launch_
 
 
 def test_native_environment_install_hints_use_real_harbor_022_extra_names() -> None:
-    assert "harbor[gke]==0.25.0" in _environment_extra_install_hint("ack")
-    assert "harbor[cloud]==0.25.0" not in _environment_extra_install_hint("ack")
-    assert "harbor[cwsandbox]==0.25.0" in _environment_extra_install_hint("wandb")
+    assert "harbor[gke]==0.27.0" in _environment_extra_install_hint("ack")
+    assert "harbor[cloud]==0.27.0" not in _environment_extra_install_hint("ack")
+    assert "harbor[cwsandbox]==0.27.0" in _environment_extra_install_hint("wandb")
     assert "no Python extra" in _environment_extra_install_hint("openshift")
 
 
@@ -2801,14 +2801,16 @@ def test_generate_harbor_tasks_dual_arm_suffix(tmp_path: Path) -> None:
         )
 
 
-def test_write_task_toml_forwards_retry_env(tmp_path: Path) -> None:
-    """Verify that _write_task_toml stages LLM retry variables into [verifier.env]."""
+def test_write_task_toml_forwards_retry_and_pattern_limits_env(tmp_path: Path) -> None:
+    """Stage evaluator retry and pattern limits through the verifier environment."""
     case_dir = tmp_path / "case"
     case_dir.mkdir()
     runtime_env = {
         "SKILL_EVAL_LLM_MAX_RETRIES": "5",
         "SKILL_EVAL_LLM_RETRY_BASE_DELAY": "2.0",
         "SKILL_EVAL_LLM_RETRY_MAX_DELAY": "40.0",
+        "SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC": "3.0",
+        "SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC": "8.0",
         "UNRELATED_CUSTOM_VAR": "secret",
     }
     _write_task_toml(
@@ -2822,6 +2824,8 @@ def test_write_task_toml_forwards_retry_env(tmp_path: Path) -> None:
     assert verifier_env["SKILL_EVAL_LLM_MAX_RETRIES"] == "${SKILL_EVAL_LLM_MAX_RETRIES}"
     assert verifier_env["SKILL_EVAL_LLM_RETRY_BASE_DELAY"] == "${SKILL_EVAL_LLM_RETRY_BASE_DELAY}"
     assert verifier_env["SKILL_EVAL_LLM_RETRY_MAX_DELAY"] == "${SKILL_EVAL_LLM_RETRY_MAX_DELAY}"
+    assert verifier_env["SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC"] == "${SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC}"
+    assert verifier_env["SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC"] == "${SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC}"
     assert "UNRELATED_CUSTOM_VAR" not in verifier_env
 
 

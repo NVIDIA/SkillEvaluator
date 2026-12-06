@@ -8,6 +8,8 @@ import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
+from uuid import uuid4
 
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_FILE, SKILL_MANIFEST_VARIANTS
 from skillevaluator.utils.path_security import matches_filesystem_name
@@ -15,15 +17,16 @@ from skillevaluator.utils.tier2_paths import is_link_or_reparse
 
 
 def make_timestamped_basename(prefix: str, suffix: str = "") -> str:
-    """Return ``<prefix>-YYYYMMDDHHMMSS<suffix>`` for report artifacts.
+    """Return a sortable UTC timestamp and random run identifier for report artifacts.
 
     Used so each combined ``validate`` run writes a distinct, sortable report
     file rather than overwriting the previous one (SkillEvaluator parity). ``suffix``
     is the optional file extension (e.g. ``".html"``); omit it to get the bare
     timestamped basename.
     """
-    stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S")
-    return f"{prefix}-{stamp}{suffix}"
+    stamp = datetime.now(tz=UTC).strftime("%Y%m%d%H%M%S%f")
+    # A finer clock alone still collides across processes or repeated clock readings.
+    return f"{prefix}-{stamp}-{uuid4().hex[:12]}{suffix}"
 
 
 def _linked_directory_contains_skill(directory: Path) -> bool:
@@ -97,7 +100,8 @@ def find_skills_in_directory(root_path: Path, *, problems: dict[Path, str] | Non
                 continue
             if is_link_or_reparse(directory):
                 try:
-                    # Internal aliases are already covered through their real paths.
+                    # Skip internal aliases; real targets still follow discovery
+                    # exclusions, so an alias into an excluded directory is ignored.
                     if Path(os.path.realpath(directory)).is_relative_to(resolved_root):
                         continue
                     has_manifest = _linked_directory_contains_skill(directory)
@@ -154,7 +158,7 @@ def resolve_git_root(local_path: Path) -> Path | None:
             subprocess.check_output(
                 ["git", "rev-parse", "--show-toplevel"], cwd=str(working_dir), stderr=subprocess.DEVNULL
             )
-        ).strip()
+        ).removesuffix("\n")
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):
         return None
     return Path(root).resolve() if root else None
@@ -212,13 +216,15 @@ def resolve_git_remote_url(local_path: Path) -> str | None:
 
         # Compute the relative path within the repo
         try:
-            rel_path = str(resolved.relative_to(repo_root))
+            rel_path = resolved.relative_to(repo_root).as_posix()
         except ValueError:
             rel_path = ""
 
         if rel_path and rel_path != ".":
             tree_segment = "/tree/" if https_url.startswith("https://github.com/") else "/-/tree/"
-            return f"{https_url}{tree_segment}{branch}/{rel_path}"
+            encoded_branch = quote(branch, safe="/", errors="surrogateescape")
+            encoded_path = quote(rel_path, safe="/", errors="surrogateescape")
+            return f"{https_url}{tree_segment}{encoded_branch}/{encoded_path}"
         return https_url
 
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):

@@ -54,6 +54,7 @@ from skillevaluator.reporting.base import (
     source_validation_preview,
 )
 from skillevaluator.reporting.presentation import result_execution_status
+from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
     AMBER,
     BRIGHT,
@@ -67,7 +68,9 @@ from skillevaluator.reporting.terminal_styles import (
     grade_style,
     lift_style,
 )
+from skillevaluator.reporting.tier2_views import tier2_scope_views
 from skillevaluator.skillspector_references import reference_summary_message
+from skillevaluator.subject_wording import bundle_run_wording, reword
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 
 if TYPE_CHECKING:
@@ -90,6 +93,7 @@ WIDTH = 98
 LABEL = 12
 DUR = 8
 BAR = 10
+_SCAN_COVERAGE_MAX_CHARS = 240
 _SKIP_REASON_MAX_CHARS = 110
 # Setup instructions in a skip reason span several short lines (provider
 # variables, a docs link, the flag that skips the tier); keep them readable.
@@ -102,6 +106,7 @@ PENDING = "pending"
 RUNNING = "running"
 PASS = "pass"
 FAIL = "fail"
+INCOMPLETE = "incomplete"
 SKIP = "skip"
 WARN = "warn"
 
@@ -140,6 +145,7 @@ class ViewProgressReporter:
         pass_threshold: float | None = None,
         poll_seconds: float = 2.0,
         progress_reporter=None,
+        bundle: bool = False,
     ):
         self._on_tail = on_tail
         self._max_lines = max_lines
@@ -150,6 +156,7 @@ class ViewProgressReporter:
         self._poll_seconds = poll_seconds
         self._plan = None
         self._progress_reporter = progress_reporter
+        self._bundle = bundle
         self._last_case_rows = None
         self._last_event = None
         self._stop = threading.Event()
@@ -168,7 +175,10 @@ class ViewProgressReporter:
         self._plan = plan
         self.poll_cases()
         if self._poller is None:
-            self._poller = threading.Thread(target=self._poll_loop, name="tier3-case-poller", daemon=True)
+            # A retry of the run closes the reporter after each attempt and starts it again for the next. Each
+            # poller has its own stop flag, so one that outlived close() never wakes up when the next starts.
+            self._stop = stop = threading.Event()
+            self._poller = threading.Thread(target=self._poll_loop, args=(stop,), name="tier3-case-poller", daemon=True)
             self._poller.start()
 
     def poll_cases(self) -> None:
@@ -186,21 +196,23 @@ class ViewProgressReporter:
             return
         done = sum(len(m) for conditions in marks.values() for cases in conditions.values() for m in cases.values())
         conditions = ("with_skill",) if plan.baseline is False else ("with_skill", "without_skill")
-        rows = tier3_case_rows(
-            marks,
-            agents=list(plan.agents),
-            conditions=conditions,
-            k=plan.attempts,
-            running=running,
-            progress=(done, plan.matrix_trials) if plan.matrix_trials else None,
-            show_agent=False,
-        )
+        # The poller is a thread of its own, which does not inherit the bundle wording of the command.
+        with bundle_run_wording(self._bundle):
+            rows = tier3_case_rows(
+                marks,
+                agents=list(plan.agents),
+                conditions=conditions,
+                k=plan.attempts,
+                running=running,
+                progress=(done, plan.matrix_trials) if plan.matrix_trials else None,
+                show_agent=False,
+            )
         if rows and rows != self._last_case_rows:
             self._last_case_rows = rows
             self._on_cases(rows)
 
-    def _poll_loop(self) -> None:
-        while not self._stop.wait(self._poll_seconds):
+    def _poll_loop(self, stop: threading.Event) -> None:
+        while not stop.wait(self._poll_seconds):
             try:
                 self.poll_cases()
             except Exception:  # a display refresh must never break the run
@@ -267,12 +279,12 @@ class TierRow:
     atomic_groups: list[list[tuple[str, str]]] | None = None
 
 
-def detail_row(label: str, value: str, note: str = "") -> TierRow:
-    """A plain label/value row, with an optional muted note."""
+def detail_row(label: str, value: str, note: str = "", *, fit: str = "") -> TierRow:
+    """A plain label/value row, with an optional muted note. ``fit="wrap"`` word-wraps a long value."""
     segments: list[tuple[str, str]] = [(value, TEXT)]
     if note:
         segments.append((f"  {note}", MUTED))
-    return TierRow(label, segments)
+    return TierRow(label, segments, fit=fit)
 
 
 def lift_row(lift: float, with_score: float, baseline: float) -> TierRow:
@@ -285,7 +297,7 @@ def lift_row(lift: float, with_score: float, baseline: float) -> TierRow:
     delta_style = f"bold {lift_style(lift)}"
     segments: list[tuple[str, str]] = [
         (f"{lift:+.2f}", delta_style),
-        ("   with-skill ", MUTED),
+        (reword("   with-skill "), MUTED),
         (f"{with_score:.2f} ", f"bold {TEXT}"),
         *bar(with_score, GREEN),
         ("   baseline ", MUTED),
@@ -394,7 +406,7 @@ def tier3_case_rows(
         for key in conditions:
             cases = marks[agent].get(key, {})
             states = {c: _case_state(cases.get(c, []), k, running=(agent, key, c) in running) for c in case_ids}
-            rows += _case_line_rows(indent + _CONDITION_LABELS[key], states, case_ids, prefix)
+            rows += _case_line_rows(indent + reword(_CONDITION_LABELS[key]), states, case_ids, prefix)
     return rows
 
 
@@ -621,14 +633,16 @@ class ValidateView:
             self._progress_event(index, "running", detail, stage=stage)
         self._refresh()
 
-    def tier_done(self, index: int, *, failed: bool = False, rows: list[TierRow] | None = None) -> None:
+    def tier_done(
+        self, index: int, *, failed: bool = False, incomplete: bool = False, rows: list[TierRow] | None = None
+    ) -> None:
         if not self.enabled:
             return
         block = self.blocks[index]
-        block.status = FAIL if failed else PASS
+        block.status = INCOMPLETE if incomplete else FAIL if failed else PASS
         block.duration = time.time() - block.started_at if block.started_at else None
         block.rows = rows or []
-        self._complete_progress(index, "failed" if failed else "complete")
+        self._complete_progress(index, "incomplete" if incomplete else "failed" if failed else "complete")
         self._flush_static()
         self._refresh()
 
@@ -731,6 +745,7 @@ class ValidateView:
             RUNNING: (SPIN[tick % len(SPIN)], f"bold {BRIGHT}"),
             PASS: ("●", f"bold {GREEN}"),
             FAIL: ("●", f"bold {RED}"),
+            INCOMPLETE: ("●", f"bold {AMBER}"),
         }
         g = Text(" " * indent)
         for i, block in enumerate(self.blocks):
@@ -752,7 +767,7 @@ class ValidateView:
         pos = 0
         for i, block in enumerate(self.blocks):
             offset = i * (seg + 1)
-            style = {FAIL: RED, RUNNING: BRIGHT}.get(block.status, MUTED)
+            style = {FAIL: RED, INCOMPLETE: AMBER, RUNNING: BRIGHT}.get(block.status, MUTED)
             # Clamp every caption but the last to its segment so a long
             # caption on a narrow terminal can neither run into its neighbor
             # nor shift the neighbor off its node.
@@ -771,6 +786,9 @@ class ValidateView:
             duration = time.time() - block.started_at if block.started_at else 0.0
         elif block.status == PASS:
             status = Text("✓ pass", f"bold {GREEN}")
+            duration = block.duration
+        elif block.status == INCOMPLETE:
+            status = Text("! incomplete", f"bold {AMBER}")
             duration = block.duration
         elif block.status == SKIP:
             status = Text("· skipped", MUTED)
@@ -916,26 +934,42 @@ _CHECK_SCANNERS = {"Security Scan": "skillspector", "Code Risk Analysis": "bandi
 
 
 def _scanners_row(results: list[ValidationResult]) -> list[TierRow]:
-    """The external scanners behind the Tier 1 checks, with their versions or why they did not run."""
-    states: dict[str, tuple[str, str]] = {}
+    """Scanner versions and incomplete evidence, retaining every member's scan state."""
+    versions: dict[str, str] = {}
+    states: dict[str, set[str]] = {}
     for r in results:
         if _is_user_skipped(r):
             if scanner := _CHECK_SCANNERS.get(r.validator_name):
-                states.setdefault(scanner, ("skipped", MUTED))
+                states.setdefault(scanner, set()).add("skipped")
             continue
         for scanner, version in r.scanners.items():
-            states[scanner] = (version, MUTED)
+            if scanner == "skillspector" and version == "unknown":
+                runtime_version = (r.metadata or {}).get("skillspector_version")
+                if isinstance(runtime_version, str) and runtime_version:
+                    version = runtime_version
+            if versions.get(scanner, "unknown") == "unknown":
+                versions[scanner] = version
+            states.setdefault(scanner, set()).add("ran")
+        setup = _scanner_setup_diagnostics(r)
         for scan in r.incomplete_scans:
             if (scanner := scan.removesuffix("-llm")) in _SCANNER_NAMES:
-                version = r.scanners.get(scanner)
-                if not version:
-                    state = "didn't run"
+                if scan != scanner and scanner in r.scanners:
+                    state = "llm"
                 else:
-                    state = f"{version}, LLM didn't run" if scan != scanner else f"{version}, scan incomplete"
-                states[scanner] = (state, f"bold {RED}")
+                    state = "missing" if scan in setup else "incomplete"
+                states.setdefault(scanner, set()).add(state)
     segments: list[tuple[str, str]] = []
     for scanner in [name for name in _SCANNER_NAMES if name in states]:
-        state, style = states[scanner]
+        version, observed = versions.get(scanner), states[scanner]
+        style = f"bold {RED}"
+        if "incomplete" in observed or ("missing" in observed and version):
+            state = f"{version}, scan incomplete" if version else "incomplete"
+        elif "llm" in observed:
+            state = f"{version}, LLM didn't run" if version else "LLM incomplete"
+        elif "missing" in observed:
+            state = "didn't run"
+        else:
+            state, style = version or "skipped", MUTED
         segments += [*([(" · ", FAINT)] if segments else []), (_SCANNER_NAMES[scanner], TEXT), (f" {state}", style)]
     return [TierRow("scanners", segments)] if segments else []
 
@@ -947,8 +981,9 @@ def _is_user_skipped(result: ValidationResult) -> bool:
 
 def _is_not_applicable(result: ValidationResult) -> bool:
     """True when a check was recorded as not applicable to the target instead of run."""
-    return (
-        _is_skipped(result) and not _is_user_skipped(result) and "not applicable" in get_skip_reason(result).casefold()
+    return not _is_user_skipped(result) and (
+        result_execution_status(result) == "not_applicable"
+        or (_is_skipped(result) and "not applicable" in get_skip_reason(result).casefold())
     )
 
 
@@ -968,7 +1003,7 @@ def _is_skipped(result: ValidationResult) -> bool:
     return payload.get("execution_status") == "skipped" or summary.get("execution_status") == "skipped"
 
 
-def _bounded_console_line(line: str) -> str:
+def _bounded_console_line(line: str, *, limit: int = _SKIP_REASON_MAX_CHARS) -> str:
     """Flatten one line of untrusted text and bound it for the compact view."""
     flattened = " ".join(
         "".join(
@@ -976,9 +1011,9 @@ def _bounded_console_line(line: str) -> str:
             for character in line
         ).split()
     )
-    if len(flattened) <= _SKIP_REASON_MAX_CHARS:
+    if len(flattened) <= limit:
         return flattened
-    return flattened[: _SKIP_REASON_MAX_CHARS - 1] + "…"
+    return flattened[: limit - 1] + "…"
 
 
 def _raw_skip_reason(result: ValidationResult) -> str:
@@ -1067,6 +1102,8 @@ def _tier3_finite_number(value: object) -> float | None:
 
 _VALIDATOR_CHECK_KEYS = (
     ("schema", "schema"),
+    ("plugin endpoint checks", "endpoint-resolution"),
+    ("claude plugin validate parity", "claude-validate"),
     ("security scan", "security"),
     ("pii", "pii"),
     ("license", "license"),
@@ -1164,11 +1201,14 @@ def _quality_stats(results: list[ValidationResult]) -> tuple[str, float] | None:
     return None
 
 
-def summarize_tier1(results: list[ValidationResult], lineup: list[str] | None = None) -> tuple[bool, list[TierRow]]:
+def summarize_tier1(
+    results: list[ValidationResult], lineup: list[str] | None = None, *, show_coverage_notes: bool = True
+) -> tuple[bool, list[TierRow]]:
     """Build the Tier 1 section rows from its validator results.
 
     When *lineup* is given, the per-check ticker stays in the completed
     section with each check's final state (failed checks in red).
+    Set *show_coverage_notes* to false when the full CLI report will show them.
     """
     from skillevaluator.reporting.run_status import Status, result_status
 
@@ -1204,11 +1244,11 @@ def summarize_tier1(results: list[ValidationResult], lineup: list[str] | None = 
     if sub_checks := sum(
         r.summary.checks_performed for r in results if outcome[id(r)] in {"pass", "fail", "incomplete"}
     ):
-        checks_segments.append((f" ({sub_checks} sub-checks)", MUTED))
+        checks_segments.append((f" ({sub_checks} sub-check{'s' if sub_checks != 1 else ''})", MUTED))
     if count["fail"]:
         checks_segments += [("  ·  ", FAINT), (f"{count['fail']} failed", f"bold {RED}")]
     if count["incomplete"]:
-        checks_segments += [("  ·  ", FAINT), (f"{count['incomplete']} didn't run", f"bold {RED}")]
+        checks_segments += [("  ·  ", FAINT), (f"{count['incomplete']} incomplete", f"bold {RED}")]
     if count["skipped"]:
         checks_segments += [("  ·  ", FAINT), (f"{count['skipped']} skipped", MUTED)]
     if warnings:
@@ -1220,15 +1260,38 @@ def summarize_tier1(results: list[ValidationResult], lineup: list[str] | None = 
         names = ", ".join(dict.fromkeys(_short_name(r.validator_name) for r in user_skipped))
         rows.append(TierRow("skipped", [(names, MUTED), ("  with --skip, not checked", FAINT)]))
     if not_applicable:
+        # A check key names every member of that check, so use it only when no other member ran; otherwise
+        # the row would list a check that the ticker marks as passed or failed.
+        ran = {_check_key(r.validator_name) for r in results if not _is_skipped(r)}
         names = ", ".join(
-            dict.fromkeys(_check_key(r.validator_name) or _short_name(r.validator_name) for r in not_applicable)
+            dict.fromkeys(
+                key if (key := _check_key(r.validator_name)) and key not in ran else _short_name(r.validator_name)
+                for r in not_applicable
+            )
         )
-        reason = _bounded_console_line(get_skip_reason(not_applicable[0]))
+        first = not_applicable[0]
+        reason = _bounded_console_line(
+            first.success_details[0].message
+            if first.success_details and not _is_skipped(first)
+            else get_skip_reason(first)
+        )
         rows += [TierRow("n/a", [(names, MUTED)]), TierRow("", [(reason, FAINT)], fit="wrap")]
 
     if advisory:
         detail = " · ".join(f"{name} {count}" for name, count in sorted(advisory.items(), key=lambda kv: -kv[1]))
         rows.append(TierRow("advisories", [(str(sum(advisory.values())), TEXT), (f"  {detail}", MUTED)]))
+    if show_coverage_notes:
+        rows.extend(
+            TierRow(
+                "coverage",
+                [(_bounded_console_line(finding.message, limit=_SCAN_COVERAGE_MAX_CHARS), MUTED)],
+                fit="wrap",
+            )
+            for result in results
+            if not _is_skipped(result)
+            for finding in result.findings
+            if finding.category == "SCAN" and finding.severity == "info"
+        )
     harness_rows = [
         row
         for r in results
@@ -1273,7 +1336,19 @@ def summarize_tier1(results: list[ValidationResult], lineup: list[str] | None = 
     items = [item for r in broken for item in _tier1_fixes(r)]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]
-    if setup := [r for r in incomplete if not _only_llm_stages_missing(r) and not _unresolved_reference_fixes(r)]:
+    setup_diagnostics = []
+    for r in incomplete:
+        if _only_llm_stages_missing(r) or _unresolved_reference_fixes(r):
+            continue
+        # A rejected scanner report has a concrete error; installation help is misleading.
+        report_error = next((e for e in map(str, r.errors) if e.endswith("security scan did not complete")), None)
+        if set(r.incomplete_scans) == {"skillspector"} and report_error:
+            items.append(FixItem(_short_name(r.validator_name), report_error, ["or skip it: --skip security"]))
+        else:
+            setup_diagnostics.append((r, _scanner_setup_diagnostics(r)))
+    if partial := [r for r, setup in setup_diagnostics if not setup or set(r.incomplete_scans) - setup.keys()]:
+        items.append(_incomplete_fix(partial))
+    if setup := [r for r, diagnostics in setup_diagnostics if diagnostics]:
         items.append(_setup_fix(setup))
     if llm := [r for r in incomplete if _only_llm_stages_missing(r)]:
         items.append(_llm_fix(llm))
@@ -1342,30 +1417,109 @@ _INSTALL_HINT = re.compile(r"\b[Ii]nstall(?: [\w-]+)*? with: (.+?)\.?$")
 
 
 _DOWNLOAD_FAILED = re.compile(r"couldn't (?:download|set up) .+? \((?:[^()]|\([^()]*\))*\)")
+_SETUP_SCANNER = re.compile(
+    r"(?P<missing>[\w-]+) (?:not installed|(?:binary )?not found in PATH)\b"
+    r"|couldn't (?:download|set up) (?P<download>[\w-]+)\b",
+    re.IGNORECASE,
+)
+# A file label such as ``pyproject.toml: ``; ``[^\s:]`` keeps the match linear.
+_FILE_LABEL = re.compile(r"[^\s:]+: ")
+
+
+def _scanner_setup_diagnostics(result: ValidationResult) -> dict[str, list[str]]:
+    """Attribute explicit setup diagnostics to the scan they prevented."""
+    scans = set(result.incomplete_scans)
+    if not scans:
+        return {}
+    diagnostics: dict[str, list[str]] = {}
+    for text in map(str, [*result.independent_warnings(), *result.independent_errors()]):
+        # Merged results can have several bracketed labels. Consume each
+        # delimiter once and retain the original diagnostic for display.
+        start = 0
+        while text.startswith("[", start):
+            end = text.find("] ", start + 1)
+            if end < 0 or text.find("\n", start, end) >= 0:
+                break
+            start = end + 2
+        if (label := _FILE_LABEL.match(text, start)) and "." in label.group(0):
+            start = label.end()
+        if match := _SETUP_SCANNER.match(text, start):
+            scanner = (match["missing"] or match["download"]).lower()
+            scan = scanner if scanner in scans else f"{scanner}-llm"
+            if scan in scans:
+                diagnostics.setdefault(scan, []).append(text)
+    return diagnostics
+
+
+def _scanner_setup_issue(result: ValidationResult) -> bool:
+    """True when setup issues prevented the entire check from running."""
+    return (
+        bool(result.incomplete_scans)
+        and not result.scanners
+        and set(result.incomplete_scans) == _scanner_setup_diagnostics(result).keys()
+    )
+
+
+_INCOMPLETE_DIAGNOSTICS_SHOWN = 3
+
+
+def _analysis_diagnostics(result: ValidationResult) -> list[str]:
+    setup = _scanner_setup_diagnostics(result)
+    setup_messages = {message for messages in setup.values() for message in messages}
+    for messages in (result.gate_failures, result.independent_errors(), result.independent_warnings()):
+        if diagnostics := [str(message) for message in messages if str(message) not in setup_messages]:
+            return diagnostics
+    scans = ", ".join(scan for scan in result.incomplete_scans if scan not in setup)
+    return [f"{scans} did not produce complete evidence"]
+
+
+def _incomplete_fix(results: list[ValidationResult]) -> FixItem:
+    """Keep partial, malformed and failed analyses separate from installation failures.
+
+    Some checks report one diagnostic per scanned item, so the item quotes only the first few,
+    each bounded, and counts the rest; the detailed reports keep every diagnostic.
+    """
+    checks = ", ".join(dict.fromkeys(_short_name(r.validator_name) for r in results))
+    diagnostics = list(dict.fromkeys(message for result in results for message in _analysis_diagnostics(result)))
+    shown = [
+        _bounded_console_line(message, limit=_FIX_TEXT_LIMIT) for message in diagnostics[:_INCOMPLETE_DIAGNOSTICS_SHOWN]
+    ]
+    more = len(diagnostics) - len(shown)
+    return FixItem(
+        "scan",
+        f"{checks} incomplete: {'; '.join(shown)}" + (f"; and {more} more" if more else ""),
+        ["resolve the reported scanner or input issues, then rerun; see detailed reports for full diagnostics"],
+    )
 
 
 def _setup_fix(results: list[ValidationResult]) -> FixItem:
-    """One item for checks that could not run because a scanner is missing or failed to download."""
-    scanners = list(dict.fromkeys(name for r in results for name in r.incomplete_scans))
+    """One item for checks with a scanner that is missing or failed to download."""
+    setup = [(result, _scanner_setup_diagnostics(result)) for result in results]
+    scanners = list(dict.fromkeys(scan for _, diagnostics in setup for scan in diagnostics))
     hints: list[str] = []
     failed_downloads: list[str] = []
-    for r in results:
-        for text in map(str, [*r.warnings, *r.errors]):
+    for _, diagnostics in setup:
+        for text in (message for messages in diagnostics.values() for message in messages):
             if (download := _DOWNLOAD_FAILED.search(text)) and download.group(0) not in failed_downloads:
                 failed_downloads.append(download.group(0))
             match = _INSTALL_HINT.search(text)
             if match and match.group(1) not in hints:
                 hints.append(match.group(1))
-    checks = ", ".join(dict.fromkeys(_short_name(r.validator_name) for r in results))
+    # The subject names checks; a check whose other scanners ran is incomplete, not unrun.
+    states: dict[str, list[str]] = {"didn't run": [], "incomplete": []}
+    for result, _ in setup:
+        state = "didn't run" if _scanner_setup_issue(result) else "incomplete"
+        states[state].append(_short_name(result.validator_name))
+    checks = ", ".join(f"{', '.join(dict.fromkeys(names))} {state}" for state, names in states.items() if names)
     skip = ",".join(dict.fromkeys(_skip_name(r.validator_name) for r in results))
     if failed_downloads:
         hosts = "github.com and pypi.org" if any("set up" in d for d in failed_downloads) else "github.com"
         actions = [f"check network access to {hosts}, then rerun"]
         actions += [f"or install it yourself: {hint}" for hint in hints]
-        problem = f"{checks} didn't run: {'; '.join(failed_downloads)}"
+        problem = f"{checks}: {'; '.join(failed_downloads)}"
     else:
         actions = list(hints)
-        problem = f"{checks} didn't run: {', '.join(scanners) or 'a required scanner'} not installed"
+        problem = f"{checks}: {', '.join(scanners) or 'a required scanner'} not installed"
     return FixItem("setup", problem, [*actions, f"or skip it: --skip {skip}"])
 
 
@@ -1453,7 +1607,7 @@ def _skip_name(validator_name: str) -> str:
     return _check_key(validator_name) or _short_name(validator_name)
 
 
-def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[TierRow], str]:
+def summarize_tier2(results: list[ValidationResult], *, bundle: bool = False) -> tuple[bool, bool, list[TierRow], str]:
     """Return (ran, passed, rows, skip_reason) for the dedup results."""
     if not results:
         return False, True, [], "no deduplication results returned"
@@ -1484,7 +1638,10 @@ def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[T
         # structured findings, but they mean duplicate analysis did not finish.
         found_duplicates = any(label == "duplicate" for label, _message in details)
         headline = "duplicates found" if found_duplicates else "scan failed"
-        rows.append(TierRow("context", [(headline, f"bold {RED}")]))
+        if bundle and not found_duplicates and all(result_status(result) == Status.INCOMPLETE for result in failed):
+            rows.append(TierRow("scan", [("incomplete", f"bold {AMBER}")]))
+        else:
+            rows.append(TierRow("scan" if bundle else "context", [(headline, f"bold {RED}")]))
         errors = [message for label, message in details if label == "error"]
         for message in errors[:3]:
             rows.append(TierRow("error", [(message[:110], TEXT)], glyph="✗", glyph_style=f"bold {RED}"))
@@ -1496,9 +1653,27 @@ def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[T
         fix_rows = fix_section_rows([_tier2_fix(finding) for finding in duplicates])
     else:
         fix_rows = []
-        rows.append(TierRow("context", [("clean", TEXT), ("  no duplicate guidance", MUTED)]))
+        if not bundle:
+            rows.append(TierRow("context", [("clean", TEXT), ("  no duplicate guidance", MUTED)]))
+    if bundle:
+        within, across, *other = tier2_scope_views(results, bundle=True)
+        if not failed:
+            if within.completed:
+                completed = f"{within.completed} comparison{'s' if within.completed != 1 else ''} completed"
+                if within.duplicates is not None:
+                    completed += f" · {within.duplicates} duplicate finding{'s' if within.duplicates != 1 else ''}"
+                rows.append(detail_row("context", completed))
+            elif not within.skips and within.completed is None:
+                rows.append(detail_row("context", "comparison coverage unavailable"))
+            if other and any(result.passed and not _is_skipped(result) for result in other[0].results):
+                rows.append(detail_row("references", "checks completed"))
+        for label, scope in (("context", within), ("catalog", across)):
+            rows.extend(detail_row(label, skip.reason) for skip in scope.skips)
+        rows.extend(
+            detail_row("context", note) for note in within.notes if note.startswith("Comparison not applicable:")
+        )
     if advisories:
-        rows.append(TierRow("advisories", [(str(advisories), TEXT), ("  catalog", MUTED)]))
+        rows.append(TierRow("advisories", [(str(advisories), TEXT)] + ([] if bundle else [("  catalog", MUTED)])))
     return True, not failed, rows + fix_rows, ""
 
 
@@ -1609,7 +1784,7 @@ def summarize_tier3(
             agent_segments.append((f"  eval cases {len(case_list)}", MUTED))
         rows = [TierRow("agent", agent_segments)]
     if payload.get("verdict") == "inconclusive" or summary.get("verdict") == "inconclusive":
-        rows.append(TierRow("verdict", [("INCONCLUSIVE: skill never activated", TEXT)]))
+        rows.append(TierRow("verdict", [(reword("INCONCLUSIVE: skill never activated"), TEXT)]))
     budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line

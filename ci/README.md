@@ -94,6 +94,59 @@ detailed scan output. This is not a guarantee that every credential or
 transformed value is detected. Remove and rotate exposed credentials; reports
 and Git history from previous runs are not rewritten automatically.
 
+## All-tier Stable CI
+
+When a release with the all-tier entry points is promoted, opt in through
+`skill-checks-all-tiers-stable.yml@stable` on GitHub or the `stable-all-tiers.yml`
+include on GitLab. These entry points select all three tiers by default in Docker
+mode. Tier 1 is the required check. Tier 2 and Tier 3 are advisory and run only
+for eligible evaluations. The Tier 2 and Tier 3 images share an immutable tools
+revision, and the promoted release pins all three image digests.
+
+On GitHub, call the workflow as a job and grant its required permissions.
+Pass your chosen provider credentials as secrets and configure a Linux x86-64
+runner with Docker, Compose v2 and Buildx for Tier 3.
+
+```yaml
+jobs:
+  skills:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: NVIDIA/SkillEvaluator/.github/workflows/skill-checks-all-tiers-stable.yml@stable
+    with:
+      paths: skills
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+```
+
+On GitLab, put the include and merge request rule directly in the root
+`.gitlab-ci.yml`. The example also enables pushes and manual runs on the
+default branch. If the project already declares workflow rules, integrate
+these rules with its existing policy. The Tier 3 Docker service needs a
+privileged runner with `/certs/client` shared between the job and its service.
+Leave the supplied image, tools and Docker mode variables alone to follow
+Stable. Root or higher-priority CI variables take precedence over the
+included defaults.
+
+```yaml
+include:
+  - remote: https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/stable/ci/gitlab/stable-all-tiers.yml
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web")'
+```
+
+The Stable all-tier entry points retain evaluation reports as CI artifacts.
+For automatic PR or MR comments, use the
+[pinned three-tier onboarding](templates/all-tiers/README.md#opt-in-to-three-tier-ci).
+
+See the [all-tier CI reference](templates/all-tiers/README.md) for credentials,
+eligible runs, runner requirements and retained reports.
+
 ## Reviewed security baselines
 
 This source capability requires a supporting workflow and image release; it is
@@ -159,29 +212,30 @@ hosted publisher. The comment shows counts, status, quality score and grade, and
 the first action for each affected skill. The workflow run links to downloadable
 reports. No Pages settings, site history branch or report URL are needed.
 
-This is a source capability for a future release bundle. Existing archived
-bundles and the released `skillevaluator ci init` still configure hosted
-publication. Use a reviewed immutable revision containing the new workflow and
-helpers; do not add its filename to an older release pin.
-
 1. Keep `.github/workflows/skill-checks.yml` named **Skill checks**, with one
    reusable scan job and the default **skill-evaluator-tier1** artifact name.
    Enable `id-token: write` alongside `contents: read` for signed execution
-   receipts. Keep the reviewed evaluator workflow and image pins.
-2. Copy [`comment-skill-checks.yml`](templates/comment-skill-checks.yml) into
-   `.github/workflows/`. Pin its `uses:` and `tools-ref` to the reviewed comment
-   workflow revision. Set `trusted-evaluator-shas` to the approved scanner
-   revision; this may differ from the comment tools revision.
+   receipts. If switching from hosted reports, remove the scan job's
+   `report-base-url` input and retire `.github/workflows/publish-skill-reports.yml`
+   in the same setup PR to clear the old Pages link from the scan summary.
+2. Add a comment template as `.github/workflows/comment-skill-checks.yml`.
+   - For `skill-checks-stable.yml@stable`, use the
+     [stable comment template](templates/manual/comment-skill-checks-stable.yml) once
+     the channel includes `comment-skill-checks-stable.yml`.
+   - For a versioned scan, copy the comment template from the same bundle as
+     your scan workflow. For new setups, use the
+     [1.4.0 comment template](bundles/1.4.0/comment-skill-checks.yml).
+     Set its `uses:` and `tools-ref` to the reviewed comment revision and
+     `trusted-evaluator-shas` to the approved scanner revision.
 3. After all scan-file edits, run
    `git hash-object .github/workflows/skill-checks.yml` and set
    `trusted-caller-blobs` to that exact value. Review and refresh the blob after
-   every later scan-file edit. For shared wrappers, keep the
-   [same wrapper approvals and delegation](#calling-through-a-shared-workflow).
+   every later scan-file edit. For versioned scans through a shared wrapper,
+   keep the [same wrapper approvals and delegation](#calling-through-a-shared-workflow).
 4. Merge both files into the default branch and open a PR changing a skill.
    The comment workflow grants only `contents: read`, `actions: read` and
    `pull-requests: write`. Organization policy must allow these permissions and
-   the referenced actions. Choose this workflow or the hosted publisher for PR
-   feedback; both update the same bot comment.
+   the referenced actions. Use one workflow for PR feedback.
 
 The second workflow runs after **Skill checks** completes, including failed
 scans. Its manual trigger requires the completed `run-id` and `run-attempt`.
@@ -284,6 +338,13 @@ The comments-only workflow accepts the same `trusted-wrapper-workflows` and
 caller blob approvals. Its wrapper continues to forward scan settings and pins;
 the standard comment renderer stays in SkillEvaluator.
 
+For a shared component that follows the stable scanner, call
+`comment-skill-checks-stable.yml@stable` with `scan-workflow` set to the exact
+component that the approved consumer scan file calls. Use a stable release that
+declares this input. The commenter reads the public stable scan workflow at the
+historical commit and verifies that it pins the evaluator that signed the run.
+Existing direct stable callers can omit this input.
+
 Direct consumers need no wrapper configuration. If the scan calls a shared
 workflow that then calls SkillEvaluator, use a reviewed publisher revision that
 exposes `trusted-wrapper-workflows`. The archived 0.7.1 publisher pin predates
@@ -327,7 +388,8 @@ commit. Component maintainers can update evaluator pins behind the approved tag
 without changing each consumer; edits to the consumer scan file still need a
 new approved blob. Tag delegation grants that component control over evaluator
 versions and common policy, so enable it only for a component your team trusts.
-Multiple wrapper levels and matrix callers require the explicit SHA allowlists.
+The stable comments setup above supports one additional stable scanner wrapper.
+Other nested configurations and matrix callers require explicit SHA allowlists.
 
 `skillevaluator ci init` detects this existing caller, keeps its configuration,
 and prepares the publisher and caller approval automatically. The CLI checks
@@ -382,72 +444,74 @@ apply. A configured LLM run is not proof of Tier 2 or Tier 3 evaluation.
 
 ## Maintainer release procedure
 
-Start with the [product release checklist](../RELEASING.md), which covers when
-to rebuild the image, refresh templates and CLI pins, and publish through Kitmaker.
+Follow the [product release checklist](../RELEASING.md) to prepare a reviewed
+candidate, qualify its image, open the pin PR and publish the release.
 
-Release publication is deliberate and manual. Consumer files become usable
-after the official image is published and verified; source templates contain
-placeholders until then.
+**Verify Tier 1 image** builds and runs real smoke cases on pull requests,
+pushes to `main` and manual verification runs. Only runs on `main` write
+the build cache. The release workflow builds the same Dockerfile from the
+reviewed candidate without using cached layers. Image writes require approval
+in the `release-image` environment.
 
-1. Review and merge source, wrapper, scanner pins, renderer and reusable
-   workflows. Run focused selection/report/trust tests plus practical E2E
-   checks using the candidate revision. The [public examples](examples/README.md)
-   illustrate the report and feedback surfaces; they are not proof that a new
-   release has passed end-to-end verification.
-2. From a reviewed commit on upstream `main`, manually run **Build and publish
-   Tier 1 image** with `publish: true`. Publishing is allowed only from `main`
-   in `NVIDIA/SkillEvaluator`; PR runs build and smoke-test without uploading.
-   The default `publish: false` builds and verifies without publication.
-   A release run builds the image once, smoke-tests that local image and pushes
-   the same image. Pushes to `main` also build and smoke-test the image; they
-   write the GitHub Actions layer cache that later builds read. Pull request
-   runs read that cache but never write it. Release builds do not reuse cached
-   layers, so `git` and `ca-certificates` come from the Debian packages current
-   at release time.
-   Build the shared CI runtime with its required external scanners. The base
-   image digest, uv bootstrap, scanner runtime dependencies and SkillSpector
-   build dependencies are pinned; scanner installs require package hashes.
-   Confirm the resulting digest's source revision and the installed scanner
-   versions; do not promote an arbitrary feature-branch build as an upstream
-   release.
-3. Ensure the GHCR package `ghcr.io/nvidia/skillevaluator-tier1` is **Public**.
-   Repository visibility does not make a new container package public; see
-   [GitHub's container registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
-   Prove an anonymous pull using a clean Docker configuration; an authenticated
-   maintainer pull is insufficient evidence for consumer onboarding. Anonymous
-   verification and template generation run in a separate `onboarding` job. If
-   the first package was private, set its visibility and **Re-run failed jobs**
-   to verify the same published digest. A fresh dispatch reuses the existing
-   revision tag after checking its source label; it never overwrites that tag.
-   Registry authentication or network failures stop publication rather than
-   being treated as an absent image.
-4. Select the reviewed immutable reusable-workflow/tools revision and the
-   verified image digest. Use `ci/render_templates.py` to generate release
-   copies of the files in `ci/templates/`, replacing
-   `RELEASE_WORKFLOW_SHA` and `RELEASE_IMAGE_DIGEST` with those identities.
-   Follow the helper's current `--help` for its CLI. Reject unresolved release
-   placeholders or mutable references in generated files. The consumer's Pages
-   URL remains their own configuration; the generated caller blob must be
-   recalculated after any scan-file edits.
-5. Download the workflow's `github-actions-onboarding` artifact (retained for
-   90 days). Commit the verified generated files under `ci/bundles/VERSION/`.
-   Use **one SkillEvaluator product release per version**: stage the Python
-   wheel, source archive, CI bundle and checksums together in that release's
-   draft, include the versioned PyPI package link in its notes, then publish
-   after all assets are ready. Do not create separate `ci-*` release entries.
-   Test those exact generated files in a clean consumer repository. Verify a
-   passing collection, an intentional failure, configuration and missing-tool
-   failures, affected-skill PR selection and `scan-mode: all`, and report
-   preservation. For the optional publisher, test deployment, matching caller
-   provenance, one updated comment, current-head/race handling and negative
-   trust cases with the consumer's real configuration.
-6. Inspect actual Actions summaries, downloaded JSON/HTML/Markdown and, where
-   configured, hosted reports and the bot comment. Keep build/source evidence,
-   local tests, real GitHub runtime and publication proof separate. Only then
-   present the release files as ready for external consumers.
+The official `ghcr.io/nvidia/skillevaluator-tier1` package must be public.
+If the initial pull fails because the package is private, a package maintainer
+can update visibility and rerun the failed job. The workflow pulls the same
+digest with a clean Docker configuration and reruns all five smoke cases.
+A fresh dispatch also reuses an existing verified candidate tag. Registry
+errors stop publication, and the workflow preserves existing tags.
 
-For a separately verified image and reviewed workflow revision, the template
-renderer can also be invoked directly (substitute the recorded release values):
+**Verify Tier 2 image** builds the locked runtime and exercises chat and
+embeddings with an offline fixture. Dispatch **Release Tier 2 image** on `main`
+with the reviewed source SHA to publish it through the `release-image`
+environment. Use the digest and matching tools ref from the qualification job.
+For the first release, make `ghcr.io/nvidia/skillevaluator-tier2` public and
+rerun the qualification job if its anonymous pull failed.
+
+**Verify Tier 3 image** builds the Linux x86-64 Harbor controller used for
+advisory live evaluations. On a Linux x86-64 Docker runner with Python 3.12,
+build and check the current commit with:
+
+```sh
+docker build --platform linux/amd64 -f ci/Dockerfile.tier3 \
+  --build-arg SOURCE_SHA="$(git rev-parse HEAD)" -t skillevaluator-tier3:verify .
+python3.12 ci/smoke_tier3_image.py --image skillevaluator-tier3:verify \
+  --output "$(mktemp -d)"
+```
+
+The smoke checks offline installation compatibility with glibc 2.28, checks
+the advisory missing-credential report, and runs Harbor's oracle agent
+against a synthetic task. For local verification, the selected Docker daemon
+must be able to bind-mount the runner's temporary directory and the output
+directory. To roll out the image after the workflows reach `main`:
+
+1. Dispatch **Release Tier 3 image** on `main` with the reviewed source SHA.
+   The protected publisher builds and smoke-tests that revision. Set the first
+   GHCR package to public if necessary and let the anonymous qualification
+   job finish. It reports the digest and matching tools ref.
+2. For a caller that also pins a Tier 2 image, run **Release Tier 2 image** for
+   the same SHA. Both images must match the caller's single `tools-ref`.
+3. Update the reviewed all-tier workflow and tools pins, then set `tier3-image`
+   on GitHub or `SKILL_EVAL_TIER3_IMAGE` on GitLab. For this repository, update
+   the all-tier release descriptor, scan caller, feedback and benchmark pins,
+   and their trusted caller blob together. Run an eligible skill evaluation
+   and inspect `tier3/ci-tier.json` in the retained artifact for a completed
+   paired run with `required: false`.
+4. To carry the qualified Tier 2 and Tier 3 images into the next Stable
+   release, update both digests and their shared tools SHA in
+   `ci/stable-images.json`. Regenerate the checked-in entry points with
+   `python3 ci/stable_channel.py ci/bundles/<current-version>` and include
+   them with the pin update for review.
+
+The `ci-bundle-VERSION` artifact contains the rendered CI files and ZIP, scanner
+inventory, verification receipt, both packaged CLI descriptors and the stable
+GitHub workflow files and GitLab include. Before merging the pin PR, test the
+rendered files in clean GitHub and GitLab consumer repositories. Exercise a
+passing scan, an intentional failure, affected-skill and no-change selection,
+and retained reports. For optional comments or hosted reports, check caller
+provenance and the link to the correct run from the consumer's current PR or MR.
+
+For local template review with a separately verified image and workflow
+revision, run the renderer with the recorded values:
 
 ```bash
 python3 ci/render_templates.py --workflow-ref RELEASE_WORKFLOW_SHA \
@@ -456,9 +520,8 @@ python3 ci/render_templates.py --workflow-ref RELEASE_WORKFLOW_SHA \
 ```
 
 Changing the report helper requires both a rebuilt runtime image and a reviewed
-`tools-ref` for the publisher. Merely repointing a publisher does not update the
-scan's baked code. Existing immutable run paths are not re-rendered on backfill;
-use fresh runs to verify a renderer release.
+`tools-ref` for the publisher. Existing immutable run paths are not re-rendered
+on backfill. Use fresh runs to verify a renderer release.
 
 ## Real image smoke verification
 
@@ -498,10 +561,12 @@ not embed source timestamps. Installed sources never change inside the image,
 so Python does not re-check them on import. Do not bind-mount replacement
 Python files over single installed modules; rebuild the image instead.
 
-## Updating scanner locks
+## Updating image dependency locks
 
-`ci/requirements/*.in` records direct scanner inputs; the corresponding `.txt`
-files pin every resolved package and its hashes for Linux amd64/Python 3.12.
+`ci/requirements/*.in` records the direct dependencies for scanners and image
+build tools. The corresponding `.txt` files pin each resolved package and its
+hashes for Linux amd64 and Python 3.12. The Tier 3 image uses
+`skillevaluator-build.txt` to build the evaluator wheel offline.
 SkillSpector uses an immutable source archive with a content hash and a separate
 locked build environment. Regenerate locks deliberately, review the diff, then
 build and run the real image verification:

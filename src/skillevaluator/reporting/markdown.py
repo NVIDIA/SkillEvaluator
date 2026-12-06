@@ -45,6 +45,7 @@ from skillevaluator.reporting.harbor_viewer import (
 )
 from skillevaluator.reporting.run_status import Status, resolve_run_status, result_status
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
+from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -368,9 +369,9 @@ class MarkdownReporter(ReporterBase):
                 lines.extend(html.escape(line) for line in version_comparison_lines(comparison))
                 lines.append("")
             composite_text = _format_report_number(composite, signed=True)
-            lines.append(f"**Verdict:** {verdict} (Skill Lift = {composite_text})")
+            lines.append(f"**Verdict:** {verdict} ({reword('Skill Lift')} = {composite_text})")
             if _finite_report_number(composite) is not None:
-                lines.append(SKILL_LIFT_DEFINITION)
+                lines.append(reword(SKILL_LIFT_DEFINITION))
             if pass_summary := pass_at_k_summary(ae.get("pass_at_k"), ae.get("attempt_policy")):
                 lines.append(pass_summary)
             provenance_line, _ = dataset_provenance_display(ae.get("dataset_provenance"))
@@ -403,7 +404,7 @@ class MarkdownReporter(ReporterBase):
             if isinstance(evaluators, dict) and evaluators:
                 lines.append("### Evaluator Scores")
                 lines.append("")
-                lines.append("| Evaluator | With Skill | Baseline | Lift |")
+                lines.append(f"| Evaluator | {reword('With Skill')} | Baseline | Lift |")
                 lines.append("|-----------|-----------|----------|------|")
                 for name, scores in evaluators.items():
                     if not isinstance(name, str) or not isinstance(scores, dict):
@@ -444,8 +445,16 @@ class MarkdownReporter(ReporterBase):
                     )
                 lines.append("")
 
+            from skillevaluator.reporting.tier3_statistics import statistics_markdown_lines
             from skillevaluator.reporting.tier3_token_usage import token_usage_markdown_lines
 
+            lines.extend(
+                statistics_markdown_lines(
+                    ae.get("agents"),
+                    heading="### Run Statistics (advisory)",
+                    agent_label=_markdown_untrusted_table_cell,
+                )
+            )
             lines.extend(
                 token_usage_markdown_lines(
                     ae.get("token_usage"),

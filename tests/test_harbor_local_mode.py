@@ -515,6 +515,8 @@ def test_registered_native_env_modes_are_supported_subset_of_pinned_harbor_relea
     assert HARBOR_NATIVE_ENV_MODES - harbor_modes == {"wandb"}
     # Harbor backends SkillEvaluator does not expose until it can project task bundles safely.
     assert harbor_modes - harbor_types == {
+        "aca-sandbox",
+        "boxd",
         "cua-cloud",
         "opensandbox",
         "hf-sandbox",
@@ -524,6 +526,8 @@ def test_registered_native_env_modes_are_supported_subset_of_pinned_harbor_relea
         "sail",
         "sbx",
         "smol",
+        "snowflake",
+        "superserve",
     }
 
 
@@ -2355,22 +2359,35 @@ def test_local_nested_callbacks_run_in_scope_order(tmp_path: Path) -> None:
 def test_local_callback_receives_complete_line_before_process_exit(tmp_path: Path) -> None:
     environment = _initialized_local_environment(tmp_path)
     first_line = asyncio.Event()
+    callback_chunks: list[str] = []
+    release = environment._workspace / "callback-release"
 
     async def on_output(text: str, stream: str) -> None:
-        if text == "first-line\n" and stream == "stdout":
-            first_line.set()
+        if stream == "stdout":
+            callback_chunks.append(text)
+            if "first-line\n" in "".join(callback_chunks):
+                first_line.set()
 
     async def exercise() -> object:
         await environment.start()
         with environment.scoped_output_callback(on_output):
-            task = asyncio.create_task(environment.exec("printf 'first-line\\n'; sleep 1; printf done"))
-            await asyncio.wait_for(first_line.wait(), timeout=0.5)
-            assert not task.done()
-            return await task
+            task = asyncio.create_task(
+                environment.exec(
+                    "printf 'first-line\\n'; while [ ! -f callback-release ]; do sleep 0.01; done; printf done",
+                    timeout_sec=30,
+                )
+            )
+            try:
+                await asyncio.wait_for(first_line.wait(), timeout=10)
+                assert not task.done()
+            finally:
+                release.touch()
+                result = await task
+            return result
 
     result = asyncio.run(exercise())
 
-    assert result.stdout == "first-line\ndone"
+    assert "".join(callback_chunks) == result.stdout == "first-line\ndone"
 
 
 @pytest.mark.skipif(os.name == "nt", reason=_NATIVE_WINDOWS_LOCAL_REASON)
@@ -2378,6 +2395,7 @@ def test_local_callback_streams_safe_partial_line_before_process_exit(tmp_path: 
     environment = _initialized_local_environment(tmp_path)
     partial_output = asyncio.Event()
     callback_chunks: list[str] = []
+    release = environment._workspace / "callback-release"
 
     async def on_output(text: str, stream: str) -> None:
         if stream == "stdout":
@@ -2388,10 +2406,19 @@ def test_local_callback_streams_safe_partial_line_before_process_exit(tmp_path: 
     async def exercise() -> object:
         await environment.start()
         with environment.scoped_output_callback(on_output):
-            task = asyncio.create_task(environment.exec("printf safe-partial-output; sleep 1; printf done"))
-            await asyncio.wait_for(partial_output.wait(), timeout=0.5)
-            assert not task.done()
-            return await task
+            task = asyncio.create_task(
+                environment.exec(
+                    "printf safe-partial-output; while [ ! -f callback-release ]; do sleep 0.01; done; printf done",
+                    timeout_sec=30,
+                )
+            )
+            try:
+                await asyncio.wait_for(partial_output.wait(), timeout=10)
+                assert not task.done()
+            finally:
+                release.touch()
+                result = await task
+            return result
 
     result = asyncio.run(exercise())
 
@@ -5280,7 +5307,7 @@ def test_evaluator_python_path_uses_only_selected_runtime_prefix(
 def test_shell_path_rewrite_quotes_unquoted_path_with_spaces(tmp_path: Path) -> None:
     target = tmp_path / "result with spaces"
     target.mkdir()
-    environment = object.__new__(SkillEvaluatorLocalEnvironment)
+    environment = _local_environment(tmp_path)
     environment._path_map = lambda: [("/logs", target)]
 
     rewritten = environment._rewrite_command("printf ok > /logs/output.txt")
@@ -5294,7 +5321,7 @@ def test_shell_path_rewrite_quotes_unquoted_path_with_spaces(tmp_path: Path) -> 
 def test_shell_path_rewrite_preserves_existing_quotes(tmp_path: Path) -> None:
     target = tmp_path / "result with spaces"
     target.mkdir()
-    environment = object.__new__(SkillEvaluatorLocalEnvironment)
+    environment = _local_environment(tmp_path)
     environment._path_map = lambda: [("/logs", target)]
 
     rewritten = environment._rewrite_command('printf ok > "/logs/output.txt"')
@@ -5308,7 +5335,7 @@ def test_shell_path_rewrite_preserves_existing_quotes(tmp_path: Path) -> None:
 def test_shell_path_rewrite_handles_exact_path_before_shell_separator(tmp_path: Path) -> None:
     target = tmp_path / "result with spaces"
     target.mkdir()
-    environment = object.__new__(SkillEvaluatorLocalEnvironment)
+    environment = _local_environment(tmp_path)
     environment._path_map = lambda: [("/workspace", target)]
 
     rewritten = environment._rewrite_command("cd /workspace && printf ok > output.txt")

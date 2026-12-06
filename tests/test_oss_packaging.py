@@ -16,8 +16,10 @@ import zipfile
 from importlib.metadata import metadata
 from pathlib import Path
 
+import yaml
 from click.testing import CliRunner
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
@@ -126,6 +128,15 @@ def test_public_package_has_no_private_package_indexes() -> None:
     assert "extra-index-url" not in project.get("tool", {}).get("uv", {})
 
 
+def test_registry_driver_is_opt_in() -> None:
+    project = _project()["project"]
+    extras = project["optional-dependencies"]
+    for group in (project["dependencies"], extras["llm"], extras["tier2"], extras["all"]):
+        assert all(canonicalize_name(Requirement(value).name) != "psycopg" for value in group)
+    registry = [Requirement(value) for value in extras["registry"]]
+    assert any(requirement.name == "psycopg" and requirement.extras == {"binary"} for requirement in registry)
+
+
 def test_public_extras_use_public_dependency_sources() -> None:
     project = _project()
     extras = project["project"]["optional-dependencies"]
@@ -152,16 +163,18 @@ def test_harbor_dependency_contract_keeps_base_install_isolated() -> None:
         requirement for requirement in llm_requirements if canonicalize_name(requirement.name) == "litellm"
     ]
 
-    assert base_names.isdisjoint({"harbor", "litellm"})
+    assert base_names.isdisjoint({"boto3", "harbor", "litellm"})
+    aws_sdk = next(requirement for requirement in llm_requirements if requirement.name == "boto3")
+    assert aws_sdk.specifier == SpecifierSet(">=1.44.0")
     assert len(harbor_requirements) == 1
     assert harbor_requirements[0].extras == {"gke"}
-    assert HARBOR_VERSION == "0.25.0"
+    assert HARBOR_VERSION == "0.27.0"
     assert str(harbor_requirements[0].specifier) == f"=={HARBOR_VERSION}"
     assert len(litellm_requirements) == 1
     litellm_specifier = litellm_requirements[0].specifier
-    assert litellm_specifier.contains(Version("1.92.0"), prereleases=True)
-    assert litellm_specifier.contains(Version("1.93.0"), prereleases=True)
-    assert not litellm_specifier.contains(Version("1.94.0.dev0"), prereleases=True)
+    assert not litellm_specifier.contains(Version("1.93.2"), prereleases=True)
+    assert litellm_specifier.contains(Version("1.110.2"), prereleases=True)
+    assert not litellm_specifier.contains(Version("1.111.0.dev0"), prereleases=True)
     declared_names = base_names | {
         canonicalize_name(Requirement(raw).name) for requirements in extras.values() for raw in requirements
     }
@@ -170,9 +183,12 @@ def test_harbor_dependency_contract_keeps_base_install_isolated() -> None:
     lock = _lock()
     locked_versions = {
         name: [Version(package["version"]) for package in lock["package"] if package["name"] == name]
-        for name in ("harbor", "litellm")
+        for name in ("boto3", "botocore", "harbor", "litellm")
     }
     assert locked_versions["harbor"] == [Version(HARBOR_VERSION)]
+    for name in ("boto3", "botocore"):
+        assert len(locked_versions[name]) == 1
+        assert locked_versions[name][0] >= Version("1.44.0")
     assert len(locked_versions["litellm"]) == 1
     assert litellm_specifier.contains(locked_versions["litellm"][0], prereleases=True)
 
@@ -181,7 +197,7 @@ def test_harbor_dependency_contract_keeps_base_install_isolated() -> None:
     locked_harbor = [requirement for requirement in locked_requirements if requirement["name"] == "harbor"]
     locked_litellm = [requirement for requirement in locked_requirements if requirement["name"] == "litellm"]
     assert [requirement["specifier"] for requirement in locked_harbor] == [f"=={HARBOR_VERSION}"]
-    assert [requirement["specifier"] for requirement in locked_litellm] == [">=1.92.0,<1.94.0.dev0"]
+    assert [SpecifierSet(requirement["specifier"]) for requirement in locked_litellm] == [litellm_specifier]
 
 
 def test_harbor_environment_extra_mapping_matches_installed_metadata() -> None:
@@ -212,67 +228,33 @@ def _harbor_environment_kwargs_from_installed_source() -> dict[str, frozenset[st
     source_trees: dict[Path, ast.Module] = {
         path: ast.parse(path.read_text(encoding="utf-8")) for path in environments_root.rglob("*.py")
     }
-    class_index: dict[str, tuple[ast.ClassDef, ast.Module]] = {}
-    for tree in source_trees.values():
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef):
-                class_index[node.name] = (node, tree)
+    class_index = {
+        node.name: node for tree in source_trees.values() for node in tree.body if isinstance(node, ast.ClassDef)
+    }
 
-    def literal_kwarg_accesses(node: ast.AST, *, name: str | None = None, attribute: str | None = None) -> set[str]:
-        keys: set[str] = set()
-        for candidate in ast.walk(node):
-            source: ast.AST | None = None
-            if isinstance(candidate, ast.Call) and isinstance(candidate.func, ast.Attribute):
-                if candidate.func.attr in {"get", "pop"} and candidate.args:
-                    source = candidate.func.value
-                    key_node = candidate.args[0]
-                else:
-                    continue
-            elif isinstance(candidate, ast.Subscript):
-                source = candidate.value
-                key_node = candidate.slice
-            else:
-                continue
-            source_matches = (name is not None and isinstance(source, ast.Name) and source.id == name) or (
-                attribute is not None and isinstance(source, ast.Attribute) and source.attr == attribute
-            )
-            if source_matches and isinstance(key_node, ast.Constant) and isinstance(key_node.value, str):
-                keys.add(key_node.value)
-        return keys
+    def options_model(class_name: str) -> str:
+        class_node = class_index[class_name]
+        for node in class_node.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "options_model" for target in node.targets
+            ):
+                assert isinstance(node.value, ast.Name)
+                return node.value.id
+        (base,) = class_node.bases
+        assert isinstance(base, ast.Name)
+        return options_model(base.id)
 
-    resolved_classes: dict[str, frozenset[str]] = {}
-
-    def class_kwargs(class_name: str) -> frozenset[str]:
-        if class_name in resolved_classes:
-            return resolved_classes[class_name]
-        class_node, module_tree = class_index[class_name]
-        names: set[str] = set()
-        for base in class_node.bases:
-            base_name = (
-                base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else None
-            )
-            if base_name in class_index:
-                names.update(class_kwargs(base_name))
-        initializer = next(
-            (node for node in class_node.body if isinstance(node, ast.FunctionDef) and node.name == "__init__"),
-            None,
-        )
-        if initializer is not None:
-            names.update(
-                argument.arg
-                for argument in (
-                    *initializer.args.posonlyargs,
-                    *initializer.args.args,
-                    *initializer.args.kwonlyargs,
-                )
-                if argument.arg != "self"
-            )
-            if initializer.args.kwarg is not None:
-                names.update(literal_kwarg_accesses(initializer, name=initializer.args.kwarg.arg))
-        names.update(literal_kwarg_accesses(module_tree, attribute="_kwargs"))
-        resolved = frozenset(names)
-        resolved_classes[class_name] = resolved
-        return resolved
+    def option_fields(model_name: str) -> frozenset[str]:
+        model = class_index[model_name]
+        fields = {
+            node.target.id
+            for node in model.body
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+        }
+        for base in model.bases:
+            if isinstance(base, ast.Name) and base.id in class_index:
+                fields.update(option_fields(base.id))
+        return frozenset(fields)
 
     factory_tree = source_trees[environments_root / "factory.py"]
     registry = next(
@@ -292,7 +274,7 @@ def _harbor_environment_kwargs_from_installed_source() -> dict[str, frozenset[st
         assert isinstance(value, ast.Call)
         class_name_node = value.args[1]
         assert isinstance(class_name_node, ast.Constant) and isinstance(class_name_node.value, str)
-        contract[EnvironmentType[key.attr].value] = class_kwargs(class_name_node.value)
+        contract[EnvironmentType[key.attr].value] = option_fields(options_model(class_name_node.value))
     return contract
 
 
@@ -437,6 +419,7 @@ def test_third_party_notices_list_each_group_with_its_direct_dependencies() -> N
         "Tier 3": extras["tier3"],
         "Security": extras["security"],
         "Dashboard": extras["dashboard"],
+        "Registry overlap": extras["registry"],
     }
     notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
     rows = dict(re.findall(r"^\| ([^|]+?) \| ([^|]+?) \|$", notices, flags=re.MULTILINE))
@@ -516,7 +499,7 @@ def test_release_lock_avoids_accidental_prereleases_and_known_fixed_versions() -
         if package["name"] in prerelease_guarded:
             assert Version(package["version"]).is_prerelease is False
     assert versions["cryptography"] >= Version("48.0.1")
-    assert versions["msgpack"] >= Version("1.2.1")
+    assert versions["msgpack"] >= Version("1.2.3")
     assert versions["pydantic-settings"] >= Version("2.14.2")
 
 
@@ -528,9 +511,13 @@ def test_release_lock_enforces_nspect_remediation_floors_without_removed_telemet
     for package in _lock()["package"]:
         all_lock_versions.setdefault(package["name"], []).append(Version(package["version"]))
 
-    assert "mcp>=1.28.1,<2" in tier3
+    assert "mcp>=2.3.0,<3" in tier3
     assert "pyjwt[crypto]>=2.13.0" in tier3
-    assert "oauthlib>=4.0.0" in tier3
+    assert "oauthlib>=4.0.1" in tier3
+    assert {"aiohttp>=3.14.4,<4", "fsspec>=2026.6.0", "urllib3>=2.8.0,<3"} <= set(extras["llm"])
+    assert {"msgpack>=1.2.3", "urllib3>=2.8.0,<3"} <= set(extras["security"])
+    assert {"filelock>=4.2.1,<5", "multidict>=6.9.1,<7"} <= set(extras["llm"])
+    assert {"certifi>=2026.10.19", "filelock>=4.2.1,<5", "pip>=26.2.2"} <= set(extras["security"])
     assert "telemetry" not in extras
     assert all(
         "protobuf" not in requirement.lower() for requirements in extras.values() for requirement in requirements
@@ -538,8 +525,12 @@ def test_release_lock_enforces_nspect_remediation_floors_without_removed_telemet
     assert all(
         "opentelemetry" not in requirement.lower() for requirements in extras.values() for requirement in requirements
     )
-    assert all(version >= Version("1.28.1") for version in all_lock_versions["mcp"])
+    assert all(version >= Version("2.3.0") for version in all_lock_versions["mcp"])
     assert all(version >= Version("2.13.0") for version in all_lock_versions["pyjwt"])
+    assert all(version >= Version("2026.10.19") for version in all_lock_versions["certifi"])
+    assert all(version >= Version("4.2.1") for version in all_lock_versions["filelock"])
+    assert all(version >= Version("6.9.1") for version in all_lock_versions["multidict"])
+    assert all(version >= Version("26.2.2") for version in all_lock_versions["pip"])
     # The optional dashboard uses Streamlit's protobuf transport. It does not
     # restore the removed evaluator telemetry integration or its dependencies.
     protobuf_consumers = {
@@ -549,11 +540,12 @@ def test_release_lock_enforces_nspect_remediation_floors_without_removed_telemet
     }
     assert protobuf_consumers == {"streamlit"}
     # Older Streamlit releases silently ignore the launcher's server.allowedHosts setting.
-    assert extras["dashboard"] == ["streamlit>=1.61,<2"]
+    assert extras["dashboard"] == ["streamlit>=1.61,<2", "urllib3>=2.8.0,<3"]
     assert all(version >= Version("1.61") for version in all_lock_versions["streamlit"])
     assert not any("streamlit" in dependency for dependency in project["project"]["dependencies"])
-    assert all(version >= Version("4.0.0") for version in all_lock_versions["oauthlib"])
-    assert not any(name.startswith("opentelemetry") for name in all_lock_versions)
+    assert all(version >= Version("4.0.1") for version in all_lock_versions["oauthlib"])
+    # Harbor's MCP stack uses the API without installing the SDK or exporters.
+    assert {name for name in all_lock_versions if name.startswith("opentelemetry")} == {"opentelemetry-api"}
 
 
 def test_public_docs_declare_support_and_security_sections() -> None:
@@ -582,7 +574,8 @@ def test_public_readme_is_a_concise_docs_landing_page() -> None:
     assert "\n## Tier 1:" not in readme
     assert "Skill Evaluator" not in readme
     assert "Skillevaluator" not in readme
-    assert len(readme.split()) <= 1200
+    # Leave room for compact repository CI onboarding alongside the quickstart.
+    assert len(readme.split()) <= 1500
 
 
 def test_release_metadata_is_public_facing_and_version_consistent() -> None:
@@ -680,7 +673,14 @@ def test_public_slim_docker_image_uses_only_distribution_dependencies() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
 
     assert "skillevaluator[tier2,tier3,security]" in extras["all"]
-    assert re.search(r"^FROM python:3\.12-slim$", dockerfile, flags=re.MULTILINE)
+    base = re.search(r"^FROM (python:(3\.12\.\d+)-slim@sha256:[a-f0-9]{64})$", dockerfile, flags=re.MULTILINE)
+    assert base is not None
+    assert Version(base[2]) >= Version("3.12.16")
+    gitlab = REPO_ROOT / "ci" / "gitlab"
+    all_tiers = yaml.safe_load((gitlab / "all-tiers.yml").read_text(encoding="utf-8"))
+    feedback = list(yaml.safe_load_all((gitlab / "feedback.yml").read_text(encoding="utf-8")))[-1]
+    assert all_tiers[".skill-evaluation-tools"]["image"] == base[1]
+    assert feedback["skill-evaluation-feedback"]["image"] == base[1]
 
     public_install = 'python -m pip install --no-cache-dir ".[all]"'
     install_run = next(
@@ -798,7 +798,8 @@ def test_public_cli_exposes_both_tier_two_workflows_without_a_service() -> None:
     assert "inter-skill-check" not in root_help.output
     assert "--save-catalog" in similarity_help.output
     assert "--catalog" in similarity_help.output
-    assert "--catalog" not in dedup_help.output
+    assert "--catalog" in dedup_help.output
+    assert "--save-catalog" not in dedup_help.output
 
 
 def test_public_docs_show_tier_two_collection_and_catalog_workflows() -> None:
@@ -919,11 +920,14 @@ def test_tier3_docs_name_the_supported_harbor_backend_version() -> None:
     tier3 = (REPO_ROOT / "docs" / "tier3-runtime.mdx").read_text(encoding="utf-8")
     normalized = " ".join(tier3.split())
 
-    assert f"The `tier3` extra installs Harbor {HARBOR_VERSION}" in normalized
+    assert (
+        f"The `tier3` extra installs Harbor {HARBOR_VERSION} when you install SkillEvaluator from GitHub main."
+        in normalized
+    )
     assert "The exact Harbor pin is deliberate" in normalized
-    assert f"stable Harbor {HARBOR_VERSION} rather than unreleased `main`" in normalized
-    assert "litellm>=1.92.0,<1.94.0.dev0" in normalized
-    assert "static Tier 1 installs do not pull it in" in normalized
+    assert f"stable Harbor {HARBOR_VERSION} release" in normalized
+    assert "litellm>=1.110.2,<1.111.0.dev0" in normalized
+    assert "keeps Harbor out of static Tier 1 installs" in normalized
     assert "0.13.2" not in normalized
     assert "0.22.0" not in normalized
 
@@ -951,10 +955,10 @@ def test_launch_docs_address_scanner_and_naming_ambiguities() -> None:
     assert "are not interchangeable" in environment
 
 
-SKILLSPECTOR_RELEASE = "v2.13.4"
+SKILLSPECTOR_RELEASE = "v2.13.7"
 # Tag commit of SKILLSPECTOR_RELEASE. The Tier 1 CI image installs this commit's
 # source archive, so it must move together with the install instructions.
-SKILLSPECTOR_RELEASE_COMMIT = "54824463814a0be01360792523ec7245a69190fc"
+SKILLSPECTOR_RELEASE_COMMIT = "c323ad4c43e3c8f2de051572cc25b2711d11e648"
 
 
 def test_skillspector_install_instructions_pin_one_release() -> None:

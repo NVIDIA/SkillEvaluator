@@ -94,9 +94,15 @@ Harbor tasks are selected, use `--allow-native-harbor` to explicitly accept the
 source change: with `task_source: auto`, the new eval dataset takes precedence;
 with `task_source: native_harbor`, the trace cases are added but are not run.
 `trace_source` records the redacted session id, export hash, outcome, and review
-decision. Re-running skips ids already present for the same session; a different
-session colliding with an id is an error. Dataset validation runs after writing;
-validation errors are printed and return a non-zero exit status.
+decision. Every promoted entry sets `expected_skill` to the dataset's skill
+name, including entries from failed or unknown sessions. To author an intentional
+negative case, edit the promoted entry in `evals/evals.json`, set `expected_skill`
+to `null`, and review its expected output and assertions for that case. See
+[dataset format](/skills/skillevaluator/eval-datasets#dataset-format).
+
+Re-running skips ids already present for the same session. An id collision with
+a different session is an error. The command validates the dataset after
+writing and exits nonzero if validation fails.
 
 ## Redaction guarantees and limits
 

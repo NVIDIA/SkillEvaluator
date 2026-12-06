@@ -7,6 +7,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![PyPI](https://img.shields.io/pypi/v/skillevaluator.svg?label=PyPI)](https://pypi.org/project/skillevaluator/)
+[![Reusable CI templates](https://img.shields.io/badge/Reusable%20CI-templates-blue.svg)](https://docs.nvidia.com/skills/skillevaluator/repository-integration#copy-a-template)
 [![Documentation](https://img.shields.io/badge/Documentation-docs.nvidia.com-blue.svg)](https://docs.nvidia.com/skills/skillevaluator/)
 [![Paper](https://img.shields.io/badge/arXiv-2608.20614-b31b1b.svg)](https://arxiv.org/abs/2608.20614)
 [![Blog](https://img.shields.io/badge/Blog-NVIDIA%20Developer-76B900.svg)](https://developer.nvidia.com/blog/evaluating-ai-agent-skill-performance-with-nvidia-skillevaluator/)
@@ -19,6 +20,11 @@
 
 SkillEvaluator checks AI agent skills and plugins, and measures a skill's effect
 on task results: start with quality checks, then compare runs with and without a skill.
+
+Catch skill issues before merge. Connect your repository to SkillEvaluator with a
+[CI template](https://docs.nvidia.com/skills/skillevaluator/repository-integration)
+for automated quality and security gates, without building or maintaining
+evaluation code.
 
 Agent skills are folders of instructions and supporting files defined by the
 [Agent Skills specification](https://agentskills.io/). SkillEvaluator is part of
@@ -50,31 +56,40 @@ Then check skills from your terminal, CI, or agent:
 
 <p><img src="https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/928cc9d483fe9fef2d5011c3ca8f132cda46730a/docs/assets/get-started-cli.svg" width="250" alt="Run the CLI directly"></p>
 
-Quickly check your skill without an LLM key:
+Run checks backed by **500+ static rules and detection patterns**, without an
+LLM key. Complete [scanner setup](https://docs.nvidia.com/skills/skillevaluator/installation-options#system-tools)
+for full coverage:
 
 ```bash
-skillevaluator quality-check ./my-skill
+skillevaluator validate \
+  ./my-skill --tiers 1
 ```
 
-After [all-tier setup with NVIDIA Build](#run-all-three-tiers-with-a-free-nvidia-build-key), run the combined pipeline:
+<details><summary>Run all three tiers</summary>
+
+After [all-tier setup with NVIDIA Build](#run-all-three-tiers-with-a-free-nvidia-build-key),
+remove `--tiers 1` to add deduplication and live agent evaluation to measure
+skill lift:
 
 ```bash
 skillevaluator validate \
   ./my-skill
 ```
 
+</details>
+
 </td>
 <td width="33%">
 
 <p><img src="https://raw.githubusercontent.com/NVIDIA/SkillEvaluator/928cc9d483fe9fef2d5011c3ca8f132cda46730a/docs/assets/get-started-ci.svg" width="250" alt="Add it to your repo via CI"></p>
 
-Our CI template checks every skill change, no code to maintain. Run in your GitHub repo to open a setup PR:
+Check every skill change. Run in your GitHub repo to open a setup PR:
 
 ```bash
 skillevaluator ci init
 ```
 
-GitLab details: [repository guide](https://docs.nvidia.com/skills/skillevaluator/repository-integration).
+**Start here:** [Guided setup for GitHub and GitLab](#bring-skill-evaluation-to-your-repository).
 
 </td>
 <td width="33%">
@@ -96,7 +111,7 @@ See the [agent guide](https://docs.nvidia.com/skills/skillevaluator/agent-skill)
 
 ### ⚡ [Harness check](https://docs.nvidia.com/skills/skillevaluator/harness-check): will your agent load your skill?
 
-Requires [GitHub source](https://docs.nvidia.com/skills/skillevaluator/installation); not in PyPI 0.9.0. No model key or agent run.
+🔑 **No API key** · 🤖 **No agent run**
 
 ```bash
 skillevaluator harness-check ./my-skill
@@ -115,7 +130,13 @@ Illustrative summary of versioned profiles. Full output can include notes and sc
 ╰────────────────────────────────────────────────────────────────── ❌ 2 of 6 not loaded ─╯
 ```
 
-`validate` on current source includes it in Tier 1. 🧪 **Ready to go deeper?** Try a
+`skillevaluator validate` includes Harness Check in Tier 1 alongside **quality,
+schema, version, PII, license, Unicode and script linting**. Security and code
+integrity checks use **SkillSpector, Gitleaks, Bandit and optional Semgrep**.
+[See all Tier 1 checks](https://docs.nvidia.com/skills/skillevaluator/tier1-reference#the-checks);
+use `--tiers 1` to run only this tier.
+
+🧪 **Ready to go deeper?** Try a
 [live agent evaluation](https://docs.nvidia.com/skills/skillevaluator/tier3-live-evaluation) (Tier 3).
 
 ## Quickstart
@@ -144,18 +165,61 @@ Eligible NVIDIA Developer Program members can use NVIDIA-hosted endpoints for
 3. Complete [scanner setup](docs/installation-options.mdx#system-tools), start Docker, and [prepare a reviewed dataset](docs/prepare-dataset.mdx). Install every tier, set the provider and key, then validate:
 
 ```bash
-pip install "skillevaluator[all]"
+python -m pip install "skillevaluator[all]"
 export SKILL_EVAL_LLM_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
+export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 skillevaluator validate ./my-skill
 ```
 
-Without `--tiers`, `validate` runs all three. The key covers embeddings and chat
-in Tier 2 and supported agents in Tier 3; add `--llm` for model checks in Tier 1.
-For uv or GitHub installations, use the matching [all-tier install](https://docs.nvidia.com/skills/skillevaluator/installation#all-tiers) instead of the pip command above. Tier 3 also
-needs Docker running; add `--tiers 1,2` to skip it. More in
+`validate` runs all three tiers. The embedding override is needed on PyPI 1.2.1.
+Add `--llm` for Tier 1 model checks. For uv or GitHub, use the matching
+[all-tier install](https://docs.nvidia.com/skills/skillevaluator/installation#all-tiers).
+Tier 3 uses Docker by default. Use `--tiers 1,2` to skip it. See
 [Run the combined pipeline](#run-the-combined-pipeline), the
 [Build walkthrough](docs/quickstart.mdx#use-nvidia-build) and [provider configuration](docs/configuration.mdx).
+
+## Bring skill evaluation to your repository
+
+> **Start here: [Repository integration guide](https://docs.nvidia.com/skills/skillevaluator/repository-integration)**,
+> install to first passing check on GitHub or GitLab. Below is the summary.
+
+**Minimal setup. No evaluation code to write or maintain.** Choose your skill
+folders and thresholds to get automated validation, security scanning and
+downloadable reports for changed skills in GitHub or GitLab.
+
+**[11 CI checks](https://docs.nvidia.com/skills/skillevaluator/tier1-reference#the-checks) backed by 500+ static rules and detection patterns:**
+quality, schema, version, PII, license, Unicode, script linting,
+[Harness Check](https://docs.nvidia.com/skills/skillevaluator/harness-check),
+security, code integrity and dependency auditing.<br>
+**Scanners:** [SkillSpector](https://docs.nvidia.com/skills/skillevaluator/tier1-reference#security--vulnerability-scanning),
+[Gitleaks, Bandit and Semgrep](https://docs.nvidia.com/skills/skillevaluator/tier1-reference#code-integrity--code-risk-secrets-and-hygiene),
+and [pip-audit](https://docs.nvidia.com/skills/skillevaluator/tier1-reference#dependency--cve-audit-opt-in).
+
+**GitHub guided setup:** after [installing the CLI](#get-started), run inside
+your checked-out repository:
+
+```bash
+skillevaluator ci init
+```
+
+Choose checks and optional hosted feedback, then review the setup PR.
+[CLI setup guide](https://docs.nvidia.com/skills/skillevaluator/cli-onboarding).
+
+**Manual setup (no CLI):** copy a filled-in template from [CI templates](ci/bundles/README.md).
+
+| Your repository | Ready-to-use template | Copy destination |
+| --- | --- | --- |
+| GitHub | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
+| GitLab | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing pipeline |
+| GitHub PR comments without hosting | [Optional comments](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/comment-skill-checks.yml) | [Setup for pinned and stable scans](https://docs.nvidia.com/skills/skillevaluator/github-actions#enable-pr-comments) |
+| GitHub hosted reports and PR comments | [Optional publisher](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/publish-skill-reports.yml) | Second workflow; complete [publisher setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/README.md#one-time-publisher-setup) |
+
+Pick one optional feedback workflow. These run Tier 1 checks without a model
+key; [all-tier CI setup](https://docs.nvidia.com/skills/skillevaluator/advanced-ci)
+adds deduplication and live agent evaluation.
+
+Also: [template reference](ci/templates/README.md) and [report examples](ci/examples/README.md).
 
 ## Three-tier overview
 
@@ -166,7 +230,7 @@ Each tier is independent. Use the [all-tier installation](https://docs.nvidia.co
 | Tier | Question | Example after setup | Additional setup |
 | --- | --- | --- | --- |
 | Tier 1: Validation | Is the skill safe, well-formed and [harness-compatible](docs/tier1-reference.mdx#the-checks)? | `skillevaluator tier1 ./my-skill --no-llm` | External scanners for full static coverage; a provider and model clients enable LLM checks |
-| Tier 1: Harness Check | Will the agent load the skill? | `skillevaluator harness-check ./my-skill` | GitHub source; no API key or agent run |
+| Tier 1: Harness Check | Will the agent load the skill? | `skillevaluator harness-check ./my-skill` | No API key or agent run |
 | Tier 2: Deduplication | Does guidance repeat or overlap? | `skillevaluator tier2 ./my-skill` | Embeddings and chat; add `--catalog ./skill-catalog.json` for inter-skill comparison |
 | Tier 3: Live Agent Evaluation | Does the skill help the agent? | `skillevaluator tier3 ./my-skill` | Provider access, a supported agent, and a running sandbox (Docker by default) |
 
@@ -261,6 +325,14 @@ issue.
 
 See [CHANGELOG.md](CHANGELOG.md) and
 [GitHub Releases](https://github.com/NVIDIA/SkillEvaluator/releases).
+
+## Star history
+
+<a href="https://www.star-history.com/?repos=nvidia%2Fskillevaluator&type=date&releases=&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&theme=dark&legend=bottom-right"/>
+   <img alt="Star history" src="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&legend=bottom-right"/>
+ </picture></a>
 
 ## License
 

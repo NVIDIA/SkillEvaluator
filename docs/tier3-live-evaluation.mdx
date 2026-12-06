@@ -30,8 +30,8 @@ then connect a model, prepare your dataset, and run the comparison.
 
 <Note>
   **NeMo Gym is also available** as an experimental backend for Docker on
-  Linux/macOS. It requires SkillEvaluator from GitHub source and a separate
-  pinned Gym installation. [Setup and supported agents](/skills/skillevaluator/tier3-runtime#execution-backends).
+  Linux/macOS. The adapter is included in SkillEvaluator 1.0.1 and requires a
+  separate pinned Gym installation; see [Installation](/skills/skillevaluator/installation#install) for package availability. [NeMo Gym setup and first run](/skills/skillevaluator/nemo-gym).
   The walkthrough below uses **Harbor**, the default backend.
 </Note>
 
@@ -48,6 +48,9 @@ Have these ready before starting the agent run:
 Native task bundles use the [custom task workflow](/skills/skillevaluator/custom-graders)
 instead of `evals.json`. New to skills? Try the
 [bundled keyless example](/skills/skillevaluator/quickstart) first.
+
+To evaluate a prepared runtime package (a manifest plus the skills and components
+it ships) as a whole, see [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation).
 
 <Steps toc={true}>
 
@@ -101,11 +104,9 @@ and any input files. Then validate:
 skillevaluator tier3 validate ./my-skill --strict
 ```
 
-Confirm the file exists first: an absent `evals/` directory can be reported as
-missing without a failing exit code. Resolve errors and warnings before
-continuing. Passing validation checks the
-dataset's structure and flagged wording; you still need to review whether its
-tasks represent how people will use the skill.
+Resolve missing datasets, errors, and warnings before continuing. Validation
+checks the dataset's structure and flagged wording. You still need to review
+whether the tasks represent how people will use the skill.
 
 ### Check readiness
 
@@ -147,9 +148,14 @@ skillevaluator tier3 ./my-skill --env-mode docker --n-attempts 1
 
 ## Read the report
 
-```bash title="Open the latest report"
-skillevaluator view ./my-skill
-```
+Open `report.html` inside the results directory for the evaluation you just ran.
+The **Output** path under **Artifacts** ends in the run ID. With the default
+results location, open `./my-skill/evals/results/<run-id>/report.html`. For a
+custom results root, open `<results-root>/<skill-folder>/<run-id>/report.html`.
+Use the actual folder names because the terminal can collapse repeated spaces
+in displayed paths. If the command stops before it lists artifacts, start
+with its terminal output.
+[Results directory layout](/skills/skillevaluator/reports#tier-3-results-on-disk)
 
 Start with these three checks:
 
@@ -159,8 +165,10 @@ Start with these three checks:
 | **Skill Lift** | How the scored outcomes changed with the skill. Positive means improvement on the evaluated cases; negative means worse outcomes. |
 | **Individual trials** | What the agent did, whether the skill activated, and which cases failed. |
 
-The run prints its output directory. By default, reports are saved under
-`./my-skill/evals/results/`; open that run's `report.html` or inspect `result.json`.
+`skillevaluator view ./my-skill` browses a completed saved run. It can open an
+older report if the current attempt stopped before saving a completed result.
+[Report selection, rebuilding, and provider calls](/skills/skillevaluator/reports#view)
+
 [Understand scores and verdicts](/skills/skillevaluator/tier3-results).
 
 <div id="next-steps">
@@ -263,7 +271,7 @@ The run prints its output directory. By default, reports are saved under
   - [How a run works](/skills/skillevaluator/tier3-runtime#how-a-run-works)
   - [Where agents run](/skills/skillevaluator/tier3-runtime#where-agents-run)
   - [Execution backends](/skills/skillevaluator/tier3-runtime#execution-backends)
-  - [Harbor 025 compatibility](/skills/skillevaluator/tier3-runtime#harbor-025-compatibility)
+  - [Harbor compatibility](/skills/skillevaluator/tier3-runtime#harbor-compatibility)
   - [Two ways to run tier 3](/skills/skillevaluator/tier3-runtime#two-ways-to-run-tier-3)
   - [Paired tier 3 in automatic ci](/skills/skillevaluator/tier3-runtime#paired-tier-3-in-automatic-ci)
 </Accordion>
@@ -319,6 +327,12 @@ The run prints its output directory. By default, reports are saved under
 <div id="repeatable-activation-validation">
 
 <Accordion title="Activation and skill interactions">
+  The HTML report does not render the per-trial `activation_validation`
+  record. Open `report.html` and select **Download JSON** to inspect it in the
+  canonical export. Standalone `tier3 evaluate` does not accept `-r`, and its
+  bounded `result.json` does not include this record. You can also use the
+  [retained-run export recipe](/skills/skillevaluator/tier3-experiments#repeatable-activation-validation).
+
   - [Skill interaction experiments](/skills/skillevaluator/tier3-experiments#skill-interaction-experiments)
   - [Repeatable activation validation](/skills/skillevaluator/tier3-experiments#repeatable-activation-validation)
 </Accordion>

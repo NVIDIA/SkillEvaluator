@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from skillevaluator.constants import RUBRIC_CRITERIA
+from skillevaluator.constants import CONTENT_DEDUP_LLM_MAX_TOKENS, RUBRIC_CRITERIA
 from skillevaluator.inference import (
     EmptyLLMResponseError,
     FindingVerifier,
@@ -563,6 +563,22 @@ class TestCompletions:
         else:
             assert call_kwargs["max_tokens"] == 0
             assert "max_completion_tokens" not in call_kwargs
+
+    @pytest.mark.parametrize("profile", ["us.openai.gpt-5.5", "us.openai.gpt-6-luna"])
+    def test_bedrock_openai_profiles_raise_explicit_verdict_token_limit(
+        self, monkeypatch: pytest.MonkeyPatch, profile: str
+    ) -> None:
+        _use_provider(monkeypatch, "bedrock", profile)
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Done"))])
+
+        with patch("litellm.completion", return_value=response) as completion:
+            content = LLMClient(max_tokens=CONTENT_DEDUP_LLM_MAX_TOKENS).completions("system", "user")
+
+        assert content == "Done"
+        call_kwargs = completion.call_args.kwargs
+        assert call_kwargs["model"] == f"bedrock/{profile}"
+        assert call_kwargs["max_tokens"] == REASONING_MAX_COMPLETION_TOKENS
+        assert "max_completion_tokens" not in call_kwargs
 
     @pytest.mark.parametrize(("timeout", "expected"), [(None, {}), (5.0, {"timeout": 5.0})])
     def test_bedrock_forwards_only_an_explicit_timeout(
@@ -1831,3 +1847,59 @@ def test_generic_truncated_parser_can_keep_a_complete_empty_result(monkeypatch: 
 
     assert client.last_failure is not None
     assert client.model_used == ANTHROPIC_REFUSAL_FALLBACK_MODEL
+
+
+class TestExtraHeaders:
+    def test_openai_compatible_sends_extra_headers_as_default_headers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+        monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://gateway.example/v1")
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"x-opencode-session": "{uuid}"}')
+        mock_openai = MagicMock()
+        mock_openai.chat.completions.create.return_value = _openai_choice_response("ok")
+
+        with patch("openai.OpenAI", return_value=mock_openai) as openai_cls:
+            client = LLMClient()
+            assert client.chat(_CHAT_HISTORY) == "ok"
+            assert client.chat(_CHAT_HISTORY) == "ok"
+
+        assert openai_cls.call_count == 1
+        headers = openai_cls.call_args.kwargs["default_headers"]
+        assert set(headers) == {"x-opencode-session"}
+        assert len(headers["x-opencode-session"]) == 36
+        assert "{uuid}" not in headers["x-opencode-session"]
+
+    def test_explicit_gateway_arguments_still_read_extra_headers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SKILL_EVAL_LLM_PROVIDER", raising=False)
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"X-Team": "eval"}')
+        mock_openai = MagicMock()
+        mock_openai.chat.completions.create.return_value = _openai_choice_response("ok")
+
+        with patch("openai.OpenAI", return_value=mock_openai) as openai_cls:
+            client = LLMClient(base_url="https://gateway.example/v1", api_key="test-key", model="m")
+            assert client.chat(_CHAT_HISTORY) == "ok"
+
+        assert openai_cls.call_args.kwargs["default_headers"] == {"X-Team": "eval"}
+
+    def test_native_providers_never_send_extra_headers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
+        monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"x-opencode-session": "{uuid}"}')
+        mock_openai = MagicMock()
+        mock_openai.chat.completions.create.return_value = _openai_choice_response("ok")
+
+        with patch("openai.OpenAI", return_value=mock_openai) as openai_cls:
+            assert LLMClient().chat(_CHAT_HISTORY) == "ok"
+
+        assert "default_headers" not in openai_cls.call_args.kwargs
+
+    def test_invalid_extra_headers_surface_as_client_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+        monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://gateway.example/v1")
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"Authorization": "Bearer secret-value"}')
+
+        with pytest.raises(LLMClientError, match="SKILL_EVAL_LLM_EXTRA_HEADERS") as excinfo:
+            LLMClient().chat(_CHAT_HISTORY)
+
+        assert "secret-value" not in str(excinfo.value)

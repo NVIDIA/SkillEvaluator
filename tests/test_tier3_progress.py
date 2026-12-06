@@ -4118,6 +4118,23 @@ def test_runner_returns_structured_error_and_cleans_partial_snapshot_on_enospc(
     assert transitions.count(("run-finished", "failed")) == 1
 
 
+def test_ordinary_harbor_warns_about_plugin_only_config(tmp_path, monkeypatch, caplog) -> None:
+    from skillevaluator.tier3.evals_config import load_evals_config
+
+    runner, skill = _stub_runner(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "load_evals_config", load_evals_config)
+    (skill / "evals" / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  trial_retries: 2\nplugin:\n  load: native\n  lift_mode: integration\n",
+        encoding="utf-8",
+    )
+
+    runner.run_harbor_eval(skill, ["codex"])
+
+    assert "Only prepared plugin runs use these settings" in caplog.text
+    for name in ("harbor.trial_retries", "plugin.load", "plugin.lift_mode"):
+        assert name in caplog.text
+
+
 @pytest.mark.parametrize("kind", ["symlink", "hardlink"])
 def test_runner_returns_error_for_unsafe_evals_config(tmp_path: Path, kind: str) -> None:
     from skillevaluator.tier3.harbor import runner
@@ -5094,16 +5111,26 @@ class _RepeatedInterruptReporter(_RecordingReporter):
             raise KeyboardInterrupt
 
 
+@pytest.mark.parametrize("cancellation_kind", ["clean", "harbor", "budget"])
 def test_second_interrupt_forces_running_agents_to_stop(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    cancellation_kind: str,
 ) -> None:
+    from skillevaluator.tier3.harbor.run_budget import BudgetCancelledError
+
     observed: list[tuple[bool, bool]] = []
+    cleanup_detail = "Harbor process-tree cleanup also failed: taskkill wait interrupted by forced cancellation"
 
     def run_agent(**kwargs: Any) -> list[str]:
         cancellation = kwargs["cancellation"]
         # A running Harbor job stays in its cleanup grace until it is forced.
         observed.append((cancellation.requested.wait(10), cancellation.forced.wait(10)))
+        if cancellation_kind != "clean":
+            error_type = BudgetCancelledError if cancellation_kind == "budget" else runner._HarborRunCancelledError
+            cancelled = error_type("Harbor job stopped")
+            cancelled.add_note(cleanup_detail)
+            raise cancelled
         return []
 
     runner, skill = _stub_runner(monkeypatch, tmp_path, run_agent=run_agent)
@@ -5124,7 +5151,8 @@ def test_second_interrupt_forces_running_agents_to_stop(
     assert stopping[-1] == runner._HARBOR_RUN_STOPPING_DETAIL
     assert stopping[-1].startswith("2nd Ctrl+C skips wait; stopping Harbor jobs")
     assert stopping[-1].endswith("up to 30s of environment cleanup")
-    assert ("agent:codex", "failed", "interrupted before completion") in events
+    expected_detail = "interrupted before completion" if cancellation_kind == "clean" else cleanup_detail
+    assert ("agent:codex", "failed", expected_detail) in events
     assert events[-1] == ("run-finished", "failed", "Tier 3 evaluation interrupted")
 
 

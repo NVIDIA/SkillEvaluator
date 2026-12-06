@@ -71,6 +71,9 @@ navigation:
       - page: Configure a Tier 3 Run
         path: ../docs/tier3-run-options.mdx
         slug: tier3-run-options
+      - page: NeMo Gym Integration
+        path: ../docs/nemo-gym.mdx
+        slug: nemo-gym
       - page: Grader Validation
         path: ../docs/grader-validation.mdx
         slug: grader-validation
@@ -80,6 +83,9 @@ navigation:
       - page: Custom Graders & Tasks
         path: ../docs/custom-graders.mdx
         slug: custom-graders
+      - page: CLI Skill That Needs Login
+        path: ../docs/cookbook-authenticated-cli.mdx
+        slug: cookbook-authenticated-cli
       - page: Reproducible Terminal Demo
         path: ../docs/starter-demo.mdx
         slug: starter-demo
@@ -140,9 +146,15 @@ navigation:
           - page: Runtime and Backends
             path: ../docs/tier3-runtime.mdx
             slug: tier3-runtime
+          - page: MCP Servers and Sidecars
+            path: ../docs/mcp-servers.mdx
+            slug: mcp-servers
           - page: Interaction and Activation
             path: ../docs/tier3-experiments.mdx
             slug: tier3-experiments
+          - page: Evaluate a Bundle
+            path: ../docs/bundle-evaluation.mdx
+            slug: bundle-evaluation
       - page: CLI Reference
         path: ../docs/cli-reference.mdx
         slug: cli-reference

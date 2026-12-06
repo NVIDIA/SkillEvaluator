@@ -27,8 +27,8 @@ this same policy `external`; that label does not publish your repository or repo
 
 ### Copy the ready-to-use template
 
-Open [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/0.9.0/skill-checks.yml)
-from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/0.9.0).
+Open [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/skill-checks.yml)
+from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.4.0).
 Use GitHub's **Raw** view to copy it into `.github/workflows/skill-checks.yml`.
 The template already supplies pinned workflow and image versions.
 
@@ -50,7 +50,7 @@ Use your own skill folders. Keep `auto` to scan changed skills in PRs;
 `all` checks the configured collection. If your default branch is not `main`,
 update the template's push branch.
 
-The 0.9.0 template supports `enforcement-mode`. Omit it for strict merge
+The template supports `enforcement-mode`. Omit it for strict merge
 gating, or choose advisory enforcement as described below.
 
 ### Commit the workflow and open a skill PR
@@ -63,9 +63,8 @@ reusable workflow and actions.
 
 <Note>
   The released template provides **checks and downloadable reports**.
-  The same release includes the [optional hosted publisher](#enable-hosted-reports).
-  [Comments without hosting](#enable-pr-comments) are available in the source
-  workflow for a future release bundle.
+  Add [PR comments](#enable-pr-comments) or [hosted reports and PR comments](#enable-hosted-reports)
+  with a second workflow. Both templates are included in the release bundle.
 </Note>
 
 <Accordion title="I prefer to inspect the source templates">
@@ -74,6 +73,78 @@ reusable workflow and actions.
   Source templates contain placeholders. Use the release-generated file when
   onboarding; do not substitute `main` or `latest` for its immutable versions.
 </Accordion>
+
+## Follow the latest stable release
+
+For new setups, the opt-in stable channel keeps skill checks and optional PR
+feedback on the same approved release. Use `skillevaluator ci init --channel stable`
+with a CLI release that supports this option. The versioned templates above
+are available for repositories that review each evaluator upgrade separately.
+
+Use `@stable` only with the `-stable.yml` entry points below. Pin every
+other reusable workflow to the full commit SHA supplied by the released
+template.
+
+For a new manual setup, start with the released templates. To migrate an existing
+pinned setup, apply these edits to its current workflow files in one PR.
+
+1. In `skill-checks.yml`, set the scan job's `uses` to
+   `NVIDIA/SkillEvaluator/.github/workflows/skill-checks-stable.yml@stable`.
+   Remove the job's `image` input and any explicit `artifact-name`. The channel
+   supplies the image and uses `skill-evaluator-tier1`. Keep your paths, scan
+   policy, and `contents: read` permission. Add `id-token: write` for PR feedback.
+2. For PR feedback, choose one workflow. For comments without Pages, follow
+   [Set up stable PR comments](#set-up-stable-pr-comments).
+   For hosted feedback, follow the [Pages setup](#enable-hosted-reports).
+   In `publish-skill-reports.yml`, set the publisher job's `uses` to
+   `NVIDIA/SkillEvaluator/.github/workflows/publish-skill-reports-stable.yml@stable`.
+   Keep the publisher template's `permissions` block.
+   Remove its `trusted-evaluator-shas`, `tools-ref` and `tools-repository` inputs,
+   and set `trusted-caller-blobs` to the Git blob of your edited scan file.
+
+Use the maintained tag after its first promotion. A new run picks up later
+stable releases without a caller edit. Published reports verify the scan's
+historically resolved workflow and signed receipt. The first switch adds a
+reusable job level, so check any required status-check names on a new PR.
+
+## Set up stable PR comments
+
+<Note>
+  Use this setup after the [comment workflow appears on the stable tag](https://github.com/NVIDIA/SkillEvaluator/tree/stable/.github/workflows).
+  Until then, the [versioned setup](#enable-pr-comments) supports comments
+  without hosting.
+</Note>
+
+<Steps>
+
+### Enable signed scan results
+
+Set up the [stable scan](#follow-the-latest-stable-release). Keep
+`id-token: write` on the scan job. If you're switching from hosted reports,
+remove `report-base-url` from the scan job's `with` inputs to clear the old
+Pages link from the scan summary.
+
+### Add the comment workflow
+
+Copy the [stable comment template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/manual/comment-skill-checks-stable.yml)
+to `.github/workflows/comment-skill-checks.yml`. If you're switching from
+hosted reports, remove `.github/workflows/publish-skill-reports.yml` in the
+same setup PR. Set `workflow_run.workflows` to your scan workflow's name if
+you changed it from **Skill checks**.
+
+### Approve the scan file
+
+Run `git hash-object .github/workflows/skill-checks.yml` and paste the result
+into `trusted-caller-blobs` in the comment file. Refresh this value when you
+edit the scan file. Both workflows follow future stable releases automatically.
+
+### Verify the comment
+
+Merge the setup PR, then open a skill-change PR from a branch in the same
+repository. Look for the scored comment in **Conversation**, and download the
+HTML report from the scan run in **Actions**.
+
+</Steps>
 
 ## See what happened
 
@@ -88,9 +159,69 @@ Failed scans retain their available reports too. The HTML separates the
 **verdict** from the **quality score**: a high score does not override a failed
 required security or schema check.
 
+If you run the CLI in your own workflow step instead of the reusable scanner,
+add `github` to `-r` (for example `skillevaluator validate ./skills --tiers 1 -r cli,github`)
+to print inline annotations without a SARIF upload. GitHub shows at most 10
+error, 10 warning, and 10 notice annotations per step; see
+[GitHub annotations](/skills/skillevaluator/reports#github-annotations).
+
 <AccordionGroup>
+  <Accordion title="Publish Tier 1 findings to Code Scanning">
+    Pin the reusable workflow at a revision that includes the `upload-sarif`
+    input; check whether your chosen release or stable template exposes it.
+    In a caller of `evaluate-skills.yml`, grant the job `contents: read`,
+    `actions: read`, and `security-events: write`, and add:
+
+    ```yaml
+    with:
+      scan-mode: all
+      upload-sarif: true
+      sarif-category: skillevaluator-skills
+    ```
+
+    Keep the existing required `image` and other inputs. Code Scanning must be
+    available and enabled for the repository; private and internal repositories
+    require GitHub Code Security. The caller cannot grant a reusable workflow
+    more permissions than it has itself. Fork PR tokens may be read-only, and
+    the upload action ignores the requested commit on fork PRs. Full-scan
+    publication therefore skips with a warning on fork PRs rather than
+    attributing head results to the merge commit. The scan verdict still
+    determines the job outcome, so a successful job does not guarantee
+    SARIF was published. Publication is unsupported for
+    `pull_request_target`; do not use that event to run untrusted PR code with
+    a privileged token.
+
+    Upload is off by default. A complete full scan is uploaded even if its
+    policy verdict fails; strict and advisory verdicts retain their existing
+    meanings. Upload, missing-report, malformed-report, and incomplete-scan
+    errors fail the job. Artifacts remain available as before. Changed-only
+    scans, including PRs with no changed skills under `scan-mode: auto`, skip
+    publication to avoid replacing a complete baseline with partial results.
+    An empty or incomplete full scan also does not replace the baseline.
+
+    Keep the category stable for the same configured collection, and use a
+    distinct category for each independent workflow invocation or collection.
+    Run full scans on the default branch to refresh its baseline; a narrower
+    `paths` configuration under the same category can close alerts outside
+    that scope. To publish PR analyses, explicitly select `scan-mode: all`
+    for same-repository PRs and ensure the event's token can upload. Fork PRs
+    do not publish; run a full scan on the default branch after merging.
+
+    Each alert's title is the finding's own message; the rule shown with it is
+    the check name. A finding about the skill as a whole, such as a dependency
+    advisory with no file, is reported at line 1 of the skill's `SKILL.md`
+    with a note in its message, so GitHub can annotate and track it.
+
+    All findings share one SARIF run. GitHub rejects runs over 25,000 results
+    and includes only the 5,000 highest-priority results when a run exceeds
+    that display limit. The workflow warns in the run and step summary before
+    upload when the report exceeds 5,000 results; it still attempts the upload,
+    including when the report exceeds GitHub's 25,000-result limit. See
+    [GitHub's SARIF limits](https://docs.github.com/en/code-security/reference/code-scanning/sarif-support-for-code-scanning#file-compatibility)
+    when scanning large collections.
+  </Accordion>
   <Accordion title="Use advisory enforcement">
-    The 0.9.0 bundle pins a matching workflow and scanner image with
+    The current bundle pins a matching workflow and scanner image with
     `enforcement-mode` support. For an existing 0.8.0 workflow, review both
     pins together before adding this input; the older workflow does not
     accept it.
@@ -171,17 +302,19 @@ quality score and grade, and the first action for each affected skill. Full
 reports remain downloadable from the scan run. Pages settings, a history branch
 and a report URL are not required.
 
+If your checks follow `@stable`, use the [stable comment setup](#set-up-stable-pr-comments).
+For versioned checks, follow the pinned setup below.
+
 <Note>
-  This is a source capability for a future release bundle. The archived 0.9.0
-  bundle and released `skillevaluator ci init` still configure the hosted
-  publisher. Use a reviewed immutable revision containing the new comment
-  workflow and helpers; an older release pin does not include it.
+  The current bundle includes the comments-only workflow; the archived 0.9.0
+  bundle does not. Default `skillevaluator ci init` feedback still configures
+  the hosted publisher.
 </Note>
 
 1. Keep the **Skill checks** scan as one reusable job in
    `.github/workflows/skill-checks.yml`, with its reviewed evaluator and image
    pins. Enable `id-token: write` for signed execution receipts.
-2. Add the [comment workflow template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/comment-skill-checks.yml)
+2. Add the [comment workflow template](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/comment-skill-checks.yml)
    as `.github/workflows/comment-skill-checks.yml`. Pin its workflow and tools to
    the reviewed comment revision, approve the scanner revision, and set
    `trusted-caller-blobs` to the output of
@@ -209,7 +342,7 @@ succeeds**. It needs a second workflow plus one-time hosting and approval settin
   get both workflows.
 </Card>
 
-Copy [publish-skill-reports.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/0.9.0/publish-skill-reports.yml)
+Copy [publish-skill-reports.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/publish-skill-reports.yml)
 from the same template folder as your scan workflow. Complete the one-time setup below,
 or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
 
@@ -223,8 +356,9 @@ or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
        `gh-pages` report-history branch. For private reports, an administrator
        must also select **Private** site visibility in GitHub's settings; see
        the private-hosting requirements below. Preserve any existing site or history.
-    2. Add `publish-skill-reports.yml` with your Pages URL. Keep the evaluator
-       and publisher versions supplied by the release.
+    2. Add `publish-skill-reports.yml` with your Pages URL. For a pinned setup,
+       keep the evaluator and publisher versions supplied by the release. For a
+       stable setup, use the [stable workflow references and inputs](#follow-the-latest-stable-release).
     3. Grant the scan workflow `id-token: write`, then approve its exact contents
        in the publisher's `trusted-caller-blobs` input. Compute the value with
        `git hash-object .github/workflows/skill-checks.yml`; refresh it whenever
@@ -332,11 +466,12 @@ or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
   </Accordion>
   <Accordion title="Do the checks need an LLM key or network access?">
     Default checks use no model key. Dependency audits can contact
-    vulnerability services and submit package metadata; packages are not
-    installed and build scripts are not run. Optional LLM checks use a separate
-    [manual workflow](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/skill-checks-llm.yml),
-    your provider key and provider charges. They send selected content to that
-    provider and are outside the default publisher allowlist.
+    vulnerability services and submit package metadata. The audits inspect the
+    declared dependencies without installing them or running build scripts.
+    For optional LLM checks, copy `skill-checks-llm.yml` from the [released CI bundle](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/README.md).
+    Follow the [provider and secret setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/README.md#optional-llm-checks).
+    The manual workflow sends selected content to your provider, incurs provider
+    charges, and is outside the default publisher allowlist.
   </Accordion>
 </AccordionGroup>
 

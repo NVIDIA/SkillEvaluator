@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,7 +35,11 @@ _NON_COMPARISON_FIELDS = frozenset(
 )
 _ARM_TASK_NAME_SUFFIX = re.compile(r"(?m)^(\s*name\s*=\s*['\"][^'\"\r\n]*)-(?:with|without)-skill(['\"]\s*(?:#.*)?)$")
 _ARM_TASK_DIR_SUFFIX = re.compile(r"-(?:with|without)-skill$")
+# A planted credential canary holds a fresh random token in every task, so no baseline could ever match without this.
+_CANARY_ENTRY_KEY = "skilleval_canary"
 _ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names"})
+_CANARY_CONTEXT_PREFIX = "environment/skilleval-canary/"
+_CANARY_ENV_LINE = re.compile(r'(?m)^"SKILLEVAL_CANARY_API_KEY" = "[^"\r\n]*"\r?\n')
 BASELINE_ANNOTATION_KEYS = (
     "_trial_name",
     "_trial_root_name",
@@ -67,6 +72,9 @@ def measured_condition_usage(condition_dir: Path) -> dict[str, float | None]:
             seen.add(trial_id)
             trajectory = json.loads(reward_path.with_name("trajectory.json").read_text(encoding="utf-8"))
             metrics = trajectory["final_metrics"]
+            if not isinstance(metrics, dict):
+                complete = False
+                continue
             for field in fields:
                 value = metrics.get(field)
                 if type(value) in (int, float) and math.isfinite(value) and value >= 0:
@@ -79,8 +87,9 @@ def measured_condition_usage(condition_dir: Path) -> dict[str, float | None]:
     }
 
 
-def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
+def identity_dataset_digest(task_dirs: Sequence[Path], *, planted_canary: bool = False) -> str:
     """Hash staged baseline entries without fields that identify one comparison arm."""
+    excluded_fields = _ARM_NEUTRAL_ENTRY_FIELDS | {_CANARY_ENTRY_KEY} if planted_canary else _ARM_NEUTRAL_ENTRY_FIELDS
     entries = []
     for task_dir in sorted(task_dirs, key=lambda path: path.name):
         task_name = _ARM_TASK_DIR_SUFFIX.sub("", task_dir.name)
@@ -95,7 +104,7 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
             {
                 "task": task_name,
                 "entry": (
-                    {key: value for key, value in entry.items() if key not in _ARM_NEUTRAL_ENTRY_FIELDS}
+                    {key: value for key, value in entry.items() if key not in excluded_fields}
                     if isinstance(entry, dict)
                     else None
                 ),
@@ -105,7 +114,19 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
-def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> str:
+def _entry_without_canary(content: bytes) -> bytes:
+    """A staged entry without its planted canary; an entry that holds none is hashed as it is."""
+    try:
+        entry = json.loads(content.decode("utf-8"))
+    except ValueError:
+        return content
+    if not isinstance(entry, dict) or _CANARY_ENTRY_KEY not in entry:
+        return content
+    del entry[_CANARY_ENTRY_KEY]
+    return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]], *, planted_canary: bool = False) -> str:
     """Hash the staged without-skill task trees, normalizing arm-specific task names."""
     digest = hashlib.sha256()
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
@@ -115,22 +136,41 @@ def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> 
             digest.update(len(header).to_bytes(8, "big"))
             digest.update(header)
             for path in sorted(task_dir.rglob("*")):
-                if path.name == "repo-context.json":
-                    continue
                 relative = path.relative_to(task_dir).as_posix()
+                if relative == "environment/repo-context.json" or (
+                    planted_canary and relative.startswith(_CANARY_CONTEXT_PREFIX)
+                ):
+                    continue
                 if path.is_symlink():
                     content = b"symlink\0" + path.readlink().as_posix().encode("utf-8")
                 elif path.is_file():
-                    content = path.read_bytes()
                     if relative == "task.toml":
-                        content = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", content.decode("utf-8"), count=1).encode("utf-8")
+                        text = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", path.read_bytes().decode("utf-8"), count=1)
+                        content = (_CANARY_ENV_LINE.sub("", text) if planted_canary else text).encode("utf-8")
+                    elif planted_canary and relative == "tests/entry.json":
+                        content = _entry_without_canary(path.read_bytes())
+                    else:
+                        content = None
                 else:
                     continue
                 file_header = relative.encode("utf-8")
                 digest.update(len(file_header).to_bytes(8, "big"))
                 digest.update(file_header)
-                digest.update(len(content).to_bytes(8, "big"))
-                digest.update(content)
+                if content is not None:
+                    digest.update(len(content).to_bytes(8, "big"))
+                    digest.update(content)
+                    continue
+                with path.open("rb") as source:
+                    remaining = os.fstat(source.fileno()).st_size
+                    digest.update(remaining.to_bytes(8, "big"))
+                    while remaining:
+                        chunk = source.read(min(64 * 1024, remaining))
+                        if not chunk:
+                            raise ValueError(f"Staged baseline file changed while hashing: {path}")
+                        digest.update(chunk)
+                        remaining -= len(chunk)
+                    if source.read(1):
+                        raise ValueError(f"Staged baseline file changed while hashing: {path}")
     return "sha256:" + digest.hexdigest()
 
 

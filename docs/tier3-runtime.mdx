@@ -95,7 +95,7 @@ explicit models — see [Agents & Sandboxes](/skills/skillevaluator/agents-and-s
 including the default Docker backend, plus SkillEvaluator's **local mode**,
 which runs the agent CLI directly on the host under an OS-sandbox policy.
 Managed backends such as `daytona`, `e2b`, and `modal` require their mapped
-Harbor 0.25 extra; OpenShift, Apple Container, and Singularity instead use
+Harbor 0.27 extra; OpenShift, Apple Container, and Singularity instead use
 system CLIs and have no Harbor Python extra. These are selectable integration
 modes, not evidence that every managed backend was exercised end to end for
 this release. The transport integration suites target Docker and local;
@@ -135,169 +135,61 @@ Local mode executes the agent on your host rather than in a container. It is
 experimental and intended for trusted skills and workspaces — use Docker or a
 cloud backend for untrusted code.
 </Warning>
+
+Loading a prepared runtime package natively with
+`tier3 evaluate-plugin --plugin-load native` (or `validate --tiers 1,3 --plugin-load native`)
+needs the task container: the run adds the staged bundle to the task image, so it is
+refused with `--env-mode local` before any trial. `--plugin-load auto` uses the generated wrapper there and records
+why. See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle)
+for what each agent loads.
+
 ## Execution backends
 
-The backend selector and NeMo Gym adapter require the **GitHub source**
-installation; PyPI 0.9.0 uses Harbor. See
-[release differences](/skills/skillevaluator/installation-options#release-and-source-differences).
+`--backend` chooses what executes your cases. Both backends use SkillEvaluator's
+shared grading and report formats; Harbor is the default.
 
-`--backend` chooses what executes the cases. The default is Harbor. The experimental
-NeMo Gym adapter stages the same task folders and uses the shared verifier and result
-collector, but requires a Gym interface that is not available in the checked public
-`nemo-gym==0.7.0` release.
-
-| Backend | What runs the cases |
+| Backend | Choose it for |
 | --- | --- |
-| `harbor` (default) | Harbor orchestrates the trials, runs the agent and the sandbox. Every `--env-mode` is available. |
-| `nemo-gym` | Experimental native Gym task-folder adapter, restricted to `--env-mode docker`. Needs the pinned Gym install below; public Gym 0.7.0 is incompatible and fails preflight. Codex and Claude Code have completed live runs on the pinned Gym. OpenCode currently fails in Gym's agent setup before either arm starts. |
+| `harbor` (default) | The standard Tier 3 workflow, including Docker, local mode, and supported managed environments. |
+| `nemo-gym` (experimental) | Gym task execution in Docker on Linux/macOS, with a separately pinned Gym installation. |
 
-**Compatibility status:** installing `nemo-gym==0.7.0` does not enable this backend.
-That release's `gym eval run` takes JSONL inputs and configured environments; it has
-neither the positional task-directory argument nor `--sandbox` used by this adapter.
-Removing that flag alone does not provide the required execution or verifier contract.
-The immutable public source candidate
-[`NVIDIA-NeMo/Gym@792fa142f58277aecff05d402061d647e9a92acf`](https://github.com/NVIDIA-NeMo/Gym/blob/792fa142f58277aecff05d402061d647e9a92acf/nemo_gym/cli/main.py)
-declares the `TARGET` task-folder argument and the seven required flags. This source
-inspection alone does not establish full runtime support. Beyond the specific live runs
-summarized above, broader agent/grading combinations, paired small/custom-Dockerfile
-runs and input-file handling still need independent qualification, including their
-native execution and verifier artifacts. The agent mappings remain experimental.
+<Card title="NeMo Gym integration" icon="play" href="/skills/skillevaluator/nemo-gym">
+  Install the compatible Gym, connect a model, run your reviewed dataset, and open the report.
+  Includes supported agents and troubleshooting.
+</Card>
 
-The Claude Code mapping uses the same pinned runtime version as Harbor, installed
-by Gym inside the sandbox. It enables native discovery and projects staged skills
-into the task workdir's `.claude/skills/` directory because Gym uses a private
-Claude configuration directory. The baseline uses the same discovery settings
-without the target skill. Gym's required Anthropic credential field receives only
-a placeholder; policy credentials remain in the model-server environment. Claude Code
-takes its policy endpoint from the same settings as Codex: `SKILL_EVAL_NEMO_GYM_MODEL_URL`,
-`SKILL_EVAL_NEMO_GYM_MODEL_API_KEY` and a model from `--model` or
-`--agent-model claude-code=MODEL`.
+The backend selector and NeMo Gym adapter are included in SkillEvaluator
+**1.0.1**; 0.9.0 uses Harbor. See
+[Installation](/skills/skillevaluator/installation#install) for package availability.
+The separate pinned Gym runtime and compatibility requirements are in the
+NeMo Gym guide above.
 
-Install the pinned Gym in its own Python 3.13.14+ environment, separate from
-SkillEvaluator's, and check that its `gym eval run --help` lists `TARGET` and `--sandbox`:
+<div id="harbor-025-compatibility"></div>
 
-```bash
-uv venv --python ">=3.13.14,<3.14" "$HOME/nemo-gym/.venv"
-uv pip install --python "$HOME/nemo-gym/.venv/bin/python" \
-  "nemo-gym @ git+https://github.com/NVIDIA-NeMo/Gym@792fa142f58277aecff05d402061d647e9a92acf"
-"$HOME/nemo-gym/.venv/bin/gym" eval run --help
-```
+## Harbor compatibility
 
-Then point SkillEvaluator at it and run:
+The `tier3` extra installs Harbor 0.27.0 when you install SkillEvaluator from
+GitHub main. PyPI 1.2.1 uses Harbor 0.25.0. See
+[Release and source differences](/skills/skillevaluator/installation-options#release-and-source-differences).
+The `[all]` extra includes `tier3`. The public `--agents` and `--env-mode`
+options map built-in names and installed adapters to Harbor's unified
+`--agent` and `--env` selectors.
 
-```bash
-# Requires the pinned Gym install described below.
-export SKILL_EVAL_NEMO_GYM_BIN="$HOME/nemo-gym/.venv/bin/gym"
-# Codex needs an endpoint that serves the OpenAI Responses API; NVIDIA Build does not.
-export SKILL_EVAL_NEMO_GYM_MODEL_URL=https://api.openai.com/v1
-export SKILL_EVAL_NEMO_GYM_MODEL_API_KEY="$OPENAI_API_KEY"
-skillevaluator tier3 doctor --backend nemo-gym --agents codex
-skillevaluator tier3 evaluate ./my-skill --backend nemo-gym --agents codex --model <model>
-```
-
-`tier3 doctor --backend nemo-gym` checks the Gym CLI interface and its version, that the Docker
-daemon answers, the `SKILL_EVAL_NEMO_GYM_*` settings, each selected agent's policy model
-endpoint, and the selected agents and `--env-mode`. The endpoint check uses
-an isolated, unauthenticated HTTP probe with a three-second deadline. It honors
-`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (also lowercase), but sends no endpoint
-or proxy credentials and does not follow redirects. Policy endpoint HTTP responses,
-including authentication errors, count as reachable. Proxy authentication failures
-(`407`), failed HTTPS tunnels, and plain-HTTP proxy gateway errors (`502`, `504`)
-fail the check instead. HTTPS origin responses after a successful tunnel still
-count as reachable, including `502` and `504`. It does not
-validate credentials or model compatibility. The separate CLI interface check runs
-`gym eval run --help` with a 15-second timeout and a combined stdout/stderr limit of
-256 KiB, without policy credentials or server startup. Timeout, interruption, or output
-overflow stops its isolated process group with bounded TERM/KILL cleanup. It rejects
-missing task-folder arguments and required flags before dataset
-generation or task staging. Passing this necessary check does not certify live runtime
-compatibility. A Gym run reports
-configuration, Docker image, per-agent and collection progress.
-
-Public Gym 0.7.0 requires Python 3.13.14 or later. Gym runs as its own pinned install
-rather than a SkillEvaluator dependency. Point `SKILL_EVAL_NEMO_GYM_BIN` at that
-install's `gym` executable. The run records `execution_backend` (name, Gym version,
-sandbox) in `result.json`; keep Harbor and NeMo Gym scores apart unless the model,
-harness and judge match.
-
-The adapter's required Gym contract is `gym eval run TASKS --sandbox docker`, with
-`--agent`, `--model-type openai_model`, `--model`, `--model-url`, `--output`, and
-`--concurrency`, plus Hydra overrides for repeats, credentials and cache disabling.
-Its help must describe a standalone positional `TARGET`, `tasks`, `task_dir`,
-`tasks_dir` or `task_folder` argument. Each rollout must identify its task and provide
-`verifier_return_code` and `verifier_logs_dir`, where the SkillEvaluator verifier's rewards and trajectory can
-be collected. The Gym implementation must execute inside Docker and resolve task
-environment templates; a host-only agent harness does not meet this contract.
-
-The adapter maps `codex`, `claude-code` and `opencode` and accepts `default`,
-`default_plus_custom` and `custom_only` grading modes. These are adapter capabilities;
-the live-run status in the table above does not qualify every combination.
-Every other `--env-mode` (including `local`, `daytona`, `e2b` and `singularity`) is
-not supported on the NeMo Gym path and is rejected before the run starts; use
-`--backend harbor` for those modes. Unset flags fall back to these `evals/config.yml` keys, as on Harbor:
-`harbor.n_attempts`, `pass_threshold`, `n_concurrent`, `max_cases`, `agents.<agent>.model`,
-`resources` (`cpus`, `memory_mb`), `runtime_env`, `grading.mode`, and
-`skill_workspace.mode`/`include`. `--skip-baseline`, `--skip-with-skill`, `--max-cases` and
-`--agent-model` (one model per agent) apply the same way. `--timeout-multiplier` (or
-`harbor.timeout_multiplier`) scales each task's agent, verifier, and environment-build timeouts
-as on Harbor, and Gym enforces them. `harbor.agent_workdir` and `harbor.pre_agent_setup`
-(alias `setup_commands`, with-skill-only runs) work as on Harbor: Gym starts the agent in
-that working directory and runs the setup commands as the task's environment healthcheck
-before the agent. `--copy-repo` stages the whole repository under
-`/workspace/repo/` as on Harbor, and a `skill_workspace.decoy_manifest` stages the same
-verified decoy snapshot into every arm. Native `evals/harbor/` tasks (`task_source: native_harbor`, or
-`auto` without `evals/evals.json`) are staged with Harbor's own native staging and run on Gym; their verifiers may write
-`reward.json` or a numeric `reward.txt`, and `--override-cpus`/`--override-memory-mb` apply to them, as on Harbor. `harbor.base_image_mode`
-(reuse/rebuild) builds Harbor's shared eval base image that the task images start from. `--custom-dockerfile-mode` rebase and preserve
-behave as on Harbor. `--environment-kwarg` is rejected, as Harbor rejects it in
-Docker mode. It rejects `--stop-on-pass`,
-`--harbor-keep-jobs`, `--agent-runtime-preflight`, `--override-storage-mb`,
-`--reuse-baseline`, `--compare-to`, `--max-agent-tokens`, `--max-judge-calls`,
-`--max-attempts-total`, `--max-cost-usd`, `--price-file`, `--tolerate-baseline-timeouts`,
-and the config keys
-`resources.storage_mb`, `max_agent_tokens`, `max_judge_calls`, `max_attempts_total`,
-`max_cost_usd`, `price_file` and `tolerate_baseline_timeouts: true` under `harbor`, MCP
-servers in `evals/environment/mcp_servers.toml` or a native task's `[[environment.mcp_servers]]`, a model URL with embedded credentials, and Windows hosts,
-whether set by flag or config (a flag overrides its config key), before anything
-starts (`tier3 PATH --autopilot` checks these before it writes a dataset); it never
-falls back to Harbor. `runtime_env` (alias `passthrough_env`) entries reach the agent's sandbox as `${NAME}`
-references resolved from Gym's environment. Gym receives only the variables Harbor's
-Docker backend allows (including `DOCKER_HOST`, `DOCKER_CONTEXT` and TLS settings),
-Gym's `UV_*` package-index settings and credentials, `NETRC`, and the policy and judge
-credentials; relative Docker and TLS paths are made absolute first. Judge overrides
-(`LLM_JUDGE_MODEL`, `SKILL_EVAL_JUDGE_*`) reach Gym's verifier as on Harbor, and Vertex
-AI ADC tokens are refreshed before every `gym eval run`. Every agent and arm is staged
-from one skill snapshot before the first launch. A missing or failed attempt counts as a
-failed trial, and the arm keeps its other scored trials. Excess rollouts are reported
-as execution errors and scoring remains bounded by the planned attempts. Any launch
-or rollout-count failure marks the
-run, the agent's progress row and the report as failed. If Gym's process group cannot be
-confirmed stopped after a timeout or interruption, no further arm starts beside it. After a
-timeout, the run records that as an execution error, finishes as failed and keeps the scores
-of the arms that finished. After an interruption, the progress output reports it and the run
-ends. Either way, check for leftover Gym servers and Docker sandboxes before you run again.
-A finished run updates `latest`
-and records the same dataset snapshot and publication target as a Harbor run. As on
-Harbor without `--harbor-keep-jobs`, the staged tasks and per-trial files are removed at
-the end; Gym's own redacted `gym.log` and its `rollouts.jsonl` stay under `_nemo-gym/`
-in the run folder, and the rollouts hold the raw agent responses.
-## Harbor 0.25 compatibility
-
-The `tier3` extra installs Harbor 0.25.0, the supported Tier 3 backend for this
-release. The `[all]` extra includes `tier3`. Existing SkillEvaluator commands do
-not change: the public `--agents` and `--env-mode` options map built-in names and
-installed adapters to Harbor's unified `--agent` and `--env` selectors.
-
-The exact Harbor pin is deliberate: its CLI, Python models, result artifacts,
-and environment/agent subclass interfaces form one compatibility surface. This
-release targets stable Harbor 0.25.0 rather than unreleased `main`. Harbor stays
-behind the operator-selected `tier3` extra, so static Tier 1 installs do not pull
-it in. The shared LLM client window (`litellm>=1.92.0,<1.94.0.dev0`) admits
-patched 1.92 and 1.93 releases validated with this integration while excluding
-prerelease and as-yet unvalidated 1.94 behavior.
+The exact Harbor pin is deliberate. Its CLI, Python models, result artifacts,
+and environment and agent subclass interfaces form one compatibility surface.
+GitHub main uses the stable Harbor 0.27.0 release. The optional `tier3` extra
+keeps Harbor out of static Tier 1 installs. Harbor 0.27 requires MCP SDK 2.
+The shared LLM client uses
+`litellm>=1.110.2,<1.111.0.dev0` with
+`boto3>=1.44.0`. When you set `AWS_BEARER_TOKEN_BEDROCK`, use HTTPS for the
+Bedrock catalog and runtime endpoints checked by preflight and for the
+endpoint used by the selected LiteLLM route. The runtime uses
+`AWS_BEDROCK_RUNTIME_ENDPOINT`, Mantle uses `BEDROCK_MANTLE_API_BASE`, and
+Claude Platform uses `ANTHROPIC_AWS_BASE_URL` or falls back to
+`ANTHROPIC_AWS_API_BASE`.
 
 The integration preserves SkillEvaluator's runtime and artifact contracts while
-using Harbor 0.25:
+using Harbor 0.27:
 
 - Every Harbor process starts in an empty, evaluator-owned working directory
   with `.env` loading and Harbor telemetry disabled. Harbor ignores `.env.local`
@@ -354,13 +246,13 @@ using Harbor 0.25:
   and accepts regular files and directories only. Links, junctions, hardlinks,
   sparse files, special files, compressed streams, and unsafe or colliding
   Windows path spellings fail closed before publication.
-- Generated tasks retain schema 1.3, which Harbor 0.25 accepts. User-owned native
+- Generated tasks retain schema 1.3, which Harbor 0.27 accepts. User-owned native
   tasks, including schema 1.4, are staged without a schema rewrite. Collection
-  accepts Harbor 0.25 job, trial, reward, and ATIF v1.8 artifacts, including
+  accepts Harbor 0.27 job, trial, reward, and ATIF v1.8 artifacts, including
   single-step `step_results: null`, authoritative multi-step results, and
   multimodal tool output, which judges and reports see as text with
   `[image]`/`[audio]` markers.
-- Native tasks follow Harbor 0.25's separate-verifier precedence. For a verify
+- Native tasks follow Harbor 0.27's separate-verifier precedence. For a verify
   pass that runs in a separate verifier container, a `docker_image` in the step
   or task `[verifier.environment]`, or a `Dockerfile` or `docker-compose.yaml`
   in the step or task `tests/` directory, defines a dedicated verifier that
@@ -370,7 +262,7 @@ using Harbor 0.25:
   its environment allowlist, and rejects `docker-compose.yml` verifier
   definitions, which Harbor ignores. Standard grading modes reject separate
   verifiers entirely; see [Custom Graders & Tasks](/skills/skillevaluator/custom-graders).
-- Harbor 0.25 rejects a `reward.json` whose top-level values are not all
+- Harbor 0.27 rejects a `reward.json` whose top-level values are not all
   finite numbers. SkillEvaluator's verifier and wrapped custom graders already
   write numeric rewards; a native task's own test script must do the same. When
   Harbor's job statistics do not account for every trial, the failure names the
@@ -392,7 +284,9 @@ and `FAIL` verdicts exit 1. Autopilot is enabled
 by default for skills: it generates one starter case when no source exists and
 reuses valid existing sources unchanged. `--full` remains supported but is
 unnecessary. Use `--tiers 1,2` or `--no-tier3` to skip live evaluation;
-`--no-autopilot` requires an existing evaluation source.
+`--no-autopilot` requires an existing evaluation source. A bundle runs Tier 3 only
+when asked (`--tiers 1,3`), through the bundle workflow and without autopilot; see
+[Use it in the combined gate](/skills/skillevaluator/bundle-evaluation#use-it-in-the-combined-gate).
 
 ```bash title="Make attached Tier 3 blocking"
 skillevaluator validate ./my-skill --agents codex \
@@ -443,6 +337,22 @@ See [retained CI evidence](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci
     Start Docker or configure the selected `--env-mode`, then re-run
     `skillevaluator doctor` with the same agent and environment.
   </Accordion>
+  <Accordion title="NeMo Gym cannot find the OpenCode runtime installer">
+    In the [advanced NeMo Gym reference](/skills/skillevaluator/nemo-gym#advanced-reference), open
+    **Install Gym for OpenCode** and follow the editable setup. At this Gym
+    revision, a non-editable wheel installation creates component-resource
+    symlinks that its Docker uploader preserves as dangling host-path links.
+    OpenCode then fails before execution with a missing
+    `install_opencode_runtime.sh`. Repoint `SKILL_EVAL_NEMO_GYM_BIN` at the
+    editable installation and rerun; the checkout must remain available.
+  </Accordion>
+  <Accordion title="NeMo Gym cannot resolve or reach its service host">
+    Set `SKILL_EVAL_NEMO_GYM_HOST` to a host LAN or bridge IPv4 address reachable
+    from the Docker task containers. For example, on macOS with networking on
+    `en0`, use `export SKILL_EVAL_NEMO_GYM_HOST=$(ipconfig getifaddr en0)`.
+    Use the interface serving your Docker traffic; the configured address must
+    belong to the host because Gym also binds its services there.
+  </Accordion>
   <Accordion title="Docker reports that all predefined address pools have been fully subnetted">
     A trial's Compose project normally creates its own Docker network, and
     Docker carves each one from a limited set of default address pools. Each
@@ -490,6 +400,26 @@ See [retained CI evidence](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci
     skill content that the agent read, then rerun, or run the arm with another
     model through `--agent-model claude-code=MODEL`. See
     [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#supported-agents).
+  </Accordion>
+  <Accordion title="Most trials time out with no tokens">
+    When at least 80 percent of a run's trials end in `AgentTimeoutError` with
+    no observed input or output tokens, the agents most likely never got a
+    response from the model endpoint: a proxy, firewall or DNS rule between the
+    environment and the endpoint, a wrong base URL, or a credential the endpoint
+    does not answer. On the default Harbor backend, SkillEvaluator prints a
+    warning that gives the number of trials and, when the provider has a base
+    URL, its host, and `result.json` records `model_endpoint_diagnostic`
+    with the matching and total trial counts and the agents; scores,
+    `execution_status` and exit codes do not change. A `--backend nemo-gym` run
+    does not make this check, and a native multi-step task's agent timeout,
+    which Harbor records on the step rather than on the trial, does not count
+    toward it. Check the base URL and
+    credential, and access to the model endpoint from the environment you ran in
+    (the host for local mode, a container for Docker), then rerun, optionally with
+    `--agent-runtime-preflight` to try one agent execution before the full
+    matrix. An agent that times out without reporting token usage can trigger
+    the warning too; rerun that case with a longer `--timeout-multiplier` to
+    tell the two apart.
   </Accordion>
   <Accordion title="Results look wrong or a case is hard to diagnose">
     Re-run with `--harbor-keep-jobs` — Harbor artifacts are transient and

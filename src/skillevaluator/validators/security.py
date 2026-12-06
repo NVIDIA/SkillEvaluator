@@ -33,6 +33,8 @@ import unicodedata
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
@@ -43,13 +45,15 @@ from skillevaluator import finding_verification_policy
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
     HOME_PATH_SUBMITTER_ENV_VARS,
+    LINE_COMMENT_PREFIXES,
+    PII_SCANNABLE_EXTENSIONS,
     SCAN_EXCLUDED_DIRS,
     SCAN_EXCLUDED_FILES,
-    SCANNABLE_EXTENSIONS,
     SKILL_MANIFEST_VARIANTS,
 )
 from skillevaluator.logging_config import get_logger
 from skillevaluator.models.skill import SEMVER_RE
+from skillevaluator.plugin_manifest import locate_plugin_manifest
 from skillevaluator.provider_config import (
     SKILLSPECTOR_DEFAULT_MODELS,
     ProviderConfigurationError,
@@ -58,7 +62,10 @@ from skillevaluator.provider_config import (
 )
 from skillevaluator.skillspector_diagnostics import completeness_record, merge_completeness
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_LLM_ANALYZERS, sanitize_skillspector_llm_provenance
-from skillevaluator.skillspector_reference_caveats import REFERENCE_COMPLETENESS_FIELDS, reference_caveat_metadata
+from skillevaluator.skillspector_reference_caveats import (
+    reference_caveat_metadata,
+    reference_completeness_fields_supported,
+)
 from skillevaluator.skillspector_references import (
     AE1_PATTERN,
     AE1_RULE_ID,
@@ -79,19 +86,27 @@ from skillevaluator.utils.secure_fs import (
     SecureRoot,
     stat_is_link_or_reparse,
 )
+from skillevaluator.utils.structured_data import preflight_json_structure, reject_duplicate_object_pairs
 from skillevaluator.utils.tool_runner import Tools, parse_json_output
 from skillevaluator.validators.base import (
     Finding,
     Severity,
     ValidationResult,
     ValidatorBase,
+    is_package_path_value,
     iter_scannable_files,
+    path_resolves_inside,
+    script_suffix,
 )
+from skillevaluator.validators.hook_review_artifact import HookReviewArtifact, capture_hook_review_artifact
+from skillevaluator.validators.hook_waivers import HookWaiver, load_hook_waivers
 from skillevaluator.validators.pii_ownership import ownership_email_spans
 from skillevaluator.validators.pii_waivers import PIIWaiverSet, configured_pii_categories, pii_evidence_sha256
 from skillevaluator.validators.skillspector_scope import (
+    AGENT_CONTROL_PATH_ROLES,
     IssueScope,
     scope_skillspector_issues,
+    skillspector_file_role,
     skillspector_report_is_truncated,
     skillspector_report_serializes_every_finding,
 )
@@ -308,9 +323,9 @@ _YAML_FENCE_LANGS = frozenset({"yaml", "yml"})
 _SHELL_FENCE_LANGS = frozenset({"sh", "bash", "shell", "zsh"})
 
 
-def _leading_hash_or_slash_comment_lines(lines: list[str]) -> frozenset[int]:
-    """Lines whose first non-space text is `#` or `//`."""
-    return frozenset(index for index, line in enumerate(lines, 1) if line.lstrip().startswith(("#", "//")))
+def _leading_hash_or_slash_comment_lines(lines: list[str], prefixes: tuple[str, ...] = ("#", "//")) -> frozenset[int]:
+    """Lines whose first non-space text starts with one of ``prefixes``: `#` or `//` by default."""
+    return frozenset(index for index, line in enumerate(lines, 1) if line.lstrip().startswith(prefixes))
 
 
 def _shift_line_numbers(line_numbers: frozenset[int], offset: int) -> frozenset[int]:
@@ -443,7 +458,7 @@ def _markdown_comment_line_numbers(lines: list[str]) -> frozenset[int]:
 
 def _comment_line_numbers(file_path: Path, lines: list[str]) -> frozenset[int]:
     """Lines to skip as comments for the file's actual comment syntax."""
-    suffix = file_path.suffix.lower()
+    suffix = file_path.suffix.lower() or script_suffix(lines[0] if lines else "")
     if suffix == ".py":
         return _python_comment_line_numbers("\n".join(lines))
     if suffix in {".yaml", ".yml"}:
@@ -452,7 +467,7 @@ def _comment_line_numbers(file_path: Path, lines: list[str]) -> frozenset[int]:
         return _shell_comment_line_numbers(lines)
     if suffix in {".md", ".mdc", ".markdown"}:
         return _markdown_comment_line_numbers(lines)
-    return _leading_hash_or_slash_comment_lines(lines)
+    return _leading_hash_or_slash_comment_lines(lines, LINE_COMMENT_PREFIXES.get(suffix, ("#", "//")))
 
 
 def _skillspector_llm_stderr_failed(stderr: str) -> bool:
@@ -465,6 +480,16 @@ def _skillspector_llm_stderr_failed(stderr: str) -> bool:
     """
     normalized = (stderr or "").casefold()
     return any(marker in normalized for marker in _SKILLSPECTOR_LLM_FAILURE_MARKERS)
+
+
+def _skillspector_report_confirms_llm(data: dict) -> bool:
+    """Check that a SkillSpector report confirms the requested LLM stage."""
+    metadata = data.get("metadata")
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("llm_requested") is True
+        and metadata.get("llm_available") is True
+    )
 
 
 def _skillspector_report_llm_provenance(report: object) -> dict | None:
@@ -1148,6 +1173,24 @@ def _skillspector_scoring_match_identity(
     return ("finding", finding) if finding else ("row", index)
 
 
+def _skillspector_quoted_path(path: str) -> str:
+    """Quote a report path on one line, preserving spaces and whole escape sequences."""
+    limit = _SKILLSPECTOR_REPORT_TEXT_MAX_CHARS
+    quoted = json.dumps(path[:limit], ensure_ascii=True)
+    if len(quoted) <= limit:
+        return quoted
+
+    remaining = limit - len('""...')
+    parts = []
+    for character in path:
+        escaped = json.dumps(character, ensure_ascii=True)[1:-1]
+        if len(escaped) > remaining:
+            break
+        parts.append(escaped)
+        remaining -= len(escaped)
+    return '"' + "".join(parts) + '"...'
+
+
 def _skillspector_report_text(value: object) -> str | None:
     """Return untrusted report text as one bounded line, or ``None`` when it is not text."""
     if not isinstance(value, str):
@@ -1162,13 +1205,49 @@ def _skillspector_report_text(value: object) -> str | None:
     return text or None
 
 
-def _skillspector_ledger_exception_label(exception: Mapping[str, object]) -> str:
-    """Describe one ledger exception as ``path[:line] [phase; reason; analyzers=...]``."""
-    location = _skillspector_report_text(exception.get("path")) or "unknown"
+def _skillspector_parser_diagnostic_span(diagnostic: object) -> tuple[int, int] | None:
+    """Inclusive ``(start, end)`` from a well-formed ``parser_diagnostic``, else ``None``."""
+    if not isinstance(diagnostic, Mapping):
+        return None
+    start = diagnostic.get("start_line")
+    end = diagnostic.get("end_line")
+    if type(start) is not int or type(end) is not int:
+        return None
+    if not 0 < start <= end <= 1_000_000_000:
+        return None
+    return start, end
+
+
+def _skillspector_parser_diagnostic_context(exception: Mapping[str, object]) -> str | None:
+    """Sanitized ``cause check`` text for a ``static_parse_limit`` row, else ``None``."""
+    if exception.get("reason_code") != "static_parse_limit":
+        return None
+    diagnostic = exception.get("parser_diagnostic")
+    if not isinstance(diagnostic, Mapping):
+        return None
+    parts = [text for key in ("cause", "check") if (text := _skillspector_report_text(diagnostic.get(key)))]
+    return " ".join(parts) or None
+
+
+def _skillspector_ledger_exception_lines(exception: Mapping[str, object]) -> str | None:
+    """``line`` or ``start-end`` from the row's ``start_line`` or its ``parser_diagnostic`` span, else ``None``."""
     start_line = exception.get("start_line")
     if isinstance(start_line, int) and not isinstance(start_line, bool):
-        location = f"{location}:{start_line}"
+        return str(start_line)
+    if (span := _skillspector_parser_diagnostic_span(exception.get("parser_diagnostic"))) is not None:
+        start, end = span
+        return str(start) if start == end else f"{start}-{end}"
+    return None
+
+
+def _skillspector_ledger_exception_label(exception: Mapping[str, object]) -> str:
+    """Describe one ledger exception as ``path[:line[-end]] [phase; reason; cause check; analyzers=...]``."""
+    location = _skillspector_report_text(exception.get("path")) or "unknown"
+    if lines := _skillspector_ledger_exception_lines(exception):
+        location = f"{location}:{lines}"
     context = [text for key in ("phase", "reason_code") if (text := _skillspector_report_text(exception.get(key)))]
+    if extra := _skillspector_parser_diagnostic_context(exception):
+        context.append(extra)
     analyzers = exception.get("analyzers")
     if isinstance(analyzers, list) and (
         analyzer_text := _skillspector_report_text(",".join(name for name in analyzers if isinstance(name, str)))
@@ -1237,10 +1316,54 @@ _SKILLSPECTOR_REFERENCE_REJECTION_HINT = (
     "Missing references require a standalone target with complete, matching reference and scan evidence. "
     "See https://docs.nvidia.com/skills/skillevaluator/tier1-validation."
 )
+_SKILLSPECTOR_PARSE_LIMIT_ADVICE = (
+    "Review that code, prefer fixed argument lists, and if the code is valid and safe report a "
+    "minimal reproducer to SkillSpector; updating SkillSpector does not clear this limit today."
+)
+_SKILLSPECTOR_PARSE_LIMIT_JSON_POINTER = "parser_diagnostic on the skillspector_completeness rows of the JSON report"
+
+
+def _skillspector_parse_limit_hint(ledger_exceptions: Iterable[Mapping[str, object]]) -> str | None:
+    """Explain ``runtime_dependent`` parse limits, or ``None`` when that is not every parse-limit row.
+
+    The hint names the affected locations itself, because the error shows only the
+    first few ledger rows and those may all be unrelated (for example missing references).
+    """
+    parse_limit_rows = [row for row in ledger_exceptions if row.get("reason_code") == "static_parse_limit"]
+    if not parse_limit_rows:
+        return None
+    for row in parse_limit_rows:
+        diagnostic = row.get("parser_diagnostic")
+        if not isinstance(diagnostic, Mapping):
+            return None
+        cause = diagnostic.get("cause")
+        if not isinstance(cause, str) or cause.strip() != "runtime_dependent":
+            return None
+    locations: list[str] = []
+    for row in parse_limit_rows:
+        path = _skillspector_report_text(row.get("path"))
+        lines = _skillspector_ledger_exception_lines(row)
+        if path is None and lines is None:
+            continue
+        location = f"{path or 'unknown'}:{lines}" if lines else str(path)
+        if location not in locations:
+            locations.append(location)
+    shown = locations[:_SKILLSPECTOR_INCOMPLETE_EXAMPLES]
+    if not shown:
+        where = f"at the locations in {_SKILLSPECTOR_PARSE_LIMIT_JSON_POINTER}"
+    else:
+        where = f"in {shown[0]}" if len(shown) == 1 else f"in {', '.join(shown[:-1])} and {shown[-1]}"
+        if remaining := len(locations) - len(shown):
+            where = f"{where}, and {remaining} more listed in {_SKILLSPECTOR_PARSE_LIMIT_JSON_POINTER}"
+    return (
+        "SkillSpector could not resolve a command or code string that is only known at run time "
+        f"(for example a process spawn whose arguments come from variables) {where}. "
+        f"{_SKILLSPECTOR_PARSE_LIMIT_ADVICE}"
+    )
 
 
 def _skillspector_incomplete_analysis_error(status: str, ledger_exceptions: list[dict]) -> str:
-    """Describe a partial SkillSpector analysis with example gaps and, for runtime limits, a remedy."""
+    """Describe a partial SkillSpector analysis with example gaps and, where known, a remedy."""
     message = f"skillspector JSON field 'analysis_completeness' reports incomplete analysis (status '{status}')"
     if ledger_exceptions:
         shown = ledger_exceptions[:_SKILLSPECTOR_INCOMPLETE_EXAMPLES]
@@ -1253,10 +1376,17 @@ def _skillspector_incomplete_analysis_error(status: str, ledger_exceptions: list
                 f"(incomplete files by reason: {_skillspector_incomplete_files_by_reason(ledger_exceptions)})"
             )
     message = f"{message}; security scan did not complete"
-    hint = _skillspector_runtime_limit_hint(ledger_exceptions)
-    if not hint and ledger_exceptions and all(row.get("phase") == "reference_resolution" for row in ledger_exceptions):
-        hint = _SKILLSPECTOR_REFERENCE_REJECTION_HINT
-    return f"{message}. {hint}" if hint else message
+    hints = [
+        hint
+        for hint in (
+            _skillspector_runtime_limit_hint(ledger_exceptions),
+            _skillspector_parse_limit_hint(ledger_exceptions),
+        )
+        if hint
+    ]
+    if not hints and ledger_exceptions and all(row.get("phase") == "reference_resolution" for row in ledger_exceptions):
+        hints.append(_SKILLSPECTOR_REFERENCE_REJECTION_HINT)
+    return f"{message}. {' '.join(hints)}" if hints else message
 
 
 # SkillSpector's static pattern analyzers read text, so each records a referenced
@@ -1468,6 +1598,119 @@ def _is_jpeg(data: bytes) -> bool:
     return False
 
 
+def _read_skillspector_passive_raster(root: SecureRoot, path: str, budget: int) -> tuple[int, os.stat_result] | None:
+    """Corroborate a passive image with a bounded no-follow read under the scan root."""
+    if _skillspector_report_path_key(path) is None:
+        return None
+    parts = path.split("/")
+    directories = [part.casefold() for part in parts[:-1]]
+    if (directories and directories[0] in _PASSIVE_RASTER_CONTROL_ROOTS) or not (
+        _PASSIVE_RASTER_CONTROL_DIRS.isdisjoint(directories)
+    ):
+        return None
+    data, metadata = root.read_bytes(Path(*parts), budget)
+    is_image = _is_png(data) if path.lower().endswith(".png") else _is_jpeg(data)
+    if metadata.st_mode & 0o111 or not is_image:
+        return None
+    return len(data), metadata
+
+
+def _skillspector_binary_exclusion_components(completeness: dict, components: object) -> dict[str, dict]:
+    """Match reported binary exclusions to the entire inventory surplus, without accepting them."""
+    if not isinstance(components, list) or any(
+        not isinstance(component, dict) or not isinstance(component.get("path"), str) for component in components
+    ):
+        return {}
+    surplus = len(components) - completeness["total_components"]
+    exclusions = completeness.get("scope_exclusions")
+    references = completeness.get("references")
+    if (
+        not 0 < surplus <= _PASSIVE_RASTER_MAX_FILES
+        or not isinstance(exclusions, list)
+        or len(exclusions) != surplus
+        or not isinstance(references, list)
+        or any(not isinstance(reference, dict) for reference in references)
+        or _skillspector_reference_evidence_unmatched(completeness)
+    ):
+        return {}
+
+    required_patterns = _SKILLSPECTOR_COMMON_UNIVERSAL_ANALYZERS - {"static_yara"}
+    paths: set[str] = set()
+    for row in exclusions:
+        if not isinstance(row, dict):
+            return {}
+        path = row.get("path")
+        analyzers = row.get("analyzers")
+        if (
+            row.get("outcome") != "out_of_scope"
+            or row.get("phase") != "static"
+            or row.get("reason_code") != "binary_content"
+            or row.get("fatal") is not False
+            or row.get("start_line") is not None
+            or row.get("end_line") is not None
+            or not isinstance(path, str)
+            or path in paths
+            or not isinstance(analyzers, list)
+            or len(analyzers) != len(required_patterns)
+            or not all(isinstance(analyzer, str) for analyzer in analyzers)
+            or set(analyzers) != required_patterns
+        ):
+            return {}
+        paths.add(path)
+    if any(
+        reference.get("status") == "resolved"
+        and isinstance(target := reference.get("target_path"), str)
+        and target in paths
+        for reference in references
+    ):
+        return {}
+
+    by_path: dict[str, dict] = {}
+    for component in components:
+        path = component["path"]
+        if path in paths:
+            if path in by_path or _skillspector_scoring_source_scope(component) != ("", ""):
+                return {}
+            by_path[path] = component
+    if by_path.keys() != paths:
+        return {}
+
+    return by_path
+
+
+def _skillspector_excluded_pngs(by_path: dict[str, dict], scanned_root: Path | None) -> list[str]:
+    """Return only the excluded components verified as passive PNGs on disk."""
+    if (
+        scanned_root is None
+        or not by_path
+        or any(
+            not path.lower().endswith(".png") or skillspector_file_role(path) in AGENT_CONTROL_PATH_ROLES
+            for path in by_path
+        )
+    ):
+        return []
+    budget = _PASSIVE_RASTER_MAX_BYTES
+    identities: set[tuple[int, int]] = set()
+    try:
+        with SecureRoot(scanned_root) as root:
+            for path, component in by_path.items():
+                size = component.get("size_bytes")
+                if component.get("executable") is not False or type(size) is not int or not 0 < size <= budget:
+                    return []
+                verified = _read_skillspector_passive_raster(root, path, size)
+                if verified is None or verified[0] != size:
+                    return []
+                _, metadata = verified
+                identity = (metadata.st_dev, metadata.st_ino)
+                if metadata.st_ino and identity in identities:
+                    return []
+                identities.add(identity)
+                budget -= size
+    except (OSError, SecurePathError):
+        return []
+    return sorted(by_path)
+
+
 def _skillspector_passive_raster_note(
     ledger_exceptions: list[dict],
     analyzer_statuses: list[dict],
@@ -1506,8 +1749,8 @@ def _skillspector_passive_raster_note(
         scanned_root is None
         or not ledger_exceptions
         or not isinstance(components, list)
-        or not isinstance(scope_exclusions, list)
-        or any(not isinstance(row, dict) or row.get("fatal") is not False for row in scope_exclusions)
+        or not _skillspector_scope_paths_are_safe(scope_exclusions)
+        or any(row.get("fatal") is not False for row in scope_exclusions)
     ):
         return None
     named: Counter[str] = Counter()
@@ -1581,23 +1824,12 @@ def _skillspector_passive_raster_note(
         with SecureRoot(scanned_root) as root:
             for path in paths:
                 matches = components_by_path.get(path, [])
-                parts = path.split("/")
-                directories = [part.casefold() for part in parts[:-1]]
-                if (
-                    len(matches) != 1
-                    or matches[0].get("executable") is not False
-                    or "\\" in path
-                    or not _is_filesystem_safe_path_text(path)
-                    or any(part in {"", ".", ".."} or Path(part).anchor for part in parts)
-                    or (directories and directories[0] in _PASSIVE_RASTER_CONTROL_ROOTS)
-                    or not _PASSIVE_RASTER_CONTROL_DIRS.isdisjoint(directories)
-                ):
+                if len(matches) != 1 or matches[0].get("executable") is not False:
                     return None
-                data, metadata = root.read_bytes(Path(*parts), budget)
-                is_image = _is_png(data) if path.lower().endswith(".png") else _is_jpeg(data)
-                if metadata.st_mode & 0o111 or not is_image:
+                verified = _read_skillspector_passive_raster(root, path, budget)
+                if verified is None:
                     return None
-                budget -= len(data)
+                budget -= verified[0]
     except (OSError, SecurePathError):
         return None
 
@@ -1746,6 +1978,80 @@ def _skillspector_report_path_key(path: object) -> str | None:
     return path
 
 
+def _skillspector_scope_paths_are_safe(exclusions: object) -> bool:
+    """Check report-relative scope paths, allowing the scanner's directory marker."""
+    if not isinstance(exclusions, list):
+        return False
+    for row in exclusions:
+        path = row.get("path") if isinstance(row, dict) else None
+        if (
+            not isinstance(path, str)
+            or path[1:2] == ":"
+            or _skillspector_report_path_key(path.removesuffix("/")) is None
+        ):
+            return False
+    return True
+
+
+_SKILLSPECTOR_SUPPLY_CHAIN = "static_patterns_supply_chain"
+_SKILLSPECTOR_SUPPLY_CHAIN_CHILDREN = frozenset(
+    f"{_SKILLSPECTOR_SUPPLY_CHAIN}_{name}"
+    for name in ("dependencies", "triggers", "bytecode", "concealed_executable", "dependency_source")
+)
+
+
+def _skillspector_supply_chain_accounting_note(ledger: list[dict], statuses: list[dict]) -> str | None:
+    """Describe a supplemental work mismatch without changing an incomplete scan's verdict."""
+    child_prefixes = tuple(f"{child}_" for child in _SKILLSPECTOR_SUPPLY_CHAIN_CHILDREN)
+    supplemental_sources: set[tuple[str, str]] = set()
+    work_by_source: dict[tuple[str, str], set[tuple[str, str, int | None, int | None]]] = {}
+    for row in ledger:
+        analyzers = row.get("analyzers")
+        if row.get("outcome") != "partial" or row.get("phase") != "static" or not isinstance(analyzers, list):
+            continue
+        source = _skillspector_scoring_source_scope(row)
+        path = _skillspector_report_path_key(row.get("path"))
+        reason = row.get("reason_code")
+        for analyzer in analyzers:
+            if not isinstance(analyzer, str):
+                continue
+            start, end = row.get("start_line"), row.get("end_line")
+            if analyzer.startswith(child_prefixes):
+                supplemental_sources.add(source)
+                if (
+                    not isinstance(reason, str)
+                    or not reason
+                    or analyzer.removesuffix(f"_{reason}") not in _SKILLSPECTOR_SUPPLY_CHAIN_CHILDREN
+                ):
+                    continue
+                # The scanner counts each supplemental path, child and reason once.
+                start = end = None
+            elif analyzer != _SKILLSPECTOR_SUPPLY_CHAIN:
+                continue
+            if (
+                path is not None
+                and path[1:2] != ":"
+                and row.get("fatal") is False
+                and all(line is None or type(line) is int for line in (start, end))
+            ):
+                work_by_source.setdefault(source, set()).add((path, analyzer, start, end))
+
+    if not supplemental_sources:
+        return None
+    reported: Counter[tuple[str, str]] = Counter()
+    for status in statuses:
+        if status["analyzer_id"] == _SKILLSPECTOR_SUPPLY_CHAIN:
+            reported[_skillspector_scoring_source_scope(status)] += status["partial"]
+    for source in sorted(supplemental_sources):
+        accounted = len(work_by_source.get(source, ()))
+        if accounted != reported[source]:
+            return (
+                "SkillSpector supply-chain analyzer has inconsistent partial work accounting "
+                f"({reported[source]} reported, {accounted} explained by the ledger)."
+            )
+    return None
+
+
 def _skillspector_bundled_file_bytes(path: object, components: object, scanned_root: Path | None) -> bytes | None:
     """The bytes of the scanned file a SkillSpector report *path* names, else ``None``.
 
@@ -1832,7 +2138,7 @@ def _skillspector_reference_row_is_advisory(
     statuses = {
         reference.get("status")
         for reference in _skillspector_references_on_line(references, row.get("path"), line)
-        if reference.get("status") in {"missing", "ambiguous"}
+        if reference.get("status") in ("missing", "ambiguous")
     }
     return statuses == {"missing"}
 
@@ -2453,7 +2759,7 @@ def _skillspector_missing_reference_warning(rows: list[Mapping[str, object]]) ->
 
 
 def _skillspector_missing_references_have_rows(references: list, rows: list[Mapping[str, object]]) -> bool:
-    """Whether *references* holds only objects, none ``ambiguous``, each ``missing`` one on the line of a row in *rows*.
+    """Whether *references* has string statuses and each missing reference has a ledger row.
 
     Only the line of a row is read for the names it holds
     (:func:`_skillspector_reference_line_avoids`), so a ``missing`` entry on
@@ -2461,9 +2767,12 @@ def _skillspector_missing_references_have_rows(references: list, rows: list[Mapp
     """
     locations = {(row.get("path"), row.get("start_line")) for row in rows}
     for reference in references:
-        if not isinstance(reference, dict) or reference.get("status") == "ambiguous":
+        if not isinstance(reference, dict):
             return False
-        if reference.get("status") == "missing":
+        status = reference.get("status")
+        if not isinstance(status, str) or status == "ambiguous":
+            return False
+        if status == "missing":
             path, line = reference.get("source_path"), reference.get("line")
             if not isinstance(path, str) or type(line) is not int or (path, line) not in locations:
                 return False
@@ -2539,7 +2848,7 @@ def _skillspector_missing_reference_notes(
     # A bounded subset cannot establish that every reference was checked.
     # Keep unknown evidence fields (including truncation markers) outside the
     # same report contract used by the report-only reference-caveat gate.
-    if set(analysis_completeness) != REFERENCE_COMPLETENESS_FIELDS:
+    if not reference_completeness_fields_supported(analysis_completeness, skillspector_version):
         return None
     reference_rows = [row for row in ledger_exceptions if row.get("phase") == "reference_resolution"]
     other_rows = [row for row in ledger_exceptions if row.get("phase") != "reference_resolution"]
@@ -2601,8 +2910,10 @@ def _skillspector_missing_reference_notes(
     return notes
 
 
-def _skillspector_universal_analyzers_completed(analyzer_statuses: list[dict], total: int) -> bool:
-    """Whether each universal analyzer completed one work item per component and no other analyzer degraded."""
+def _skillspector_universal_analyzers_completed(
+    analyzer_statuses: list[dict], total: int, *, excluded_png_count: int = 0
+) -> bool:
+    """Check full analyzer coverage, including integrity and YARA on verified passive PNGs."""
     universal = _SKILLSPECTOR_COMMON_UNIVERSAL_ANALYZERS | {"artifact_integrity"}
     accounted: set[str] = set()
     for status in analyzer_statuses:
@@ -2612,11 +2923,12 @@ def _skillspector_universal_analyzers_completed(analyzer_statuses: list[dict], t
             if state not in {"completed", "not_applicable", "disabled"}:
                 return False
             continue
+        expected = total + excluded_png_count if analyzer_id in {"artifact_integrity", "static_yara"} else total
         if (
             analyzer_id in accounted
             or state != "completed"
-            or status.get("planned_work") != total
-            or status.get("completed") != total
+            or status.get("planned_work") != expected
+            or status.get("completed") != expected
         ):
             return False
         accounted.add(analyzer_id)
@@ -2719,13 +3031,21 @@ def _skillspector_reference_caveat_error(ledger_exceptions: list[dict]) -> str:
 _SKILLSPECTOR_HOOK_ANALYZER = "bundled_execution_surface"
 _SKILLSPECTOR_HOOK_LIMITATION = f"Analyzer {_SKILLSPECTOR_HOOK_ANALYZER} status: degraded."
 _SKILLSPECTOR_HOOK_UNVERIFIED_CHECK = "skillspector_hook_payload_unverified"
+_SKILLSPECTOR_HOOK_WAIVER_CHECK = "skillspector_hook_waiver_applied"
+_REVIEWABLE_HOOK_COMMAND = re.compile(
+    r'(?P<interpreter>sh|bash|python|python3)[ \t]+"'
+    r'(?:\$\{(?:CLAUDE|CODEX)_PLUGIN_ROOT\}|\$(?:CLAUDE|CODEX)_PLUGIN_ROOT)/'
+    r'(?P<path>[A-Za-z0-9_. /-]+)"'
+)
 # SkillSpector reads at most this many hook, permission and settings records
 # from one manifest (``_MAX_DECLARATIONS`` in bundled_execution_surface.py).
 _SKILLSPECTOR_HOOK_DECLARATION_LIMIT = 2048
-# Findings that are facts about the scan, not judgments an LLM verifier can
-# overturn: the hook gate failure, and the reference-caveat note, which reports
-# scanner coverage, not a vulnerability. They keep their evidence unchanged.
-_LLM_VERIFY_EXEMPT_CHECKS = frozenset({_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, "skillspector_reference_caveats"})
+_SKILLSPECTOR_PASSIVE_PNG_CHECK = "skillspector_passive_png_exclusion"
+_SKILLSPECTOR_COVERAGE_CHECKS = frozenset(
+    {_SKILLSPECTOR_PASSIVE_PNG_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK, "skillspector_reference_caveats"}
+)
+# The hook gate and coverage notes record scanner evidence outside LLM review.
+_LLM_VERIFY_EXEMPT_CHECKS = _SKILLSPECTOR_COVERAGE_CHECKS | {_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK}
 _SKILLSPECTOR_HOOK_COUNT_FIELDS = (
     "total_components",
     "partially_inspected_files",
@@ -2907,6 +3227,8 @@ def _skillspector_gaps_without_rows(
     counts: Mapping[str, int],
     limitations: list[str],
     scope_exclusions: object,
+    *,
+    excluded_png_count: int = 0,
 ) -> list[str]:
     """Describe the gaps a report without its hook rows (:func:`_skillspector_without_hook_surface`) shows outside its rows.
 
@@ -2930,12 +3252,16 @@ def _skillspector_gaps_without_rows(
         gaps.append("unreadable scope exclusions")
     elif fatal := sum(not (isinstance(row, dict) and row.get("fatal") is False) for row in scope_exclusions):
         gaps.append(f"{fatal} fatal scope exclusion(s)")
+    elif not _skillspector_scope_paths_are_safe(scope_exclusions):
+        gaps.append("unsafe scope exclusion path")
     if counts["findings_before_filtering"] != counts["findings_after_filtering"]:
         gaps.append(
             f"{counts['findings_before_filtering']} finding(s) before filtering and "
             f"{counts['findings_after_filtering']} after"
         )
-    if not _skillspector_universal_analyzers_completed(analyzer_statuses, counts["total_components"]):
+    if not _skillspector_universal_analyzers_completed(
+        analyzer_statuses, counts["total_components"], excluded_png_count=excluded_png_count
+    ):
         unfinished = [
             f"{_skillspector_report_text(status.get('analyzer_id')) or 'unknown'} "
             f"{_skillspector_report_text(status.get('status')) or 'unknown'}"
@@ -2956,6 +3282,74 @@ def _skillspector_gaps_without_rows_error(status: str, gaps: list[str]) -> str:
         f"skillspector JSON field 'analysis_completeness' reports incomplete analysis (status '{status}'): "
         f"{'; '.join(gaps)}; security scan did not complete"
     )
+
+
+@dataclass(frozen=True)
+class _HookReview:
+    artifact: HookReviewArtifact
+    waivers: tuple[HookWaiver, ...]
+
+
+def _hook_waiver_rejection(
+    waiver: HookWaiver, artifact: HookReviewArtifact, scripts: set[str], today: date
+) -> dict | None:
+    """Return the first mismatch, checking specific pins before the package digest."""
+    if today < waiver.created:
+        return {"reason": "not_yet_valid", "created": waiver.created.isoformat()}
+    if today > waiver.expires:
+        return {"reason": "expired", "expires": waiver.expires.isoformat()}
+    if waiver.manifest_sha256 != artifact.hashes.get(waiver.manifest):
+        return {"reason": "manifest_sha256_mismatch"}
+    if missing := scripts - waiver.payload.keys():
+        return {"reason": "missing_payload_pins", "paths": sorted(missing)}
+    mismatched = sorted(path for path, sha256 in waiver.payload.items() if artifact.hashes.get(path) != sha256)
+    if mismatched:
+        return {"reason": "payload_sha256_mismatch", "paths": mismatched}
+    if waiver.artifact_sha256 != artifact.artifact_sha256:
+        return {"reason": "artifact_sha256_mismatch"}
+    return None
+
+
+def _reviewable_hook_scripts(manifest: bytes) -> tuple[set[str], int]:
+    """Require explicit command handlers invoking one contained script."""
+    raw = manifest.decode("utf-8")
+    preflight_json_structure(raw, max_depth=12, max_collection_items=2048)
+    data = json.loads(raw, object_pairs_hook=reject_duplicate_object_pairs)
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict) or not hooks or data.keys() - {"hooks", "description"}:
+        raise ValueError("the manifest is outside the supported command-hook format")
+    scripts: set[str] = set()
+    count = 0
+    for event in hooks.values():
+        if not isinstance(event, list) or not event:
+            raise ValueError("the manifest contains an unsupported hook group")
+        for group in event:
+            if not isinstance(group, dict) or group.keys() - {"matcher", "hooks"}:
+                raise ValueError("the manifest contains an unsupported hook group")
+            if not isinstance(group.get("matcher", ""), str):
+                raise ValueError("the manifest contains an invalid hook matcher")
+            handlers = group.get("hooks")
+            if not isinstance(handlers, list) or not handlers:
+                raise ValueError("the manifest contains an unsupported hook group")
+            for handler in handlers:
+                if (
+                    not isinstance(handler, dict)
+                    or handler.keys() - {"type", "command", "timeout"}
+                    or handler.get("type") != "command"
+                ):
+                    raise ValueError("only command handlers with a bundled script can use a hook waiver")
+                timeout = handler.get("timeout", 1)
+                command = handler.get("command")
+                if type(timeout) is not int or timeout < 1 or not isinstance(command, str):
+                    raise ValueError("the manifest contains an invalid hook handler")
+                match = _REVIEWABLE_HOOK_COMMAND.fullmatch(command)
+                path = _skillspector_report_path_key(match["path"]) if match else None
+                suffix = ".py" if match and match["interpreter"].startswith("python") else ".sh"
+                if path is None or not path.endswith(suffix):
+                    raise ValueError("each command must invoke one quoted plugin-root Python or shell script")
+                scripts.add(path)
+                count += 1
+    return scripts, count
 
 
 class SecurityValidator(ValidatorBase):
@@ -2985,6 +3379,7 @@ class SecurityValidator(ValidatorBase):
         skillspector_reference_root: Path | None = None,
         skillspector_baseline: Path | str | None = None,
         target_root: Path | str | None = None,
+        hook_waivers: Path | None = None,
     ):
         """Initialize with optional LLM analysis for deeper inspection.
 
@@ -3029,6 +3424,7 @@ class SecurityValidator(ValidatorBase):
                 references are judged against, so a skill inside it accepts
                 none, also when that skill is a plugin of its own. Finding
                 scoping is unchanged.
+            hook_waivers: Explicit trusted approval file for a reviewed plugin snapshot.
         """
         self._pii_patterns: dict | None = None
         self._submitter_override: set[str] | None = (
@@ -3054,6 +3450,7 @@ class SecurityValidator(ValidatorBase):
         self.skillspector_baseline = (
             Path(skillspector_baseline).expanduser().resolve() if skillspector_baseline is not None else None
         )
+        self.hook_waivers = Path(hook_waivers).absolute() if hook_waivers is not None else None
 
     @property
     def pii_patterns(self) -> dict:
@@ -3279,7 +3676,11 @@ class SecurityValidator(ValidatorBase):
         target_root = self.target_root or skill_path.resolve()
         previous_target_root, self._scan_target_root = self._scan_target_root, target_root
         try:
-            result = self._validate_folder_or_skill(skill_path, validate_one, action_description=action_description)
+            if self.hook_waivers is not None:
+                # Review binds the packaged root, including any nested skills.
+                result = validate_one(skill_path)
+            else:
+                result = self._validate_folder_or_skill(skill_path, validate_one, action_description=action_description)
         finally:
             self._scan_target_root = previous_target_root
         if blocks:
@@ -3299,7 +3700,12 @@ class SecurityValidator(ValidatorBase):
 
         return result
 
-    def _run_skillspector(self, skill_path: Path) -> ValidationResult:
+    def _run_skillspector(
+        self,
+        skill_path: Path,
+        *,
+        verify_reviewed: Callable[[ValidationResult, Path], ValidationResult] | None = None,
+    ) -> ValidationResult:
         """Execute skillspector security scan via CLI on a single directory.
 
         Runs `skillspector scan <path> --format json`; adds `--no-llm` when
@@ -3315,6 +3721,8 @@ class SecurityValidator(ValidatorBase):
         An explicitly selected baseline is passed to both stages with
         ``--baseline``. When it lives inside a staged skill, the staged copy is
         passed instead so SkillSpector excludes the file it actually scans.
+
+        *verify_reviewed* runs on the attested package snapshot while it exists.
         """
         result = ValidationResult()
 
@@ -3338,7 +3746,30 @@ class SecurityValidator(ValidatorBase):
         original_root = skill_path.resolve()
         scan_root = original_root
         staged: tempfile.TemporaryDirectory | None = None
-        if skill_path.is_dir() and _tree_contains_artifact_dirs(skill_path):
+        hook_review: _HookReview | None = None
+        if self.hook_waivers is not None:
+            try:
+                if not skill_path.is_dir() or stat_is_link_or_reparse(skill_path.lstat()):
+                    raise ValueError("hook waivers require a packaged plugin directory")
+                if (self._scan_target_root or self.target_root or self.skillspector_reference_root) != original_root:
+                    raise ValueError("hook waivers require a scan of the complete plugin root")
+                if any(ancestor.samefile(original_root) for ancestor in self.hook_waivers.parents):
+                    raise ValueError("store the trusted hook waiver file outside the reviewed plugin")
+                waivers = load_hook_waivers(self.hook_waivers)
+                staged = tempfile.TemporaryDirectory(prefix="skillspector-hook-review-")
+                scan_root = Path(staged.name) / original_root.name
+                scan_root.mkdir(mode=0o700)
+                artifact = capture_hook_review_artifact(skill_path, scan_root)
+                if locate_plugin_manifest(scan_root) is None:
+                    raise ValueError("hook waivers require a packaged plugin manifest")
+                hook_review = _HookReview(artifact, waivers)
+            except (OSError, ValueError) as exc:
+                if staged is not None:
+                    staged.cleanup()
+                result.add_error(f"Could not prepare reviewed hooks: {exc}")
+                result.mark_scan_incomplete("skillspector")
+                return result
+        elif skill_path.is_dir() and _tree_contains_artifact_dirs(skill_path):
             staged = tempfile.TemporaryDirectory(prefix="skillspector-scan-")
             try:
                 copy_root = Path(staged.name) / original_root.name
@@ -3351,27 +3782,20 @@ class SecurityValidator(ValidatorBase):
 
         try:
             baseline = _skillspector_baseline_for_scan(original_root, scan_root, self.skillspector_baseline)
+            scan_options = {"original_root": original_root if staged is not None else None, "baseline": baseline}
+            if hook_review is not None:
+                scan_options["hook_review"] = hook_review
             # The deterministic stage is authoritative and always runs, even
             # when LLM enrichment was requested. Enrichment is additive and
             # cannot erase static findings.
-            result = self._run_skillspector_once(
-                scan_root,
-                original_root=original_root if staged is not None else None,
-                use_llm=False,
-                baseline=baseline,
-            )
+            result = self._run_skillspector_once(scan_root, use_llm=False, **scan_options)
             # Merging the enrichment stage overwrites this metadata, so keep
             # each stage's own suppression count for the baseline outcome.
             static_suppressed = result.metadata.get("skillspector_suppressed_count")
             static_summary = result.metadata.get("skillspector_suppressed_summary")
             llm_suppressed = None
             if self.use_llm and not result.is_incomplete:
-                enrichment = self._run_skillspector_once(
-                    scan_root,
-                    original_root=original_root if staged is not None else None,
-                    use_llm=True,
-                    baseline=baseline,
-                )
+                enrichment = self._run_skillspector_once(scan_root, use_llm=True, **scan_options)
                 if not enrichment.is_incomplete:
                     llm_suppressed = enrichment.metadata.get("skillspector_suppressed_count")
                 # Both stages run the same static analyzers, so a note such as
@@ -3409,6 +3833,17 @@ class SecurityValidator(ValidatorBase):
                     llm_suppressed=llm_suppressed,
                     static_summary=static_summary,
                 )
+            if hook_review is not None:
+                if verify_reviewed is not None and not result.is_incomplete:
+                    result = verify_reviewed(result, scan_root)
+                try:
+                    unchanged = capture_hook_review_artifact(skill_path) == hook_review.artifact
+                except (OSError, ValueError):
+                    unchanged = False
+                if not unchanged:
+                    self._discard_applied_hook_waivers(result)
+                    result.add_error("The reviewed plugin changed during the SkillSpector scan")
+                    result.mark_scan_incomplete("skillspector")
             return result
         finally:
             if staged is not None:
@@ -3421,6 +3856,7 @@ class SecurityValidator(ValidatorBase):
         original_root: Path | None,
         use_llm: bool,
         baseline: Path | None = None,
+        hook_review: _HookReview | None = None,
     ) -> ValidationResult:
         """Run one SkillSpector stage and validate its process/report contract."""
         result = ValidationResult()
@@ -3513,9 +3949,33 @@ class SecurityValidator(ValidatorBase):
             result.add_error(f"{stage_name} JSON output was not an object; security scan did not complete")
             result.mark_scan_incomplete(stage_name)
             return result
-        result.record_scanner("skillspector", Tools.skillspector.version)
+        scanner_version = Tools.skillspector.version
+        result.record_scanner("skillspector", scanner_version)
 
-        if original_root is not None:
+        if hook_review is not None:
+            report_metadata = data.get("metadata")
+            skill = data.get("skill")
+            source = skill.get("source") if isinstance(skill, dict) else None
+            try:
+                if (
+                    not scanner_version
+                    or not isinstance(report_metadata, dict)
+                    or report_metadata.get("skillspector_version") != scanner_version
+                ):
+                    raise ValueError("SkillSpector report version does not match the scanner used for the review")
+                if not isinstance(source, str) or not _is_filesystem_safe_path_text(source):
+                    raise ValueError("SkillSpector did not identify the reviewed package snapshot")
+                source_path = Path(source)
+                if not source_path.is_absolute() or source_path.resolve() != scan_root.resolve():
+                    raise ValueError("SkillSpector did not scan the reviewed package snapshot")
+                if capture_hook_review_artifact(scan_root) != hook_review.artifact:
+                    raise ValueError("The reviewed package snapshot changed during the SkillSpector scan")
+            except (OSError, RuntimeError, ValueError) as exc:
+                result.add_error(f"Could not verify the reviewed package scan: {exc}")
+                result.mark_scan_incomplete(stage_name)
+                return result
+
+        if original_root is not None and hook_review is None:
             try:
                 data = _rewrite_path_prefix(data, str(scan_root), str(original_root))
             except RecursionError:
@@ -3523,6 +3983,12 @@ class SecurityValidator(ValidatorBase):
                 result.mark_scan_incomplete(stage_name)
                 return result
 
+        verification_root = scan_root if hook_review is not None else original_root or scan_root
+        reference_root = (
+            scan_root
+            if hook_review is not None
+            else self.target_root or self.skillspector_reference_root or self._scan_target_root
+        )
         if not self._validate_skillspector_report(
             data,
             tool_result.exit_code,
@@ -3530,24 +3996,36 @@ class SecurityValidator(ValidatorBase):
             stage_name,
             result,
             baseline_requested=baseline is not None,
-            scanned_root=original_root if original_root is not None else scan_root,
-            # The whole target comes first: a skill of a folder that is typed as
-            # a plugin is still only part of the folder.
-            reference_root=self.target_root or self.skillspector_reference_root or self._scan_target_root,
+            scanned_root=verification_root,
+            reference_root=reference_root,
         ):
             result.mark_scan_incomplete(stage_name)
             return result
 
-        metadata = data.get("metadata") or {}
-        if use_llm and not (metadata.get("llm_requested") is True and metadata.get("llm_available") is True):
+        if use_llm and not _skillspector_report_confirms_llm(data):
             result.add_error(
                 "skillspector-llm did not confirm available LLM analysis; provider or model diagnostics were redacted"
             )
             result.mark_scan_incomplete(stage_name)
             return result
 
-        self._process_skillspector_cli_result(data, result, source_root=original_root or scan_root)
+        self._process_skillspector_cli_result(
+            data,
+            result,
+            source_root=verification_root,
+            report_target=original_root if hook_review is not None else None,
+            hook_review=hook_review,
+        )
         return result
+
+    @staticmethod
+    def _discard_applied_hook_waivers(result: ValidationResult) -> None:
+        """Withdraw receipts if the package no longer matches the scan target."""
+        receipts = [finding for finding in result.findings if finding.check_name == _SKILLSPECTOR_HOOK_WAIVER_CHECK]
+        result.findings = [finding for finding in result.findings if finding.check_name != _SKILLSPECTOR_HOOK_WAIVER_CHECK]
+        for finding in receipts:
+            result.summary.warnings -= 1
+            result.warnings.remove(finding.to_legacy_string())
 
     @staticmethod
     def _deduplicate_skillspector_findings(result: ValidationResult) -> None:
@@ -3568,7 +4046,7 @@ class SecurityValidator(ValidatorBase):
 
     @staticmethod
     def _drop_repeated_hook_reports(result: ValidationResult, enrichment: ValidationResult) -> None:
-        """Drop the hook Criticals and gate failures of *enrichment* that the static stage's *result* already holds.
+        """Keep one copy of a hook finding or gate even if enrichment is incomplete.
 
         Both stages run the same static analyzers, so each reports the same
         manifests (:meth:`_report_unverified_hooks`). They are dropped before
@@ -3577,22 +4055,31 @@ class SecurityValidator(ValidatorBase):
         stage, because its rebuild would drop an incomplete stage's error.
         """
         reported = {
-            (finding.file_path, finding.message)
+            (finding.check_name, finding.file_path, finding.message)
             for finding in result.findings
-            if finding.check_name == _SKILLSPECTOR_HOOK_UNVERIFIED_CHECK
+            if finding.check_name in {_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK}
         }
         kept: list[Finding] = []
         for finding in enrichment.findings:
+            if (finding.check_name, finding.file_path, finding.message) not in reported:
+                kept.append(finding)
+                continue
             legacy = finding.to_legacy_string()
             if (
                 finding.check_name == _SKILLSPECTOR_HOOK_UNVERIFIED_CHECK
                 and finding.severity == Severity.CRITICAL
-                and (finding.file_path, finding.message) in reported
                 and legacy in enrichment.errors
             ):
                 enrichment.errors.remove(legacy)
                 enrichment.summary.errors -= 1
                 enrichment.summary.critical_count -= 1
+            elif (
+                finding.check_name == _SKILLSPECTOR_HOOK_WAIVER_CHECK
+                and finding.severity == Severity.INFO
+                and legacy in enrichment.warnings
+            ):
+                enrichment.warnings.remove(legacy)
+                enrichment.summary.warnings -= 1
             else:
                 kept.append(finding)
         enrichment.findings = kept
@@ -3617,6 +4104,7 @@ class SecurityValidator(ValidatorBase):
         baseline_requested: bool = False,
         scanned_root: Path | None = None,
         reference_root: Path | None = None,
+        reconcile_references: Callable[[dict], list[str] | None] | None = None,
     ) -> bool:
         """Return whether JSON is a trustworthy SkillSpector findings report.
 
@@ -3672,6 +4160,8 @@ class SecurityValidator(ValidatorBase):
         incomplete_before = result.is_incomplete
         # Accepted caveats are reported only once every later check has passed.
         caveat_warnings: list[str] = []
+        excluded_pngs: list[str] = []
+        png_exclusion: Finding | None = None
         accepted_reference_caveats = None
         if "error" in data and data["error"] is not None:
             result.add_error("skillspector reported an error; security scan did not complete")
@@ -3747,8 +4237,9 @@ class SecurityValidator(ValidatorBase):
                 result.add_error("skillspector reported execution_successful=false; security scan did not complete")
             return False
 
+        completeness_status: str | None = None
         findings_after_filtering: int | None = None
-        universal_analyzer_evidence_valid = True
+        universal_analyzer_ids: frozenset[str] = frozenset()
         analysis_completeness = data.get("analysis_completeness")
         if uses_versioned_completeness and "analysis_completeness" not in data:
             result.add_error(
@@ -4097,17 +4588,9 @@ class SecurityValidator(ValidatorBase):
                     or uses_statusless_completeness_schema
                     or complete_by_applicability
                     or accepted_reference_caveats is not None
-                ) and counts["total_components"]:
+                ):
                     universal_analyzer_ids = _SKILLSPECTOR_COMMON_UNIVERSAL_ANALYZERS | (
                         {"artifact_integrity"} if uses_completeness_schema else set()
-                    )
-                    universal_analyzer_evidence_valid = all(
-                        all(state == "completed" for state, _item in analyzer_evidence[analyzer_id])
-                        and sum(item["planned_work"] for _state, item in analyzer_evidence[analyzer_id])
-                        == counts["total_components"]
-                        and sum(item["completed"] for _state, item in analyzer_evidence[analyzer_id])
-                        == counts["total_components"]
-                        for analyzer_id in universal_analyzer_ids
                     )
                 actual_limitation_counts = Counter(limitations)
                 expected_limitation_counts = Counter(expected_limitations)
@@ -4202,6 +4685,8 @@ class SecurityValidator(ValidatorBase):
                             # SkillSpector reports any other gap as partial or failed.
                             result.add_error(_skillspector_reference_caveat_error(ledger_exceptions))
                             return False
+                        # A partitioned caller can prove the targets in another
+                        # scan unit after these source and analyzer checks pass.
                         caveat_notes = _skillspector_reference_caveat_notes(
                             ledger_exceptions,
                             analyzer_statuses,
@@ -4212,9 +4697,11 @@ class SecurityValidator(ValidatorBase):
                             scanned_root,
                             references=analysis_completeness.get("references"),
                             skillspector_version=skillspector_version,
-                            reference_root=reference_root,
+                            reference_root=scanned_root if reconcile_references is not None else reference_root,
                             analysis_completeness=analysis_completeness,
                         )
+                        if caveat_notes is not None and reconcile_references is not None:
+                            caveat_notes = reconcile_references(data)
                         if caveat_notes is None:
                             # As for a partial report's gaps, the findings are
                             # still checked and kept.
@@ -4282,11 +4769,16 @@ class SecurityValidator(ValidatorBase):
                         gap_notes = None if raster_note is None else [raster_note]
                     other_gaps: list[str] = []
                     if gap_notes is None and without_hooks is not None and not gap_rows:
+                        excluded_pngs = _skillspector_excluded_pngs(
+                            _skillspector_binary_exclusion_components(analysis_completeness, data.get("components")),
+                            scanned_root,
+                        )
                         other_gaps = _skillspector_gaps_without_rows(
                             gap_statuses,
                             gap_counts,
                             gap_limitations,
                             analysis_completeness.get("scope_exclusions", []),
+                            excluded_png_count=len(excluded_pngs),
                         )
                         if not other_gaps:
                             gap_notes = []
@@ -4314,6 +4806,14 @@ class SecurityValidator(ValidatorBase):
                         if not gap_rows and not other_gaps and diagnostic["limitations"]:
                             # No incomplete file to name: the limitation is the only stated reason.
                             message = f"{message}. Limitation: {diagnostic['limitations'][0]}"
+                        if diagnostic["omitted_exceptions"]:
+                            message = (
+                                f"{message}. The completeness ledger for these gaps has {diagnostic['ledger_rows_total']} rows, "
+                                f"with {diagnostic['omitted_exceptions']} beyond the per-record limit"
+                            )
+                        if accounting_note := _skillspector_supply_chain_accounting_note(gap_rows, gap_statuses):
+                            separator = " " if message.endswith(".") else ". "
+                            message = f"{message}{separator}{accounting_note}"
                         result.fail_gate(message)
                         result.mark_scan_incomplete(stage_name)
 
@@ -4561,12 +5061,6 @@ class SecurityValidator(ValidatorBase):
             )
             return False
         if uses_versioned_completeness and not result.is_incomplete:
-            if len(normalized_components) != analysis_completeness["total_components"]:
-                result.add_error(
-                    "skillspector JSON component inventory contradicts analysis completeness; "
-                    "security scan did not complete"
-                )
-                return False
             component_keys = {
                 (_skillspector_scoring_source_scope(component), component["path"])
                 for component in normalized_components
@@ -4577,12 +5071,68 @@ class SecurityValidator(ValidatorBase):
                     "security scan did not complete"
                 )
                 return False
-            if not universal_analyzer_evidence_valid:
+            inventory_count = len(normalized_components)
+            covered_count = analysis_completeness["total_components"]
+            if inventory_count != covered_count and not excluded_pngs:
+                if completeness_status == "complete":
+                    binary_components = _skillspector_binary_exclusion_components(
+                        analysis_completeness, normalized_components
+                    )
+                    unsupported = next(
+                        (path for path in sorted(binary_components) if not path.lower().endswith(".png")), None
+                    )
+                    if unsupported is not None:
+                        result.add_error(
+                            f"SkillSpector reported a binary exclusion for {_skillspector_quoted_path(unsupported)}. "
+                            "SkillEvaluator only accepts verified passive PNGs for this exclusion; "
+                            "security scan did not complete"
+                        )
+                        return False
+                    excluded_pngs = _skillspector_excluded_pngs(binary_components, scanned_root)
+                if not excluded_pngs:
+                    result.add_error(
+                        "skillspector JSON component inventory contradicts analysis completeness; "
+                        "security scan did not complete"
+                    )
+                    return False
+            if not _skillspector_scope_paths_are_safe(analysis_completeness.get("scope_exclusions", [])):
                 result.add_error(
-                    "skillspector JSON universal analyzer evidence contradicts the "
-                    "component inventory; security scan did not complete"
+                    "skillspector JSON analysis completeness has an unsafe scope exclusion path; "
+                    "security scan did not complete"
                 )
                 return False
+            if covered_count or excluded_pngs:
+                for analyzer_id in universal_analyzer_ids:
+                    # The PNG exclusion applies only to the text patterns.
+                    expected = inventory_count if analyzer_id in {"artifact_integrity", "static_yara"} else covered_count
+                    evidence = analyzer_evidence[analyzer_id]
+                    if (
+                        any(state != "completed" for state, _ in evidence)
+                        or sum(item["planned_work"] for _, item in evidence) != expected
+                        or sum(item["completed"] for _, item in evidence) != expected
+                    ):
+                        result.add_error(
+                            "skillspector JSON universal analyzer evidence contradicts the "
+                            "component inventory; security scan did not complete"
+                        )
+                        return False
+            if excluded_pngs:
+                count = len(excluded_pngs)
+                examples = ", ".join(_skillspector_report_text(path) for path in excluded_pngs[:5])
+                if count > 5:
+                    more = count - 5
+                    examples += f" and {more} more"
+                noun = "file" if count == 1 else "files"
+                png_exclusion = Finding(
+                    category="SCAN",
+                    severity=Severity.INFO,
+                    check_name=_SKILLSPECTOR_PASSIVE_PNG_CHECK,
+                    file_path=excluded_pngs[0],
+                    message=(
+                        f"SkillSpector's text pattern analyzers skipped {count} passive PNG {noun} ({examples}). "
+                        "YARA and artifact integrity ran on the full inventory."
+                    ),
+                )
             for issue in issues:
                 location = issue.get("location") or {}
                 issue_key = (
@@ -4679,6 +5229,8 @@ class SecurityValidator(ValidatorBase):
 
         for note in caveat_warnings:
             result.add_warning(note)
+        if png_exclusion is not None:
+            result.add_finding(png_exclusion)
         if accepted_reference_caveats is not None:
             result.metadata["skillspector_reference_caveats"] = accepted_reference_caveats
             locations = ", ".join(
@@ -5087,6 +5639,8 @@ class SecurityValidator(ValidatorBase):
         result: ValidationResult,
         *,
         source_root: Path | None = None,
+        report_target: Path | None = None,
+        hook_review: _HookReview | None = None,
     ) -> None:
         """Convert a validated SkillSpector JSON report into ValidationResult entries.
 
@@ -5095,6 +5649,8 @@ class SecurityValidator(ValidatorBase):
         :func:`~skillevaluator.validators.skillspector_scope.scope_skillspector_issues`).
         Each manifest whose hooks SkillSpector could not model gets a Critical
         gate failure (:meth:`_report_unverified_hooks`), whatever the scoping.
+        A reviewed scan uses the original *report_target* for aggregate risk
+        findings while inspecting files under the private *source_root*.
         """
         self._store_skillspector_metadata(data, result, score_message=False)
 
@@ -5111,7 +5667,7 @@ class SecurityValidator(ValidatorBase):
         for issue in issues:
             if not isinstance(issue, dict):
                 continue
-            if self._is_generated_artifact_issue(issue, source_root=source_root):
+            if hook_review is None and self._is_generated_artifact_issue(issue, source_root=source_root):
                 removed_issues.append(issue)
                 skipped_generated += 1
                 continue
@@ -5130,11 +5686,17 @@ class SecurityValidator(ValidatorBase):
                 continue
             candidate_issues.append(issue)
 
-        scopes = self._skillspector_issue_scopes(
-            candidate_issues,
-            report_components,
-            source_root=source_root,
-            report_truncated=skillspector_report_is_truncated(data),
+        # A package review includes shipped helpers even under paths normally
+        # treated as generated output or outside the agent's control surface.
+        scopes = (
+            [None] * len(candidate_issues)
+            if hook_review is not None
+            else self._skillspector_issue_scopes(
+                candidate_issues,
+                report_components,
+                source_root=source_root,
+                report_truncated=skillspector_report_is_truncated(data),
+            )
         )
         scanned_issues = []
         skipped_inapplicable = 0
@@ -5258,7 +5820,7 @@ class SecurityValidator(ValidatorBase):
                     severity=Severity.HIGH,
                     check_name="skillspector_risk_score",
                     message=f"SkillSpector aggregate risk score {effective_score}/100 exceeds the policy threshold",
-                    file_path=str((data.get("skill") or {}).get("source") or "SKILL.md"),
+                    file_path=str(report_target or (data.get("skill") or {}).get("source") or "SKILL.md"),
                     suggestion="Review and resolve the contributing security findings",
                 ),
                 is_error=True,
@@ -5271,6 +5833,8 @@ class SecurityValidator(ValidatorBase):
             result,
             report_components,
             source_root,
+            hook_review,
+            data,
         )
 
         if not result.is_incomplete:
@@ -5283,31 +5847,95 @@ class SecurityValidator(ValidatorBase):
                 suppressed_inapplicable_issues=skipped_inapplicable,
             )
 
-    @staticmethod
     def _report_unverified_hooks(
+        self,
         hook_rows: list[dict],
         result: ValidationResult,
         components: object,
         source_root: Path | None,
+        hook_review: _HookReview | None,
+        report: dict,
     ) -> list[str]:
-        """Fail the gate for each manifest whose hooks SkillSpector could not model, and return the manifests.
-
-        *hook_rows* come from :func:`_skillspector_without_hook_surface`. The
-        scan completed, but the absence of findings does not show that such
-        hooks are safe: a hook script that sends its input over a socket gets
-        no blocking SkillSpector finding. Each manifest gets a Critical and a
-        gate failure, so neither a ``--policy`` severity override nor
-        ``--llm-verify`` can clear it; SkillEvaluator has no way to record a
-        review of the hooks, so only removing them passes the check. The
-        Critical does not stop a folder scan at this skill
-        (:attr:`_FAIL_FAST_EXEMPT_CHECKS`). The finding records the manifest's
-        SHA-256 when it is a bundled file
-        (:func:`_skillspector_bundled_file_bytes`), else ``None``.
-        """
+        """Emit the manifest gate or an informational receipt for a matching review."""
         manifests: list[str] = []
+        if not hook_rows:
+            return manifests
+        artifact = hook_review.artifact if hook_review is not None else None
+        problem = None
+        if artifact is None and source_root is not None and source_root == self._scan_target_root:
+            try:
+                if locate_plugin_manifest(source_root) is not None:
+                    artifact = capture_hook_review_artifact(source_root)
+            except (OSError, ValueError) as exc:
+                problem = str(exc)
+        components_by_path: dict[str, list[dict]] = {}
+        for component in components if isinstance(components, list) else []:
+            if isinstance(component, dict) and isinstance(path := component.get("path"), str):
+                components_by_path.setdefault(path, []).append(component)
+        local_components = {
+            path
+            for path, entries in components_by_path.items()
+            if len(entries) == 1 and _skillspector_scoring_source_scope(entries[0]) == ("", "")
+        }
+        today = datetime.now(UTC).date()
+        waivers = hook_review.waivers if hook_review is not None else ()
         for row in hook_rows:
             manifest = row["path"]
             manifest_bytes = _skillspector_bundled_file_bytes(manifest, components, source_root)
+            digest = hashlib.sha256(manifest_bytes).hexdigest() if manifest_bytes is not None else None
+            evidence = {"ledger_exceptions": [dict(row)], "manifest_sha256": digest}
+            candidates = [waiver for waiver in waivers if waiver.manifest == manifest]
+            rejected = []
+            try:
+                if artifact is None:
+                    raise ValueError(problem or "a complete packaged plugin is required for a reviewed hook waiver")
+                if (
+                    manifest_bytes is None
+                    or manifest not in local_components
+                    or artifact.hashes.get(manifest) != digest
+                ):
+                    raise ValueError("the manifest does not match the captured plugin inventory")
+                scripts, declaration_count = _reviewable_hook_scripts(manifest_bytes)
+                if manifest in scripts or not scripts <= artifact.hashes.keys() or not scripts <= local_components:
+                    raise ValueError("a hook script is missing from the captured and scanned plugin inventory")
+                if not self._hook_review_evidence_matches(report, row, scripts, declaration_count):
+                    raise ValueError("SkillSpector did not confirm the reviewed hook declarations and script coverage")
+            except (ValueError, RecursionError) as exc:
+                evidence["coverage_problems"] = [str(exc)]
+                rejected = [{"waiver_id": waiver.id, "reason": "coverage_unconfirmed"} for waiver in candidates]
+            else:
+                evidence["artifact_sha256"] = artifact.artifact_sha256
+                evidence["payload"] = [{"path": path, "sha256": artifact.hashes[path]} for path in sorted(scripts)]
+                waiver = None
+                for candidate in candidates:
+                    rejection = _hook_waiver_rejection(candidate, artifact, scripts, today)
+                    if rejection is None:
+                        waiver = candidate
+                        break
+                    rejected.append({"waiver_id": candidate.id, **rejection})
+                if waiver is not None:
+                    result.add_finding(
+                        Finding(
+                            category="SCAN",
+                            severity=Severity.INFO,
+                            check_name=_SKILLSPECTOR_HOOK_WAIVER_CHECK,
+                            message=(
+                                f"Applied reviewed hook waiver {waiver.id} to {manifest} "
+                                f"(expires {waiver.expires.isoformat()} UTC)."
+                            ),
+                            file_path=manifest,
+                            metadata={
+                                **evidence,
+                                "waiver_id": waiver.id,
+                                "expires": waiver.expires.isoformat(),
+                                "owner": waiver.owner,
+                                "reason": waiver.reason,
+                            },
+                        )
+                    )
+                    continue
+            if rejected:
+                evidence["rejected_waivers"] = rejected
             result.add_structured_finding(
                 Finding(
                     category="SECURITY",
@@ -5315,25 +5943,19 @@ class SecurityValidator(ValidatorBase):
                     check_name=_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK,
                     message=(
                         f"SkillSpector could not fully model the hooks in {manifest} (analyzer "
-                        f"{_SKILLSPECTOR_HOOK_ANALYZER} could not verify what they do with hook input), so this "
-                        "check cannot pass while these hooks are present."
+                        f"{_SKILLSPECTOR_HOOK_ANALYZER} could not verify what they do with hook input)."
                     ),
                     file_path=manifest,
                     suggestion=(
-                        f"Review {manifest} and every file its hooks run. Only removing the hooks lets this check "
-                        "pass: neither a --policy severity override nor --llm-verify clears it."
+                        f"Review {manifest} and the complete packaged plugin. Supply a matching approval with "
+                        "--hook-waivers for eligible command hooks."
                     ),
-                    metadata={
-                        "ledger_exceptions": [dict(row)],
-                        "manifest_sha256": (
-                            hashlib.sha256(manifest_bytes).hexdigest() if manifest_bytes is not None else None
-                        ),
-                    },
+                    metadata=evidence,
                 ),
                 is_error=True,
             )
             result.fail_gate(
-                f"{manifest}: SkillSpector could not model these hooks; this check cannot pass while they are present"
+                f"{manifest}: SkillSpector could not model these hooks and no matching reviewed waiver applied"
             )
             # The gate is a confirmed failure, so it outranks another gap that
             # records the scan as incomplete, also when a --policy override
@@ -5342,6 +5964,43 @@ class SecurityValidator(ValidatorBase):
             result.metadata["confirmed_failure"] = True
             manifests.append(manifest)
         return manifests
+
+    @staticmethod
+    def _hook_review_evidence_matches(report: dict, row: dict, scripts: set[str], declaration_count: int) -> bool:
+        """Confirm direct declaration identity and coverage for a reviewed manifest and its scripts."""
+        if row.get("observed_records") != declaration_count or row.get("limit_records") != (
+            _SKILLSPECTOR_HOOK_DECLARATION_LIMIT
+        ):
+            return False
+        manifest = row["path"]
+        matches = []
+        for field in ("issues", "suppressed"):
+            for issue in report.get(field) or []:
+                if not isinstance(issue, dict) or issue.get("id") != "BH1":
+                    continue
+                location = issue.get("location")
+                if isinstance(location, dict) and location.get("file") == manifest:
+                    matches.append(issue)
+        if len(matches) != 1 or _skillspector_scoring_source_scope(matches[0]) != ("", ""):
+            return False
+        if _skillspector_unmodeled_hook_manifests(matches) != {manifest: declaration_count}:
+            return False
+
+        completeness = report["analysis_completeness"]
+        reviewed_paths = scripts | {manifest}
+        for gap in completeness["ledger_exceptions"]:
+            if gap is not row and gap.get("path") in reviewed_paths:
+                return False
+        exclusions = completeness.get("scope_exclusions", [])
+        if not isinstance(exclusions, list):
+            return False
+        for exclusion in exclusions:
+            if not isinstance(exclusion, dict):
+                return False
+            path = _skillspector_report_path_key(exclusion.get("path"))
+            if path is None or any(name == path or name.startswith(f"{path}/") for name in reviewed_paths):
+                return False
+        return True
 
     def _skillspector_issue_scopes(
         self,
@@ -5597,7 +6256,7 @@ class SecurityValidator(ValidatorBase):
         # Coverage advisories remain visible, but are not active scanner issues
         # and cannot be suppressed by a reviewed vulnerability baseline.
         active_findings = [
-            finding for finding in result.findings if finding.check_name != "skillspector_reference_caveats"
+            finding for finding in result.findings if finding.check_name not in _SKILLSPECTOR_COVERAGE_CHECKS
         ]
         blocking = sum(
             1
@@ -6127,10 +6786,6 @@ class SecurityValidator(ValidatorBase):
     _PACKAGE_VERSION_CALL_PATTERN = re.compile(
         r"(?i)\b[a-z_]\w*(?:wheel|archive|artifact|package|conda)[a-z_]*\([^)]*\Z"
     )
-    _PACKAGE_ARTIFACT_SUFFIX_PATTERN = (
-        r"(?:7z|apk|conda|crate|deb|egg|gem|jar|nupkg|rpm|tgz|tbz2|txz|whl|zip|"
-        r"tar\.(?:bz2|gz|xz|zst))"
-    )
     _NETWORK_ADDRESS_PATTERN = re.compile(
         r"(?i)(?:^|[^a-z0-9])(?:address|dns|endpoint|gateway|host|hostname|ip|mirror|nameserver|proxy|"
         r"registry|resolver|server|uri|url)(?=$|[^a-z0-9])"
@@ -6362,15 +7017,7 @@ class SecurityValidator(ValidatorBase):
         if cls._URL_AUTHORITY_PREFIX_PATTERN.search(prefix):
             return False
 
-        literal = re.escape(match.group())
-        artifact_pattern = re.compile(
-            rf"(?i)[a-z0-9_./+\\-]*{literal}[a-z0-9_.+\\-]*\."
-            rf"{cls._PACKAGE_ARTIFACT_SUFFIX_PATTERN}(?:[?#][^\s\"']*)?"
-        )
-        if any(
-            artifact.start() <= match.start() and artifact.end() >= match.end()
-            for artifact in artifact_pattern.finditer(line)
-        ):
+        if is_package_path_value(match, line):
             return True
 
         if (
@@ -6477,6 +7124,14 @@ class SecurityValidator(ValidatorBase):
         """
         if protected_usernames is None:
             protected_usernames = self._protected_home_usernames(file_path.parent)
+
+        # A symlink that leaves the skill would make the report quote lines from
+        # a file the skill author never shipped; the walker already drops such
+        # links, and this keeps direct callers of the reader on the same boundary.
+        boundary = file_path.parent if skill_root is None else skill_root
+        if file_path.is_symlink() and not path_resolves_inside(file_path, boundary):
+            logger.warning(f"Skipping {file_path.name}: symlink target is outside the skill")
+            return []
 
         try:
             content = file_path.read_text(encoding="utf-8-sig", errors="ignore")
@@ -6807,12 +7462,9 @@ class SecurityValidator(ValidatorBase):
     # ------------------------------------------------------------------
 
     def _get_scannable_files(self, skill_path: Path) -> list[Path]:
-        """Collect files with scannable extensions from path.
+        """Collect the files the PII scan reads: its extensions and extensionless Python or shell scripts.
 
-        Skips evaluation-artifact directories (``evals/``, ``results/``,
-        ``versions/`` and the dot-prefixed variants) at any depth via
-        :func:`iter_scannable_files` -- those trees contain LLM agent
-        transcripts and JSON score files whose random digit sequences
-        produce false-positive PII matches.
+        Evaluation-artifact directories (``evals/``, ``results/``, ``versions/`` and the dot-prefixed variants) are
+        skipped at any depth: their agent transcripts and score files hold digit sequences that match PII patterns.
         """
-        return iter_scannable_files(skill_path, SCANNABLE_EXTENSIONS)
+        return iter_scannable_files(skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True)

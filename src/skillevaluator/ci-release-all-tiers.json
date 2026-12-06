@@ -1,8 +1,8 @@
 {
   "repository": "NVIDIA/SkillEvaluator",
-  "workflow_ref": "ba7779ad617c6444c98b6241a75bce92067e9d56",
-  "publisher_ref": "ba7779ad617c6444c98b6241a75bce92067e9d56",
-  "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:e96e3aaad89bf78c4f3f8c621e88005d18bd7c485b29c0d7945864700e5944e6",
+  "workflow_ref": "4ed3aecd24d368b74e9e9ea21fac08a104723667",
+  "publisher_ref": "4ed3aecd24d368b74e9e9ea21fac08a104723667",
+  "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:8302f0d2674759782bc8f59ed78ce4a1ba3de1c4bd01e3c1c17025780f92d674",
   "schema_version": 2,
   "capabilities": [
     "all-tiers-github",
@@ -10,10 +10,10 @@
     "ci-model-routing-v1",
     "ci-benchmark-pr-v1"
   ],
-  "feedback_ref": "ba7779ad617c6444c98b6241a75bce92067e9d56",
-  "gitlab_ref": "ba7779ad617c6444c98b6241a75bce92067e9d56",
-  "tools_ref": "ba7779ad617c6444c98b6241a75bce92067e9d56",
+  "feedback_ref": "4ed3aecd24d368b74e9e9ea21fac08a104723667",
+  "gitlab_ref": "4ed3aecd24d368b74e9e9ea21fac08a104723667",
+  "tools_ref": "4ed3aecd24d368b74e9e9ea21fac08a104723667",
   "report_contract": "skillevaluator-ci-v1",
-  "evaluator_version": "0.9.0",
-  "runtime_lock_sha256": "8100391b4ab27f66f7f8b087acf445ae884af38580b5e68efc38833beddf262c"
+  "evaluator_version": "1.4.0",
+  "runtime_lock_sha256": "2afcae56e65519f900a8a3d4e9d4c04da176df3bfc9c3ba4073a580415f4322f"
 }

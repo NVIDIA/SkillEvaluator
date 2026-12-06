@@ -21,10 +21,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from packaging.version import Version
+
 from skillevaluator.logging_config import get_logger
 from skillevaluator.models.result import Severity
+from skillevaluator.models.skill import SEMVER_RE
 from skillevaluator.utils.scanner_install import (
     GITLEAKS_VERSION,
+    SKILLSPECTOR_UV_ENV,
     SKILLSPECTOR_VERSION,
     SKILLSPECTOR_WHEEL_URL,
     ensure_gitleaks,
@@ -32,6 +36,7 @@ from skillevaluator.utils.scanner_install import (
     gitleaks_platform,
     managed_gitleaks_path,
     managed_skillspector_wheel,
+    skillspector_uv_run_args,
 )
 
 logger = get_logger(__name__)
@@ -47,6 +52,8 @@ CVSS_THRESHOLDS: dict[Severity, float] = {
 # Gitleaks normally uses exit 1 for both findings and operational errors.
 # Every invocation overrides the findings code so those states are distinct.
 GITLEAKS_FINDINGS_EXIT_CODE = 10
+
+_MIN_SKILLSPECTOR_VERSION = Version(SKILLSPECTOR_VERSION)
 
 
 def cvss_to_severity(score: float) -> Severity:
@@ -164,11 +171,10 @@ class ExternalTool:
             override_env: Optional environment variable containing an explicit
                 absolute executable path. Invalid overrides fail closed rather
                 than silently falling back to another executable.
-            managed: Fall back to SkillEvaluator's pinned provisioning when the
-                tool is missing, or automatically discovered SkillSpector is not
-                the pinned release: the verified SkillSpector wheel through
-                ``uv tool run`` (a uv on PATH, else the one installed with
-                SkillEvaluator), or the downloaded Gitleaks binary.
+            managed: Provision the pinned SkillSpector wheel through
+                ``uv tool run`` when the scanner is missing or its discovered
+                version is unsupported or unverified. Provision the pinned
+                Gitleaks binary when Gitleaks is missing.
         """
         self.name = name
         self.command = command or name
@@ -211,13 +217,13 @@ class ExternalTool:
                 elif self._path is None:
                     self._resolve_managed()
 
-    def _require_pinned_skillspector(self, version: str | None) -> None:
-        """Keep automatic SkillSpector resolution on the supported pinned release."""
-        if version == SKILLSPECTOR_VERSION:
-            return
+    def _accept_skillspector_candidate(self, version: str | None) -> bool:
+        """Keep a supported plain X.Y.Z release or switch to the managed runtime."""
+        if version is not None and SEMVER_RE.fullmatch(version) and Version(version) >= _MIN_SKILLSPECTOR_VERSION:
+            return True
         detail = (
             f"Automatically discovered SkillSpector {version or '(version could not be verified)'} "
-            f"at {self._path}; expected pinned version {SKILLSPECTOR_VERSION}."
+            f"at {self._path}; expected a plain X.Y.Z release >= {SKILLSPECTOR_VERSION}."
         )
         self._path = None
         self._version = None
@@ -237,6 +243,7 @@ class ExternalTool:
                 "for an intentional override."
             )
             logger.warning("%s", self._configuration_error)
+        return False
 
     def _resolve_managed(self) -> None:
         if self.command == "skillspector":
@@ -245,7 +252,7 @@ class ExternalTool:
             wheel = managed_skillspector_wheel()
             if uv is not None and wheel is not None:
                 self._path = uv
-                self._uv_run = (uv, ("tool", "run", "--quiet", "--from", str(wheel), "skillspector"))
+                self._uv_run = (uv, skillspector_uv_run_args(wheel))
                 self._ensure = (uv, ensure_skillspector_wheel)
                 self.resolution_source = "uv tool run"
         elif self.command == "gitleaks":
@@ -325,14 +332,24 @@ class ExternalTool:
             "Bundled with the security extra — reinstall with: "
             'uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
         )
+        gitleaks_go = "go install github.com/zricethezav/gitleaks/v8@latest"
+        if sys.platform == "win32":
+            gitleaks_hint = f"Install with: winget install Gitleaks.Gitleaks or {gitleaks_go}"
+            semgrep_hint = "Optional; install separately with: uv tool install semgrep"
+        elif sys.platform == "darwin":
+            gitleaks_hint = f"Install with: brew install gitleaks or {gitleaks_go}"
+            semgrep_hint = "Optional; install separately with: brew install semgrep or uv tool install semgrep"
+        else:
+            gitleaks_hint = (
+                f"Install with: {gitleaks_go}, or a release binary from https://github.com/gitleaks/gitleaks/releases"
+            )
+            semgrep_hint = "Optional; install separately with: uv tool install semgrep"
         hints = {
-            "gitleaks": (
-                "Install with: brew install gitleaks (macOS) or go install github.com/gitleaks/gitleaks/v8@latest"
-            ),
+            "gitleaks": gitleaks_hint,
             "pip-audit": security_extra_hint,
             "safety": "Optional secondary scanner; install separately with: uv tool install safety",
             "bandit": bundled_scanner_hint,
-            "semgrep": "Optional; install separately with: brew install semgrep (macOS) or uv tool install semgrep",
+            "semgrep": semgrep_hint,
             "skillspector": f"Install with: uv tool install {SKILLSPECTOR_WHEEL_URL}",
             "skillevaluator": (
                 'Install with: uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
@@ -391,8 +408,7 @@ class ExternalTool:
                 else None
             )
             self._version = version or ""
-            self._require_pinned_skillspector(version)
-            if version == SKILLSPECTOR_VERSION and args == ["--version"]:
+            if self._accept_skillspector_candidate(version) and args == ["--version"]:
                 return ToolResult(True, probe.stdout or "", probe.stderr or "", probe.returncode)
             timeout -= time.monotonic() - started
 
@@ -414,6 +430,8 @@ class ExternalTool:
             return ToolResult(success=False, stdout="", stderr="", exit_code=-1, error_message=error)
 
         cmd = [self._path, *launch_args, *args]
+        if launch_args:
+            child_env = {**(os.environ if child_env is None else child_env), **SKILLSPECTOR_UV_ENV}
 
         if log_command:
             logger.info(f"Running {self.name}: {' '.join(cmd[:5])}...")
@@ -507,6 +525,25 @@ def create_temp_config(content: str, suffix: str = ".toml") -> Path:
     return config_path
 
 
+class _DeferredTool:
+    """Build an ``ExternalTool`` on first access so importing the CLI does not log."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._args = args
+        self._kwargs = kwargs
+        self._name = ""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._name = name
+
+    def __get__(self, _obj: object, owner: type | None = None) -> ExternalTool:
+        if owner is None:
+            raise AttributeError(self._name)
+        tool = ExternalTool(*self._args, **self._kwargs)
+        setattr(owner, self._name, tool)
+        return tool
+
+
 class Tools:
     """Registry of external tools.
 
@@ -514,22 +551,22 @@ class Tools:
     tools and evaluation tools used by SkillEvaluator validators.
     """
 
-    gitleaks = ExternalTool("Gitleaks", "gitleaks", managed=True)
-    pip_audit = ExternalTool("pip-audit", "pip-audit", prefer_interpreter_sibling=True)
-    safety = ExternalTool("Safety", "safety")
-    bandit = ExternalTool(
+    gitleaks = _DeferredTool("Gitleaks", "gitleaks", managed=True)
+    pip_audit = _DeferredTool("pip-audit", "pip-audit", prefer_interpreter_sibling=True)
+    safety = _DeferredTool("Safety", "safety")
+    bandit = _DeferredTool(
         "Bandit",
         "bandit",
         prefer_interpreter_sibling=True,
         override_env="SKILLEVALUATOR_BANDIT_PATH",
     )
-    semgrep = ExternalTool(
+    semgrep = _DeferredTool(
         "Semgrep",
         "semgrep",
         prefer_interpreter_sibling=True,
         override_env="SKILLEVALUATOR_SEMGREP_PATH",
     )
-    skillspector = ExternalTool(
+    skillspector = _DeferredTool(
         "skillspector",
         "skillspector",
         prefer_interpreter_sibling=True,

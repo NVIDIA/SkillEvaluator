@@ -716,7 +716,7 @@ def validate_harbor_job_result(
 def _read_json_text(text: str) -> Any:
     try:
         return json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # bad JSON, an integer over the digit limit, or nesting too deep
         return None
 
 

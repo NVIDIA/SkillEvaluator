@@ -78,6 +78,25 @@ def test_quickstart_quality_check_matches_documented_result(
     assert "88.8/100" in result.output
 
 
+def test_quality_check_writes_badge_endpoint(tmp_path: Path) -> None:
+    """``-r badge`` writes a shields.io endpoint file for the reference skill."""
+    skill = Path(__file__).resolve().parents[1] / "src/skillevaluator/tier3/reference_skills/text-analyzer"
+    reports = tmp_path / "reports"
+
+    result = CliRunner().invoke(cli, ["quality-check", str(skill), "-r", "badge", "-o", str(reports)])
+
+    assert result.exit_code == 0, result.output
+    path = reports / "skillevaluator-quality.badge.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schemaVersion"] == 1
+    assert payload["label"] == "skill quality"
+    assert payload["message"] == "88.8/100 B"
+    assert payload["color"] == "green"
+    assert isinstance(payload["message"], str)
+    assert isinstance(payload["color"], str)
+    assert payload["cacheSeconds"] == 3600
+
+
 def test_top_level_help_groups_commands_by_workflow() -> None:
     result = CliRunner().invoke(cli, ["--help"])
 

@@ -25,6 +25,12 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- Add a shields.io badge report with `-r badge`. The run writes
+  `<basename>.badge.json` with the quality score and grade, or `passed` /
+  `failed` / `incomplete` when the run has no score. A failed run is red and
+  an incomplete scan is light grey.
+  [Reports](docs/reports.mdx#badge)
+
 ### Fixed
 
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK

@@ -286,8 +286,9 @@ def test_call_api_keeps_caller_content_type_for_json_bodies(
         ({"active": True, "archived": False}, "active=true&archived=false"),
         ({"tags": ["a", "b"], "ids": [1, 2]}, "tags=a&tags=b&ids=1&ids=2"),
         ({"cursor": None, "empty": [], "flags": [None, True]}, "flags=true"),
+        ({"empty": []}, ""),
     ],
-    ids=["scalars", "booleans", "lists", "nulls-dropped"],
+    ids=["scalars", "booleans", "lists", "nulls-dropped", "nothing-to-encode"],
 )
 def test_call_api_encodes_json_query_values(
     params: dict[str, object],
@@ -310,6 +311,7 @@ def test_call_api_encodes_json_query_values(
     with pytest.raises(SystemExit, match="0"):
         module.main()
 
-    assert module.build_url_from_spec(spec, "/items", params) == f"https://example.invalid/v1/items?{query}"
+    expected = "https://example.invalid/v1/items" + (f"?{query}" if query else "")
+    assert module.build_url_from_spec(spec, "/items", params) == expected
     assert len(requests) == 1
-    assert requests[0].full_url == f"https://example.invalid/v1/items?{query}"
+    assert requests[0].full_url == expected

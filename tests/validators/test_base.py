@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.reporting import HTMLReporter
 from skillevaluator.validators.base import (
     Finding,
     Severity,
@@ -369,6 +370,68 @@ class TestValidatorBase:
 
         assert seen == visited
         assert not result.passed
+
+    @pytest.mark.parametrize("failing_neighbor", [False, True])
+    def test_validate_folder_or_skill_keeps_advisories_of_passing_skills(self, tmp_path, failing_neighbor):
+        """A passing skill's advisories join the folder report once, under its name, without failing it."""
+        root = tmp_path / "skills"
+        # The failing neighbor sorts first: the folder has failed before the skills after it merge.
+        for rel in ("a-neighbor", "group/skill-a", "skill-b"):
+            (root / rel).mkdir(parents=True)
+            (root / rel / "SKILL.md").write_text("---\nname: example\n---", encoding="utf-8")
+
+        def finding(severity, path):
+            return Finding(category="PII", severity=severity, check_name="example", message="Example", file_path=path)
+
+        def validate_single(path):
+            result = ValidationResult()
+            result.summary.files_scanned = 1
+            if path.name == "skill-a":
+                result.add_finding(finding(Severity.MEDIUM, "SKILL.md"))
+                result.add_finding(finding(Severity.LOW, "notes.md"))
+                result.add_success("skillspector_baseline", "1 finding(s) suppressed by the requested baseline")
+            elif path.name == "skill-b":
+                result.add_warning("Legacy advisory")
+            elif failing_neighbor and path.name == "a-neighbor":
+                result.add_finding(finding(Severity.MEDIUM, "SKILL.md"))
+                result.add_error("Scanner crashed")
+            return result
+
+        result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
+
+        # A carried advisory also records its skill's folder under the scanned one; a failing skill's findings do not.
+        expected = [("[a-neighbor] SKILL.md", None, Severity.MEDIUM)] * failing_neighbor
+        expected += [("[skill-a] SKILL.md", "group/skill-a", Severity.MEDIUM)]
+        expected += [("[skill-a] notes.md", "group/skill-a", Severity.LOW)]
+        assert [(f.file_path, f.metadata.get("collection_skill_path"), f.severity) for f in result.findings] == expected
+        assert result.passed is not failing_neighbor
+        summary = result.summary
+        assert (summary.medium_count, summary.low_count, summary.high_count) == (1 + failing_neighbor, 1, 0)
+        assert (summary.warnings, summary.errors, summary.files_scanned) == (
+            3 + failing_neighbor,
+            int(failing_neighbor),
+            3,
+        )
+        assert "[skill-b] Legacy advisory" in result.warnings and len(result.warnings) == 3 + failing_neighbor
+        rows = ["skill_discovery"] + ["a-neighbor"] * (not failing_neighbor) + ["skill-a", "skill-b"]
+        assert [detail.check_name for detail in result.success_details] == rows
+        # A skill with findings states only its pre-policy outcome, then its baseline note; one with a legacy warning
+        # alone passed outright.
+        messages = {detail.check_name: detail.message for detail in result.success_details}
+        assert messages["skill-a"] == (
+            "No blocking findings before policy (2 advisory finding(s) listed separately); "
+            "1 finding(s) suppressed by the requested baseline"
+        )
+        assert messages["skill-b"] == "All checks passed"
+        # In the HTML report a skill's advisories leave its card passing; a skill that failed fails its card even when
+        # all its findings are advisory-level.
+        cards = HTMLReporter(include_timestamp=False)._reorganize_by_skill([result])
+        assert {name: card["passed"] for name, card in cards.items()} == {
+            "a-neighbor": not failing_neighbor,
+            "skill-a": True,
+            "skill-b": True,
+        }
+        assert all(v["passed"] == card["passed"] for card in cards.values() for v in card["validators"].values())
 
     def test_validate_folder_or_skill_no_fallback(self, tmp_path):
         """Test template method without fallback for empty folders."""

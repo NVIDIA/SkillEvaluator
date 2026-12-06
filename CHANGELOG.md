@@ -25,6 +25,11 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+### Changed
+
+- SARIF reports resolve each finding's artifact path once per report, avoiding
+  repeated filesystem access when multiple validators report on the same file.
+
 ### Fixed
 
 - GPT-5 and GPT-6 reasoning deployments behind Azure OpenAI's `openai-compatible`

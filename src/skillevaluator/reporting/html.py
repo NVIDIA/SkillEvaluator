@@ -3368,6 +3368,7 @@ class HTMLReporter(ReporterBase):
                     "evaluator_version",
                     "benchmark_policy",
                     "attempt_policy",
+                    "case_selection",
                     "provenance",
                     "harbor_viewer",
                 ):
@@ -3384,6 +3385,7 @@ class HTMLReporter(ReporterBase):
                     "evaluated_at",
                     "evaluator_version",
                     "benchmark_policy",
+                    "case_selection",
                 ):
                     if key in preserved["summary"]:
                         display["summary"][key] = preserved["summary"][key]

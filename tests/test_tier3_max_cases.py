@@ -847,7 +847,7 @@ def test_partial_case_selection_label_appears_in_cli_markdown_benchmark_and_html
 
     # 2. validate --tier3 CLI reporter
     cli_console = Console(file=io.StringIO(), width=160, force_terminal=False)
-    CLIReporter(console=cli_console).render_all([validation])
+    CLIReporter(console=cli_console).print_all([validation])
     assert expected_label in cli_console.file.getvalue()
 
     # 3. Markdown report header
@@ -901,6 +901,7 @@ def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
     from functools import partial
     from types import SimpleNamespace
 
+    from skillevaluator.evaluation import tier3_report
     from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
     from skillevaluator.tier3 import commands
     from tier3.test_private_runtime_report_acceptance import _harbor_result
@@ -951,6 +952,11 @@ def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
     monkeypatch.setattr(
         runner, "render_agent_eval_html_report", partial(render_agent_eval_html_report, use_llm_judge=False)
     )
+    monkeypatch.setattr(
+        tier3_report,
+        "agent_eval_result_from_run",
+        partial(tier3_report.agent_eval_result_from_run, use_llm_judge=False),
+    )
 
     launches: list[tuple[str, list[str]]] = []
 
@@ -987,13 +993,12 @@ def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
             str(results_root),
             "--output-dir",
             str(tmp_path / "reports"),
-            "--progress",
-            "off",
         ],
     )
     assert validate_outcome.exit_code == 0, validate_outcome.output
-    assert launches == [("with", ["case-002"]), ("without", ["case-002"])]
-    assert "Ran 1 of 3 cases (by_id); score and lift cover only these cases." in validate_outcome.output
+    assert sorted(launches) == [("with", ["case-002"]), ("without", ["case-002"])]
+    normalized_validate_output = " ".join(validate_outcome.output.replace("│", " ").split())
+    assert "Ran 1 of 3 cases (by_id); score and lift cover only these cases." in normalized_validate_output
 
     # Now seed a completed retained run where only case-003 failed, and run `tier3 evaluate --rerun-failed latest`.
     per_skill_root = results_root / "offline-skill"
@@ -1052,7 +1057,7 @@ def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
         ],
     )
     assert rerun_outcome.exit_code == 0, rerun_outcome.output
-    assert launches == [("with", ["case-003"]), ("without", ["case-003"])]
+    assert sorted(launches) == [("with", ["case-003"]), ("without", ["case-003"])]
     assert (
         f"Reran 1 of 3 cases from run {prior.name}; score and lift cover only these cases." in rerun_outcome.output
     )

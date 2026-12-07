@@ -1212,7 +1212,7 @@ def _render_evaluation_result(
         from skillevaluator.tier3.case_selection import partial_case_selection_line
 
         if selection_line := partial_case_selection_line(selection):
-            console.print(Text(safe(selection_line), style="yellow"))
+            console.print(Text(safe(selection_line), style="yellow"), soft_wrap=True)
     budget = result.get("budget")
     if isinstance(budget, Mapping) and (
         budget.get("status") == "exhausted"

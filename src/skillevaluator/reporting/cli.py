@@ -486,11 +486,17 @@ class CLIReporter(ReporterBase):
         render_declarative_coverage(console, agent_eval.get("agents"))
         if agent_eval.get("baseline"):
             console.print(escape_markup(baseline_description(agent_eval["baseline"])))
-        selection = agent_eval.get("case_selection") or (
-            agent_eval["summary"].get("case_selection") if isinstance(agent_eval.get("summary"), dict) else None
+        selection = (
+            agent_eval.get("case_selection")
+            or (agent_eval["summary"].get("case_selection") if isinstance(agent_eval.get("summary"), dict) else None)
+            or (
+                agent_eval["run_config"].get("case_selection")
+                if isinstance(agent_eval.get("run_config"), dict)
+                else None
+            )
         )
         if selection_line := partial_case_selection_line(selection):
-            console.print(f"  [yellow]{escape_markup(selection_line)}[/yellow]")
+            console.print(f"  [yellow]{escape_markup(selection_line)}[/yellow]", soft_wrap=True)
         verdict = agent_eval.get("verdict", "unknown")
         best_agent = agent_eval.get("best_agent")
         multiple_agents = isinstance(agent_eval.get("agents_run"), list) and len(agent_eval["agents_run"]) > 1

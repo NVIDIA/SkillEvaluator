@@ -43,6 +43,9 @@ All notable changes to SkillEvaluator are documented in this file.
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of
   `0.9999999999999999` below a rate of 1, in `grader-validation.json`.
+- Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
+  answer instead of silently accepting the first object. A single fenced answer
+  followed by explanatory prose remains accepted.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -213,6 +216,14 @@ All notable changes to SkillEvaluator are documented in this file.
   property, or a property with a null `description`. It stopped with a
   traceback instead, so no operations were listed. A boolean schema is listed
   as `"schema": true` or `"schema": false`, as for parameters.
+- The Markdown report's Passed count and result headings follow each result's
+  status. A completed Tier 3 run with a FAIL verdict, or a graded result with a
+  confirmed failure, is no longer counted as both passed and failed or headed
+  with ✅, and an INCONCLUSIVE Tier 3 run counts as incomplete instead of
+  passed.
+
+- Preserve literal backslashes in POSIX file names in SARIF and JUnit report
+  locations, matching GitHub annotations while retaining Windows-style input support.
 
 ## 1.4.0 - 2026-12-02
 

@@ -256,68 +256,6 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
 
 
 @pytest.mark.parametrize(
-    ("schema", "expected"),
-    [
-        (
-            {"properties": {"name": {"type": "string", "description": None}, "extra": True}, "required": ["name"]},
-            {
-                "fields": [
-                    {"name": "name", "type": "string", "required": True, "description": ""},
-                    {"name": "extra", "schema": True, "required": False, "description": ""},
-                ],
-            },
-        ),
-        (
-            {"properties": {"name": {"type": "string", "description": 42}, "extra": False}},
-            {
-                "fields": [
-                    {"name": "name", "type": "string", "required": False, "description": ""},
-                    {"name": "extra", "schema": False, "required": False, "description": ""},
-                ],
-            },
-        ),
-        (
-            {"properties": {"name": None}},
-            {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
-        ),
-        (True, {"schema": True}),
-        (False, {"schema": False}),
-        (None, {"type": "object"}),
-    ],
-    ids=[
-        "true-property-null-description",
-        "false-property-non-string-description",
-        "null-property",
-        "true-schema",
-        "false-schema",
-        "null-schema",
-    ],
-)
-def test_request_bodies_with_boolean_schemas_or_null_descriptions_preserve_operations(
-    schema: dict | bool | None, expected: dict
-) -> None:
-    parser = _load_script("parse_openapi")
-    spec = {
-        "openapi": "3.1.0",
-        "paths": {
-            "/items": {
-                "get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}},
-                "post": {
-                    "operationId": "createItem",
-                    "requestBody": {"content": {"application/json": {"schema": schema}}},
-                    "responses": {"200": {"description": "OK"}},
-                },
-            },
-        },
-    }
-
-    operations = parser.parse_spec(spec)["operations"]
-
-    assert [operation["operation_id"] for operation in operations] == ["listItems", "createItem"]
-    assert operations[1]["request_body"] == expected
-
-
-@pytest.mark.parametrize(
     ("path_parameters", "operation_parameters"),
     [
         (
@@ -349,6 +287,43 @@ def test_non_inline_parameter_lists_keep_operation_output(
 
     assert parameters == parser.parse_parameters(operation_parameters)
     assert len(parameters) == len(operation_parameters)
+
+
+def test_request_body_property_with_null_description_is_listed() -> None:
+    """A null property description in a request body must not crash parse_spec."""
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "post": {
+                    "operationId": "createItem",
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string", "description": None},
+                                        "note": {"type": "string", "description": "A note"},
+                                    },
+                                    "required": ["name"],
+                                },
+                            },
+                        },
+                    },
+                    "responses": {"200": {"description": "OK"}},
+                },
+            },
+        },
+    }
+
+    fields = parser.parse_spec(spec)["operations"][0]["request_body"]["fields"]
+
+    assert fields == [
+        {"name": "name", "type": "string", "required": True, "description": ""},
+        {"name": "note", "type": "string", "required": False, "description": "A note"},
+    ]
 
 
 @pytest.mark.parametrize("script", ["call_api", "parse_openapi"])

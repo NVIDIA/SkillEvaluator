@@ -9,9 +9,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
-  Tier 3 live agents and the Tier 3 judge do not accept this provider. The
-  provider is used only when selected explicitly: `AIMLAPI_API_KEY` does not
-  take part in auto-selection or turn on Tier 1 LLM checks by default.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `AIMLAPI_API_KEY` does not take part in auto-selection or turn on
+  Tier 1 LLM checks by default.
 
 - Add `discoverability.name_too_short` to the `--quality-config` file. It sets
   `points`, `message`, `suggestion` and `min_chars` for the check that a skill's

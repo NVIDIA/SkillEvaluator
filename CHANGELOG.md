@@ -438,6 +438,11 @@ All notable changes to SkillEvaluator are documented in this file.
   it shows its errors and findings table, without the error and warning counts
   it stored while it passed, and the line on referenced artifacts SkillSpector
   could not completely inspect.
+- The calculator reference skill reports a conversion or percentage whose
+  number or result is beyond the floating-point range (about 1.8e308) as
+  `Error: number is outside the floating-point range` or
+  `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
+  instead, such as `inf celsius = inf fahrenheit`.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.

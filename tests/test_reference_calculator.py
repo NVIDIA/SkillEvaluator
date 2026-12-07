@@ -169,6 +169,24 @@ def test_int_operands_outside_float_range_are_reported(expression: str) -> None:
     assert result.stderr.strip() == "Error: number is outside the floating-point range"
 
 
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        pytest.param(f"1{'0' * 400} celsius to fahrenheit", "number is outside the floating-point range", id="unit"),
+        pytest.param(f"1{'0' * 400}% of 0", "number is outside the floating-point range", id="percent"),
+        pytest.param(f"10% of 1{'0' * 400}", "number is outside the floating-point range", id="base"),
+        pytest.param(f"15{'0' * 307} miles to km", "result is too large", id="converted"),
+        pytest.param(f"1{'0' * 308}% of 1{'0' * 308}", "result is too large", id="percentage"),
+    ],
+)
+def test_conversions_and_percentages_stay_in_float_range(expression: str, message: str) -> None:
+    result = _calc(expression)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.strip() == f"Error: {message}"
+
+
 def test_non_real_results_are_rejected() -> None:
     result = _calc("(-8)**(1/3)")
 

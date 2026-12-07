@@ -47,6 +47,10 @@ All notable changes to SkillEvaluator are documented in this file.
   two or more fenced case arrays, even identical ones, is now treated as
   ambiguous instead of using the first one, so it falls back like any other
   unusable reply. A reply with no single clear JSON value still fails as before.
+- `tier3 validate-grader` reports a Wilson 95% interval that contains an
+  observed rate of 0 or 1. Floating-point rounding could leave a lower bound
+  such as `5.6e-17` above a rate of 0, or an upper bound of
+  `0.9999999999999999` below a rate of 1, in `grader-validation.json`.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
@@ -144,6 +148,12 @@ All notable changes to SkillEvaluator are documented in this file.
   line that starts with a comment marker is skipped (`#` in Python, shell, and
   Ruby, `//` in the other languages); block comments are scanned. Accept a
   reviewed value with `--pii-waivers`.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  `summary`, request body `content`, `application/json` media type or body
+  schema `required` is `null`. Each stopped the run with a traceback, so no
+  operations were listed. A null summary is listed as `""`, a body with null
+  content as `{"type": "object"}` like a body without content, and a
+  `required` that is not a list marks no field as required.
 - The PII check scans a long line of dot-separated numbers, such as SVG path
   data in a minified bundle, that holds many IPv4-shaped values: a 25 KB line
   takes a few seconds. The time grows with the square of the line length, so a

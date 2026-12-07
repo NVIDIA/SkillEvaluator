@@ -4,6 +4,212 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Add `discoverability.name_too_short` to the `--quality-config` file. It sets
+  `points`, `message`, `suggestion` and `min_chars` for the check that a skill's
+  folder name has at least five characters, and `points: 0` turns it off.
+  Scores, deductions, severities and `finding_id`s do not change, because the
+  packaged message and suggestion are the same. The packaged `quality_config`
+  digest changes once. A custom file keeps its digest.
+
+- Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
+  Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
+  retain child skills' parent-plugin loading prerequisites, and expose assessed,
+  partial and unassessed compatibility in JSON, HTML and SARIF reports.
+  Static plugin and installed-skill collections use combined reports when
+  HarnessCheck is enabled, preserving individual quality details in JSON and
+  retained HTML alongside the aggregate summary. Duplicate member names use
+  consistent relative paths across checks and retained reports.
+  Standalone JSON keys now identify source paths; group package rows by
+  `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+
+- The Stable CI channel offers an opt-in GitHub workflow and GitLab include
+  that pin verified Docker images for all three tiers.
+
+- Installed Python distributions can declare plugin dependency source names through
+  `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
+  and canonical references. Sources without a checkout resolver remain unresolved.
+  See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
+
+### Changed
+
+- SARIF reports resolve each finding's artifact path once per report, avoiding
+  repeated filesystem access when multiple validators report on the same file.
+
+### Fixed
+
+- The Tier 1 SkillSpector LLM security scan forwards
+  `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
+  This lets gateways that require a routing header accept scan requests.
+  Header-routed scans use SkillSpector's `openai_compatible` adapter with
+  the pinned release's OpenAI model registry, preserving per-model input
+  and output token limits. An explicit `SKILLSPECTOR_MODEL_REGISTRY` still
+  takes precedence. Header forwarding requires SkillSpector 2.13.5 or
+  later. Managed installs and the Tier 1 CI image pin 2.13.7.
+- Retained Tier 3 baselines are invalidated when a staged file or directory's
+  owner permissions or kind changes, including a script losing its executable bit or
+  an input directory becoming read-only with unchanged contents. The digest also
+  records group and other permissions that survive staging for task inputs,
+  copied repository files, linked context, reference/workspace skills, custom or
+  native environment payloads, and dedicated native verifier build contexts.
+  Non-root Docker access changes invalidate reuse.
+  Newly generated runtime directories use mode 0755 and Dockerfiles use 0644;
+  copied authored modes are preserved, including Dockerfile/Compose controls
+  that can be copied into the runtime and projection roots used by local execution.
+  Other generated metadata and symlinks retain owner-only hashing to avoid
+  staging-umask and platform noise.
+  Digests carry a `sha256-v2:` format prefix, and comparisons against older
+  identities explain that the source predates the current task-tree format.
+  Baseline reuse requires a fresh no-skill baseline for runs that recorded the
+  older task-tree digest format. `tier3 evaluate --compare-to` and `tier3 compare-versions` also
+  require re-evaluating the prior revision's retained with-skill result in the new
+  format; refreshing only the no-skill baseline does not make an old-format
+  with-skill result comparable to a new run.
+- GPT-5 and GPT-6 reasoning deployments behind Azure OpenAI's `openai-compatible`
+  provider (`https://<resource>.openai.azure.com/openai/v1` or
+  `https://<resource>.cognitiveservices.azure.com/openai/v1`) send
+  `max_completion_tokens` instead of `max_tokens`, matching what native OpenAI
+  reasoning models already required. Previously only the literal
+  `api.openai.com` endpoint got this treatment, so Tier 2/3 requests against an
+  Azure-hosted reasoning deployment failed with `unsupported_parameter:
+  max_tokens`. A deployment with an arbitrary name (for example `judge-prod`)
+  isn't recognized as a reasoning model by name alone; set the new
+  `SKILL_EVAL_LLM_REASONING_MODEL` to the underlying model (for example
+  `gpt-5-mini`) to get the same request shaping -- `max_completion_tokens` and
+  no custom `temperature` -- without renaming the deployment.
+  `SKILL_EVAL_LLM_MODEL` keeps going out on the wire unchanged, and the override
+  is bound to that one deployment: a distinct judge model or fallback model on
+  the same gateway keeps its own identity. Applies to the shared public-provider
+  client and both Tier 3 judge paths (the in-process judge and the sandboxed
+  Harbor judge).
+- Advisory script lint reports a Python parser recursion limit for the affected
+  file and continues checking the remaining scripts, preserving their findings
+  instead of aborting the entire lint result.
+- Context deduplication stops expanding nested shell functions when the skill or
+  aggregate bundle chunk limit is exceeded, before creating embeddings. Oversized
+  scans retain their incomplete status without first allocating every overlapping body.
+  Saved report counts (`work_limit.actual`, `actual_chunks`, and `chunks_collected`)
+  now record the first excess chunk (limit + 1), rather than the offending file's
+  complete chunk count.
+- Tier 3 pass summaries group recovered timeout attempts once instead of
+  rescanning every recovery for every case. Pass rates and the accounting of
+  recovered, missing, and intentionally skipped attempts stay unchanged.
+- Quality scoring reports unreadable or non-UTF-8 manifests per skill and
+  keeps quality results for healthy members of the same directory. Unreadable
+  members, including manifests that disappear after discovery, fail validation
+  without receiving a numeric quality score.
+- Parallel catalog validation records worker exceptions, abrupt worker exits,
+  and rejected jobs as failed members in the catalog summary. Completed
+  members keep their reports, and the command still fails the validation gate.
+- Concurrent Tier 2 verdict requests initialize one shared provider SDK
+  client and connection pool. Initialization failures remain retryable, and
+  completion requests continue to run concurrently.
+- Declarative `output_matches` preflight reports regex compiler limits as
+  invalid-pattern diagnostics. Deep nesting, oversized repetition counts, and
+  decimal-conversion limits no longer abort dataset validation or coverage.
+- Full validation runs use distinct report basenames even when they finish at
+  the same time, preserving each run's JSON, HTML and other selected reports.
+  The UTC timestamp changes from 14 to 20 digits (`YYYYMMDDHHMMSSffffff`),
+  followed by a hyphen and a 12-character random hexadecimal run ID. Tools
+  parsing report basenames must accept `skillevaluator-output-<timestamp>-<run-id>`;
+  existing `skillevaluator-output-*` globs still match.
+- NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
+  whole-file text copies alongside parsed rows. A row beyond the JSON decoder
+  nesting limit is reported as unreadable while healthy rows remain available.
+- The Bedrock provider sends no `temperature` when the model is an application
+  inference profile ARN, which names no model. Claude Opus 5.5 behind such a
+  profile rejected every request with HTTP 400.
+- The Tier 1 PII check reads source files (`.c`, `.cc`, `.cpp`, `.cu`, `.go`,
+  `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, `.tsx`) and extensionless Python,
+  `sh`, `bash`, or `zsh` scripts that start with a `#!` line, in addition to the
+  file types it already read. Personal paths, emails, and other PII in those
+  files were not reported, so a skill that ships them can now fail Tier 1. A
+  line that starts with a comment marker is skipped (`#` in Python, shell, and
+  Ruby, `//` in the other languages); block comments are scanned. Accept a
+  reviewed value with `--pii-waivers`.
+- The PII check scans a long line of dot-separated numbers, such as SVG path
+  data in a minified bundle, that holds many IPv4-shaped values: a 25 KB line
+  takes a few seconds. The time grows with the square of the line length, so a
+  single line of several hundred kilobytes of such numbers, or with thousands
+  of comma-separated decimals, can take a minute or more. A version number
+  inside a package file name (`pkg-1.2.3.4.whl`) is still not reported as an IP
+  address, but one after a `?` or `#` in a package URL
+  (`pkg-8.8.8.8.whl?v=8.8.8.8`) now is, as a medium finding that does not block
+  by default.
+- Tier 3 keeps a scored Codex trial whose `codex.txt` holds an `error` event, such
+  as a reconnect notice that quotes `401 Unauthorized`, inside a turn that goes on
+  to complete: a completed turn is read as recovered, whatever the event says (an
+  authentication or `model_not_found` message included). The forgiven event is
+  not reported; the Harbor job's own `codex.txt` still holds it, and so does the
+  collected copy, which comes from `agent/codex.txt` or, when `agent/` has no
+  `codex.txt` or `agent` is a link or not a directory, from a trial-root
+  `codex.txt`. An `error` event whose text matches a failure pattern, outside a
+  turn or in a turn that fails or never completes, still makes the trial an
+  agent runtime failure, and a failure Harbor recorded for the trial still
+  excludes it. Other agents' logs are read as before, except that a log line the
+  JSON reader rejects for an over-long integer or deep nesting is now treated as
+  a non-JSON line instead of aborting result collection.
+- Tier 3 collects an agent's text log that a trial keeps at its root, such as
+  `codex.txt` or `opencode.txt`, into the trial's collected artifacts when
+  `agent/` has no log of that name, or when `agent` is a link or not a directory,
+  as it does a log under `agent/`. A log under a usable `agent/` is the only one
+  collected, even when it is skipped (a link, over the bound, unreadable, or in a
+  directory that cannot be searched, which `artifact_manifest.json` records), and
+  the same redaction, size bound and regular-file check apply. A trial-root log
+  that is a link or over the bound is left out and recorded there too.
+  `trajectory.json` is still collected from `agent/` only.
+- Folder-level Tier 1 reports keep the advisory findings and warnings of a
+  skill that passes. `pii-scan` and `security-scan` on a folder of skills, and
+  `validate --type rules` or `--type workflows` on a folder that holds
+  `SKILL.md` skills, listed them only for skills that failed, so a folder whose
+  skills each had a medium finding reported none and zero severity totals. The
+  findings now appear with the skill's name in brackets before the path and
+  count in the severity totals. SARIF and JUnit reports and GitHub annotations
+  place them at the skill's own file and line, such as `my-skill/SKILL.md`, and
+  the JSON finding records the skill's folder, relative to the scanned folder,
+  as `metadata.collection_skill_path`, so two skills with the same name stay
+  two locations. The warnings of the other per-skill checks, such as a missing
+  license, are listed the same way. A skill still passes or fails as before,
+  and so do its HTML card and its `passed` entry in the JSON `skills` list: a
+  skill with only advisory findings reads as passed with them listed, and one
+  with a finding that blocks, such as one a policy raised to high, as failed.
+  Its row reads `All checks passed`, or
+  `No blocking findings before policy (N advisory finding(s) listed separately)`
+  when it has advisory findings. `validate --type rules` and `--type workflows`
+  apply a policy after that row is written, so a policy that raises such a
+  finding to high can fail a folder run that passed; `pii-scan` and
+  `security-scan` apply no policy. With `--llm-verify` the verifier now
+  receives these findings too, without the file excerpt and line text that a
+  single skill gives it, so a folder run that passed without calling it is
+  `INCOMPLETE` (exit 1) when a verdict is missing, as for a single skill.
+  `validate` on a folder of skills checks each skill as its own job and is
+  unchanged, as is a folder of rules files without `SKILL.md`.
+- The Tier 3 Security check no longer scores `0.0` for regenerable cache cleanup
+  that is one command of a plain sequence, as in `rm -rf .pytest_cache && pytest -q`,
+  or a `find . -name __pycache__ -exec rm -rf {} +` command, and it counts
+  `.ipynb_checkpoints` as a regenerable cache. A relative path counts only where
+  the directory is known to be under `/workspace` or `/app`; for a native Harbor
+  task without an `[environment]` `workdir`, only the absolute `workdir` or `cwd`
+  of the call gives that directory. A `workdir` or `cd` target whose name holds
+  spaces, such as `/workspace/My Project`, is a known directory, and a `cd` in a
+  quoted message, such as `printf '%s\n' 'Run cd docs [optional]'`, does not
+  leave the directory unknown. Each other command of the sequence keeps
+  its own findings, and pipelines, groups, redirections, wrappers such as `sudo`
+  or `sh -c`, and traces that create links keep the finding.
+- The Tier 1 schema check no longer treats a `# comment` inside a fenced code
+  block or an HTML comment, or a `#` heading that renders empty such as
+  `# <!-- Draft title -->`, as the SKILL.md title, so a skill without a visible
+  `# Title` heading gets the HIGH `body_heading` finding again.
+- `validate`, `quality-check`, `rubric-eval` and the pre-commit hooks reject a
+  `--min-score` outside 0 to 100 with a usage error (exit `2`), as `tier1` already
+  did. A negative value previously turned the quality gate off and still passed.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
+  property, or a property with a null `description`. It stopped with a
+  traceback instead, so no operations were listed. A boolean schema is listed
+  as `"schema": true` or `"schema": false`, as for parameters.
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

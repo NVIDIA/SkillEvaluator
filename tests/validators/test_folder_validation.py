@@ -3,10 +3,15 @@
 
 """Tests for folder-level validation functionality."""
 
+import json
+import re
 import shutil
+import xml.etree.ElementTree as ET
 
 import pytest
+from click.testing import CliRunner
 
+from skillevaluator.cli import cli
 from skillevaluator.validators.hygiene import HygieneValidator
 from skillevaluator.validators.schema import SchemaValidator
 from skillevaluator.validators.security import SecurityValidator
@@ -151,6 +156,75 @@ Contact: john.doe@personal.com
         # Check that we found PII in the second skill
         pii_errors = [e for e in result.errors + result.warnings if "pii-skill" in e.lower()]
         assert len(pii_errors) > 0
+
+    @pytest.mark.parametrize("rels", [("alpha", "beta"), ("service-a/setup", "service-b/setup")])
+    def test_pii_scan_folder_report_lists_advisories_of_passing_skills(self, tmp_path, monkeypatch, rels):
+        """A folder's merged PII report totals the advisories its passing skills report on their own."""
+        monkeypatch.setattr("skillevaluator.cli.resolve_git_root", lambda _path: tmp_path)
+        skills_dir = tmp_path / "skills"
+        for rel in rels:
+            (skills_dir / rel).mkdir(parents=True)
+            (skills_dir / rel / "SKILL.md").write_text(
+                "---\nname: demo\ndescription: Demo\n---\n\nCall 415-555-0134 for help.\n", encoding="utf-8"
+            )
+
+        def scan(target, reports):
+            args = ["pii-scan", str(target), "-r", "json,html,sarif,junit,github", "-o", str(reports)]
+            result = CliRunner().invoke(cli, args)
+            assert result.exit_code == 0, result.output
+            return json.loads((reports / "skillevaluator-pii.json").read_text(encoding="utf-8")), result.output
+
+        single, _ = scan(skills_dir / rels[0], tmp_path / "single")
+        folder, annotations = scan(skills_dir, tmp_path / "folder")
+
+        assert (single["severity_counts"]["medium"], single["total_warnings"]) == (1, 1)
+        assert (folder["overall_status"], folder["severity_counts"]["medium"], folder["total_warnings"]) == (
+            "passed",
+            2,
+            2,
+        )
+        findings = folder["results"][0]["findings"]
+        assert [f["file_path"] for f in findings] == [f"[{rel}] SKILL.md" for rel in rels]
+
+        # SARIF, JUnit and GitHub name each skill's file under the Git root, not the "[skill]" label: skills of one name
+        # stay apart.
+        files = [f"skills/{rel}/SKILL.md" for rel in rels]
+        sarif = json.loads((tmp_path / "folder" / "skillevaluator-pii.sarif.json").read_text(encoding="utf-8"))
+        spots = [r["locations"][0]["physicalLocation"] for r in sarif["runs"][0]["results"]]
+        junit = ET.parse(tmp_path / "folder" / "skillevaluator-pii.junit.xml")
+        cases = [(c.get("file"), c.get("line")) for c in junit.iter("testcase") if c.get("file")]
+        assert [(p["artifactLocation"]["uri"], p["region"]["startLine"]) for p in spots] == [(f, 6) for f in files]
+        assert cases == [(f, "6") for f in files]
+        assert re.findall(r"^::warning file=([^,]+),line=(\d+),", annotations, re.MULTILINE) == cases
+        assert len({f["occurrence_id"] for f in findings}) == folder["finding_counts"]["distinct_occurrences"] == 2
+
+        # The skills pass with their advisories listed: the JSON roll-up and every HTML card read pass.
+        card = r'<div class="skill-card" data-skill-status="(\w+)"'
+        html = (tmp_path / "folder" / "skillevaluator-pii.html").read_text(encoding="utf-8")
+        assert set(re.findall(card, html)) == {"pass"} and {s["passed"] for s in folder["skills"]} == {True}
+        assert len(re.findall(card, html)) == len(rels)
+        assert [s["name"] for s in folder["skills"]] == list(rels)
+        assert sum(s["issue_count"] for s in folder["skills"]) == 2
+
+        # A policy that raises the advisories fails the run. Each skill's row then states only its pre-policy outcome.
+        policy = tmp_path / "policy.yaml"
+        policy.write_text("severity_overrides:\n  PII.phone_numbers: high\n", encoding="utf-8")
+        gated = tmp_path / "gated"
+        args = ["validate", str(skills_dir), "--type", "rules", "--tiers", "1", "--checks", "pii", "-o", str(gated)]
+        assert CliRunner().invoke(cli, [*args, "--policy", str(policy), "-r", "json,html"]).exit_code == 1
+        report = json.loads(next(gated.glob("*.json")).read_text(encoding="utf-8"))
+        rows = [row["message"] for row in report["results"][0]["success_details"] if row["check"] != "skill_discovery"]
+        assert (report["overall_status"], report["severity_counts"]["high"]) == ("failed", 2)
+        assert set(re.findall(card, next(gated.glob("*.html")).read_text(encoding="utf-8"))) == {"fail"}
+        assert rows == ["No blocking findings before policy (1 advisory finding(s) listed separately)"] * 2
+
+        # --llm-verify sends those findings to the verifier too: with no verdicts back, the folder is incomplete.
+        monkeypatch.setattr("skillevaluator.inference.FindingVerifier.verify", lambda *_: {})
+        verified = tmp_path / "verified"
+        args = ["pii-scan", str(skills_dir), "--llm-verify", "-r", "json", "-o", str(verified)]
+        assert CliRunner().invoke(cli, args).exit_code == 1
+        report = json.loads((verified / "skillevaluator-pii.json").read_text(encoding="utf-8"))
+        assert (report["overall_status"], report["incomplete_scans"]) == ("incomplete", ["llm-verification"])
 
     def test_hygiene_validator_multiple_skills(self, tmp_path):
         """Test HygieneValidator with folder containing multiple skills."""

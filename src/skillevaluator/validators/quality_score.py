@@ -399,11 +399,21 @@ class QualityScoreValidator(ValidatorBase):
 
         result = ValidationResult(validator_name="QUALITY", validator_description=self.description)
         all_quality: list[dict] = []
+        labels = self._member_labels(root, skill_dirs)
         for skill_dir in skill_dirs:
             sub = self._validate_single_skill(skill_dir)
-            result.merge_with_prefix(sub, skill_dir.name)
+            name = labels[skill_dir]
+            if not sub.gate_failures:
+                # Policy can raise or lower these findings after aggregation.
+                # Independent score/parse gates must keep their failing member.
+                for finding in sub.findings:
+                    finding.metadata.update(
+                        collection_skill=name,
+                        collection_skill_path=skill_dir.resolve().relative_to(root.resolve()).as_posix(),
+                    )
+            result.merge_with_prefix(sub, name)
             if sub.metadata.get("quality_scores"):
-                all_quality.append(sub.metadata["quality_scores"])
+                all_quality.append({**sub.metadata["quality_scores"], "skill_name": name})
 
         if all_quality:
             result.metadata["quality_scores_all"] = all_quality
@@ -446,12 +456,18 @@ class QualityScoreValidator(ValidatorBase):
                     check_name="skill_manifest",
                     message="SKILL.md not found",
                     file_path=str(skill_path),
+                    metadata={"severity_locked": True},
                 )
             )
-            result.metadata["quality_scores"] = qs.to_dict()
             return result
 
-        content = manifest.read_text(encoding="utf-8-sig")
+        try:
+            content = manifest.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            result.fail_gate(
+                f"Cannot compute quality score for {manifest}: could not read the manifest as UTF-8 text ({exc})"
+            )
+            return result
         lines = content.split("\n")
 
         try:
@@ -820,13 +836,9 @@ class QualityScoreValidator(ValidatorBase):
             dim.deduct(purpose["points"], "info", purpose["message"], purpose["suggestion"])
 
         sn = qs.skill_name
-        if len(sn) < 5:
-            dim.deduct(
-                10,
-                "warning",
-                f"Skill name very short: '{sn}'",
-                "Use descriptive names like 'crypto-utils' not 'crypto'",
-            )
+        name_short = self.quality_config["discoverability"]["name_too_short"]
+        if name_short["points"] and len(sn) < name_short["min_chars"]:
+            dim.deduct(name_short["points"], "warning", f"{name_short['message']}: '{sn}'", name_short["suggestion"])
         if not re.match(r"^[a-z][a-z0-9_-]*$", sn):
             dim.deduct(
                 10,

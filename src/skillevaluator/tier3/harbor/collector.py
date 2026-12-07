@@ -716,8 +716,32 @@ def validate_harbor_job_result(
 def _read_json_text(text: str) -> Any:
     try:
         return json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # bad JSON, an integer over the digit limit, or nesting too deep
         return None
+
+
+def _json_event_type(line: str) -> str:
+    """Return the casefolded ``type`` of a log line that is a JSON object, else an empty string."""
+    event = _read_json_text(line.strip())
+    return str(event.get("type") or "").casefold() if isinstance(event, dict) else ""
+
+
+def _recovered_error_indexes(event_types: list[str]) -> set[int]:
+    """Return the indexes of ``error`` events inside a Codex turn that then completed.
+
+    Codex reports a reconnect as an ``error`` event mid-turn, and the turn still completes.
+    """
+    recovered: set[int] = set()
+    pending: list[int] = []
+    last_turn_event = ""
+    for index, event_type in enumerate(event_types):
+        if event_type == "error":
+            pending.append(index)
+        elif event_type in {"turn.started", "turn.completed", "turn.failed"}:
+            if event_type == "turn.completed" and last_turn_event == "turn.started":
+                recovered.update(pending)
+            pending, last_turn_event = [], event_type
+    return recovered
 
 
 def _text_contains_agent_runtime_failure(text: str) -> str:
@@ -925,9 +949,11 @@ def _agent_log_runtime_failure_reason(
         text = _read_bounded_text(path)
         if text is None:
             continue
-        for line in text.splitlines():
-            parsed = _read_json_text(line.strip())
-            if not isinstance(parsed, dict) or str(parsed.get("type") or "").casefold() != "error":
+        lines = text.splitlines()
+        event_types = [_json_event_type(line) for line in lines]
+        recovered = _recovered_error_indexes(event_types) if path.name == "codex.txt" else set()
+        for index, line in enumerate(lines):
+            if event_types[index] != "error" or index in recovered:
                 continue
             reason = _text_contains_agent_runtime_failure(line)
             if reason:
@@ -1419,15 +1445,25 @@ def _copy_trial_artifacts(
 ) -> list[str]:
     copied: list[str] = []
     manifest: dict[str, Any] = {"copied": [], "skipped": []}
+
+    def copy_one(src: Path, artifact_name: str) -> bool | None:
+        """Copy one artifact; None when ``src`` is absent, else whether it was copied."""
+        try:
+            src.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            pass  # present but not statable: the copy below records stat_failed
+        ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
+        if ok:
+            copied.append(artifact_name)
+            manifest["copied"].append(record)
+        elif record:
+            manifest["skipped"].append(record)
+        return ok
+
     for artifact_name in TRIAL_DIAGNOSTIC_ARTIFACTS:
-        src = trial_dir / artifact_name
-        if src.exists() or src.is_symlink():
-            ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
-            if ok:
-                copied.append(artifact_name)
-                manifest["copied"].append(record)
-            elif record:
-                manifest["skipped"].append(record)
+        copy_one(trial_dir / artifact_name, artifact_name)
 
     agent_logs = trial_dir / "agent"
     try:
@@ -1441,18 +1477,16 @@ def _copy_trial_artifacts(
         stat_is_link_or_reparse(agent_logs_metadata) or not stat.S_ISDIR(agent_logs_metadata.st_mode)
     ):
         manifest["skipped"].append({"name": "agent", "reason": "not_regular_directory"})
-    elif agent_logs_metadata is not None:
-        for artifact_name in AGENT_LOG_ARTIFACTS:
-            if artifact_name == "trajectory.json" and not include_root_trajectory:
-                continue
-            src = agent_logs / artifact_name
-            if src.exists() or src.is_symlink():
-                ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
-                if ok:
-                    copied.append(artifact_name)
-                    manifest["copied"].append(record)
-                elif record:
-                    manifest["skipped"].append(record)
+        agent_logs_metadata = None
+    for artifact_name in AGENT_LOG_ARTIFACTS:
+        if artifact_name == "trajectory.json" and not include_root_trajectory:
+            continue
+        if agent_logs_metadata is not None and copy_one(agent_logs / artifact_name, artifact_name) is not None:
+            continue
+        # A trial can keep a text log at its root instead of agent/. When agent/ is usable, a log under it is
+        # the only one collected, even when it is skipped; trajectory.json has no trial-root fallback.
+        if artifact_name != "trajectory.json":
+            copy_one(trial_dir / artifact_name, artifact_name)
     if manifest["skipped"]:
         _write_artifact_manifest(trial_out, manifest)
     return copied
@@ -5307,6 +5341,11 @@ def _pass_summary(
 
     published_case_ids = set(case_order[:PUBLISHED_CASE_DETAILS_MAX])
     published_attempt_details = 0
+    recovered_by_case: dict[str, list[dict[str, Any]]] = {}
+    for item in recovered_attempts or []:
+        recovered_case = item["case_id"]
+        if isinstance(recovered_case, str):
+            recovered_by_case.setdefault(recovered_case, []).append(item)
 
     for entry_id in case_order:
         attempts = grouped.get(entry_id, [])
@@ -5371,7 +5410,8 @@ def _pass_summary(
             security_failed_cases += int(security_failed)
         if is_expected_case:
             attempts_used += len(attempts)
-        recovered_count = sum(item["case_id"] == entry_id for item in (recovered_attempts or []))
+        case_recovered = recovered_by_case.get(entry_id, [])
+        recovered_count = len(case_recovered)
         expected_attempt_count = (
             expected_attempts_by_case.get(entry_id, n_attempts) if expected_attempts_by_case is not None else n_attempts
         )
@@ -5385,11 +5425,7 @@ def _pass_summary(
                 _unscored_attempts_before_first_pass(
                     first_pass_attempt,
                     scored_ordinals,
-                    {
-                        item["attempt"]
-                        for item in recovered_attempts or []
-                        if item["case_id"] == entry_id and type(item["attempt"]) is int
-                    },
+                    {item["attempt"] for item in case_recovered if type(item["attempt"]) is int},
                     (expected_attempt_ordinals_by_case or {}).get(entry_id),
                 ),
             )

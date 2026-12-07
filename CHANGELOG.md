@@ -48,7 +48,9 @@ All notable changes to SkillEvaluator are documented in this file.
   `--json PATH` writes the diff. Unreadable,
   non-report, or incomplete input (an unfinished scan, a failed rubric run, a
   live Tier 3 run that did not finish, a result rated incomplete, or quality
-  without a score) exits 2. A version mismatch warns and still
+  without a score) exits 2. With `--fail-on-new` it also exits 2 when no
+  validator ran in both reports, since no finding could be compared.
+  A version mismatch warns and still
   compares. A finding whose line moved, or a scan from another checkout
   directory, stays unchanged. Findings from validators that only one report ran
   (or that the other report cleanly skipped) are excluded from `new` and `fixed`

@@ -27,6 +27,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.
 
+- Set `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` to run all-tier GitLab checks
+  and keep report artifacts with existing pipeline includes. The setting
+  skips the trusted MR feedback request job. It needs a template from a
+  release after v1.4.0; older pins ignore it, so use the job override in the
+  setup guide with those.
+  [GitLab setup](ci/templates/all-tiers/README.md#run-checks-with-existing-includes)
+
 - Installed Python distributions can declare plugin dependency source names through
   `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
   and canonical references. Sources without a checkout resolver remain unresolved.
@@ -36,6 +43,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.
+
+- The all-tier GitLab include no longer sets `GIT_DEPTH: 0` and
+  `PYTHON_DOTENV_DISABLED: 1` for the whole pipeline. They now apply only to
+  the SkillEvaluator evaluation jobs. After you update the pin, your other
+  jobs use the project's clone depth and dotenv behavior again; set
+  `GIT_DEPTH: 0` on any job that needs full history.
 
 ### Fixed
 

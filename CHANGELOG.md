@@ -52,6 +52,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- With `--stop-on-pass`, a Tier 3 attempt that failed with a rate limit, a
+  provider overload, a closed provider connection or a network failure
+  (`ApiRateLimitError`, `ApiOverloadedError`, `ApiConnectionClosedError` or
+  `NetworkConnectionError`) no longer fails its agent when a later attempt of
+  the same case scores, even when its agent log shows the provider error
+  (such as `API Error: 429`). An agent timeout was already recovered this way,
+  but a recovered timeout whose agent log shows a provider error still fails.
+  Before, the agent's with-skill score was withheld and the run failed even
+  though the retry had run and scored. The failed attempt is never scored, nor is any
+  verifier or security result it recorded, and stays in
+  `recovered_trial_failures` under its own type. The HTML **Attempt Details**
+  row reads `A1: transient failure, recovered`, and `tier3 evaluate` and the
+  reports count it as a failed attempt, not a timeout. Harbor picks these types
+  by matching the failed command's output, so a skill whose own script crashes
+  with matching output (for example `Connection refused`) is recovered too.
+  Every other failure (non-zero agent exit, authentication, model, usage-limit,
+  setup or verifier errors) and every run without `--stop-on-pass` still fails
+  as before. A baseline with such a recovered failure beside agent timeouts is
+  still not tolerated by `--tolerate-baseline-timeouts`.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

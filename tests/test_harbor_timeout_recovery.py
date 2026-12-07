@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Timeout recovery uses native Harbor evidence, never a fabricated reward."""
+"""Recovery of a timeout or transient provider failure uses native Harbor evidence, never a fabricated reward."""
 
 from __future__ import annotations
 
@@ -26,8 +26,8 @@ from skillevaluator.evaluation.tier3_report import (
 from skillevaluator.reporting import HTMLReporter
 from skillevaluator.tier3.harbor.collector import (
     _pass_summary,
+    _recovery_kind,
     _shared_metric_scorer,
-    _timeout_recovered_by,
     collect_harbor_results,
     harbor_timeout_job_recovered,
 )
@@ -86,8 +86,31 @@ def test_pass_summary_recovery_uses_shared_score_and_physical_ordinal(shared_val
     assert case["attempts_missing"] == int(not passed)
 
 
-def native_attempt(root: Path, attempt: int, *, timeout: bool = False, reward: float = 1.0) -> Path:
-    job = root / f"demo-opencode-with-case-a-attempt{attempt:03d}"
+TRANSIENT_ERRORS = ["ApiRateLimitError", "NetworkConnectionError", "ApiOverloadedError", "ApiConnectionClosedError"]
+RECOVERABLE_ERRORS = ["AgentTimeoutError", *TRANSIENT_ERRORS]
+# Agent failures that a later scored attempt must not recover.
+STRICT_ERRORS = [
+    "NonZeroAgentExitCodeError",
+    "AgentAuthenticationError",
+    "ModelNotFoundError",
+    "ApiUsageLimitError",
+    "ApiInternalServerError",
+    "UnknownApiError",
+]
+
+
+def native_attempt(
+    root: Path,
+    attempt: int,
+    *,
+    timeout: bool = False,
+    reward: float = 1.0,
+    error_type: str | None = None,
+    arm: str = "with",
+) -> Path:
+    """One Harbor attempt job of an arm that passes, or fails with ``error_type`` (``AgentTimeoutError`` for ``timeout``)."""
+    error_type = "AgentTimeoutError" if timeout else error_type
+    job = root / f"demo-opencode-{arm}-case-a-attempt{attempt:03d}"
     trial = job / f"case-a__{attempt:07d}"
     trial.mkdir(parents=True)
     start = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=attempt)
@@ -111,14 +134,16 @@ def native_attempt(root: Path, attempt: int, *, timeout: bool = False, reward: f
             "finished_at": finish,
             "agent_execution": {"started_at": start, "finished_at": finish},
             "exception_info": {
-                "exception_type": "AgentTimeoutError",
-                "exception_message": "Agent execution timed out after 5.0 seconds",
-                "exception_traceback": "in _run_agent_phase\nraise AgentTimeoutError(...)",
+                "exception_type": error_type,
+                "exception_message": "Agent execution timed out after 5.0 seconds"
+                if error_type == "AgentTimeoutError"
+                else "Command failed (exit 1): agent run",
+                "exception_traceback": f"in _run_agent_phase\nraise {error_type}(...)",
                 "occurred_at": finish,
             }
-            if timeout
+            if error_type
             else None,
-            "verifier_result": None if timeout else {"rewards": {"reward": reward}},
+            "verifier_result": None if error_type else {"rewards": {"reward": reward}},
         }
     )
     (trial / "result.json").write_text(result.model_dump_json(indent=2))
@@ -135,14 +160,15 @@ def native_attempt(root: Path, attempt: int, *, timeout: bool = False, reward: f
     return job
 
 
-def collect(root: Path, *attempt_jobs: Path, stop_on_pass: bool = True):
-    _merge_attempt_jobs(list(attempt_jobs), root / "jobs" / "demo-opencode-with")
+def collect(root: Path, *attempt_jobs: Path, stop_on_pass: bool = True, arm: str = "with"):
+    """Collect the attempt jobs of one arm; a baseline run has no with-skill jobs, so only its own condition is meaningful."""
+    _merge_attempt_jobs(list(attempt_jobs), root / "jobs" / f"demo-opencode-{arm}")
     return collect_harbor_results(
         skill_name="demo",
         agents=["opencode"],
         output_dir=root / "results",
         jobs_dir=root / "jobs",
-        skip_baseline=True,
+        skip_baseline=arm == "with",
         n_attempts=3,
         expected_cases=1,
         expected_case_ids=["case-a"],
@@ -151,8 +177,9 @@ def collect(root: Path, *attempt_jobs: Path, stop_on_pass: bool = True):
     )
 
 
-def test_fresh_scored_retry_preserves_timeout_history(tmp_path):
-    failed = native_attempt(tmp_path / "attempts", 1, timeout=True)
+@pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
+def test_fresh_scored_retry_preserves_timeout_history(tmp_path, error_type):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
     passed = native_attempt(tmp_path / "attempts", 2)
     original = next(failed.glob("*/result.json")).read_bytes()
     assert harbor_timeout_job_recovered(failed, passed)
@@ -164,20 +191,26 @@ def test_fresh_scored_retry_preserves_timeout_history(tmp_path):
     assert condition["scored_attempts"] == condition["expected_attempts"] == 1
     assert condition["physical_expected_attempts"] == 2
     assert condition["recovered_attempts_total"] == 1
+    # A transient failure is counted as one and keeps its own type; a timeout publishes no count.
+    transient = int(error_type != "AgentTimeoutError")
+    assert condition.get("recovered_transient_total") == (transient or None)
+    assert [item["exception_type"] for item in condition["recovered_attempts"]] == [error_type]
     assert agent["trial_failures"]["with_skill"] == []
-    assert agent["recovered_trial_failures"]["with_skill"]
+    [history] = agent["recovered_trial_failures"]["with_skill"]
+    assert history["reason"].startswith(f"{error_type}: ")
     assert agent["job_failures"]["with_skill"] == ""
     assert agent["historical_job_failures"]["with_skill"]
     assert agent["failure_detail_metadata"]["with_skill_trials"]["details_total"] == 0
     from skillevaluator.tier3.result_display import render_result
 
     rendered = render_result(result)
-    assert "AgentTimeoutError" not in rendered
+    assert error_type not in rendered
     assert "errored" not in rendered
     case = agent["pass_at_k"]["with_skill"]["cases"]["case-a"]
     assert case["first_pass_attempt"] == 2
     assert case["attempts_used"] == 1
     assert case["attempts_recovered"] == 1
+    assert case.get("attempts_recovered_transient") == (transient or None)
     assert case["attempts_skipped"] == 1
     assert case["attempts_missing"] == 0
     assert next(failed.glob("*/result.json")).read_bytes() == original
@@ -187,32 +220,42 @@ def test_fresh_scored_retry_preserves_timeout_history(tmp_path):
     assert loaded["execution_status"] == "succeeded"
     assert loaded["execution_errors"] == []
     assert loaded["conditions"]["with_skill"]["recovered_trial_failures"]
+    assert loaded["conditions"]["with_skill"]["recovered_transient_total"] == transient
+
+
+MUTATIONS = [
+    "type",
+    "origin",
+    "timing",
+    "checksum",
+    "model",
+    "config",
+    "identity",
+    "verifier",
+    "multistep",
+    "trace_type",
+]
 
 
 @pytest.mark.parametrize(
-    "mutation",
-    [
-        "type",
-        "origin",
-        "timing",
-        "checksum",
-        "model",
-        "config",
-        "identity",
-        "verifier",
-        "multistep",
-    ],
+    ("error_type", "mutation"),
+    # Only a timeout is also matched on its message.
+    [(kind, mutation) for kind in RECOVERABLE_ERRORS for mutation in MUTATIONS] + [("AgentTimeoutError", "message")],
 )
-def test_recovery_rejects_ambiguous_or_different_execution(tmp_path, mutation):
-    failed_job = native_attempt(tmp_path, 1, timeout=True)
+def test_recovery_rejects_ambiguous_or_different_execution(tmp_path, error_type, mutation):
+    failed_job = native_attempt(tmp_path, 1, error_type=error_type)
     passed_job = native_attempt(tmp_path, 2)
     failed = json.loads(next(failed_job.glob("*/result.json")).read_text())
     passed = json.loads(next(passed_job.glob("*/result.json")).read_text())
-    assert _timeout_recovered_by(failed, passed)
+    assert _recovery_kind(failed, passed)
     if mutation == "type":
         failed["exception_info"]["exception_type"] = "VerifierTimeoutError"
     elif mutation == "origin":
-        failed["exception_info"]["exception_traceback"] = "AgentTimeoutError in setup"
+        failed["exception_info"]["exception_traceback"] = f"{error_type} in setup"
+    elif mutation == "message":
+        failed["exception_info"]["exception_message"] = "Agent execution was paused"
+    elif mutation == "trace_type":
+        failed["exception_info"]["exception_traceback"] = "in _run_agent_phase\nraise UnknownApiError(...)"
     elif mutation == "timing":
         passed["started_at"] = failed["started_at"]
     elif mutation == "checksum":
@@ -227,30 +270,114 @@ def test_recovery_rejects_ambiguous_or_different_execution(tmp_path, mutation):
         passed["exception_info"] = copy.deepcopy(failed["exception_info"])
     elif mutation == "multistep":
         failed["step_results"] = [{"step_name": "step"}]
-    assert not _timeout_recovered_by(failed, passed)
+    assert not _recovery_kind(failed, passed)
 
 
-def test_fixed_attempt_budget_does_not_silently_discard_timeouts(tmp_path):
-    failed = native_attempt(tmp_path / "attempts", 1, timeout=True)
+@pytest.mark.parametrize("arm", ["with", "without"])
+@pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
+def test_fixed_attempt_budget_does_not_silently_discard_timeouts(tmp_path, error_type, arm):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type, arm=arm)
+    passed = native_attempt(tmp_path / "attempts", 2, arm=arm)
+    result = collect(tmp_path, failed, passed, stop_on_pass=False, arm=arm)
+    agent = result["agents"]["opencode"]
+    condition = agent["conditions"][f"{arm}_skill"]
+    # The condition fails and keeps the attempt as an active failure, not as recovered history.
+    assert result["execution_status"] == condition["execution_status"] == "failed"
+    assert "recovered_attempts_total" not in condition
+    assert agent["recovered_trial_failures"][f"{arm}_skill"] == []
+    [active] = agent["trial_failures"][f"{arm}_skill"]
+    assert active["reason"].startswith(f"{error_type}: ")
+
+
+def write_agent_log(job: Path, name: str, text: str) -> None:
+    """Write an agent log into the one trial of an attempt job."""
+    log = next(job.glob("case-a__*")) / "agent" / name
+    log.parent.mkdir(exist_ok=True)
+    log.write_text(text, encoding="utf-8")
+
+
+# What an agent logs when the provider fails its call: Claude Code's result line, and plain text.
+RATE_LIMIT_RESULT = '{"type":"result","is_error":true,"result":"API Error: 429 {\\"type\\":\\"rate_limit_error\\"}"}'
+PROVIDER_ERROR_LOGS = [
+    ("ApiRateLimitError", "claude-code.txt", RATE_LIMIT_RESULT, "API Error: 429"),
+    ("ApiOverloadedError", "opencode.txt", "API Error: 529 overloaded", "API Error: 529"),
+    ("NetworkConnectionError", "opencode.txt", "ProviderException: connection reset by peer", "ProviderException:"),
+    ("ApiConnectionClosedError", "claude-code.txt", "API Error: connection closed", "API Error: connection"),
+    ("AgentTimeoutError", "opencode.txt", "API Error: 429 rate limit exceeded", "API Error: 429"),
+]
+
+
+@pytest.mark.parametrize(("error_type", "log", "text", "reason"), PROVIDER_ERROR_LOGS)
+def test_agent_log_with_the_provider_error_keeps_only_a_recovered_timeout_failing(
+    tmp_path, error_type, log, text, reason
+):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
     passed = native_attempt(tmp_path / "attempts", 2)
-    result = collect(tmp_path, failed, passed, stop_on_pass=False)
+    write_agent_log(failed, log, text)
+    assert harbor_timeout_job_recovered(failed, passed)
+    result = collect(tmp_path, failed, passed)
+    agent = result["agents"]["opencode"]
+    # The agent log is what the collector reports as the trial's runtime failure, not Harbor's type.
+    [runtime] = agent["agent_runtime_failures"]["with_skill"]
+    assert runtime["reason"].startswith(reason), runtime
+    if error_type == "AgentTimeoutError":
+        # A timeout is not a provider error, so an error in its log stays a failure.
+        assert result["execution_status"] == "failed"
+        assert any(reason in error for error in result["execution_errors"]), result["execution_errors"]
+        return
+    # A transient failure is that provider error: the retry scored, so the arm scores.
+    assert result["execution_status"] == "succeeded", result.get("execution_errors")
+    assert agent["overall_with_skill"] == 1.0
+    assert agent["conditions"]["with_skill"]["recovered_transient_total"] == 1
+    [history] = agent["recovered_trial_failures"]["with_skill"]
+    assert history["reason"].startswith(f"{error_type}: ")
+    assert reason not in render_result(result)
+
+
+def test_recovered_transient_failure_does_not_hide_another_attempts_provider_error(tmp_path):
+    attempts = tmp_path / "attempts"
+    rate_limited = native_attempt(attempts, 1, error_type="ApiRateLimitError")
+    refused = native_attempt(attempts, 2, error_type="UnknownApiError")
+    passed = native_attempt(attempts, 3)
+    write_agent_log(rate_limited, "opencode.txt", "API Error: 429 rate limit exceeded")
+    write_agent_log(refused, "opencode.txt", "API Error: 500 internal error")
+    result = collect(tmp_path, rate_limited, refused, passed)
+    errors = result["execution_errors"]
     assert result["execution_status"] == "failed"
+    assert result["agents"]["opencode"]["conditions"]["with_skill"]["recovered_attempts_total"] == 1
+    # Only the recovered attempt's runtime failure is dismissed.
+    assert any("attempt002" in error and "API Error: 500" in error for error in errors), errors
+    assert not any("attempt001" in error for error in errors), errors
 
 
-def test_unscored_retry_cannot_recover_timeout(tmp_path):
-    failed = native_attempt(tmp_path / "attempts", 1, timeout=True)
-    failed_again = native_attempt(tmp_path / "attempts", 2, timeout=True)
+@pytest.mark.parametrize("error_type", STRICT_ERRORS)
+def test_other_agent_failures_are_not_recovered_by_a_later_scored_attempt(tmp_path, error_type):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
+    passed = native_attempt(tmp_path / "attempts", 2)
+    assert not harbor_timeout_job_recovered(failed, passed)
+    result = collect(tmp_path, failed, passed)
+    agent = result["agents"]["opencode"]
+    assert result["execution_status"] == "failed"
+    assert agent["overall_with_skill"] is None
+    assert "recovered_attempts_total" not in agent["conditions"]["with_skill"]
+
+
+@pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
+def test_unscored_retry_cannot_recover_timeout(tmp_path, error_type):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
+    failed_again = native_attempt(tmp_path / "attempts", 2, error_type=error_type)
     assert not harbor_timeout_job_recovered(failed, failed_again)
     assert collect(tmp_path, failed, failed_again)["execution_status"] == "failed"
 
 
-def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path):
-    failed = native_attempt(tmp_path / "attempts", 1, timeout=True)
+@pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
+def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path, error_type):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
     passed = native_attempt(tmp_path / "attempts", 2)
     # Harbor may run the verifier after the deadline. Its reward is not a completed attempt.
     path = next(failed.glob("*/result.json"))
     payload = json.loads(path.read_text())
-    payload["verifier_result"] = {"rewards": {"reward": 0.0}}
+    payload["verifier_result"] = {"rewards": {"reward": 0.0, "security": 0.0}}
     path.write_text(json.dumps(payload))
     # Build canonical job statistics from the unchanged exception-bearing trial.
     result = TrialResult.model_validate(payload)
@@ -264,70 +391,63 @@ def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path):
     assert data["scored_attempts"] == 1
 
 
-def test_runner_keeps_unrelated_launch_errors(tmp_path, monkeypatch):
+def launch_after_failed_attempt(tmp_path, monkeypatch, error_type, detail, *, budgeted=False):
+    """Run the stop-on-pass runner over a failed attempt 1 and a passing attempt 2; return its launches and errors."""
     from skillevaluator.tier3.harbor import runner
+    from skillevaluator.tier3.harbor.run_budget import BudgetController
 
     jobs = tmp_path / "jobs"
-    native_attempt(jobs, 1, timeout=True)
+    native_attempt(jobs, 1, error_type=error_type)
     native_attempt(jobs, 2)
     calls = []
 
     def launch(**kwargs):
         calls.append(kwargs)
-        return (False, "output exceeded safety limit") if len(calls) == 1 else (True, "")
+        return (False, detail) if len(calls) == 1 else (True, "")
 
     monkeypatch.setattr(runner, "_run_harbor", launch)
-    errors = runner._run_stop_on_pass_variant(
-        skill_name="demo",
-        agent="opencode",
-        variant="with",
-        dataset=tmp_path,
-        task_names=["case-a"],
-        env_mode="docker",
-        model="test-model",
-        jobs_dir=jobs,
-        run_env={},
-        n_attempts=3,
-        pass_threshold=0.5,
-        timeout_multiplier=1,
-        override_cpus=None,
-        override_memory_mb=None,
-        override_storage_mb=None,
-    )
+    common = {
+        "skill_name": "demo",
+        "agent": "opencode",
+        "task_names": ["case-a"],
+        "env_mode": "docker",
+        "model": "test-model",
+        "jobs_dir": jobs,
+        "run_env": {},
+        "n_attempts": 3,
+        "pass_threshold": 0.5,
+        "timeout_multiplier": 1,
+        "override_cpus": None,
+        "override_memory_mb": None,
+        "override_storage_mb": None,
+    }
+    if budgeted:
+        budget = BudgetController(max_attempts_total=100, planned=3)
+        errors = runner._run_budgeted_variants(
+            **common, jobs=[("with", tmp_path, None)], stop_on_pass=True, budget=budget, n_concurrent=1
+        )["with"]
+    else:
+        errors = runner._run_stop_on_pass_variant(**common, variant="with", dataset=tmp_path)
+    return calls, errors
+
+
+ERRORED = "Harbor job did not complete successfully: 1 errored"
+
+
+@pytest.mark.parametrize(
+    ("error_type", "detail"),
+    [("AgentTimeoutError", "output exceeded safety limit"), *[(kind, ERRORED) for kind in STRICT_ERRORS]],
+)
+def test_runner_keeps_unrelated_launch_errors(tmp_path, monkeypatch, error_type, detail):
+    calls, errors = launch_after_failed_attempt(tmp_path, monkeypatch, error_type, detail)
     assert len(calls) == 2
-    assert len(errors) == 1 and "safety limit" in errors[0]
+    assert len(errors) == 1 and detail in errors[0]
 
 
-def test_runner_does_not_retain_recovered_deadline_as_launch_failure(tmp_path, monkeypatch):
-    from skillevaluator.tier3.harbor import runner
-
-    jobs = tmp_path / "jobs"
-    native_attempt(jobs, 1, timeout=True)
-    native_attempt(jobs, 2)
-    calls = []
-
-    def launch(**kwargs):
-        calls.append(kwargs)
-        return (False, "Harbor job did not complete successfully: 1 errored") if len(calls) == 1 else (True, "")
-
-    monkeypatch.setattr(runner, "_run_harbor", launch)
-    errors = runner._run_stop_on_pass_variant(
-        skill_name="demo",
-        agent="opencode",
-        variant="with",
-        dataset=tmp_path,
-        task_names=["case-a"],
-        env_mode="docker",
-        model="test-model",
-        jobs_dir=jobs,
-        run_env={},
-        n_attempts=3,
-        pass_threshold=0.5,
-        timeout_multiplier=1,
-        override_cpus=None,
-        override_memory_mb=None,
-        override_storage_mb=None,
-    )
+@pytest.mark.parametrize("budgeted", [False, True], ids=["stop-on-pass", "budgeted"])
+@pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
+def test_runner_does_not_retain_recovered_deadline_as_launch_failure(tmp_path, monkeypatch, error_type, budgeted):
+    calls, errors = launch_after_failed_attempt(tmp_path, monkeypatch, error_type, ERRORED, budgeted=budgeted)
     assert len(calls) == 2
     assert errors == []
 
@@ -346,12 +466,16 @@ def test_recovery_ignores_harbor_job_metrics(tmp_path):
     assert collect(tmp_path, failed, passed)["execution_status"] == "succeeded"
 
 
-def test_recovery_does_not_depend_on_directory_order(tmp_path, monkeypatch):
-    attempts = [
-        native_attempt(tmp_path / "attempts", 1, timeout=True),
-        native_attempt(tmp_path / "attempts", 2, timeout=True),
-        native_attempt(tmp_path / "attempts", 3),
-    ]
+@pytest.mark.parametrize(
+    "failures",
+    [
+        ("AgentTimeoutError",) * 2,
+        ("ApiRateLimitError", "AgentTimeoutError"),
+        ("ApiRateLimitError", "ApiOverloadedError"),
+    ],
+)
+def test_recovery_does_not_depend_on_directory_order(tmp_path, monkeypatch, failures):
+    attempts = attempts_ending_in_pass(tmp_path / "attempts", *failures)
     _merge_attempt_jobs(attempts, tmp_path / "jobs" / "demo-opencode-with")
     original_iterdir = Path.iterdir
     monkeypatch.setattr(Path, "iterdir", lambda self: iter(sorted(original_iterdir(self), reverse=True)))
@@ -371,6 +495,10 @@ def test_recovery_does_not_depend_on_directory_order(tmp_path, monkeypatch):
     agent = result["agents"]["opencode"]
     assert agent["overall_with_skill"] == 1.0
     assert len(agent["recovered_trial_failures"]["with_skill"]) == 2
+    # Each transient failure is counted, so two of them are not read as one or as timeouts.
+    assert agent["conditions"]["with_skill"].get("recovered_transient_total", 0) == sum(
+        kind != "AgentTimeoutError" for kind in failures
+    )
     assert agent["trial_failures"]["with_skill"] == []
 
 
@@ -387,7 +515,7 @@ def attempt_details_hint(html: str) -> str:
 
 
 def recovery_lines(rendered: str) -> list[str]:
-    """Return the terminal lines that report recovered agent timeouts."""
+    """Return the terminal lines that report recovered failed attempts."""
     return [line.strip() for line in rendered.splitlines() if "recovered by a later scored attempt" in line]
 
 
@@ -395,9 +523,14 @@ def render_html(root: Path) -> str:
     return render_agent_eval_html_report(root, root / "results", use_llm_judge=False).read_text(encoding="utf-8")
 
 
-def recovered_run_report(root: Path):
-    """Collect a timeout on attempt 1 and a pass on attempt 2 of 3, and load it for the HTML reporter."""
-    collect(root, native_attempt(root / "attempts", 1, timeout=True), native_attempt(root / "attempts", 2))
+def attempts_ending_in_pass(root: Path, *failures: str) -> list[Path]:
+    """Attempt jobs that fail with each of ``failures`` in turn, then pass."""
+    return [native_attempt(root, number, error_type=kind) for number, kind in enumerate([*failures, None], start=1)]
+
+
+def recovered_run_report(root: Path, *failures: str):
+    """Collect each failure (a timeout by default) and then a pass, of 3 attempts, and load it for the HTML reporter."""
+    collect(root, *attempts_ending_in_pass(root / "attempts", *(failures or ("AgentTimeoutError",))))
     result = agent_eval_result_from_directory(root, root / "results", use_llm_judge=False)
     return result, result.metadata["agent_eval"]["agents"]["opencode"]
 
@@ -415,33 +548,78 @@ RECOVERED_HINT = (
     "It is not scored, but it used one of the case's attempts, so it counts in "
     "the attempt total under Scored Attempts (the second number), not in the scored count."
 )
+# A report that holds a recovered transient failure also explains its chip.
+TRANSIENT_HINT = RECOVERED_HINT.replace("recovered timeouts", "recovered failed attempts").replace(
+    "marks an agent timeout that",
+    'marks an agent timeout and "Transient failure, recovered" marks a transient provider or network failure '
+    "of the agent that",
+)
+PASS_ON_2 = "A2: 1.00 PASS 1 of 3 scored 1.00 passed on attempt 2"
 
 
-def test_attempt_details_show_recovered_timeout_in_the_attempt_budget(tmp_path):
-    result = collect(
-        tmp_path,
-        native_attempt(tmp_path / "attempts", 1, timeout=True),
-        native_attempt(tmp_path / "attempts", 2),
-    )
+TIMEOUT_CHIP_TITLE = "agent timed out; a later scored attempt recovered it. Not scored."
+TRANSIENT_CHIP_TITLE = (
+    "agent hit a transient provider or network failure; a later scored attempt recovered it. Not scored."
+)
+
+
+@pytest.mark.parametrize(
+    ("failures", "row", "hint", "tooltip", "chip_titles"),
+    [
+        pytest.param(
+            ("AgentTimeoutError",),
+            f"A1: timed out, recovered {PASS_ON_2}",
+            RECOVERED_HINT,
+            "Includes 1 recovered agent timeout, which is not scored",
+            [f"Attempt 1: {TIMEOUT_CHIP_TITLE}"],
+            id="timeout",
+        ),
+        pytest.param(
+            ("ApiRateLimitError",),
+            f"A1: transient failure, recovered {PASS_ON_2}",
+            TRANSIENT_HINT,
+            "Includes 1 recovered failed attempt, which is not scored",
+            [f"Attempt 1: {TRANSIENT_CHIP_TITLE}"],
+            id="transient",
+        ),
+        pytest.param(
+            ("AgentTimeoutError", "NetworkConnectionError"),
+            "A1: timed out, recovered A2: transient failure, recovered A3: 1.00 PASS 1 of 3 scored "
+            "1.00 passed on attempt 3",
+            TRANSIENT_HINT,
+            "Includes 2 recovered failed attempts, which are not scored",
+            [f"Attempt 1: {TIMEOUT_CHIP_TITLE}", f"Attempt 2: {TRANSIENT_CHIP_TITLE}"],
+            id="mixed",
+        ),
+    ],
+)
+def test_attempt_details_show_recovered_timeout_in_the_attempt_budget(
+    tmp_path, failures, row, hint, tooltip, chip_titles
+):
+    result = collect(tmp_path, *attempts_ending_in_pass(tmp_path / "attempts", *failures))
     assert result["execution_status"] == "succeeded", result.get("execution_errors")
 
     html = render_html(tmp_path)
 
-    # Attempt 1 timed out, attempt 2 passed, attempt 3 was skipped: three attempts, one scored.
-    assert attempt_details_rows(html) == [
-        "opencode With skill case-a A1: timed out, recovered A2: 1.00 PASS 1 of 3 scored 1.00 passed on attempt 2"
-    ]
+    # The failures come first, the pass follows and any later attempt is skipped: three attempts, one scored.
+    assert attempt_details_rows(html) == [f"opencode With skill case-a {row}"]
     assert "passed on scored attempt" not in html
     # The hint lists the recovered chip among the attempt scores and counts it only in the second number.
-    assert attempt_details_hint(html) == RECOVERED_HINT
-    assert 'title="Includes 1 recovered agent timeout, which is not scored"' in html
+    assert attempt_details_hint(html) == hint
+    assert f'title="{tooltip}"' in html
+    # Hovering a chip says what happened to that attempt.
+    for title in chip_titles:
+        assert f'title="{title}"' in html
 
 
-def test_attempt_details_place_each_recovered_timeout_at_its_attempt_number(tmp_path):
+@pytest.mark.parametrize(
+    ("error_type", "chip"), [("AgentTimeoutError", "timed out"), ("ApiRateLimitError", "transient failure")]
+)
+def test_attempt_details_place_each_recovered_timeout_at_its_attempt_number(tmp_path, error_type, chip):
     result = collect(
         tmp_path,
         native_attempt(tmp_path / "attempts", 1, reward=0.0),
-        native_attempt(tmp_path / "attempts", 2, timeout=True),
+        native_attempt(tmp_path / "attempts", 2, error_type=error_type),
         native_attempt(tmp_path / "attempts", 3),
     )
     assert result["execution_status"] == "succeeded", result.get("execution_errors")
@@ -451,7 +629,7 @@ def test_attempt_details_place_each_recovered_timeout_at_its_attempt_number(tmp_
     [row] = attempt_details_rows(render_html(tmp_path))
 
     assert row == (
-        "opencode With skill case-a A1: 0.00 FAIL A2: timed out, recovered A3: 1.00 PASS "
+        f"opencode With skill case-a A1: 0.00 FAIL A2: {chip}, recovered A3: 1.00 PASS "
         "2 of 3 scored 1.00 passed on attempt 3"
     )
 
@@ -490,8 +668,36 @@ def test_attempt_details_read_recovered_attempt_numbers_from_the_rows_own_arm(tm
     ]
 
 
-def test_attempt_details_hint_does_not_promise_an_attempt_number_for_a_recovered_count(tmp_path):
-    result, agent = recovered_run_report(tmp_path)
+TIMEOUT_COUNT_TITLE = "Agent timeouts that later scored attempts recovered. Not scored."
+TRANSIENT_COUNT_TITLE = "Transient provider or network failures that later scored attempts recovered. Not scored."
+
+
+@pytest.mark.parametrize(
+    ("failures", "chips", "hint", "chip_titles"),
+    [
+        pytest.param(
+            ("AgentTimeoutError",), "1 timed out, recovered", RECOVERED_HINT, [TIMEOUT_COUNT_TITLE], id="timeout"
+        ),
+        pytest.param(
+            ("ApiRateLimitError", "ApiOverloadedError"),
+            "2 transient failures, recovered",
+            TRANSIENT_HINT,
+            [TRANSIENT_COUNT_TITLE],
+            id="transient",
+        ),
+        pytest.param(
+            ("AgentTimeoutError", "NetworkConnectionError"),
+            "1 timed out, recovered 1 transient failure, recovered",
+            TRANSIENT_HINT,
+            [TIMEOUT_COUNT_TITLE, TRANSIENT_COUNT_TITLE],
+            id="mixed",
+        ),
+    ],
+)
+def test_attempt_details_hint_does_not_promise_an_attempt_number_for_a_recovered_count(
+    tmp_path, failures, chips, hint, chip_titles
+):
+    result, agent = recovered_run_report(tmp_path, *failures)
     # Compacting a non-best agent's conditions for a large multi-agent report keeps the
     # per-case count but drops the arm's recovery list, so the row can only show a count.
     assert _compact_agent_conditions(agent)
@@ -499,11 +705,15 @@ def test_attempt_details_hint_does_not_promise_an_attempt_number_for_a_recovered
 
     html = HTMLReporter(report_scope="tier3").render(result)
 
+    last = len(failures) + 1
     assert attempt_details_rows(html) == [
-        "opencode With skill case-a A2: 1.00 PASS 1 timed out, recovered 1 of 3 scored 1.00 passed on attempt 2"
+        f"opencode With skill case-a A{last}: 1.00 PASS {chips} 1 of 3 scored 1.00 passed on attempt {last}"
     ]
-    assert attempt_details_hint(html) == RECOVERED_HINT
+    assert attempt_details_hint(html) == hint
     assert "keeps its attempt number" not in html
+    assert [
+        title for title in (TIMEOUT_COUNT_TITLE, TRANSIENT_COUNT_TITLE) if f'title="{title}"' in html
+    ] == chip_titles
 
 
 @pytest.mark.parametrize(
@@ -524,13 +734,19 @@ def test_attempt_details_say_when_a_recovered_case_has_no_attempt_rows(tmp_path,
     ]
 
 
-@pytest.mark.parametrize("attempts_recovered", ["1", -3, True])
-def test_attempt_details_ignore_an_invalid_recovered_count(tmp_path, attempts_recovered):
+@pytest.mark.parametrize("value", ["1", -3, True])
+@pytest.mark.parametrize("field", ["attempts_recovered", "attempts_recovered_transient"])
+def test_attempt_details_ignore_an_invalid_recovered_count(tmp_path, field, value):
     result, agent = recovered_run_report(tmp_path)
-    agent["pass_at_k"]["with_skill"]["cases"]["case-a"]["attempts_recovered"] = attempts_recovered
+    agent["pass_at_k"]["with_skill"]["cases"]["case-a"][field] = value
 
     html = HTMLReporter(report_scope="tier3").render(result)
 
+    if field == "attempts_recovered_transient":
+        # The recovery reads as a timeout, as without the count.
+        assert attempt_details_rows(html) == [f"opencode With skill case-a A1: timed out, recovered {PASS_ON_2}"]
+        assert attempt_details_hint(html) == RECOVERED_HINT
+        return
     # Read like a case without recovery: no recovered chip, tooltip or hint, and the
     # denominator is the scored and skipped attempts only.
     assert attempt_details_rows(html) == [
@@ -540,20 +756,33 @@ def test_attempt_details_ignore_an_invalid_recovered_count(tmp_path, attempts_re
     assert "recovered agent timeout" not in html
 
 
-def test_tier3_evaluate_prints_the_collected_recovery_line(tmp_path):
-    result = collect(
-        tmp_path,
-        native_attempt(tmp_path / "attempts", 1, timeout=True),
-        native_attempt(tmp_path / "attempts", 2),
-    )
+@pytest.mark.parametrize(
+    ("failures", "line"),
+    [
+        (
+            ("AgentTimeoutError",),
+            "opencode: 1 agent timeout recovered by a later scored attempt (1 with skill); "
+            "the timed-out attempt is not scored and stays in the run history.",
+        ),
+        (
+            ("ApiRateLimitError",),
+            "opencode: 1 failed attempt recovered by a later scored attempt (1 with skill; "
+            "1 transient provider or network failure); the failed attempt is not scored and stays in the run history.",
+        ),
+        (
+            ("ApiRateLimitError", "ApiOverloadedError"),
+            "opencode: 2 failed attempts recovered by a later scored attempt (2 with skill; "
+            "2 transient provider or network failures); the failed attempts are not scored and stay in the run history.",
+        ),
+    ],
+)
+def test_tier3_evaluate_prints_the_collected_recovery_line(tmp_path, failures, line):
+    result = collect(tmp_path, *attempts_ending_in_pass(tmp_path / "attempts", *failures))
 
     rendered = render_result(result)
 
-    assert recovery_lines(rendered) == [
-        "opencode: 1 agent timeout recovered by a later scored attempt (1 with skill); "
-        "the timed-out attempt is not scored and stays in the run history."
-    ]
-    assert "AgentTimeoutError" not in rendered
+    assert recovery_lines(rendered) == [line]
+    assert not any(error_type in rendered for error_type in failures)
 
 
 def test_tier3_evaluate_prints_one_recovery_line_per_agent_with_recovered_timeouts():
@@ -571,6 +800,21 @@ def test_tier3_evaluate_prints_one_recovery_line_per_agent_with_recovered_timeou
             "boolean": {"conditions": {"with_skill": {"recovered_attempts_total": True}}},
             "text": {"conditions": {"with_skill": {"recovered_attempts_total": "2"}}},
             "no-conditions": {"conditions": None},
+            # Transient failures are named, never counted as timeouts. A transient count above the
+            # arm's recoveries is capped, and a boolean or text one reads as none.
+            "mixed": {
+                "conditions": {
+                    "with_skill": {"recovered_attempts_total": 2, "recovered_transient_total": 1},
+                    "without_skill": {"recovered_attempts_total": 1, "recovered_transient_total": 1},
+                }
+            },
+            "capped": {"conditions": {"with_skill": {"recovered_attempts_total": 1, "recovered_transient_total": 5}}},
+            "bad-transient": {
+                "conditions": {
+                    "with_skill": {"recovered_attempts_total": 1, "recovered_transient_total": True},
+                    "without_skill": {"recovered_attempts_total": 1, "recovered_transient_total": "1"},
+                }
+            },
         },
     }
 
@@ -580,4 +824,11 @@ def test_tier3_evaluate_prints_one_recovery_line_per_agent_with_recovered_timeou
         "timed-out attempts are not scored and stay in the run history.",
         "baseline-only: 1 agent timeout recovered by a later scored attempt (1 baseline); "
         "the timed-out attempt is not scored and stays in the run history.",
+        "mixed: 3 failed attempts recovered by a later scored attempt (2 with skill, 1 baseline; "
+        "1 agent timeout and 2 transient provider or network failures); "
+        "the failed attempts are not scored and stay in the run history.",
+        "capped: 1 failed attempt recovered by a later scored attempt (1 with skill; "
+        "1 transient provider or network failure); the failed attempt is not scored and stays in the run history.",
+        "bad-transient: 2 agent timeouts recovered by a later scored attempt (1 with skill, 1 baseline); "
+        "timed-out attempts are not scored and stay in the run history.",
     ]

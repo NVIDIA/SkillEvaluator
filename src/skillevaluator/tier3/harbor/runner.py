@@ -5288,8 +5288,8 @@ def _run_stop_on_pass_variant(
                     (job_dir, f"{agent} {variant}-skill Harbor run failed: {task_name} attempt {attempt}: {detail}")
                 )
                 continue
-            # A recovered timeout matches only an earlier attempt of the same
-            # task, so filtering this case's own errors is enough.
+            # A recovered timeout or transient failure matches only an earlier
+            # attempt of the same task, so filtering this case's own errors is enough.
             case_errors = [
                 (failed_dir, detail)
                 for failed_dir, detail in case_errors

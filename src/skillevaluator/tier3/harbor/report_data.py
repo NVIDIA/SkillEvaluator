@@ -1001,6 +1001,7 @@ def load_agent_data(
                         "scored_attempts": _nonnegative_counter(data.get("scored_attempts")),
                         "judge_failures": judge_failures,
                         "recovered_attempts_total": _nonnegative_counter(data.get("recovered_attempts_total")),
+                        "recovered_transient_total": _nonnegative_counter(data.get("recovered_transient_total")),
                         "recovered_attempts": data.get("recovered_attempts", []),
                         "recovered_trial_failures": data.get("recovered_trial_failures", []),
                     }

@@ -3316,8 +3316,8 @@
                     {% endfor %}
                 {% endfor %}
             {% endfor %}
-            {% set t3_recovered_rows = namespace(any=false) %}
-            {% for row in t3_attempt_rows %}{% if (row.case.get('attempts_recovered') or 0) > 0 %}{% set t3_recovered_rows.any = true %}{% endif %}{% endfor %}
+            {% set t3_recovered_rows = namespace(any=false, transient=false) %}
+            {% for row in t3_attempt_rows %}{% if (row.case.get('attempts_recovered') or 0) > 0 %}{% set t3_recovered_rows.any = true %}{% if (row.case.get('attempts_recovered_transient') or 0) > 0 %}{% set t3_recovered_rows.transient = true %}{% endif %}{% endif %}{% endfor %}
 
             {% if t3_attempt_rows %}
             <details class="t3-details" id="tier3-attempt-details" open>
@@ -3325,14 +3325,14 @@
                 <div class="t3-details-body">
                 <p class="t3-section-hint">
                     Each row is one eval case for one agent under one condition. Attempt Scores
-                    lists the scored attempts {% if t3_recovered_rows.any %}and any recovered timeouts{% else %}only{% endif %}; a score at or above
+                    lists the scored attempts {% if t3_recovered_rows.any %}and any recovered {{ 'failed attempts' if t3_recovered_rows.transient else 'timeouts' }}{% else %}only{% endif %}; a score at or above
                     {{ "%.2f" | format(t3_pass_threshold) }} counts as passed for Pass@{{ t3_max_attempts }}
                     when scored goal accuracy is at least
                     {{ "%.2f" | format(t3_verdict_policy.get('goal_accuracy_pass_threshold', 1.0)) }}
                     and scored security is at least
                     {{ "%.2f" | format(t3_verdict_policy.get('security_pass_threshold', 1.0)) }}.
                     "Not scored" means no reward was found for that expected attempt; it is excluded from pass/fail.
-                    {% if t3_recovered_rows.any %}"Timed out, recovered" marks an agent timeout that a later scored
+                    {% if t3_recovered_rows.any %}"Timed out, recovered" marks an agent timeout{% if t3_recovered_rows.transient %} and "Transient failure, recovered" marks a transient provider or network failure of the agent{% endif %} that a later scored
                     attempt of the same case recovered; the chip shows the attempt number when the report has it,
                     and otherwise a count. It is not scored, but it used one of the case's attempts, so it counts
                     in the attempt total under Scored Attempts (the second number), not in the scored count.{% endif %}
@@ -3359,21 +3359,21 @@
                         {% set attempts_missing = attempts_missing_value | int if attempts_missing_value is not none else 0 %}
                         {% set attempts_skipped = attempts_skipped_value | int if attempts_skipped_value is not none else 0 %}
                         {% set attempts_recovered_value = case_data.get('attempts_recovered') %}
-                        {% set attempts_recovered = attempts_recovered_value | int if attempts_recovered_value is not none else 0 %}
+                        {% set attempts_recovered = attempts_recovered_value | int if attempts_recovered_value is not none else 0 %}{% set attempts_recovered_transient = [case_data.get('attempts_recovered_transient') | int(0), attempts_recovered] | min %}
                         {# A recovered agent timeout is unscored but used a physical attempt: count it so the
                            denominator stays the case's attempt budget, matching the attempt numbers shown. #}
                         {% set total_expected = attempts_used + attempts_missing + attempts_skipped + attempts_recovered %}
                         {% if total_expected == 0 %}{% set total_expected = t3_max_attempts %}{% endif %}
                         {# Attempt numbers of recovered timeouts come from the arm's bounded recovery list;
                            when that list does not account for every recovery, show the count instead. #}
-                        {% set recovered_ordinals = [] %}
+                        {% set recovered_ordinals = [] %}{% set transient_ordinals = [] %}
                         {% if attempts_recovered > 0 %}
                             {% set row_conditions = t3_agents[row.agent].conditions %}
                             {% set row_condition = row_conditions.get(row.arm) if row_conditions is mapping else none %}
                             {% set recovered_items = row_condition.get('recovered_attempts') if row_condition is mapping else none %}
                             {% if recovered_items is sequence and recovered_items is not string and recovered_items is not mapping %}
                                 {% for item in recovered_items if item is mapping and item.get('case_id') == row.case_id and item.get('attempt') is integer and item.get('attempt') > 0 %}
-                                    {% if item.get('attempt') not in recovered_ordinals %}{% set _ = recovered_ordinals.append(item.get('attempt')) %}{% endif %}
+                                    {% if item.get('attempt') not in recovered_ordinals %}{% set _ = recovered_ordinals.append(item.get('attempt')) %}{% endif %}{% if item.get('exception_type') and item.get('exception_type') != 'AgentTimeoutError' %}{% set _ = transient_ordinals.append(item.get('attempt')) %}{% endif %}
                                 {% endfor %}
                             {% endif %}
                         {% endif %}
@@ -3394,7 +3394,7 @@
                                         {% set att_idx_value = att.get('attempt') %}
                                         {% set att_idx = att_idx_value | int if att_idx_value is not none else loop.index %}
                                         {% for ordinal in pending_recovered.ordinals if ordinal < att_idx %}
-                                            <span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent timed out; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: timed out, recovered</span>
+                                            {% set transient_attempt = ordinal in transient_ordinals %}<span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent {{ 'hit a transient provider or network failure' if transient_attempt else 'timed out' }}; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: {{ 'transient failure' if transient_attempt else 'timed out' }}, recovered</span>
                                         {% endfor %}
                                         {% set pending_recovered.ordinals = pending_recovered.ordinals | reject('lt', att_idx) | list %}
                                         {% set attempt_verdict = t3_attempt_verdict_by_trial.get((row.agent, row.condition, att.get('trial'))) or {} %}
@@ -3409,10 +3409,10 @@
                                         {% endif %}
                                     {% endfor %}
                                     {% for ordinal in pending_recovered.ordinals %}
-                                        <span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent timed out; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: timed out, recovered</span>
+                                        {% set transient_attempt = ordinal in transient_ordinals %}<span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent {{ 'hit a transient provider or network failure' if transient_attempt else 'timed out' }}; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: {{ 'transient failure' if transient_attempt else 'timed out' }}, recovered</span>
                                     {% endfor %}
                                     {% if attempts_recovered and not recovered_ordinals %}
-                                        <span class="t3-attempt-chip muted" title="Agent timeouts that later scored attempts recovered. Not scored.">{{ attempts_recovered }} timed out, recovered</span>
+                                        {% if attempts_recovered > attempts_recovered_transient %}<span class="t3-attempt-chip muted" title="Agent timeouts that later scored attempts recovered. Not scored.">{{ attempts_recovered - attempts_recovered_transient }} timed out, recovered</span>{% endif %}{% if attempts_recovered_transient %}<span class="t3-attempt-chip muted" title="Transient provider or network failures that later scored attempts recovered. Not scored.">{{ attempts_recovered_transient }} transient failure{{ 's' if attempts_recovered_transient != 1 else '' }}, recovered</span>{% endif %}
                                     {% endif %}
                                     {# Published attempt rows are capped per run, so a recovered case can arrive with no
                                        rows; say so instead of letting the recovered chip read as the whole history. #}
@@ -3428,7 +3428,7 @@
                                 <span class="t3-attempt-chip muted">no attempts recorded</span>
                                 {% endif %}
                             </td>
-                            <td style="font-variant-numeric:tabular-nums;"{% if attempts_recovered %} title="Includes {{ attempts_recovered }} recovered agent timeout{{ 's' if attempts_recovered != 1 else '' }}, which {{ 'are' if attempts_recovered != 1 else 'is' }} not scored"{% endif %}>{{ attempts_used }} of {{ total_expected }} scored</td>
+                            <td style="font-variant-numeric:tabular-nums;"{% if attempts_recovered %} title="Includes {{ attempts_recovered }} recovered {{ 'failed attempt' if attempts_recovered_transient else 'agent timeout' }}{{ 's' if attempts_recovered != 1 else '' }}, which {{ 'are' if attempts_recovered != 1 else 'is' }} not scored"{% endif %}>{{ attempts_used }} of {{ total_expected }} scored</td>
                             <td>
                                 {% if best_score is not none %}
                                     {% set bg = 'rgba(34,197,94,0.18)' if best_score >= t3_pass_threshold else ('rgba(234,179,8,0.18)' if best_score >= 0.4 else 'rgba(239,68,68,0.18)') %}
@@ -4759,7 +4759,7 @@
                     {% if snapshot.notice %}<p>{{ snapshot.notice }}</p>{% endif %}
                 </div>{% endif %}{% endfor %}
 
-                {% if has_tier3 %}<div><strong>Agent evaluation</strong>                        {% if completed_agent and completed_agent.recovered_attempts %}<div>{{ completed_agent.recovered_attempts }} timeout attempt(s) recovered; failed history retained.</div>{% endif %}
+                {% if has_tier3 %}<div><strong>Agent evaluation</strong>                        {% if completed_agent and completed_agent.recovered_attempts %}<div>{{ completed_agent.recovered_attempts }} {{ 'failed' if completed_agent.recovered_transient_attempts else 'timeout' }} attempt(s) recovered; failed history retained.</div>{% endif %}
                         <div class="trial-coverage">{{ hero_trials }}</div>{% for detail in presentation.coverage.details %}<div>{{ detail }}</div>{% endfor %}
                         <div><strong>Metrics:</strong> {{ hero_metric_count }} evaluators</div>
                         {% if tier3_backend %}<div><strong>Backend:</strong> {{ tier3_backend }}</div>{% endif %}

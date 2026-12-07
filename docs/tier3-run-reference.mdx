@@ -250,6 +250,29 @@ case that timed out on attempt 1 and passed on attempt 2 of 3 reads
 line for each agent with recovered timeouts. Without `--stop-on-pass` there is
 no recovery: a timed-out attempt leaves the arm's attempt coverage incomplete.
 
+The same recovery covers four transient provider and network failures that
+Harbor records while the agent runs: `ApiRateLimitError`,
+`ApiOverloadedError`, `ApiConnectionClosedError` and `NetworkConnectionError`.
+The failed attempt is never scored, and neither is any verifier or security
+result it recorded. It stays under `recovered_trial_failures` with its own
+type. **Attempt Details** shows it as
+`A1: transient failure, recovered` (or `1 transient failure, recovered`), and
+`tier3 evaluate` prints it as a transient provider or network failure, not as a
+timeout. An error in the failed attempt's agent log, such as `API Error: 429`,
+does not keep it failing, because a later attempt scored; this covers any error
+the collector reads from that log. A recovered timeout whose agent log shows a
+provider error still fails the arm.
+
+Harbor picks one of these four types by matching the output of the failed agent
+command against patterns such as `rate limit`, `Connection refused` and
+`curl: (6)`, so the type does not prove the cause. A skill whose own script
+crashes with output that matches one is recovered like a provider failure. Every
+other failure still fails the arm even when a later attempt scores, including a
+non-zero agent exit (`NonZeroAgentExitCodeError`), an authentication or model
+error, a provider usage limit, and a failure outside the agent run such as a
+setup or verifier error. For both kinds of recovery the later attempt must be a
+fresh run of the same task with the same checksum and configuration.
+
 ### Cost and local mode
 
 `--env-mode local` avoids managed cloud-sandbox charges by running the agent
@@ -523,9 +546,12 @@ the run warning names the rule that did not hold:
   Attempts that a [cost limit](/skills/skillevaluator/tier3-run-reference#cost-limits) left `not_run` are not expected,
   so they are not missing. A setup timeout,
   process exit, verifier failure or any other baseline error is not
-  tolerated. Native multi-step tasks are not covered: Harbor records their
-  agent timeouts on the step rather than on the trial, so such a baseline is
-  refused (`step_timeout_not_supported`).
+  tolerated. A baseline that holds a rate limit or network failure recovered by
+  a later `--stop-on-pass` attempt and an unrecovered agent timeout is still not
+  tolerated. Native multi-step
+  tasks are not covered: Harbor records their agent timeouts on the step
+  rather than on the trial, so such a baseline is refused
+  (`step_timeout_not_supported`).
 - Every timed-out attempt shows agent output (output tokens above zero; a
   count past the JSON-safe integer range is not evidence).
 - Each timed-out attempt left an agent log, and no log shows a known provider

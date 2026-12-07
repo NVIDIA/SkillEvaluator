@@ -1194,7 +1194,7 @@ def _attempt_job(root: Path, agent: str, variant: str, case: str, attempt: int, 
     trial.mkdir(parents=True)
     start = datetime(2026, 11, 1, tzinfo=UTC) + timedelta(minutes=attempt)
     finish = start + timedelta(seconds=30)
-    timed_out = outcome == "timeout"
+    error = {"timeout": "AgentTimeoutError", "rate-limit": "ApiRateLimitError"}.get(outcome)
     score = 1.0 if outcome == "pass" else 0.2
     result = TrialResult.model_validate(
         {
@@ -1211,14 +1211,14 @@ def _attempt_job(root: Path, agent: str, variant: str, case: str, attempt: int, 
             "finished_at": finish,
             "agent_execution": {"started_at": start, "finished_at": finish},
             "exception_info": {
-                "exception_type": "AgentTimeoutError",
-                "exception_message": TIMEOUT,
-                "exception_traceback": "in _run_agent_phase\nraise AgentTimeoutError(...)",
+                "exception_type": error,
+                "exception_message": TIMEOUT if outcome == "timeout" else "Command failed (exit 1): agent run",
+                "exception_traceback": f"in _run_agent_phase\nraise {error}(...)",
                 "occurred_at": finish,
             }
-            if timed_out
+            if error
             else None,
-            "verifier_result": None if timed_out else {"rewards": dict.fromkeys(SCORES, score)},
+            "verifier_result": None if error else {"rewards": dict.fromkeys(SCORES, score)},
         }
     )
     (trial / "result.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
@@ -1291,15 +1291,16 @@ def test_stop_on_pass_timeouts_are_matched_attempt_by_attempt(tmp_path: Path) ->
     assert refused["execution_status"] == "failed"
 
 
-def test_stop_on_pass_recovered_timeout_beside_unrecovered_ones(tmp_path: Path) -> None:
+@pytest.mark.parametrize("recovered_outcome", ["timeout", "rate-limit"])
+def test_stop_on_pass_recovered_timeout_beside_unrecovered_ones(tmp_path: Path, recovered_outcome: str) -> None:
     pytest.importorskip("harbor")
     from skillevaluator.tier3.harbor.runner import _merge_attempt_jobs
 
     plan = {
         ("opencode", "with"): {"case-a": ["pass"], "case-b": ["pass"]},
-        # case-a timed out once and then passed, so main's handling recovers it;
+        # case-a failed once and then passed, so main's handling recovers it;
         # case-b timed out on both attempts.
-        ("opencode", "without"): {"case-a": ["timeout", "pass"], "case-b": ["timeout", "timeout"]},
+        ("opencode", "without"): {"case-a": [recovered_outcome, "pass"], "case-b": ["timeout", "timeout"]},
         ("codex", "with"): {"case-a": ["pass"], "case-b": ["pass"]},
         ("codex", "without"): {"case-a": ["fail", "fail"], "case-b": ["fail", "fail"]},
     }
@@ -1335,6 +1336,9 @@ def test_stop_on_pass_recovered_timeout_beside_unrecovered_ones(tmp_path: Path) 
     # Harbor's errored count includes the recovered timeout.
     assert opencode["job_failures"]["without_skill"] == "Harbor job did not complete successfully: 3 errored"
     assert opencode["conditions"]["without_skill"]["recovered_attempts_total"] == 1
+    if recovered_outcome == "rate-limit":  # A recovered provider failure is not a tolerated timeout.
+        assert (opencode[REJECTION_KEY], results["execution_status"]) == ("reason_not_tolerated", "failed")
+        return
     assert results["execution_status"] == "succeeded", results.get("warnings")
     assert opencode["execution_status"] == "succeeded"
     record = opencode[RECORD_KEY]

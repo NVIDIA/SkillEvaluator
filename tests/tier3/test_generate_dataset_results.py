@@ -425,6 +425,10 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
         ("## Scenario notes: read first", "notes"),
         ("## Prompt notes and caveats", "notes"),
         ("## Prompt notes / questions", "questions"),
+        ("## Notes \u2013 questions to ask", "questions"),
+        ("## Notes + questions", "questions"),
+        ("## Prompt notes: questionnaire design", "notes"),
+        ("## Prompt notes: avoid negative wording", "notes"),
         ("## Behaviors", "behaviors"),
         ("## Behaviours", "behaviors"),
         ("## Negative Cases", "negatives"),
@@ -444,7 +448,16 @@ def test_notes_heading_after_questions_starts_a_notes_section():
     assert hints["notes"] == ["Keep answers short."]
 
 
-def test_main_keeps_prompt_notes_out_of_the_prompt_and_keeps_behaviours(tmp_path):
+@pytest.mark.parametrize("extra_args", [[], ["--full"]])
+@pytest.mark.parametrize(
+    ("heading", "line", "prompt"),
+    [
+        ("## Prompt notes", "Keep answers short.", "Use demo to count the words in supplied text"),
+        ("## Notes \u2013 questions to ask", "How many words are in the first line?", None),
+        ("## Notes + questions", "How many words are in the first line?", None),
+    ],
+)
+def test_main_saves_the_prompt_and_assertions_from_eval_sections(tmp_path, extra_args, heading, line, prompt):
     skill = tmp_path / "demo"
     evals = skill / "evals"
     evals.mkdir(parents=True)
@@ -453,15 +466,15 @@ def test_main_keeps_prompt_notes_out_of_the_prompt_and_keeps_behaviours(tmp_path
         encoding="utf-8",
     )
     (evals / "EVAL.md").write_text(
-        "## Prompt notes\n- Keep answers short.\n\n## Behaviours\n- The response reports the word count.\n",
+        f"{heading}\n- {line}\n\n## Behaviours\n- The response reports the word count.\n",
         encoding="utf-8",
     )
 
-    result = generate_dataset.main([str(skill), "--no-llm"])
+    generate_dataset.main([str(skill), "--no-llm", *extra_args])
 
-    (case,) = result.dataset["evals"]
-    assert case["prompt"] == "Use demo to count the words in supplied text"
-    assert "The response reports the word count." in case["assertions"]
+    first = json.loads((evals / "evals.json").read_text(encoding="utf-8"))["evals"][0]
+    assert first["prompt"] == (prompt or line)
+    assert "The response reports the word count." in first["assertions"]
 
 
 def test_force_write_failure_preserves_existing_dataset(tmp_path, monkeypatch):

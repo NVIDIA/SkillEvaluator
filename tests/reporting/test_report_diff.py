@@ -1735,7 +1735,9 @@ def test_cleanly_skipped_validator_does_not_count_as_coverage_while_covered_find
                 "skill_type": "instruction",
                 "dimensions": {},
             }
-        return json.loads(JSONReporter(include_timestamp=False).render_all([schema, quality]))
+        return json.loads(
+            JSONReporter(include_timestamp=False, explicit_skill_name="my-skill").render_all([schema, quality])
+        )
 
     added_schema = _finding("added_schema", "Added schema issue", severity=Severity.HIGH, line=12)
     base = report(schema_findings=[_stable(), _other(line=4)], quality_findings=[_extra()], skip_quality=False)
@@ -2459,3 +2461,201 @@ def test_moved_line_with_raised_severity_lands_in_changed() -> None:
     assert diff.changed[0].new_severity == "high"
     assert diff.changed[0].line_number == 12
     assert diff.changed[0].file_path == _SKILL
+
+
+def _write_minimal_skill(directory: Path, name: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: Short.\n---\n# {name}\n",
+        encoding="utf-8",
+    )
+    return directory
+
+
+def _run_quality_json(runner: CliRunner, skill_dir: Path, out_dir: Path) -> Path:
+    scan = runner.invoke(cli, ["quality-check", str(skill_dir), "-r", "json", "-o", str(out_dir)])
+    assert scan.exit_code in (0, 1), scan.output
+    report = out_dir / "skillevaluator-quality.json"
+    assert report.is_file(), scan.output
+    return report
+
+
+def test_different_skills_warn_and_fail_on_new_exits_2(tmp_path: Path) -> None:
+    runner = CliRunner()
+    alpha_dir = _write_minimal_skill(tmp_path / "alpha", "alpha")
+    beta_dir = _write_minimal_skill(tmp_path / "beta", "beta")
+    alpha_path = _run_quality_json(runner, alpha_dir, tmp_path / "reports-alpha")
+    beta_path = _run_quality_json(runner, beta_dir, tmp_path / "reports-beta")
+
+    alpha_report = load_report(alpha_path)
+    beta_report = load_report(beta_path)
+    assert alpha_report["target_path"] == str(alpha_dir.resolve())
+    assert beta_report["target_path"] == str(beta_dir.resolve())
+    assert [item["name"] for item in alpha_report["skills"]] == ["alpha"]
+    assert [item["name"] for item in beta_report["skills"]] == ["beta"]
+
+    diff = diff_reports(alpha_report, beta_report)
+    assert diff.same_skills is False
+    assert diff.skills_warning is not None
+    assert "reports describe different skills (alpha and beta)" in diff.skills_warning
+    assert diff.skills_warning in _text(diff)
+    assert diff.skills_warning in json.loads(render_json(diff))["warnings"]
+
+    diff_json = tmp_path / "diff.json"
+    gated = runner.invoke(
+        cli,
+        [
+            "report-diff",
+            str(alpha_path),
+            str(beta_path),
+            "--fail-on-new",
+            "--min-severity",
+            "high",
+            "--json",
+            str(diff_json),
+        ],
+    )
+    assert gated.exit_code == 2, gated.output
+    assert (
+        "reports describe different skills, so their findings cannot be compared; "
+        "--fail-on-new needs reports of the same skill"
+    ) in gated.output
+    assert diff.skills_warning in gated.output
+    assert diff.skills_warning in json.loads(diff_json.read_text(encoding="utf-8"))["warnings"]
+
+    ungated = runner.invoke(cli, ["report-diff", str(alpha_path), str(beta_path)])
+    assert ungated.exit_code == 0, ungated.output
+    assert diff.skills_warning in ungated.output
+
+
+def test_same_skill_across_different_checkout_roots_pairs_with_no_skills_warning(tmp_path: Path) -> None:
+    runner = CliRunner()
+    checkout_a = _write_minimal_skill(tmp_path / "checkout-a" / "alpha", "alpha")
+    checkout_b = _write_minimal_skill(tmp_path / "checkout-b" / "alpha", "alpha")
+    report_a_path = _run_quality_json(runner, checkout_a, tmp_path / "reports-a")
+    report_b_path = _run_quality_json(runner, checkout_b, tmp_path / "reports-b")
+
+    report_a = load_report(report_a_path)
+    report_b = load_report(report_b_path)
+    assert report_a["target_path"] == str(checkout_a.resolve())
+    assert report_b["target_path"] == str(checkout_b.resolve())
+    assert [item["name"] for item in report_a["skills"]] == ["alpha"]
+    assert [item["name"] for item in report_b["skills"]] == ["alpha"]
+
+    diff = diff_reports(report_a, report_b)
+    assert diff.same_skills is True
+    assert diff.skills_warning is None
+    assert diff.new == ()
+    assert diff.fixed == ()
+    assert diff.unchanged_count > 0
+    assert json.loads(render_json(diff))["warnings"] == []
+
+    gated = runner.invoke(
+        cli, ["report-diff", str(report_a_path), str(report_b_path), "--fail-on-new", "--min-severity", "high"]
+    )
+    assert gated.exit_code == 0, gated.output
+    assert "different skills" not in gated.output
+
+
+def test_missing_or_empty_skills_list_keeps_old_behavior(tmp_path: Path) -> None:
+    alpha_root = str(tmp_path / "alpha")
+    beta_root = str(tmp_path / "beta")
+    base_result = ValidationResult(validator_name="Schema")
+    base_result.add_finding(_stable_at(f"{alpha_root}/SKILL.md", 2))
+    new_result = ValidationResult(validator_name="Schema")
+    new_result.add_finding(_stable_at(f"{beta_root}/SKILL.md", 2))
+
+    base = json.loads(
+        JSONReporter(include_timestamp=False, target_path=alpha_root, explicit_skill_name="alpha").render_all(
+            [base_result]
+        )
+    )
+    new = json.loads(
+        JSONReporter(include_timestamp=False, target_path=beta_root, explicit_skill_name="beta").render_all(
+            [new_result]
+        )
+    )
+    assert diff_reports(base, new).same_skills is False
+
+    base_missing = dict(base)
+    base_missing.pop("skills")
+    new_empty = dict(new, skills=[])
+    new_blank = dict(new, skills=[{"name": "   ", "passed": True, "issue_count": 0}])
+
+    for left, right in ((base_missing, new), (base, new_empty), (base, new_blank)):
+        diff = diff_reports(left, right)
+        assert diff.same_skills is True
+        assert diff.skills_warning is None
+        assert diff.new == ()
+        assert diff.fixed == ()
+        assert diff.unchanged_count == 1
+        assert json.loads(render_json(diff))["warnings"] == []
+
+    base_file = tmp_path / "base-missing.json"
+    new_file = tmp_path / "new.json"
+    _write(base_file, base_missing)
+    _write(new_file, new)
+    result = CliRunner().invoke(
+        cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new", "--min-severity", "high"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "different skills" not in result.output
+
+
+def test_overlapping_catalog_skills_do_not_warn_and_disjoint_names_are_bounded(tmp_path: Path) -> None:
+    def schema_catalog(members: dict[str, list[Finding]]) -> dict:
+        schema = ValidationResult(validator_name="Schema")
+        for name, findings in members.items():
+            member = ValidationResult(validator_name="Schema")
+            for finding in findings:
+                member.add_finding(finding)
+            schema.merge_with_prefix(member, name)
+        return json.loads(JSONReporter(include_timestamp=False).render_all([schema]))
+
+    base = schema_catalog(
+        {
+            "alpha": [_stable_at("/work/base/alpha/SKILL.md", 2)],
+            "beta": [_stable_at("/work/base/beta/SKILL.md", 2)],
+        }
+    )
+    new = schema_catalog(
+        {
+            "beta": [_stable_at("/work/new/beta/SKILL.md", 2)],
+            "gamma": [_stable_at("/work/new/gamma/SKILL.md", 2)],
+        }
+    )
+    assert {item["name"] for item in base["skills"]} == {"alpha", "beta"}
+    assert {item["name"] for item in new["skills"]} == {"beta", "gamma"}
+
+    overlap = diff_reports(base, new)
+    assert overlap.same_skills is True
+    assert overlap.skills_warning is None
+    assert json.loads(render_json(overlap))["warnings"] == []
+
+    base_file = tmp_path / "cat-base.json"
+    new_file = tmp_path / "cat-new.json"
+    _write(base_file, base)
+    _write(new_file, new)
+    gated = CliRunner().invoke(
+        cli, ["report-diff", str(base_file), str(new_file), "--fail-on-new", "--min-severity", "critical"]
+    )
+    assert gated.exit_code == 0, gated.output
+    assert "different skills" not in gated.output
+
+    many_base = {
+        "version": "1",
+        "finding_groups": [],
+        "skills": [{"name": f"skill-{index}", "passed": True, "issue_count": 0} for index in range(1, 8)],
+    }
+    dirty_new = {
+        "version": "1",
+        "finding_groups": [],
+        "skills": [{"name": "evil\x1b[31m\nname", "passed": True, "issue_count": 0}],
+    }
+    disjoint = diff_reports(many_base, dirty_new)
+    assert disjoint.same_skills is False
+    assert disjoint.skills_warning is not None
+    assert "skill-1, skill-2, skill-3, skill-4, skill-5 (+2 more)" in disjoint.skills_warning
+    assert "evil name" in disjoint.skills_warning
+    assert "\x1b" not in disjoint.skills_warning
+    assert "\n" not in disjoint.skills_warning

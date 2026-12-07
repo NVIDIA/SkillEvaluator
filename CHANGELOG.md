@@ -52,7 +52,9 @@ All notable changes to SkillEvaluator are documented in this file.
   compares. A finding whose line moved, or a scan from another checkout
   directory, stays unchanged. Findings from validators that only one report ran
   (or that the other report cleanly skipped) are excluded from `new` and `fixed`
-  with a warning. Standalone Tier 1 check reports pair across checkout
+  with a warning. Reports whose top-level `skills` lists share no skill name
+  warn that they describe different skills, and exit 2 under `--fail-on-new`.
+  Standalone Tier 1 check reports pair across checkout
   directories through their absolute `target_path` (see Changed). `validate`
   (which records a Git remote URL inside a clone with a remote), `tier1`, and
   `tier2` reports pair across checkout directories when both record the same

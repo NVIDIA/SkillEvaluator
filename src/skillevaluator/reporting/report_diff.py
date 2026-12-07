@@ -24,7 +24,9 @@ is not part of finding identity, so a matched location whose severity rose
 stays unchanged and is also recorded in ``changed``. Findings
 whose validators did not run (or were cleanly skipped) in the other report are
 excluded from comparison with a coverage warning. When no validator ran in both
-reports, nothing is comparable and ``comparable`` is false.
+reports, nothing is comparable and ``comparable`` is false. When both reports
+list skill names in their top-level ``skills`` array and share no name,
+``skills_warning`` is set and ``same_skills`` is false.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ if TYPE_CHECKING:
 # cap rather than the 64 KiB manifest defaults: a Tier 3 report can carry a
 # longer string (its text budget is 2 MiB). Nesting depth stays at the default.
 _MAX_REPORT_BYTES = 16 * 1024 * 1024
+# Maximum skill names shown per report side in the different-skills warning.
+_MAX_SKILL_NAMES_IN_WARNING = 5
 # POSIX root or a Windows drive, after backslashes become "/".
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:/|[A-Za-z]:/)")
 
@@ -111,9 +115,12 @@ class ReportDiff:
     version_warning: str | None
     score_warning: str | None = None
     coverage_warning: str | None = None
+    skills_warning: str | None = None
     # False when both reports list the validators they ran and none ran in
     # both, so every finding was excluded and nothing was compared.
     comparable: bool = True
+    # False when both reports list skill names and none appears in both.
+    same_skills: bool = True
     changed: tuple[SeverityChange, ...] = ()
 
 
@@ -257,6 +264,7 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     if ambiguous:
         names = ", ".join(_one_line(name) for name in sorted(ambiguous))
         score_warning = f"warning: more than one skill is named {names}; their quality scores are not compared"
+    skills_warning = _skills_warning(_report_skill_names(base), _report_skill_names(new))
     return ReportDiff(
         new=tuple(sorted(added, key=_sort_key)),
         fixed=tuple(sorted(removed, key=_sort_key)),
@@ -266,7 +274,9 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
         version_warning=_version_warning(base, new),
         score_warning=score_warning,
         coverage_warning=_coverage_warning(base_coverage, new_coverage),
+        skills_warning=skills_warning,
         comparable=base_coverage is None or new_coverage is None or bool(base_coverage & new_coverage),
+        same_skills=skills_warning is None,
     )
 
 
@@ -700,7 +710,7 @@ def reaches_threshold(severity: str, threshold: str) -> bool:
 
 def render_text(diff: ReportDiff, console: Console) -> None:
     """Print the human summary. Empty new, fixed, and changed sections are omitted."""
-    for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning):
+    for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning, diff.skills_warning):
         if warning:
             _print_line(console, warning, style="yellow")
     summary = f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged"
@@ -729,7 +739,9 @@ def render_json(diff: ReportDiff) -> str:
         "changed": [_changed_dict(item) for item in diff.changed],
         "unchanged_count": diff.unchanged_count,
         "warnings": [
-            warning for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning) if warning
+            warning
+            for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning, diff.skills_warning)
+            if warning
         ],
         "skills": [
             {"name": skill.name, "base_score": skill.base_score, "new_score": skill.new_score} for skill in diff.skills
@@ -1026,6 +1038,35 @@ def _coverage_warning(
         return None
     detail = "; ".join(parts)
     return f"warning: validator coverage differs ({detail}); findings from uncovered validators are excluded"
+
+
+def _report_skill_names(report: dict[str, Any]) -> frozenset[str]:
+    """Non-empty skill names listed in a ``-r json`` report's top-level ``skills``."""
+    names: set[str] = set()
+    for item in _list(report.get("skills")):
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if isinstance(name, str) and name.strip():
+            names.add(name.strip())
+    return frozenset(names)
+
+
+def _join_skill_names(names: frozenset[str], *, limit: int = _MAX_SKILL_NAMES_IN_WARNING) -> str:
+    ordered = sorted(_one_line(name) for name in names)
+    shown = ", ".join(ordered[:limit])
+    extra = len(ordered) - limit
+    return f"{shown} (+{extra} more)" if extra > 0 else shown
+
+
+def _skills_warning(base_skills: frozenset[str], new_skills: frozenset[str]) -> str | None:
+    if not base_skills or not new_skills or not base_skills.isdisjoint(new_skills):
+        return None
+    return (
+        "warning: reports describe different skills "
+        f"({_join_skill_names(base_skills)} and {_join_skill_names(new_skills)}); "
+        "findings paired across them are not the same skill"
+    )
 
 
 def _occurrence(

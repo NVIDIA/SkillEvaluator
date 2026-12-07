@@ -215,6 +215,9 @@ All notable changes to SkillEvaluator are documented in this file.
   with ✅, and an INCONCLUSIVE Tier 3 run counts as incomplete instead of
   passed.
 
+- Preserve literal backslashes in POSIX file names in SARIF and JUnit report
+  locations, matching GitHub annotations while retaining Windows-style input support.
+
 ## 1.4.0 - 2026-12-02
 
 - Group Tier 1 bundle reports by bundle checks and effective member skills.

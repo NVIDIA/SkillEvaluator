@@ -419,13 +419,13 @@ def _parse_reply_json(text: str) -> Any:
     """Parse a model reply that should hold a JSON list of case objects.
 
     Takes the one fenced block, with any tag, that decodes to a non-empty list of
-    objects. A closing fence must start its own line, so backticks inside a JSON
-    string do not end a block. Several such blocks are ambiguous and return None.
+    objects. Fences must open and close at the start of a line, so backticks inside
+    a JSON string do not end a block. Several such blocks are ambiguous and return None.
     With none, the whole reply is decoded, then :func:`_extract_json` looks for
     exactly one value inside prose.
     """
     lists = []
-    for block in re.findall(r"```[^\n]*\n(.*?)\n[ \t]*```", text, re.DOTALL):
+    for block in re.findall(r"^[ \t]*```[^\n]*\n(.*?)\n[ \t]*```", text, re.DOTALL | re.MULTILINE):
         try:
             value = json.loads(block)
         except json.JSONDecodeError:

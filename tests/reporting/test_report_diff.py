@@ -1793,6 +1793,40 @@ def test_result_row_skipped_by_status_alone_is_not_coverage(status: str) -> None
     assert "new report did not run QUALITY" in diff.coverage_warning
 
 
+@pytest.mark.parametrize("status", ["skipped", "not_run"])
+def test_saved_reports_with_status_only_skipped_quality_compare(tmp_path: Path, status: str) -> None:
+    """The saved-report CLI treats a status-only skipped QUALITY row as skipped, not unscored."""
+
+    def report(*, schema_findings: list[Finding]) -> dict:
+        schema = ValidationResult(validator_name="Schema")
+        for finding in schema_findings:
+            schema.add_finding(finding)
+        quality = ValidationResult(validator_name="QUALITY")
+        quality.metadata["skipped"] = True
+        quality.metadata["skip_reason"] = "skipped with --skip"
+        document = json.loads(JSONReporter(include_timestamp=False).render_all([schema, quality]))
+        [row] = [item for item in document["results"] if item["validator"] == "QUALITY"]
+        assert row.pop("skipped") is True
+        row["status"] = status
+        row.pop("quality", None)
+        return document
+
+    added = _finding("added_schema", "Added schema issue", severity=Severity.HIGH, line=12)
+    base = tmp_path / "base.json"
+    new = tmp_path / "new.json"
+    _write(base, report(schema_findings=[_stable()]))
+    _write(new, report(schema_findings=[_stable(), added]))
+
+    assert load_report(new)
+    destination = tmp_path / "diff.json"
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(destination.read_text(encoding="utf-8"))
+    assert [item["check_name"] for item in payload["new"]] == ["added_schema"]
+    assert payload["fixed"] == []
+
+
 def test_mixed_validator_group_keeps_covered_occurrence_and_deduplicated_contributors(tmp_path: Path) -> None:
     def unsafe(line: int) -> Finding:
         return _finding(

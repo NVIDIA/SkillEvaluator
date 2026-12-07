@@ -188,7 +188,7 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
         validator = row.get("validator")
         if validator is not None and not isinstance(validator, str):
             raise ReportDiffError("not a SkillEvaluator JSON report: result validator must be a string")
-        if validator in _QUALITY_VALIDATORS and not row.get("skipped") and not _has_score(row.get("quality")):
+        if validator in _QUALITY_VALIDATORS and not _is_skipped_result(row) and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"
     return None
 

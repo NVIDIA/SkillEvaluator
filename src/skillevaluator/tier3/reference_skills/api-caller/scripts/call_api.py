@@ -232,11 +232,9 @@ def main():
     url = args.url
     method = args.method
 
-    # If using direct URL with params, append query parameters
+    # If using direct URL with params, add them to the query, before any #fragment
     if url and params and not args.spec:
-        query = _encode_query(params)
-        if query:
-            url += ("&" if "?" in url else "?") + query
+        url = join_url_path(url, "", query=_encode_query(params))
 
     # If using OpenAPI spec
     if args.spec and args.operation:

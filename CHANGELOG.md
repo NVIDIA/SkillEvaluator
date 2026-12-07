@@ -127,6 +127,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - Parallel catalog validation records worker exceptions, abrupt worker exits,
   and rejected jobs as failed members in the catalog summary. Completed
   members keep their reports, and the command still fails the validation gate.
+- The text-analyzer reference skill rejects `--file ""` with a usage error
+  and exit code 2. An empty path fell through to the inline-text branch and
+  stopped with an `AttributeError` traceback.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.

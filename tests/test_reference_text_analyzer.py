@@ -129,6 +129,14 @@ def test_file_argument_reports_a_missing_file(tmp_path: Path) -> None:
     assert result.stderr == f"Error: file not found: {path}\n"
 
 
+def test_file_argument_rejects_an_empty_path() -> None:
+    result = _run_analyzer("--file", "")
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.endswith("error: argument --file: expected a file path\n")
+
+
 def test_file_argument_rejects_a_directory(tmp_path: Path) -> None:
     result = _run_analyzer("--file", str(tmp_path))
 

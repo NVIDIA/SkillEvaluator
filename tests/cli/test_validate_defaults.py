@@ -8,9 +8,16 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from tests.test_docs_guides import _fenced_block
 
 from skillevaluator import cli as cli_module
 from skillevaluator.models.result import ValidationResult
+
+REQUIRED_TIER_RECIPE = "Fail unless the tier is in every report and nothing was skipped or incomplete"
+REQUIRED_TIER_FILTER = (
+    "length > 0 and all(.[]; .gating.tiers[$tier] != null and .total_skipped == 0"
+    ' and all(.results[]; .status != "incomplete"))'
+)
 
 
 @pytest.mark.parametrize(
@@ -251,25 +258,30 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
 
     monkeypatch.setattr(provider_config, "resolve_embedding_provider", unconfigured)
     skill = Path(__file__).parent.parent / "fixtures" / "skills" / "simple"
-    output_dir = tmp_path / "reports"
-    result = CliRunner().invoke(
-        cli_module.cli,
-        ["validate", str(skill), "--tiers", "1,2", "--checks", "schema", *flags, "-r", "json", "-o", str(output_dir)],
-    )
 
-    assert result.exit_code == 0, result.output
-    report = json.loads(next(output_dir.glob("*.json")).read_text(encoding="utf-8"))
+    def run(tiers, output_dir):
+        args = ["validate", str(skill), "--checks", "schema", *flags, "-r", "json", "--tiers", tiers]
+        result = CliRunner().invoke(cli_module.cli, [*args, "-o", str(output_dir)])
+        assert result.exit_code == 0, result.output
+        return json.loads(next(output_dir.glob("*.json")).read_text(encoding="utf-8"))
+
+    # A run that never asked for Tier 2 has no gating entry for it, which is what
+    # the recipe's `.gating.tiers[$tier] != null` relies on to fail that report.
+    assert "2" not in run("1", tmp_path / "tier1-only")["gating"]["tiers"]
+    report = run("1,2", tmp_path / "reports")
     assert report["overall_status"] == "passed"
     assert (report["total_skipped"], report["total_advisory_skipped"]) == (1, 0)
     [skipped] = [entry for entry in report["results"] if entry["skipped"]]
     assert skipped["status"] == "skipped"
     assert skipped["skip_reason"]
-    # A skipped tier keeps its gating entry, so the keys cannot show that a tier ran.
+    # A skipped tier keeps its gating entry, so a key shows that a tier was requested, not that it ran.
     assert report["gating"]["tiers"]["2"]["blocking"] is True
     assert report["publication_status"] == "incomplete"
 
+    # The predicates must sit in the recipe block: the prose also says `.total_skipped == 0`.
+    recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
+    assert f"jq -e -s --arg tier 2 '{REQUIRED_TIER_FILTER}'" in recipe
     docs = (Path(__file__).parents[2] / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
-    assert ".total_skipped == 0" in docs
     assert "| `total_skipped` |" in docs
 
 
@@ -308,6 +320,6 @@ def test_rejected_embedding_key_is_incomplete_not_skipped(monkeypatch, tmp_path,
     assert report["total_skipped"] == 0
     [tier2] = [entry for entry in report["results"] if entry["status"] == "incomplete"]
     assert tier2["skipped"] is False
-
-    docs = (Path(__file__).parents[2] / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
-    assert '.status != "incomplete"' in docs
+    # An incomplete Tier 2 keeps its gating entry too, as the page says.
+    assert "2" in report["gating"]["tiers"]
+    assert REQUIRED_TIER_FILTER in _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)

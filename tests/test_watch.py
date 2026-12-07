@@ -592,3 +592,53 @@ def test_a_skill_that_vanishes_before_its_checks_is_reported_gone(
 
     assert code == 0
     assert console.lines[1:] == [_gone(alpha)]
+
+
+def test_an_idle_poll_lists_each_folder_once_and_stats_no_file_by_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    skills = tmp_path / "skills"
+    for index in range(4):
+        skill = _write_skill(skills, f"skill{index}")
+        scripts = skill / "scripts"
+        scripts.mkdir()
+        for number in range(5):
+            (scripts / f"tool{number}.py").write_text("print('hi')\n", encoding="utf-8")
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check([]))
+    inside = str(skills.resolve())
+    listings: dict[str, int] = {}
+    stats: list[str] = []
+    real = {name: getattr(os, name) for name in ("scandir", "listdir", "stat", "lstat")}
+
+    def counting(name: str):
+        def wrapper(path=".", *args, **kwargs):
+            spelled = os.fsdecode(path) if isinstance(path, (str, bytes, os.PathLike)) else ""
+            if spelled == inside or spelled.startswith(inside + os.sep):
+                if name in ("scandir", "listdir"):
+                    listings[spelled] = listings.get(spelled, 0) + 1
+                else:
+                    stats.append(spelled)
+            return real[name](path, *args, **kwargs)
+
+        return wrapper
+
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            for name in real:
+                monkeypatch.setattr(os, name, counting(name))
+        else:
+            for name, func in real.items():
+                monkeypatch.setattr(os, name, func)
+
+    code = watch_loop([skills], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=2)
+
+    assert code == 0
+    folders = {str(path) for path in skills.resolve().rglob("*") if path.is_dir()} | {inside}
+    assert listings == dict.fromkeys(folders, 1)
+    # Only the watched folder itself is checked by path (link check, resolve).
+    assert [path for path in stats if path != inside] == []

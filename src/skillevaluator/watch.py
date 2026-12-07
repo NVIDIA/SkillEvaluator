@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS
+from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_VARIANTS
 from skillevaluator.precommit import CHECKS, _has_skill_manifest, run_precommit, skill_root_for
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.tier2_paths import is_link_or_reparse
@@ -27,6 +27,10 @@ DEFAULT_INTERVAL_SECONDS = 0.5
 MAX_INTERVAL_SECONDS = 3600.0
 
 FileStamp = tuple[int, int]
+# The watch loop keys file stamps by path string: hashing a ``Path`` per file
+# on every poll costs more than listing the folders.
+Stamps = dict[str, FileStamp]
+Groups = dict[Path | None, Stamps]
 
 
 class SupportsPrint(Protocol):
@@ -109,8 +113,9 @@ def watch_loop(
     at its target. A failing check is printed and does not change the exit
     code.
 
-    Each poll observes the watched tree once: a single walk discovers the
-    skill roots and records the file stamps together.
+    Each poll observes the watched tree once: a single ``os.scandir`` pass
+    per folder discovers the skill roots, applies the link and exclusion
+    checks, and records the file stamps, grouped by skill as they are read.
 
     *sleep* and *max_cycles* let tests advance the loop without waiting.
     ``max_cycles`` counts polls after the initial run; ``None`` polls until interrupted.
@@ -121,22 +126,23 @@ def watch_loop(
         return 1
 
     try:
-        roots, before = _scan(watch_paths)
+        roots, baseline = _scan(watch_paths)
         checked = _run_checks(roots, min_score=min_score, console=console)
         # Skills whose last printed result is still on screen. One that is no
         # longer discovered gets a single ``gone`` line instead of silence.
         known = list(checked)
-        baseline = _group(before, roots)
-        pending: dict[Path, dict[Path, FileStamp]] = {}
+        pending: dict[Path, Stamps] = {}
         _, after = _scan(watch_paths)
-        _advance(baseline, pending, checked, _group(after, roots))
+        _advance(baseline, pending, checked, after)
         cycles = 0
         while max_cycles is None or cycles < max_cycles:
             sleep(interval)
             cycles += 1
-            roots, current = _scan(watch_paths)
-            current_groups = _group(current, roots)
-            baseline = _group(_flatten(baseline), roots)
+            previous_roots = roots
+            roots, current_groups = _scan(watch_paths)
+            if roots != previous_roots:
+                # Only a discovered or lost skill moves files between roots.
+                baseline = _group(_flatten(baseline), roots)
             pending = {root: files for root, files in pending.items() if root in current_groups}
             gone = [root for root in known if root not in current_groups]
             known = [root for root in known if root in current_groups]
@@ -162,7 +168,7 @@ def watch_loop(
             known = [root for root in known if root not in ready] + checked
             if checked:
                 _, after = _scan(watch_paths)
-                _advance(baseline, pending, checked, _group(after, roots))
+                _advance(baseline, pending, checked, after)
     except KeyboardInterrupt:
         return 0
     return 0
@@ -171,7 +177,7 @@ def watch_loop(
 def _with_enclosing(
     ready: Sequence[Path],
     roots: Sequence[Path],
-    pending: dict[Path, dict[Path, FileStamp]],
+    pending: dict[Path, Stamps],
 ) -> list[Path]:
     """Add every skill that encloses a ready skill, in *roots* order.
 
@@ -191,27 +197,27 @@ def _with_enclosing(
     return [root for root in roots if root in ready_set]
 
 
-def _group(stamps: dict[Path, FileStamp], roots: Sequence[Path]) -> dict[Path | None, dict[Path, FileStamp]]:
+def _group(stamps: Stamps, roots: Sequence[Path]) -> Groups:
     """Split *stamps* by owning skill root; files outside every root go under ``None``."""
-    groups: dict[Path | None, dict[Path, FileStamp]] = {root: {} for root in roots}
+    groups: Groups = {root: {} for root in roots}
     root_set = frozenset(roots)
     for path, stamp in stamps.items():
-        groups.setdefault(_owning_root(path, root_set), {})[path] = stamp
+        groups.setdefault(_owning_root(Path(path), root_set), {})[path] = stamp
     return groups
 
 
-def _flatten(groups: dict[Path | None, dict[Path, FileStamp]]) -> dict[Path, FileStamp]:
-    flat: dict[Path, FileStamp] = {}
+def _flatten(groups: Groups) -> Stamps:
+    flat: Stamps = {}
     for files in groups.values():
         flat.update(files)
     return flat
 
 
 def _advance(
-    baseline: dict[Path | None, dict[Path, FileStamp]],
-    pending: dict[Path, dict[Path, FileStamp]],
+    baseline: Groups,
+    pending: dict[Path, Stamps],
     checked: Sequence[Path],
-    after: dict[Path | None, dict[Path, FileStamp]],
+    after: Groups,
 ) -> None:
     """Mark checked roots that changed while their checks ran as pending.
 
@@ -264,58 +270,99 @@ def _skill_dir_for_file(path: Path) -> Path | None:
     return skill_root_for(path, cwd=outermost)
 
 
-def _scan(paths: Sequence[Path]) -> tuple[list[Path], dict[Path, FileStamp]]:
-    """Return the skill roots under *paths* and the stamps of their files.
+def _scan(paths: Sequence[Path]) -> tuple[list[Path], Groups]:
+    """Return the skill roots under *paths* and their file stamps grouped by root.
 
-    Each path is walked once: the same pass discovers the skill roots and
-    records the file stamps, so a poll costs one walk per watched path
-    instead of one walk to discover roots and another to stamp them. Files
-    outside every skill root are not stamped, matching ``snapshot`` over the
-    discovered roots.
+    Each folder is listed once, and the manifest check, the link check and
+    the stamp all come from that listing's entries, so an idle poll costs one
+    listing per folder and at most one stat per file. Files outside every
+    skill root are not stamped, matching ``snapshot`` over the discovered
+    roots.
     """
     roots: list[Path] = []
     seen: set[Path] = set()
-    stamps: dict[Path, FileStamp] = {}
+    groups: Groups = {}
     for path in paths:
         # File arguments were resolved to their skill folders at startup;
         # a file left here is a link and is not watched.
         if is_link_or_reparse(path):
             continue
         if path.is_dir() and path.name not in SCAN_EXCLUDED_DIRS:
-            _scan_directory(path, roots, seen, stamps)
-    return roots, stamps
+            _scan_directory(path, roots, seen, groups)
+    if len(paths) > 1:
+        # Overlapping watch paths can each claim a file; the deepest root wins.
+        return roots, _group(_flatten(groups), roots)
+    return roots, groups
 
 
 def _scan_directory(
     watch: Path,
     roots: list[Path],
     seen: set[Path],
-    stamps: dict[Path, FileStamp],
+    groups: Groups,
 ) -> None:
     """Walk *watch* once, stamping the files that sit inside a skill root.
 
-    A file belongs to the nearest ancestor directory with a skill manifest,
-    the same mapping ``skill_root_for`` applies to hook paths, and the search
-    stops at *watch*, so a manifest above it is not a watched skill. A root
-    is reported once it owns a regular file, the same file-driven discovery
-    ``collect_skill_roots`` performs; the shared caches list each directory
-    at most once per walk.
+    A file belongs to the nearest ancestor folder with a skill manifest, the
+    same mapping ``skill_root_for`` applies to hook paths, and the search
+    stops at *watch*, so a manifest above it is not a watched skill. Pruned
+    folders (``SCAN_EXCLUDED_DIRS``, links, reparse points) are never
+    entered, so no manifest inside them becomes a root. A root is reported
+    once it owns a regular file, the same file-driven discovery
+    ``collect_skill_roots`` performs.
     """
-    resolved = watch.resolve()
-    start_cache: dict[Path, Path | None] = {}
-    manifest_cache: dict[Path, bool] = {}
-    for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
-        base = Path(dirpath)
-        dirnames[:] = sorted(name for name in dirnames if not _pruned_dir(base / name))
-        root = skill_root_for(base, cwd=resolved, _cache=start_cache, _manifest_cache=manifest_cache)
-        for name in filenames:
-            candidate = base / name
-            if root is None or is_link_or_reparse(candidate):
+    stack: list[tuple[Path, Path | None]] = [(watch.resolve(), None)]
+    while stack:
+        folder, inherited = stack.pop()
+        try:
+            with os.scandir(str(folder)) as listing:
+                entries = list(listing)
+        except OSError:
+            continue
+        has_manifest = any(entry.name in SKILL_MANIFEST_VARIANTS and _entry_is_file(entry) for entry in entries)
+        root = folder if has_manifest else inherited
+        subfolders: list[str] = []
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name not in SCAN_EXCLUDED_DIRS and not _entry_is_link(entry):
+                        subfolders.append(entry.name)
+                    continue
+                if root is None or entry.is_symlink():
+                    continue
+                metadata = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISREG(metadata.st_mode) or _is_reparse(metadata):
                 continue
             if root not in seen:
                 seen.add(root)
                 roots.append(root)
-            _record_file(candidate, stamps)
+            groups.setdefault(root, {})[entry.path] = (metadata.st_mtime_ns, metadata.st_size)
+        # Reversed onto the stack so folders are visited in sorted order.
+        stack.extend((folder / name, root) for name in sorted(subfolders, reverse=True))
+
+
+def _entry_is_file(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_file()
+    except OSError:
+        return False
+
+
+def _entry_is_link(entry: os.DirEntry[str]) -> bool:
+    """Return whether a folder entry is a symlink, junction, or reparse point."""
+    if entry.is_symlink() or entry.is_junction():
+        return True
+    if os.name != "nt":
+        return False
+    # On Windows the listing already carries the attributes, so this is free.
+    return _is_reparse(entry.stat(follow_symlinks=False))
+
+
+def _is_reparse(metadata: os.stat_result) -> bool:
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(metadata, "st_file_attributes", 0) & reparse_flag)
 
 
 def _pruned_dir(path: Path) -> bool:

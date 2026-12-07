@@ -401,6 +401,12 @@ def _template_negative_question(skill: dict[str, Any], eval_hints: dict[str, lis
     return None
 
 
+_NOTES_HEADING = re.compile(
+    r"^(?:notes?|(?:(?!question|prompt|query|scenario|behavio|expectation|criteria|negative|"
+    r"off.skill|counterexample).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b(?!\s*[-:&/,]\s*\w|\s+and\b)"
+)
+
+
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
     """Extract structured hints from developer eval guidance for template-based generation.
 
@@ -419,7 +425,7 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
         if lower.startswith("## ") or lower.startswith("# "):
             heading = lower.lstrip("# ").strip()
             current_section = "notes"
-            if not re.search(r"^notes?\b(?!-| and\b| &)|\b(?:question|prompt|query|scenario)s?[ -]notes?\b", heading):
+            if not _NOTES_HEADING.search(heading):
                 if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
                     current_section = "negatives"
                 elif any(k in heading for k in ("question", "prompt", "query", "scenario")):

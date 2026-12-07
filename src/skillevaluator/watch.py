@@ -16,6 +16,7 @@ from typing import Protocol
 
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS
 from skillevaluator.precommit import CHECKS, _has_skill_manifest, run_precommit, skill_root_for
+from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.tier2_paths import is_link_or_reparse
 
 # Poll period and debounce window. Editor save bursts that land inside one
@@ -323,6 +324,14 @@ def _run_checks(roots: Sequence[Path], *, min_score: int, console: SupportsPrint
 
 
 def _print(console: SupportsPrint, message: str) -> None:
-    # soft_wrap keeps each line whole at any console width and emoji=False
-    # leaves ``:name:`` text alone, so lines match ``precommit-run`` byte for byte.
-    console.print(message, highlight=False, markup=False, soft_wrap=True, emoji=False)
+    # Lines carry skill-controlled text (folder and script names, YAML errors)
+    # and Rich keeps ESC, so strip escape sequences before printing. soft_wrap
+    # keeps each line whole at any console width and emoji=False leaves
+    # ``:name:`` text alone, so lines match ``precommit-run`` otherwise.
+    console.print(
+        strip_terminal_controls(message),
+        highlight=False,
+        markup=False,
+        soft_wrap=True,
+        emoji=False,
+    )

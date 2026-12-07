@@ -444,3 +444,26 @@ def test_watch_output_matches_precommit_unwrapped_on_narrow_console(
 
     assert code == 0
     assert expected_lines[0] in buf.getvalue().splitlines()
+
+
+def test_watch_strips_terminal_control_sequences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    try:
+        skill = _write_skill(tmp_path, "g\x1b[2Jone")
+    except OSError:
+        skill = _write_skill(tmp_path, "gone")
+
+    def dirty(check: str, root: Path, *, min_score: int, quality_config: Path | None = None) -> list[ValidationResult]:
+        if check == "lint-scripts":
+            return [ValidationResult(validator_name=check, passed=False, errors=["scripts/x\x1b[2Ky.py: syntax error"])]
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", dirty)
+    buf = io.StringIO()
+    console = Console(file=buf, width=200, force_terminal=True, color_system=None)
+    code = watch_loop([skill], interval=0.5, min_score=70, console=console, max_cycles=0)
+
+    output = buf.getvalue()
+    assert code == 0
+    assert "\x1b" not in output
+    assert "scripts/xy.py: syntax error" in output
+    assert "gone" in output

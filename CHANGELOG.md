@@ -10,7 +10,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `pytest --skillevaluator skills/` or set `skillevaluator_paths` in pytest
   configuration. Each skill is one item, `skill::<name>`, and runs the same
   offline schema, quality, and script-lint checks as the pre-commit hooks.
-  `skillevaluator.testing.assert_skill` checks one skill from an explicit test.
+  `skillevaluator.testing.assert_skill` checks one skill from an explicit test
+  and fails on a path that does not exist instead of checking its enclosing skill.
   Skill lookup is bounded by the project root (the pytest rootdir/working
   directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
   manifests are ignored.

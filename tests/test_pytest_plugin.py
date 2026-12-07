@@ -319,6 +319,15 @@ def test_assert_skill_reports_a_missing_skill(tmp_path: Path) -> None:
     assert "missing" in str(caught.value)
 
 
+def test_assert_skill_rejects_a_missing_path_inside_a_valid_skill(tmp_path: Path) -> None:
+    valid = _write_skill(tmp_path, "sample-skill")
+
+    for missing in (valid / "missing-skill", valid / "scripts" / "missing.py"):
+        with pytest.raises(AssertionError, match="does not exist") as caught:
+            assert_skill(missing)
+        assert str(missing) in str(caught.value)
+
+
 def test_assert_skill_passes_bundled_reference_skills() -> None:
     roots = sorted(path for path in REFERENCE_SKILLS.iterdir() if (path / "SKILL.md").is_file())
 

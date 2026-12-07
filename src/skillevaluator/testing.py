@@ -264,8 +264,14 @@ def assert_skill(path: str | Path, *, min_score: int = QUALITY_DEFAULT_MIN_SCORE
     skill directory). *min_score* is the quality bar (default
     ``QUALITY_DEFAULT_MIN_SCORE``). The error text is the same lines the
     pre-commit hooks print. Script lint stays advisory. No report files are
-    written.
+    written. A *path* that does not exist fails before any skill lookup, so a
+    misspelled or deleted target never checks its enclosing skill instead.
     """
+    requested = Path(path)
+    if not requested.is_absolute():
+        requested = Path.cwd() / requested
+    if not requested.exists():
+        raise AssertionError(f"No skill found at {path}: path does not exist")
     skill_root = nearest_skill_root(path)
     if skill_root is None:
         raise AssertionError(f"No skill found at {path}")

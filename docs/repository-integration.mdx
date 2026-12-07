@@ -327,7 +327,8 @@ lineup, or any model-backed tier. Those stay in CI. See
 
 `assert_skill` checks one skill from a test you write. It does not require
 `--skillevaluator`. Pass the skill directory, its manifest, or a file inside
-the skill. A failure raises `AssertionError` with the same lines the hooks print.
+the skill. A path that does not exist fails without checking any skill. A
+failure raises `AssertionError` with the same lines the hooks print.
 
 ```python
 from skillevaluator.testing import assert_skill

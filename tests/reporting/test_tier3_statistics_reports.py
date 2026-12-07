@@ -484,6 +484,22 @@ def test_row_builders_read_nothing_they_cannot_trust() -> None:
                 "required_cases": {"target_lift": 0.2, "n": 20},
             }
         },
+        "tiny": {
+            "power_planning": {
+                "n_cases": 20,
+                "minimum_detectable_lift": 0.0023,
+                "reason": None,
+                "required_cases": {"target_lift": 0.2, "n": 20, "n_unfloored": 2},
+            }
+        },
+        "tinyzero": {
+            "power_planning": {
+                "n_cases": 20,
+                "minimum_detectable_lift": 0.0,
+                "reason": None,
+                "required_cases": {"target_lift": 0.2, "n": 20, "n_unfloored": 2},
+            }
+        },
         "unusable": {
             "power_planning": {
                 "n_cases": 5,
@@ -527,6 +543,8 @@ def test_row_builders_read_nothing_they_cannot_trust() -> None:
             ("toofew", ("4", "too few paired cases (n<5)", "8 (target +0.20)")),
             ("floored", ("20", "0.30", "20 (unfloored 12, target +0.20)")),
             ("above", ("5", "> 1.00 (not detectable at this size)", "20 (target +0.20)")),
+            ("tiny", ("20", "< 0.01", "20 (unfloored 2, target +0.20)")),
+            ("tinyzero", ("20", "< 0.01", "20 (unfloored 2, target +0.20)")),
             ("unusable", ("5", "N/A", "20 (target +0.20)")),
             ("negative", ("5", "N/A", "20 (target +0.20)")),
             ("partialplan", ("3", "0.90", "10 (target +0.20)")),

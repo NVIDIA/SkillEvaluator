@@ -151,7 +151,12 @@ def _power_row(name: str, agent: Mapping[str, Any]) -> StatisticsRow | None:
     if reason == "too_few_pairs":
         detectable_text = f"too few paired cases (n<{LIFT_CI_MIN_PAIRED_CASES})"
     elif detectable is not None:
-        detectable_text = "> 1.00 (not detectable at this size)" if detectable > 1.0 else f"{detectable:.2f}"
+        if detectable > 1.0:
+            detectable_text = "> 1.00 (not detectable at this size)"
+        elif detectable < 0.005:
+            detectable_text = "< 0.01"
+        else:
+            detectable_text = f"{detectable:.2f}"
     elif "minimum_detectable_lift" in block and block["minimum_detectable_lift"] is None and reason == "no_spread":
         detectable_text = "no spread in paired differences"
     else:

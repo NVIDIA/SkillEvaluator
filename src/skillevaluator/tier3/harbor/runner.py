@@ -105,6 +105,7 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_JUDGE_MODEL_ENV_VARS,
     _VERIFIER_RETRY_ENV_VARS,
     _native_entry_id,
+    _native_verifier_build_contexts,
     _prevalidate_baseline_skill_candidates,
     _read_regular_evals_file,
     build_eval_base_image,
@@ -6724,7 +6725,20 @@ def _run_harbor_eval_impl(
         identity_digest = identity_dataset_digest(
             next(iter(baseline_task_dirs.values()), ()), planted_canary=planted_canary
         )
-        task_tree_digest = baseline_task_tree_digest(baseline_task_dirs, planted_canary=planted_canary)
+        verifier_contexts = {}
+        if task_source == "native_harbor" and grading_mode == "custom_only":
+            selected_paths = set(staged_task_paths)
+            verifier_contexts = {
+                task_dir: _native_verifier_build_contexts(task_dir)
+                for task_dirs in baseline_task_dirs.values()
+                for task_dir in task_dirs
+                if task_dir in selected_paths
+            }
+        task_tree_digest = baseline_task_tree_digest(
+            baseline_task_dirs,
+            planted_canary=planted_canary,
+            verifier_contexts_by_task=verifier_contexts,
+        )
     except (OSError, UnicodeError, ValueError) as exc:
         return _persist_pre_execution_failure([f"could not record baseline task identity: {exc}"])
     run_config["baseline_task_tree_digest"] = task_tree_digest

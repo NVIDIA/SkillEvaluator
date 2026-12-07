@@ -167,8 +167,9 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
     diffing it would show findings as fixed. That is any scan in
     ``incomplete_scans``, a rubric run whose judging failed, a Tier 3 run
     that did not succeed, a report or result whose status is ``incomplete``
-    (an inconclusive Tier 3 verdict, for one), or a quality result that ran
-    but has no score.
+    (an inconclusive Tier 3 verdict, for one), a quality result that ran
+    but has no score, or a catalog quality result with members it could not
+    score (``quality_unscored``).
     """
     scans = [str(item) for item in _list(report.get("incomplete_scans"))]
     rows = [row for row in _list(report.get("results")) if isinstance(row, dict)]
@@ -194,6 +195,9 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
             raise ReportDiffError("not a SkillEvaluator JSON report: result validator must be a string")
         if validator in _QUALITY_VALIDATORS and not _is_skipped_result(row) and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"
+        unscored = [str(item) for item in _list(row.get("quality_unscored"))]
+        if unscored:
+            return "quality scoring did not produce a score for: " + ", ".join(_one_line(item) for item in unscored)
     return None
 
 

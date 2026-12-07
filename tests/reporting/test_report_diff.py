@@ -1650,20 +1650,45 @@ def test_finished_tier3_results_load(tmp_path: Path, payload: dict[str, str]) ->
     assert load_report(path)["tier3"] == payload
 
 
-def test_unscorable_frontmatter_makes_the_quality_report_incomplete(tmp_path: Path) -> None:
-    skill = tmp_path / "big-skill"
-    skill.mkdir()
+def _big_skill(parent: Path, name: str) -> Path:
+    skill = parent / name
+    skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(
-        f'---\nname: big-skill\ndescription: "{"a" * 70_000}"\n---\n# Big\n', encoding="utf-8"
+        f'---\nname: {name}\ndescription: "{"a" * 70_000}"\n---\n# Big\n', encoding="utf-8"
     )
+    return skill
+
+
+def test_unscorable_frontmatter_keeps_failed_status_and_is_refused(tmp_path: Path) -> None:
+    skill = _big_skill(tmp_path, "big-skill")
     reports = tmp_path / "reports"
 
     scan = CliRunner().invoke(cli, ["quality-check", str(skill), "-r", "json", "-o", str(reports)])
     report = reports / "skillevaluator-quality.json"
 
     assert scan.exit_code == 1, scan.output
-    assert json.loads(report.read_text(encoding="utf-8"))["overall_status"] == "incomplete"
-    with pytest.raises(ReportDiffError, match="is incomplete"):
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert (data["overall_status"], data["publication_status"]) == ("failed", "fail")
+    assert "quality" not in data.get("incomplete_scans", [])
+    with pytest.raises(ReportDiffError, match="quality scoring did not produce a score"):
+        load_report(report)
+
+
+def test_catalog_with_an_unscorable_member_is_refused(tmp_path: Path) -> None:
+    catalog = tmp_path / "catalog"
+    _write_minimal_skill(catalog / "healthy", "healthy")
+    _big_skill(catalog, "big-skill")
+    reports = tmp_path / "reports"
+
+    scan = CliRunner().invoke(cli, ["quality-check", str(catalog), "-r", "json", "-o", str(reports)])
+    report = reports / "skillevaluator-quality.json"
+
+    assert scan.exit_code == 1, scan.output
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["overall_status"] == "failed"
+    quality = next(row for row in data["results"] if row.get("quality_all"))
+    assert quality["quality_unscored"] == ["big-skill"]
+    with pytest.raises(ReportDiffError, match="did not produce a score for: big-skill"):
         load_report(report)
 
 

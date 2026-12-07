@@ -399,6 +399,7 @@ class QualityScoreValidator(ValidatorBase):
 
         result = ValidationResult(validator_name="QUALITY", validator_description=self.description)
         all_quality: list[dict] = []
+        unscored: list[str] = []
         labels = self._member_labels(root, skill_dirs)
         for skill_dir in skill_dirs:
             sub = self._validate_single_skill(skill_dir)
@@ -419,6 +420,15 @@ class QualityScoreValidator(ValidatorBase):
                 all_quality.append(
                     {**sub.metadata["quality_scores"], "skill_name": name, "collection_skill_path": member_path}
                 )
+            else:
+                unscored.append(member_path)
+
+        if unscored:
+            # A member that could not be scored (unreadable manifest, frontmatter
+            # over the YAML limits) keeps its failed status; this list lets
+            # report-diff refuse the catalog instead of reading that member's
+            # missing quality findings as fixed.
+            result.metadata["quality_unscored"] = unscored
 
         if all_quality:
             result.metadata["quality_scores_all"] = all_quality
@@ -481,9 +491,6 @@ class QualityScoreValidator(ValidatorBase):
             result.fail_gate(
                 f"Cannot compute quality score for {manifest}: frontmatter exceeds the YAML complexity limits ({exc})"
             )
-            # No score means the skill was not analyzed; a catalog average or
-            # a report diff must not read its missing findings as fixed.
-            result.mark_scan_incomplete("quality")
             return result
         if frontmatter_data:
             qs.has_frontmatter = True

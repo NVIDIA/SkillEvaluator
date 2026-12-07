@@ -77,16 +77,12 @@ All notable changes to SkillEvaluator are documented in this file.
   jobs use the project's clone depth and dotenv behavior again; set
   `GIT_DEPTH: 0` on any job that needs full history.
 
-- Commands that run the quality check, such as `quality-check` and `tier1`,
-  now report a skill whose frontmatter is too large to score with
-  `overall_status` and `publication_status` set to `incomplete` instead of
-  `failed` and `fail`, and list `quality` in `incomplete_scans`. The exit code
-  stays 1. Until now `incomplete` meant a scanner that produced no evidence;
-  here the cause is the skill's own frontmatter, and the scan stays incomplete
-  until that frontmatter is fixed. The skill has no quality score, so
-  `report-diff` refuses the report with exit 2 instead of listing its earlier
-  quality findings as fixed, also in a catalog report where other members
-  still have scores.
+- Catalog `quality-check` JSON lists members that could not be scored (for
+  example, frontmatter over the YAML limits or an unreadable manifest) in
+  `results[].quality_unscored`, by folder path under the scanned root. Their
+  status stays `failed`. `report-diff` refuses such a report with exit 2
+  instead of listing that member's earlier quality findings as fixed, as it
+  already does for a single-skill report whose quality result has no score.
 - `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
   `lint-scripts` on one skill folder list that skill once in the JSON `skills`
   and `contributors` arrays, under its folder name, also when the run reports

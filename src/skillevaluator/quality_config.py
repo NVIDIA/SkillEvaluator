@@ -147,6 +147,15 @@ class DescriptionTooLongRule(TypedDict):
     max_chars: int
 
 
+class NameTooShortRule(TypedDict):
+    """Deduction when the skill's folder name is shorter than min_chars."""
+
+    points: int | float
+    message: str
+    suggestion: str
+    min_chars: int
+
+
 class DiscoverabilityConfig(TypedDict):
     """Discoverability rules; a rule with points 0 is skipped."""
 
@@ -157,6 +166,7 @@ class DiscoverabilityConfig(TypedDict):
     person_phrases: TermsRule
     broad_description: BroadDescriptionRule
     purpose_heading: HeadingsRule
+    name_too_short: NameTooShortRule
 
 
 class ReservedNameRule(TypedDict):
@@ -346,6 +356,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
             "longer_than": _validate_positive_int,
         },
         "purpose_heading": {"headings": _validate_headings},
+        "name_too_short": {"min_chars": _validate_positive_int},
     },
     "correctness": {
         "reserved_name": {"terms": _validate_reserved_terms},

@@ -39,10 +39,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- `create-eval-dataset` template generation reads an EVAL.md `## Prompt notes`
-  section as notes instead of questions, so a note no longer becomes the eval
-  prompt, and reads `## Behaviours` as behaviors, so those lines stay
-  assertions.
+- `create-eval-dataset` template generation reads an EVAL.md heading whose
+  subject is notes, such as `## Prompt notes`, `## Scenario notes` or
+  `## Notes on prompts`, as notes instead of questions or behaviors, so a note
+  no longer becomes the eval prompt or an assertion. It also reads
+  `## Behaviours` as behaviors, so those lines stay assertions.
 
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer

@@ -516,13 +516,15 @@ answers that question. (d) Constant differences of either sign are not rare
 with pass/fail-like scores, so some runs report no spread and no plan.
 
 The whole block is `null` when the lift comparison is not reportable at all —
-no baseline, a never-activated skill, a staged-parts baseline, an arm's cases
-made different numbers of attempts (as after `--stop-on-pass`), or (in an
-ordinary run) any failed arm, with or without paired cases — because the interval
-is withheld there too; a bundle comparison with a failed arm keeps a partial
-plan alongside the partial interval whenever paired cases remain. It is kept when the interval is only too imprecise to resolve the target
-lift, since that is what the plan sizes. The plan describes the noise this run
-happened to see, so a quiet or noisy run changes it; it changes no verdict.
+no baseline, a never-activated skill, a staged-parts baseline, or (in an
+ordinary run) an arm whose cases made different numbers of attempts (as after
+`--stop-on-pass`) or any failed arm, with or without paired cases — because the
+interval is withheld there too; a bundle comparison can still build the plan
+from paired case means with uneven attempts, and with a failed arm keeps a
+partial plan alongside the partial interval whenever paired cases remain. It is
+kept when the interval is only too imprecise to resolve the target lift, since
+that is what the plan sizes. The plan describes the noise this run happened to
+see, so a quiet or noisy run changes it; it changes no verdict.
 
 ## Percentages and points in `BENCHMARK.md`
 

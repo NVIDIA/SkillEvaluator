@@ -302,7 +302,7 @@ def test_math_and_variability():
     assert gv.summarize([])["variability"]["rate"] is None
 
 
-@pytest.mark.parametrize("denominator", [3, 6, 7, 10, 13])
+@pytest.mark.parametrize("denominator", range(1, 51))
 def test_wilson_interval_contains_an_observed_rate_of_zero_or_one(denominator):
     """An observed rate of 0 or 1 stays inside its Wilson interval instead of one ulp outside it."""
     none_seen = gv.rate(0, denominator)

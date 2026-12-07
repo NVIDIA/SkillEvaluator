@@ -112,7 +112,7 @@ from skillevaluator.validators.pii_waivers import (
     load_pii_waivers,
     today_utc,
 )
-from skillevaluator.watch import DEFAULT_INTERVAL_SECONDS
+from skillevaluator.watch import DEFAULT_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -3808,10 +3808,10 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
 )
 @click.option(
     "--interval",
-    type=_FiniteFloatRange(min=0, min_open=True),
+    type=_FiniteFloatRange(min=0, max=MAX_INTERVAL_SECONDS, min_open=True),
     default=DEFAULT_INTERVAL_SECONDS,
     show_default=True,
-    help="Seconds between polls. Edits within one interval trigger one run.",
+    help=f"Seconds between polls (up to {int(MAX_INTERVAL_SECONDS)}). Edits within one interval trigger one run.",
 )
 def watch(paths: tuple[Path, ...], min_score: int, interval: float) -> None:
     """Rerun offline Tier 1 checks when skill files change.

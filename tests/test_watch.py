@@ -356,6 +356,12 @@ def test_watch_command_forwards_options_and_rejects_a_bad_path(tmp_path: Path, m
     # Zero would remove the debounce delay entirely, so the interval minimum is exclusive.
     zero_interval = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "0"])
     assert zero_interval.exit_code == 2
+    # A huge interval would overflow time.sleep() after the first scan, so Click rejects it up front.
+    huge_interval = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "1e20"])
+    assert huge_interval.exit_code == 2
+    at_max = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "3600"])
+    assert at_max.exit_code == 0, at_max.output
+    assert captured["interval"] == 3600.0
 
 
 def _rerun_after(watch: Path, edit, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:

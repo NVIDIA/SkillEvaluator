@@ -22,6 +22,9 @@ from skillevaluator.utils.tier2_paths import is_link_or_reparse
 # Poll period and debounce window. Editor save bursts that land inside one
 # interval produce a single rerun.
 DEFAULT_INTERVAL_SECONDS = 0.5
+# Upper bound for --interval, so a huge value fails at parse time instead of
+# overflowing time.sleep() after the first scan.
+MAX_INTERVAL_SECONDS = 3600.0
 
 FileStamp = tuple[int, int]
 

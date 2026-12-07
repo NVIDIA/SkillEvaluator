@@ -32,6 +32,14 @@ All notable changes to SkillEvaluator are documented in this file.
   reads; otherwise, and for a resumed step or a step whose count was invalid,
   the total stays unknown. The fix applies when a run is collected, so re-run
   a baseline stored by an earlier release to compare its tokens like for like.
+- `harness-check` and the Tier 1 `harness` check no longer stop with a
+  `PermissionError` traceback when a `SKILL.md` cannot be opened, for example a
+  file without read permission. The other skills are still checked. The skill
+  that cannot be read is shown as `degraded` with coverage `unassessed` and the
+  finding `Skill content was not assessed`, and the check stays advisory. A
+  skill that cannot be opened is left out of the catalog size and the name
+  clashes of the skills installed next to it, and files in a folder that can be
+  listed but not searched are skipped.
 
 ## 1.5.0 - 2026-12-14
 

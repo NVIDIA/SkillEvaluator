@@ -53,7 +53,7 @@ def parse_parameters(params: list) -> list:
 
 def parse_request_body(body: dict) -> dict:
     """Parse request body schema."""
-    if not body:
+    if not body or not isinstance(body, dict):
         return None
 
     content = body.get("content", {})
@@ -68,7 +68,7 @@ def parse_request_body(body: dict) -> dict:
     properties = schema.get("properties", {})
     required = schema.get("required", [])
 
-    if properties:
+    if properties and isinstance(properties, dict):
         fields = []
         for name, prop in properties.items():
             if isinstance(prop, bool):
@@ -89,10 +89,14 @@ def parse_request_body(body: dict) -> dict:
 
 def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None = None) -> dict:
     """Parse OpenAPI spec and extract operations."""
-    info = spec.get("info", {})
+    info = spec.get("info")
+    if not isinstance(info, dict):
+        info = {}
     base_url = resolve_openapi_server_url(spec, spec_url)
 
-    paths = spec.get("paths", {})
+    paths = spec.get("paths")
+    if not isinstance(paths, dict):
+        paths = {}
     operations = []
 
     for path, methods in paths.items():
@@ -104,7 +108,9 @@ def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None 
 
         for method, details in methods.items():
             if method in ["get", "post", "put", "delete", "patch"] and isinstance(details, dict):
-                parameters = details.get("parameters", [])
+                parameters = details.get("parameters")
+                if not isinstance(parameters, list):
+                    parameters = []
                 path_parameters = methods.get("parameters", [])
                 if (
                     isinstance(path_parameters, list)

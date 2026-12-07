@@ -431,6 +431,11 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
         ("## Prompt notes: avoid negative wording", "notes"),
         ("## Notes: sample prompts", "notes"),
         ("## Notes and example scenarios", "notes"),
+        ("## **Prompt notes**", "notes"),
+        ("## Notes / **Questions**", "questions"),
+        ("## Notes & **Behaviors**", "behaviors"),
+        ("## Notes and **Negative Cases**", "negatives"),
+        ("## _Notes_ and `questions`", "questions"),
         ("## Behaviors", "behaviors"),
         ("## Behaviours", "behaviors"),
         ("## Negative Cases", "negatives"),
@@ -452,14 +457,17 @@ def test_notes_heading_after_questions_starts_a_notes_section():
 
 @pytest.mark.parametrize("extra_args", [[], ["--full"]])
 @pytest.mark.parametrize(
-    ("heading", "line", "prompt"),
+    ("heading", "line", "field"),
     [
-        ("## Prompt notes", "Keep answers short.", "Use demo to count the words in supplied text"),
-        ("## Notes \u2013 questions to ask", "How many words are in the first line?", None),
-        ("## Notes + questions", "How many words are in the first line?", None),
+        ("## Prompt notes", "Keep answers short.", "notes"),
+        ("## Notes \u2013 questions to ask", "How many words are in the first line?", "prompt"),
+        ("## Notes + questions", "How many words are in the first line?", "prompt"),
+        ("## Notes / **Questions**", "How many words are in the first line?", "prompt"),
+        ("## Notes & **Behaviors**", "The response names the first word.", "assertions"),
+        ("## Notes and **Negative Cases**", "What is the capital of Peru?", "negative"),
     ],
 )
-def test_main_saves_the_prompt_and_assertions_from_eval_sections(tmp_path, extra_args, heading, line, prompt):
+def test_main_saves_the_prompt_and_assertions_from_eval_sections(tmp_path, extra_args, heading, line, field):
     skill = tmp_path / "demo"
     evals = skill / "evals"
     evals.mkdir(parents=True)
@@ -474,9 +482,16 @@ def test_main_saves_the_prompt_and_assertions_from_eval_sections(tmp_path, extra
 
     generate_dataset.main([str(skill), "--no-llm", *extra_args])
 
-    first = json.loads((evals / "evals.json").read_text(encoding="utf-8"))["evals"][0]
-    assert first["prompt"] == (prompt or line)
-    assert "The response reports the word count." in first["assertions"]
+    cases = json.loads((evals / "evals.json").read_text(encoding="utf-8"))["evals"]
+    assert "The response reports the word count." in cases[0]["assertions"]
+    if field == "prompt":
+        assert cases[0]["prompt"] == line
+    elif field == "assertions":
+        assert line in cases[0]["assertions"]
+    elif field == "negative":
+        assert [case["prompt"] for case in cases if case["id"].endswith("-neg-001")] == ([line] if extra_args else [])
+    else:
+        assert cases[0]["prompt"] == "Use demo to count the words in supplied text"
 
 
 def test_force_write_failure_preserves_existing_dataset(tmp_path, monkeypatch):

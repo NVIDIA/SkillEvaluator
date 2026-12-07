@@ -101,7 +101,7 @@ _EMBEDDING_DEFAULT_MODELS = {
     "openai": "text-embedding-3-small",
     "nv_build": EMBEDDING_DEFAULT_NVIDIA,
     "openai-compatible": EMBEDDING_DEFAULT_GATEWAY,
-    "aimlapi": "openai/text-embedding-3-small",
+    "aimlapi": "text-embedding-3-small",
 }
 _SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic", "nv_build", "bedrock", "openai-compatible", "aimlapi"})
 _ANTHROPIC_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")

@@ -471,8 +471,10 @@ def test_template_behavior_judge_max_tokens_matches_eval_core_constant():
     assert llm_judge.BEHAVIOR_JUDGE_MAX_TOKENS >= 4096
 
 
-# Providers the Tier 3 judge does not run against; the sandbox template has no
-# endpoint for them, so they have no last-resort judge row.
+# Providers without a last-resort judge row in the template. The judge still
+# runs against aimlapi (``tier3 validate-grader``, ``--backend nemo-gym``): the
+# runner always passes SKILL_EVAL_LLM_MODEL and the fixed endpoint through
+# ``_provider_environment``, so the template never falls back to a default.
 _NON_TIER3_JUDGE_PROVIDERS = frozenset({"aimlapi"})
 _TIER3_JUDGE_CHAT_DEFAULTS = {
     provider: model

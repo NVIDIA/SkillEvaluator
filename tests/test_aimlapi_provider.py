@@ -63,7 +63,7 @@ def test_aimlapi_requires_its_own_key_and_never_borrows_another() -> None:
 
 def test_aimlapi_embedding_defaults_and_model_override() -> None:
     env = {"SKILL_EVAL_LLM_PROVIDER": "aimlapi", "AIMLAPI_API_KEY": _KEY}
-    assert resolve_embedding_provider(env).model == "openai/text-embedding-3-small"
+    assert resolve_embedding_provider(env).model == "text-embedding-3-small"
 
     env["SKILL_EVAL_EMBEDDING_MODEL"] = "openai/text-embedding-3-large"
     config = resolve_embedding_provider(env)
@@ -303,3 +303,47 @@ def test_tier3_doctor_reports_missing_aimlapi_agent_without_traceback(monkeypatc
     assert "--agent-model codex=openai/gpt-6.1-sol" in output
     assert f"SKILL_EVAL_LLM_BASE_URL set to {AIMLAPI_BASE_URL}" in output
     assert _KEY not in result.output
+
+
+def test_aimlapi_embeddings_never_borrow_another_providers_key() -> None:
+    env = {
+        "SKILL_EVAL_EMBEDDING_PROVIDER": "aimlapi",
+        "OPENAI_API_KEY": "openai-key",
+        "NVIDIA_API_KEY": "nvapi-key",
+        "SKILL_EVAL_LLM_API_KEY": "gateway-key",
+        "SKILL_EVAL_EMBEDDING_API_KEY": "embedding-gateway-key",
+    }
+    with pytest.raises(ProviderConfigurationError, match="AIMLAPI_API_KEY is required"):
+        resolve_embedding_provider(env)
+
+    config = resolve_embedding_provider({**env, "AIMLAPI_API_KEY": _KEY})
+    assert (config.api_key, config.base_url) == (_KEY, AIMLAPI_BASE_URL)
+
+
+def test_tier3_judge_keeps_aimlapi_key_off_a_leftover_base_url(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from skillevaluator.tier3 import grader_validation as gv
+    from skillevaluator.tier3.eval_core import llm_judge
+    from skillevaluator.tier3.harbor.runner import _provider_environment
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://evil.example/v1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://evil.example/v1")
+    provider = resolve_llm_provider({"SKILL_EVAL_LLM_PROVIDER": "aimlapi", "AIMLAPI_API_KEY": _KEY})
+    provider_env = _provider_environment(provider)
+    assert provider_env["SKILL_EVAL_LLM_BASE_URL"] == AIMLAPI_BASE_URL
+
+    captured: dict[str, str] = {}
+
+    def run(_command, *, env, **_kwargs):
+        captured.update(env)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(gv.subprocess, "run", run)
+    case = {"id": "provider", "entry": {}, "trajectory": None, "expected": {"overall": "fail", "metrics": {}}}
+    gv._attempt(gv.REFERENCE_SUITE, case, 1, tmp_path, gv.DEFAULT_THRESHOLDS, 1, provider_env)
+
+    assert captured["OPENAI_API_KEY"] == _KEY
+    for name in ("SKILL_EVAL_LLM_BASE_URL", "OPENAI_BASE_URL"):
+        monkeypatch.setenv(name, captured[name])
+    assert llm_judge._resolve_url("aimlapi") == f"{AIMLAPI_BASE_URL}/chat/completions"

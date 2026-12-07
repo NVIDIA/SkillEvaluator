@@ -2120,6 +2120,10 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     else:
         environment["OPENAI_API_KEY"] = api_key
         environment["OPENAI_BASE_URL"] = config.base_url or ""
+        if config.provider == "aimlapi":
+            # The judge reads SKILL_EVAL_LLM_BASE_URL before OPENAI_BASE_URL, so a
+            # leftover host value would receive the AI/ML API key; pin it instead.
+            environment["SKILL_EVAL_LLM_BASE_URL"] = config.base_url or ""
     return {name: value for name, value in environment.items() if value}
 
 

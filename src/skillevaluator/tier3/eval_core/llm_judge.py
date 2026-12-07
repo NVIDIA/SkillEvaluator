@@ -14,6 +14,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -415,14 +416,15 @@ def _extract_json(text: str) -> dict[str, Any] | list[Any] | None:
     return documents[0] if documents else None
 
 
-def _parse_reply_json(text: str) -> Any:
+def _parse_reply_json(text: str, accept: Callable[[list[dict[str, Any]]], bool]) -> Any:
     """Parse a model reply that should hold a JSON list of case objects.
 
     Takes the one fenced block, with any tag, that decodes to a non-empty list of
     objects. Fences must open and close at the start of a line, so backticks inside
-    a JSON string do not end a block. Several such blocks are ambiguous and return None.
-    With none, the whole reply is decoded, then :func:`_extract_json` looks for
-    exactly one value inside prose.
+    a JSON string do not end a block. When several blocks qualify, only those the
+    caller's ``accept`` check keeps count, and anything but exactly one is ambiguous
+    and returns None. With none, the whole reply is decoded, then
+    :func:`_extract_json` looks for exactly one value inside prose.
     """
     lists = []
     for block in re.findall(r"^[ \t]*```[^\n]*\n(.*?)\n[ \t]*```", text, re.DOTALL | re.MULTILINE):
@@ -432,8 +434,11 @@ def _parse_reply_json(text: str) -> Any:
             continue
         if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
             lists.append(value)
-    if lists:
+    if len(lists) > 1:
+        lists = [value for value in lists if accept(value)]
         return lists[0] if len(lists) == 1 else None
+    if lists:
+        return lists[0]
     try:
         return json.loads(text)
     except json.JSONDecodeError:

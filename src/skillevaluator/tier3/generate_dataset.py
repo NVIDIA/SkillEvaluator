@@ -808,15 +808,7 @@ No other fields."""
             "You generate high-quality JSON evaluation datasets for AI agent skills.",
             prompt,
         )
-        cases = _parse_reply_json(text)
         expected_count = 4 if full else 1
-        if isinstance(cases, list):
-            for case in cases:
-                if isinstance(case, dict):
-                    if "expected_script" in case:
-                        case["expected_script"] = normalize_optional_reference(case["expected_script"])
-                    if isinstance(case.get("expected_behavior"), list):
-                        case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
         required_fields = {
             "id",
             "question",
@@ -825,6 +817,16 @@ No other fields."""
             "ground_truth",
             "expected_behavior",
         }
+        cases = _parse_reply_json(
+            text, lambda value: len(value) == expected_count and all(required_fields.issubset(case) for case in value)
+        )
+        if isinstance(cases, list):
+            for case in cases:
+                if isinstance(case, dict):
+                    if "expected_script" in case:
+                        case["expected_script"] = normalize_optional_reference(case["expected_script"])
+                    if isinstance(case.get("expected_behavior"), list):
+                        case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
         if (
             not isinstance(cases, list)
             or len(cases) != expected_count
@@ -1392,7 +1394,10 @@ Return ONLY the refined JSON array. No other text."""
             "You refine JSON evaluation datasets using execution evidence.",
             prompt,
         )
-        refined = _parse_reply_json(text)
+        input_ids = {case.get("id") for case in cases}
+        refined = _parse_reply_json(
+            text, lambda value: any(isinstance(case.get("id"), str) and case["id"] in input_ids for case in value)
+        )
         if not isinstance(refined, list) or any(not isinstance(case, dict) for case in refined):
             raise ValueError("refinement output must be a list of case objects")
 
@@ -1405,7 +1410,6 @@ Return ONLY the refined JSON array. No other text."""
                 behavior for behavior in behaviors if behavior not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
             ]
 
-        input_ids = {case.get("id") for case in cases}
         refined_by_id: dict[str, dict[str, Any]] = {}
         duplicate_ids: set[str] = set()
         for case in refined:

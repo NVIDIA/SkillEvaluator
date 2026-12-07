@@ -16,6 +16,7 @@ All notable changes to SkillEvaluator are documented in this file.
   directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
   manifests are ignored. A directory scan does not follow symlinks or enter
   folders the hooks skip, and warns about each skill it leaves out that way.
+  A missing path or a path with no skills under it is a usage error (exit 4).
   `skillevaluator_paths` adds skill items only to a run that names no test
   paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
   The plugin makes no network or model call, and it collects nothing until

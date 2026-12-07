@@ -94,6 +94,13 @@ def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
     missing = [str(path) for path in selected if not path.exists()]
     if missing:
         raise pytest.UsageError(f"--skillevaluator: path not found: {', '.join(missing)}")
+    # Checked here, before collection runs, so pytest reports a usage error
+    # (exit 4) like a missing path, not an interrupted collection (exit 2).
+    from skillevaluator.testing import skill_roots_from_paths
+
+    empty = [str(path) for path in selected if not skill_roots_from_paths([path], cwd=config.rootpath)]
+    if empty:
+        raise pytest.UsageError(f"--skillevaluator: no skills found under {', '.join(empty)}")
     return selected
 
 
@@ -198,14 +205,9 @@ class SkillCheckCollector(pytest.Collector):
         from skillevaluator.testing import skill_manifest, skill_roots_from_paths, skipped_skills
 
         roots: list[Path] = []
-        empty: list[str] = []
         for path in self.paths:
             found = skill_roots_from_paths([path], cwd=self.rootdir)
-            if not found:
-                empty.append(str(path))
             roots.extend(root for root in found if root not in roots)
-        if empty:
-            raise pytest.UsageError(f"--skillevaluator: no skills found under {', '.join(empty)}")
         for line in skipped_skills(self.paths, cwd=self.rootdir):
             # A skipped skill must not read as a passed one.
             warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)

@@ -170,14 +170,14 @@ def test_old_pytest_runs_plain_tests_and_refuses_to_enable_checks(
     assert "needs pytest>=7.2" in configured.stderr.str()
 
 
-def test_path_without_skills_is_not_a_silent_pass(pytester: pytest.Pytester) -> None:
+def test_path_without_skills_is_a_usage_error(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_plain():\n    assert True\n")
     (pytester.path / "empty").mkdir()
 
     result = _run(pytester, "--skillevaluator", "empty")
 
-    assert result.ret != pytest.ExitCode.OK
-    assert "no skills found" in result.stdout.str() + result.stderr.str()
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "no skills found" in result.stderr.str()
 
 
 def test_ini_paths_enable_the_plugin_without_the_flag(pytester: pytest.Pytester) -> None:

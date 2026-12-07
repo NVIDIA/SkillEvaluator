@@ -400,6 +400,8 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
         ("## Questions", "questions"),
         ("## Prompts", "questions"),
         ("## Prompt notes", "notes"),
+        ("## Notes on prompts", "notes"),
+        ("## Questions about release notes", "questions"),
         ("## Behaviors", "behaviors"),
         ("## Behaviours", "behaviors"),
         ("## Negative Cases", "negatives"),

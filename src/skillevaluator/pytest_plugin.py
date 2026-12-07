@@ -5,7 +5,8 @@
 
 Pytest loads this module through the ``pytest11`` entry point. It is the only
 SkillEvaluator module that imports pytest. Collection is unchanged unless
-``--skillevaluator`` is passed or ``skillevaluator_paths`` is set.
+``--skillevaluator`` is passed or ``skillevaluator_paths`` is set. A run that
+names test paths or node ids only adds skill items when the flag is passed.
 """
 
 from __future__ import annotations
@@ -50,6 +51,10 @@ def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
     cli = config.getoption("skillevaluator")
     ini_paths = tuple(Path(path) for path in config.getini("skillevaluator_paths"))
     if cli is None and not ini_paths:
+        return None
+    if cli is None and config.args_source == pytest.Config.ArgsSource.ARGS:
+        # Enabled only by the ini key, and the run names its own tests:
+        # keep a targeted run (or a CI shard) to what it selected.
         return None
     if cli:
         base = config.invocation_params.dir

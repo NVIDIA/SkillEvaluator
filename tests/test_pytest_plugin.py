@@ -165,6 +165,43 @@ def test_ini_paths_enable_the_plugin_without_the_flag(pytester: pytest.Pytester)
     assert "skill::sample-skill" in result.stdout.str()
 
 
+def test_ini_paths_do_not_add_skills_to_a_node_id_run(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+    pytester.makepyprojecttoml(
+        """
+        [tool.pytest.ini_options]
+        skillevaluator_paths = ["skills"]
+        """
+    )
+    pytester.makepyfile(test_plain="def test_one():\n    assert True\n\ndef test_two():\n    assert True\n")
+
+    result = _run(pytester, "test_plain.py::test_one", "-v")
+
+    result.assert_outcomes(passed=1)
+    assert "skill::" not in result.stdout.str()
+
+    result = _run(pytester, "test_plain.py", "-v")
+
+    result.assert_outcomes(passed=2)
+    assert "skill::" not in result.stdout.str()
+
+
+def test_flag_adds_skills_to_a_node_id_run(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "sample-skill")
+    pytester.makepyprojecttoml(
+        """
+        [tool.pytest.ini_options]
+        skillevaluator_paths = ["skills"]
+        """
+    )
+    pytester.makepyfile(test_plain="def test_one():\n    assert True\n")
+
+    result = _run(pytester, "test_plain.py::test_one", "--skillevaluator", "-v")
+
+    result.assert_outcomes(passed=2)
+    assert "skill::sample-skill" in result.stdout.str()
+
+
 def test_flag_without_paths_uses_ini_paths(pytester: pytest.Pytester) -> None:
     _write_skill(pytester.path / "skills", "sample-skill")
     pytester.makepyprojecttoml(

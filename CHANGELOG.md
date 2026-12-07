@@ -14,6 +14,8 @@ All notable changes to SkillEvaluator are documented in this file.
   Skill lookup is bounded by the project root (the pytest rootdir/working
   directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
   manifests are ignored.
+  `skillevaluator_paths` adds skill items only to a run that names no test
+  paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
   The plugin makes no network or model call, and it collects nothing until
   enabled. Pytest is not a SkillEvaluator dependency.
   See [Pytest](docs/repository-integration.mdx#pytest).

@@ -303,6 +303,12 @@ You can enable the checks for an ordinary pytest run by setting
 unchanged. Paths on the command line replace the configured list.
 `--skillevaluator` with no paths uses the configured list.
 
+The configured list applies only to a run that names no test paths or node
+ids, such as a bare `pytest` or one that uses `testpaths`. A targeted run like
+`pytest tests/test_api.py::test_one` or a CI shard like `pytest tests/a`
+collects only what it names. Add `--skillevaluator` to that run to include the
+configured skills, or pass `-p no:skillevaluator` to turn the plugin off.
+
 ```toml title="pyproject.toml"
 [tool.pytest.ini_options]
 skillevaluator_paths = ["skills/"]

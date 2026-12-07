@@ -402,6 +402,20 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
         ("## Prompt notes", "notes"),
         ("## Notes on prompts", "notes"),
         ("## Questions about release notes", "questions"),
+        ("## Prompt notes:", "notes"),
+        ("## Prompt notes ##", "notes"),
+        ("## Sign-in prompt notes", "notes"),
+        ("## Notes on behaviours", "notes"),
+        ("## Notes on negative cases", "notes"),
+        ("## Questions from the release notes", "questions"),
+        ("## Questions: release notes", "questions"),
+        ("## Prompts to summarize meeting notes", "questions"),
+        ("## Scenarios - release notes", "questions"),
+        ("## Prompt keynote", "questions"),
+        ("## Scenario footnotes", "questions"),
+        ("## Questions and notes", "questions"),
+        ("## Questions & notes", "questions"),
+        ("## Notes and questions", "questions"),
         ("## Behaviors", "behaviors"),
         ("## Behaviours", "behaviors"),
         ("## Negative Cases", "negatives"),
@@ -412,6 +426,13 @@ def test_eval_heading_selects_section(heading, section):
     hints = _extract_eval_hints(f"{heading}\n- A line.\n")
 
     assert hints[section] == ["A line."]
+
+
+def test_notes_heading_after_questions_starts_a_notes_section():
+    hints = _extract_eval_hints("## Questions\n- What changed?\n\n## Prompt notes\n- Keep answers short.\n")
+
+    assert hints["questions"] == ["What changed?"]
+    assert hints["notes"] == ["Keep answers short."]
 
 
 def test_main_keeps_prompt_notes_out_of_the_prompt_and_keeps_behaviours(tmp_path):
@@ -430,7 +451,7 @@ def test_main_keeps_prompt_notes_out_of_the_prompt_and_keeps_behaviours(tmp_path
     result = generate_dataset.main([str(skill), "--no-llm"])
 
     (case,) = result.dataset["evals"]
-    assert case["prompt"] != "Keep answers short."
+    assert case["prompt"] == "Use demo to count the words in supplied text"
     assert "The response reports the word count." in case["assertions"]
 
 

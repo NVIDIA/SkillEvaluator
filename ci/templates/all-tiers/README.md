@@ -466,10 +466,11 @@ Two settings turn the request job off. Use both; setting both is harmless.
   single `when: never` rule, works with every template version.
 - `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` needs an `all-tiers.yml` from a
   release after v1.4.0. Older pins ignore it, including the v1.4.0 pin in the
-  bundled release descriptor and in the include that `ci init --mode preview`
-  prints, and they still request feedback for same-project merge requests. Set
-  the value to exactly `true` or `false`. Any other value, such as `True`, `1`
-  or an empty string, also turns feedback off, and nothing reports it.
+  bundled release descriptor and in the include that
+  `ci init --mode preview --show-files` prints, and they still request
+  feedback for same-project merge requests. Set the value to exactly `true` or
+  `false`. Any other value, such as `True`, `1` or an empty string, also turns
+  feedback off, and nothing reports it.
 
 You can copy `ci/gitlab/all-tiers.yml` from the release descriptor's immutable
 `gitlab_ref` into your repository and use an `include:local` entry:
@@ -489,14 +490,20 @@ skill-evaluation-native:
   services: []
 ```
 
-`skillevaluator ci init --tiers 1,2,3 --mode preview` prints the rendered
-`variables`, workflow rules and a `skill-evaluation-native` job override. Copy
-the variables and the job override into the root file, and keep your own
-workflow rules. The default Docker mode renders only `timeout` (`300 minutes` unless
-you pass `--timeout-minutes`). Local mode also renders `services: []`. Without
-the override, the job keeps the template's Docker-in-Docker service and its
-five-hour timeout. In local mode on a runner without Docker-in-Docker,
-`services: []` is the part that matters.
+Print the rendered settings with the CLI preview, which writes nothing:
+
+```bash
+skillevaluator ci init --tiers 1,2,3 --platform gitlab --mode preview \
+  --no-input --show-files --env-mode local --timeout-minutes 45
+```
+
+`--show-files` prints the rendered `variables`, workflow rules and a
+`skill-evaluation-native` job override. Copy the variables and the job override
+into the root file, and keep your own workflow rules. The default Docker mode
+renders only `timeout` (`300 minutes` unless you pass `--timeout-minutes`).
+Local mode also renders `services: []`. Without the override, the job keeps the
+template's Docker-in-Docker service and its five-hour timeout. In local mode on
+a runner without Docker-in-Docker, `services: []` is the part that matters.
 
 Keep the template, `SKILL_EVAL_IMAGE`, and `SKILL_EVAL_TOOLS_REF` from the same
 reviewed release. If you use prebuilt Tier 2 or Tier 3 images, pin digests built

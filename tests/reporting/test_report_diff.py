@@ -852,6 +852,31 @@ def test_file_target_path_keeps_the_filename() -> None:
     assert (len(checkout.new), len(checkout.fixed), checkout.unchanged_count) == (0, 0, 1)
 
 
+@pytest.mark.parametrize("root", ["skills/my-skill", "/repo/skills/my-skill"])
+def test_posix_backslash_in_a_filename_is_not_a_separator(tmp_path: Path, root: str) -> None:
+    """On POSIX ``a\\b.md`` and ``a/b.md`` are different files."""
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    _write(base, _document([_stable_at(f"{root}/a\\b.md", 2)]))
+    _write(new, _document([_stable_at(f"{root}/a/b.md", 7)]))
+
+    diff = diff_reports(load_report(base), load_report(new))
+    assert [item.file_path for item in diff.new] == [f"{root}/a/b.md"]
+    assert [item.file_path for item in diff.fixed] == [f"{root}/a\\b.md"]
+    assert diff.unchanged_count == 0
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--fail-on-new"])
+    assert result.exit_code == 1, result.output
+
+
+def test_windows_paths_still_use_backslash_separators() -> None:
+    base = _document([_stable_at("C:\\work\\my-skill\\SKILL.md", 2)])
+    new = _document([_stable_at("C:/work/my-skill/SKILL.md", 2)])
+
+    diff = diff_reports(base, new)
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
+
+
 @pytest.mark.parametrize("target", ["skills/my-skill", "https://github.com/org/repo/tree/main/skills/my-skill"])
 def test_shared_relative_target_path_locates_the_checkout_prefix(target: str) -> None:
     def scan(root: str) -> dict:

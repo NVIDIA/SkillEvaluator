@@ -58,6 +58,10 @@ _MAX_REPORT_BYTES = 16 * 1024 * 1024
 _MAX_SKILL_NAMES_IN_WARNING = 5
 # POSIX root or a Windows drive, after backslashes become "/".
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:/|[A-Za-z]:/)")
+# Evidence that a path is Windows syntax: a drive (``C:\`` or ``C:/``) or a UNC
+# share (``\\server``). Only those paths have backslashes read as separators;
+# on POSIX a backslash is a legal filename character.
+_WINDOWS_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
 
 
 class ReportDiffError(ValueError):
@@ -467,8 +471,8 @@ def _checkout_rewrite(
     votes wins; a tie, or no votes, means no rewrite, so a finding that moved
     between two other files stays new in one and fixed in the other.
     """
-    base_root = _text(base_report.get("target_path")).replace("\\", "/")
-    new_root = _text(new_report.get("target_path")).replace("\\", "/")
+    base_root = _slashed(_text(base_report.get("target_path"))) or ""
+    new_root = _slashed(_text(new_report.get("target_path"))) or ""
     base_paths = {path for path in (_split_label(item.file_path)[1] for item in base) if _is_absolute(path)}
     new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
     if _is_absolute(base_root) and _is_absolute(new_root):
@@ -668,22 +672,22 @@ def _split_label(path: str | None) -> tuple[str, str | None]:
 
     A catalog scan writes ``[alpha] /work/alpha/SKILL.md`` (nested members
     stack labels). Returns the label text and the path after it, or an empty
-    label and the whole path when no absolute path follows a label.
+    label and the whole path when no absolute path follows a label. Backslashes
+    become ``/`` only in a Windows path (see ``_slashed``).
     """
-    slashed = _slashed(path)
-    if slashed is None:
+    if path is None:
         return "", None
     # Walk the labels with an index so a path with many labels stays linear.
     end = 0
-    while slashed.startswith("[", end):
-        close = slashed.find("] ", end)
+    while path.startswith("[", end):
+        close = path.find("] ", end)
         if close < 0:
             break
         end = close + 2
-    rest = slashed[end:]
+    rest = _slashed(path[end:])
     if end and _is_absolute(rest):
-        return slashed[:end], rest
-    return "", slashed
+        return path[:end], rest
+    return "", _slashed(path)
 
 
 def _rewritten(path: str | None, rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None) -> str | None:
@@ -697,7 +701,10 @@ def _rewritten(path: str | None, rewrite: tuple[tuple[str, ...], tuple[str, ...]
 
 
 def _slashed(path: str | None) -> str | None:
-    return None if path is None else path.replace("\\", "/")
+    """Use ``/`` separators in a Windows path; keep any other path as written."""
+    if path is None or _WINDOWS_PATH_RE.match(path) is None:
+        return path
+    return path.replace("\\", "/")
 
 
 def _is_absolute(path: str | None) -> bool:

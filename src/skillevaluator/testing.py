@@ -22,6 +22,7 @@ from skillevaluator.precommit import (
     format_lint_findings,
     format_result_line,
     run_check,
+    skill_root_for,
 )
 from skillevaluator.utils.tier2_paths import is_link_or_reparse
 
@@ -65,46 +66,125 @@ def _existing_target(path: Path) -> Path:
         return path
 
 
+def _resolve_within(resolved_path: Path, resolved_boundary: Path) -> bool:
+    if resolved_path.is_relative_to(resolved_boundary):
+        return True
+    for ancestor in (resolved_path, *resolved_path.parents):
+        try:
+            if ancestor.samefile(resolved_boundary):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _is_within(path: Path, boundary: Path) -> bool:
     try:
-        return path.resolve().is_relative_to(boundary.resolve())
+        resolved_path = path.resolve()
+        resolved_boundary = boundary.resolve()
     except (OSError, RuntimeError):
         return True  # let collect_skill_roots apply its own containment check
+    return _resolve_within(resolved_path, resolved_boundary)
 
 
-def nearest_skill_root(path: str | Path) -> Path | None:
-    """Return the skill that encloses *path*: *path* itself if it holds a manifest, else the nearest ancestor.
+def _nearest_git_root(directory: Path) -> Path | None:
+    """Return the nearest ancestor of *directory* (inclusive) holding ``.git``."""
+    for ancestor in (directory, *directory.parents):
+        try:
+            if (ancestor / ".git").exists():
+                return ancestor
+        except OSError:
+            continue
+    return None
 
-    A manifest in a ``SCAN_EXCLUDED_DIRS`` folder of an enclosing skill (an
-    eval fixture, a version snapshot) is skipped for that enclosing skill.
-    Exclusions apply only below a skill, so a skill that happens to live
-    under a folder named ``results`` or ``evals`` is still found.
+
+def _own_skill_dir(directory: Path, *, stop: Path | None = None) -> Path | None:
+    """Return the nearest ancestor of *directory* with a manifest, without crossing an excluded dir or *stop*."""
+    for ancestor in (directory, *directory.parents):
+        if _has_skill_manifest(ancestor):
+            return ancestor
+        if ancestor == stop or ancestor.name in SCAN_EXCLUDED_DIRS:
+            return None
+    return None
+
+
+def _project_boundary(resolved_start: Path, *, base: Path) -> Path:
+    """Return the project root that bounds skill lookup for *resolved_start*.
+
+    Uses *base* (pytest ``rootdir`` or ``Path.cwd()``) when *resolved_start*
+    lies inside it, unless a deeper ancestor holds ``.git``; otherwise the
+    nearest ancestor holding ``.git``; otherwise *resolved_start*'s own skill
+    directory (or *resolved_start* itself), so nothing above it is consulted.
     """
-    candidate = Path(path)
-    if candidate.name in SKILL_MANIFEST_VARIANTS or not candidate.is_dir():
-        candidate = candidate.parent
+    base_boundary: Path | None = None
     try:
-        start = candidate.resolve()
+        resolved_base = base.resolve()
+    except (OSError, RuntimeError):
+        resolved_base = None
+    if resolved_base is not None and _resolve_within(resolved_start, resolved_base):
+        base_boundary = resolved_base
+    git_root = _nearest_git_root(resolved_start)
+    if base_boundary is not None and git_root is not None:
+        try:
+            same = git_root.samefile(base_boundary)
+        except OSError:
+            same = git_root == base_boundary
+        if same:
+            return base_boundary
+        return git_root if _resolve_within(git_root, base_boundary) else base_boundary
+    if base_boundary is not None:
+        return base_boundary
+    if git_root is not None:
+        return git_root
+    return _own_skill_dir(resolved_start) or resolved_start
+
+
+def nearest_skill_root(path: str | Path, *, cwd: Path | None = None) -> Path | None:
+    """Return the skill that encloses *path* within its project boundary.
+
+    Delegates to :func:`skillevaluator.precommit.skill_root_for` using a
+    project boundary rather than walking to the filesystem root:
+
+    - *cwd* (default :meth:`Path.cwd`) when *path* lies inside it, unless a
+      deeper ancestor holds ``.git``;
+    - otherwise the nearest ancestor of *path* that holds ``.git``;
+    - otherwise *path*'s own skill directory (or *path* itself), so nothing
+      above it is consulted.
+
+    Within that boundary, a manifest in a ``SCAN_EXCLUDED_DIRS`` folder (an
+    eval fixture, a version snapshot) resolves to its enclosing skill. When no
+    enclosing skill exists within the boundary, a skill that happens to live
+    under an excluded folder name such as ``results`` is still resolved.
+    """
+    base = Path.cwd() if cwd is None else Path(cwd)
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    candidate = _existing_target(candidate)
+    try:
+        is_dir = candidate.is_dir()
+    except OSError:
+        is_dir = False
+    start = candidate.parent if candidate.name in SKILL_MANIFEST_VARIANTS or not is_dir else candidate
+    try:
+        resolved_start = start.resolve()
     except (OSError, RuntimeError):
         return None
-    with_manifest = [ancestor for ancestor in (start, *start.parents) if _has_skill_manifest(ancestor)]
-    if not with_manifest:
+    boundary = _project_boundary(resolved_start, base=base)
+    root = skill_root_for(candidate, cwd=boundary)
+    if root is not None:
+        return root
+    own = _own_skill_dir(resolved_start, stop=boundary)
+    if own is None:
         return None
-    # Walk from the outermost manifest inward and stop before entering an
-    # excluded subtree, so a fixture nested inside another fixture still
-    # resolves to the skill that encloses both.
-    root, *inner_manifests = reversed(with_manifest)
-    for inner in inner_manifests:
-        if any(part in SCAN_EXCLUDED_DIRS for part in inner.relative_to(root).parts):
-            break
-        root = inner
-    return root
+    return skill_root_for(candidate, cwd=own)
 
 
 def _roots_for_path(raw: str | Path, cwd: Path) -> list[Path]:
-    candidate = _existing_target(Path(raw))
+    candidate = Path(raw)
     if not candidate.is_absolute():
         candidate = cwd / candidate
+    candidate = _existing_target(candidate)
     try:
         is_dir = candidate.is_dir()
     except OSError:
@@ -117,7 +197,7 @@ def _roots_for_path(raw: str | Path, cwd: Path) -> list[Path]:
             return collect_skill_roots(manifests, cwd=cwd if inside else candidate)
     if inside:
         return collect_skill_roots([candidate], cwd=cwd)
-    root = nearest_skill_root(candidate)
+    root = nearest_skill_root(candidate, cwd=cwd)
     return [] if root is None else [root]
 
 
@@ -128,8 +208,9 @@ def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Pa
     ``SCAN_EXCLUDED_DIRS`` (``evals/``, ``.versions/``, and the other folders
     folder-mode validation skips). A file, or a directory with no manifest,
     is passed through :func:`skillevaluator.precommit.collect_skill_roots`.
-    Paths outside *cwd* are looked up from the path itself instead of being
-    dropped.
+    Paths outside *cwd* are bounded by their nearest ``.git`` ancestor (or
+    their own skill directory when none exists) instead of being dropped or
+    walking to the filesystem root.
     """
     roots: list[Path] = []
     for raw in paths:
@@ -174,22 +255,18 @@ def offline_check_lines(skill_root: Path, *, min_score: int) -> tuple[bool, list
     return failed, lines
 
 
-def _skill_root(path: str | Path) -> Path | None:
-    candidate = Path(path)
-    if not candidate.is_absolute():
-        candidate = Path.cwd() / candidate
-    return nearest_skill_root(_existing_target(candidate))
-
-
 def assert_skill(path: str | Path, *, min_score: int = QUALITY_DEFAULT_MIN_SCORE) -> None:
     """Raise ``AssertionError`` when the skill at *path* fails offline checks.
 
     *path* may be a skill directory, its manifest, or a file inside the skill.
-    *min_score* is the quality bar (default ``QUALITY_DEFAULT_MIN_SCORE``).
-    The error text is the same lines the pre-commit hooks print. Script lint
-    stays advisory. No report files are written.
+    Skill lookup is bounded by the current working directory (or the nearest
+    ``.git`` ancestor when *path* is outside it, falling back to *path*'s own
+    skill directory). *min_score* is the quality bar (default
+    ``QUALITY_DEFAULT_MIN_SCORE``). The error text is the same lines the
+    pre-commit hooks print. Script lint stays advisory. No report files are
+    written.
     """
-    skill_root = _skill_root(path)
+    skill_root = nearest_skill_root(path)
     if skill_root is None:
         raise AssertionError(f"No skill found at {path}")
     failed, lines = offline_check_lines(skill_root, min_score=min_score)

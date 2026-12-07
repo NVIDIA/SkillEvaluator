@@ -11,6 +11,9 @@ All notable changes to SkillEvaluator are documented in this file.
   configuration. Each skill is one item, `skill::<name>`, and runs the same
   offline schema, quality, and script-lint checks as the pre-commit hooks.
   `skillevaluator.testing.assert_skill` checks one skill from an explicit test.
+  Skill lookup is bounded by the project root (the pytest rootdir/working
+  directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
+  manifests are ignored.
   The plugin makes no network or model call, and it collects nothing until
   enabled. Pytest is not a SkillEvaluator dependency.
   See [Pytest](docs/repository-integration.mdx#pytest).

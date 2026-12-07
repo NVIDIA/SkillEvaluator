@@ -223,6 +223,7 @@ def test_skill_roots_from_a_directory_skip_eval_fixtures(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("excluded", ["evals", ".versions"])
 def test_nearest_skill_root_skips_nested_manifests_under_an_excluded_folder(tmp_path: Path, excluded: str) -> None:
+    (tmp_path / ".git").mkdir()
     outer = _write_skill(tmp_path, "outer", body=_BROKEN_SKILL_MD)
     fixture = _write_skill(outer / excluded, "fixture")
     nested = _write_skill(fixture, "nested")
@@ -321,3 +322,72 @@ def test_assert_skill_checks_the_requested_skill_not_a_nested_one(tmp_path: Path
     with pytest.raises(AssertionError) as caught:
         assert_skill(outer)
     assert "FAIL  outer  schema" in str(caught.value)
+
+
+@pytest.mark.parametrize("excluded", ["results", "evals"])
+def test_assert_skill_checks_broken_skill_under_excluded_ancestor_not_outer_manifest(
+    tmp_path: Path, excluded: str
+) -> None:
+    _write_skill(tmp_path, "x")
+    proj = tmp_path / "x" / excluded / "proj"
+    (proj / ".git").mkdir(parents=True)
+    demo = _write_skill(proj / "skills", "demo", body=_BROKEN_SKILL_MD)
+
+    with pytest.raises(AssertionError) as caught:
+        assert_skill(demo)
+    message = str(caught.value)
+    assert "FAIL  demo  schema" in message
+    assert "  x  " not in message
+
+
+@pytest.mark.parametrize("excluded", ["results", "evals"])
+def test_assert_skill_passes_valid_skill_under_excluded_ancestor_with_broken_outer_manifest(
+    tmp_path: Path, excluded: str
+) -> None:
+    _write_skill(tmp_path, "x", body=_BROKEN_SKILL_MD)
+    proj = tmp_path / "x" / excluded / "proj"
+    (proj / ".git").mkdir(parents=True)
+    demo = _write_skill(proj / "skills", "demo")
+
+    assert_skill(demo)
+    assert_skill(demo / "SKILL.md")
+
+
+def test_assert_skill_bounds_lookup_at_cwd_and_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_skill(tmp_path, "x")
+    proj = tmp_path / "x" / "results" / "proj"
+    demo = _write_skill(proj / "skills", "demo", body=_BROKEN_SKILL_MD)
+
+    # Inside cwd (no .git): boundary is cwd (proj), so ancestor x is ignored.
+    monkeypatch.chdir(proj)
+    with pytest.raises(AssertionError) as caught:
+        assert_skill(demo)
+    assert "FAIL  demo  schema" in str(caught.value)
+    assert "  x  " not in str(caught.value)
+
+    # Outside cwd and with no .git ancestor: boundary falls back to demo itself.
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    monkeypatch.setattr("skillevaluator.testing._nearest_git_root", lambda _directory: None)
+    with pytest.raises(AssertionError) as caught:
+        assert_skill(demo)
+    assert "FAIL  demo  schema" in str(caught.value)
+    assert "  x  " not in str(caught.value)
+    assert skill_roots_from_paths([demo / "SKILL.md"], cwd=other) == [demo.resolve()]
+
+
+@pytest.mark.parametrize("excluded", ["results", "evals"])
+def test_skill_roots_from_paths_outside_rootdir_ignores_ancestor_manifest(tmp_path: Path, excluded: str) -> None:
+    _write_skill(tmp_path, "x")
+    proj = tmp_path / "x" / excluded / "proj"
+    (proj / ".git").mkdir(parents=True)
+    demo = _write_skill(proj / "skills", "demo", body=_BROKEN_SKILL_MD)
+    scripts = demo / "scripts"
+    scripts.mkdir()
+    rootdir = tmp_path / "other-project"
+    rootdir.mkdir()
+
+    assert skill_roots_from_paths([demo / "SKILL.md"], cwd=rootdir) == [demo.resolve()]
+    assert skill_roots_from_paths([scripts], cwd=rootdir) == [demo.resolve()]
+    assert skill_roots_from_paths([demo], cwd=rootdir) == [demo.resolve()]

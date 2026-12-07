@@ -113,6 +113,15 @@ def _min_score(config: pytest.Config) -> int:
     return int(value)
 
 
+def _directory_identity(path: Path) -> object:
+    """The filesystem identity of *path*, or its spelling when it cannot be read."""
+    try:
+        info = path.stat()
+    except OSError:
+        return path
+    return (info.st_dev, info.st_ino)
+
+
 def _item_names(roots: list[Path], rootdir: Path) -> list[str]:
     """Use each directory name, qualifying it when two skills share that name."""
     counts: dict[str, int] = {}
@@ -204,9 +213,16 @@ class SkillCheckCollector(pytest.Collector):
         from skillevaluator.testing import skill_manifest, skill_roots_from_paths, skipped_skills
 
         roots: list[Path] = []
+        seen: set[object] = set()
         for path in self.paths:
-            found = skill_roots_from_paths([path], cwd=self.rootdir)
-            roots.extend(root for root in found if root not in roots)
+            for root in skill_roots_from_paths([path], cwd=self.rootdir):
+                # Two spellings of one stored directory (``skills/alpha`` and
+                # ``skills/ALPHA`` on a case-insensitive filesystem) are one skill.
+                identity = _directory_identity(root)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                roots.append(root)
         for line in skipped_skills(self.paths, cwd=self.rootdir):
             # A skipped skill must not read as a passed one.
             warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)

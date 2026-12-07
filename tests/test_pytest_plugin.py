@@ -134,6 +134,18 @@ def test_repeated_flag_checks_every_path(pytester: pytest.Pytester) -> None:
     result.stdout.fnmatch_lines(["*skill::broken-skill FAILED*", "*skill::good-skill PASSED*"])
 
 
+def test_case_aliases_of_one_skill_collect_once(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "alpha")
+    if not (pytester.path / "skills" / "ALPHA").exists():
+        pytest.skip("needs a case-insensitive filesystem")
+
+    result = _run(pytester, "--skillevaluator", "skills/alpha", "--skillevaluator", "skills/ALPHA", "-v")
+
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*skill::alpha PASSED*"])
+    result.stdout.no_fnmatch_line("*skill::ALPHA*")
+
+
 def test_missing_path_is_a_usage_error(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_plain():\n    assert True\n")
 

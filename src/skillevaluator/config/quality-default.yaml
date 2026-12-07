@@ -179,6 +179,13 @@ discoverability:
     message: "No '## Purpose' section"
     suggestion: "Add purpose section to clarify use cases"
     headings: ["## Purpose", "## Назначение", "## Цель", "## 目的", "## 用途", "## 概述", "## 简介", "## 簡介"]
+  # The skill's folder name (not the frontmatter name) has fewer than min_chars characters.
+  # The finding appends the name, in single quotes, to the message.
+  name_too_short:
+    points: 10
+    message: "Skill name very short"
+    suggestion: "Use descriptive names like 'crypto-utils' not 'crypto'"
+    min_chars: 5
 
 # Correctness rules. They overlay the same way as the sections above.
 correctness:

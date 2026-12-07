@@ -209,6 +209,12 @@ All notable changes to SkillEvaluator are documented in this file.
   property, or a property with a null `description`. It stopped with a
   traceback instead, so no operations were listed. A boolean schema is listed
   as `"schema": true` or `"schema": false`, as for parameters.
+- The api-caller reference skill's `parse_openapi.py` lists a spec whose
+  `info` or `paths` is `null` or not an object, and an operation whose
+  `parameters` is `null` or not a list, or whose `requestBody` or body
+  `properties` is a string or a list. Each stopped the run with a traceback. Such `info` reads as missing, such `paths` as no operations,
+  operation `parameters` as none (path-level parameters still apply), a
+  `requestBody` as no body, and `properties` as a schema without properties.
 
 ## 1.4.0 - 2026-12-02
 

@@ -47,6 +47,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
+- The api-caller reference skill's `call_api.py` sends `--params` booleans as
+  `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
+  and leaves out `null` values, both for `--url` and for an OpenAPI
+  operation's query string. They went out as Python values, `True`, `None` and
+  `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.

@@ -61,7 +61,7 @@ python scripts/call_api.py --url <endpoint_url> [options]
 - `--headers <json_string>` - Custom headers as JSON string
 - `--spec <openapi_url>` - OpenAPI spec URL (optional, for discovery)
 - `--operation <operation_id>` - Operation ID from OpenAPI spec
-- `--params <json_string>` - Path/query parameters as JSON
+- `--params <json_string>` - Path/query parameters as JSON. In the query string, booleans go out as `true`/`false`, a list as one repeated key per item (`{"tags": ["a", "b"]}` becomes `tags=a&tags=b`), and `null` values are left out. Comma-separated arrays (`explode: false`) are not produced
 
 ## Examples
 

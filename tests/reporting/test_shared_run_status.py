@@ -164,6 +164,33 @@ def test_markdown_reports_a_result_stored_as_passed_by_its_status(
     assert referenced is (metadata is _REFERENCES)
 
 
+@pytest.mark.parametrize(
+    ("verdict", "heading", "mark"),
+    [
+        ("fail", "### ❌ AGENT_EVAL", ""),
+        ("inconclusive", "### ⚠️ INCOMPLETE AGENT_EVAL", ""),
+        ("pass", "### ✅ AGENT_EVAL", "[OK] "),
+    ],
+)
+def test_markdown_marks_a_retained_tier3_message_by_its_status(verdict, heading, mark):
+    from skillevaluator.reporting.json_reporter import JSONReporter
+    from skillevaluator.reporting.markdown import MarkdownReporter
+    from skillevaluator.reporting.retained import retained_results
+
+    result = ValidationResult(validator_name="AGENT_EVAL")
+    result.metadata["agent_eval"] = {"execution_status": "succeeded", "verdict": verdict}
+    result.add_success("agent_eval", f"Tier 3 evaluation complete: verdict {verdict.upper()}")
+    payload = json.loads(JSONReporter().render_all([result]))
+    # A retained report that keeps the legacy messages and no success details.
+    payload["results"][0]["success_details"] = []
+    [retained] = retained_results(payload)
+    assert retained.messages == [f"[OK] agent_eval: Tier 3 evaluation complete: verdict {verdict.upper()}"]
+
+    lines = MarkdownReporter().render_all([retained]).splitlines()
+    assert heading in lines
+    assert f"- {mark}agent_eval: Tier 3 evaluation complete: verdict {verdict.upper()}" in lines
+
+
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():
     result = failure_and_missing()
     result.validator_name = "AGENT_EVAL"

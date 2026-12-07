@@ -629,8 +629,9 @@ class MarkdownReporter(ReporterBase):
             for detail in result.success_details:
                 lines.append(f"- {marker}**{detail.check_name}**: {detail.message}")
         elif result.messages:
+            # add_success also records each check as "[OK] check: message"; a retained report can keep only these.
             for msg in result.messages:
-                lines.append(f"- {msg}")
+                lines.append(f"- {msg if passed else msg.removeprefix('[OK] ')}")
         elif passed:
             lines.append("- All checks passed")
 

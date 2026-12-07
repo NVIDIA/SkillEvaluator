@@ -50,7 +50,12 @@ on the closing notice.
 Add `badge` to `-r` to write a shields.io endpoint file,
 `<basename>.badge.json` (`skillevaluator-quality.badge.json` from
 `quality-check`, `skillevaluator-tier1.badge.json` from `tier1`). Publish that
-file and point a README at `https://img.shields.io/endpoint?url=...`. The
+file over https and point a README at `https://img.shields.io/endpoint?url=...`
+with the URL encoded. shields.io refuses `github.com` hosts, so a branch copy
+must use `https://raw.githubusercontent.com/OWNER/REPO/<branch>/<path>`. A
+failing gate still writes the badge but ends the CI job, so publish it with
+`if: always()` (GitHub) or `when: always` (GitLab), or run the badge step with
+`|| true` first. The
 message is `<score>/100 <grade>` (the lowest score, followed by `(N skills)`, when
 several skills were scored), or `passed` / `failed` / `incomplete` when the run
 has no quality score. A failed run is red and an incomplete scan is light grey.

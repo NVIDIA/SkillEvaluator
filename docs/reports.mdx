@@ -104,11 +104,23 @@ skillevaluator validate ./my-skill -r json,html,markdown,sarif,junit -o reports
 ### Badge
 
 `-r badge` writes `<basename>.badge.json`, a [shields.io endpoint](https://shields.io/badges/endpoint-badge)
-for the run. Publish the file (Pages, a gist, or a branch) and embed it:
+for the run. Publish the file over https (Pages, a gist, or a branch) and embed it,
+URL-encoding the `url=` value so a path containing `&` or `#` still works:
 
 ```markdown
-[![skill quality](https://img.shields.io/endpoint?url=https://OWNER.github.io/REPO/skillevaluator-quality.badge.json)](https://OWNER.github.io/REPO/skillevaluator-quality.badge.json)
+[![skill quality](https://img.shields.io/endpoint?url=https%3A%2F%2FOWNER.github.io%2FREPO%2Fskillevaluator-quality.badge.json)](https://OWNER.github.io/REPO/skillevaluator-quality.badge.json)
 ```
+
+shields.io refuses endpoint URLs on a `github.com` host, so link a branch copy as
+`https://raw.githubusercontent.com/OWNER/REPO/<branch>/<path>`, not
+`https://github.com/OWNER/REPO/raw/...`. Pages (`OWNER.github.io`) and
+`gist.githubusercontent.com` URLs work as they are.
+
+A gate such as `--min-score` still writes the badge when the command exits 1, but
+a failing CI step ends the job and skips any later publish step, leaving the
+last green badge in place. Run the publish step with `if: always()` (GitHub
+Actions) or `when: always` (GitLab CI), or run the badge command with `|| true`
+before it, so a red result is published too.
 
 A recorded quality score uses the label `skill quality` and the message
 `<score>/100 <grade>`. Several skills show the lowest score followed by `(N skills)`.

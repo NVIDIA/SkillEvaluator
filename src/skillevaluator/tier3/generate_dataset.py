@@ -402,9 +402,13 @@ def _template_negative_question(skill: dict[str, Any], eval_hints: dict[str, lis
 
 
 _SECTION_WORDS = r"question|prompt|query|scenario|behavio|expectation|criteria|negative|off.skill|counterexample"
+_SECTION_CUES = (
+    r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
+    r"off.skill|counterexamples?)\b"
+)
 _NOTES_HEADING = re.compile(
     rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
-    rf"(?!\s*(?:[-:&/,]|and\b).*\b(?:{_SECTION_WORDS}))"
+    rf"(?!\s*(?:[-\u2013\u2014:&/,+]|and\b)\s*{_SECTION_CUES})"
 )
 
 

@@ -198,7 +198,10 @@ def main():
 
     try:
         result = safe_eval(expr)
-        if result == int(result):
+        if isinstance(result, float) and abs(result) >= 1e16:
+            # Shortest round-trip form (1e+23), not the binary value int() prints.
+            print(f"Result: {result!r}")
+        elif result == int(result):
             print(f"Result: {int(result)}")
         else:
             print(f"Result: {result:g}")

@@ -173,6 +173,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `## Notes on prompts`, as notes instead of questions or behaviors, so a note
   no longer becomes the eval prompt or an assertion. It also reads
   `## Behaviours` as behaviors, so those lines stay assertions.
+- The calculator reference skill prints a decimal result of 1e16 or more in
+  its shortest round-trip form, such as `Result: 1e+23`. It printed the
+  float's binary value instead, so `1e23` gave `99999999999999991611392`.
+  Whole-number arithmetic such as `10**23` is unchanged.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

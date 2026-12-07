@@ -73,6 +73,25 @@ def test_documented_examples_and_exact_powers_are_unchanged(expression: str, exp
 
 
 @pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("1e23", "Result: 1e+23"),
+        ("-1e23", "Result: -1e+23"),
+        ("1e300", "Result: 1e+300"),
+        ("2.0**60", "Result: 1.152921504606847e+18"),
+        ("1e16", "Result: 1e+16"),
+        ("9007199254740992.0", "Result: 9007199254740992"),
+        ("10**23", "Result: 100000000000000000000000"),
+    ],
+)
+def test_large_float_results_print_only_the_digits_they_hold(expression: str, expected: str) -> None:
+    result = _calc(expression)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize(
     "expression",
     [
         "10% of 50 + 5",

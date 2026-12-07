@@ -5,14 +5,16 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 
 from skillevaluator.cli import cli
 from skillevaluator.models.result import ValidationResult
-from skillevaluator.precommit import CHECKS
+from skillevaluator.precommit import CHECKS, run_precommit
 from skillevaluator.watch import changed_roots, snapshot, watch_loop
 
 _SKILL_MD = """\
@@ -419,3 +421,26 @@ def test_file_target_reruns_the_nested_skill_that_changed(tmp_path: Path, monkey
 
     assert sorted(initial) == sorted(["outer", "inner"] * len(CHECKS))
     assert rerun == ["inner"] * len(CHECKS)
+
+
+def test_watch_output_matches_precommit_unwrapped_on_narrow_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skill = _write_skill(tmp_path, "alpha")
+    long_error = "validation failed for [red]frontmatter[/red] :warning: " + "x" * 90 + " with trailing detail"
+
+    def fail(check: str, root: Path, *, min_score: int, quality_config: Path | None = None) -> list[ValidationResult]:
+        if check == "schema":
+            return [ValidationResult(validator_name=check, passed=False, errors=[long_error])]
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", fail)
+    _code, expected_lines = run_precommit("schema", [skill], cwd=skill, min_score=70)
+    assert len(expected_lines) == 1
+
+    buf = io.StringIO()
+    narrow = Console(file=buf, width=30, force_terminal=False, color_system=None)
+    code = watch_loop([skill], interval=0.5, min_score=70, console=narrow, max_cycles=0)
+
+    assert code == 0
+    assert expected_lines[0] in buf.getvalue().splitlines()

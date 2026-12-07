@@ -323,4 +323,6 @@ def _run_checks(roots: Sequence[Path], *, min_score: int, console: SupportsPrint
 
 
 def _print(console: SupportsPrint, message: str) -> None:
-    console.print(message, highlight=False, markup=False)
+    # soft_wrap keeps each line whole at any console width and emoji=False
+    # leaves ``:name:`` text alone, so lines match ``precommit-run`` byte for byte.
+    console.print(message, highlight=False, markup=False, soft_wrap=True, emoji=False)

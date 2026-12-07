@@ -865,6 +865,7 @@ def _index_occurrences(
     if not isinstance(report, dict) or "version" not in report or not isinstance(report.get("finding_groups"), list):
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
     covered_severities, result_group_severities, result_contributors = _result_severities(report, other_coverage)
+    stages = _stage_names(report)
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
     validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
     for group in report["finding_groups"]:
@@ -899,7 +900,9 @@ def _index_occurrences(
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
                 indexed[key] = item
-            row_validators = _occurrence_validators(raw, group_validators) | result_contributors.get(key, frozenset())
+            row_validators = _staged(_occurrence_validators(raw, group_validators), stages) | result_contributors.get(
+                key, frozenset()
+            )
             validators_by_key[key] = validators_by_key.get(key, frozenset()) | row_validators
     return indexed, validators_by_key
 
@@ -924,7 +927,7 @@ def _result_severities(
     for row in _list(report.get("results")):
         if not isinstance(row, dict):
             continue
-        validator = _text(row.get("validator")).strip()
+        validator = _coverage_name(row, _text(row.get("validator")).strip())
         row_validators = frozenset({validator}) if validator else frozenset()
         skipped = _is_skipped_result(row)
         covered = not skipped and _is_covered(row_validators, other_coverage)
@@ -1024,8 +1027,39 @@ def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
             continue
         validator = row.get("validator")
         if isinstance(validator, str) and validator.strip():
-            covered.add(validator.strip())
+            covered.add(_coverage_name(row, validator.strip()))
     return frozenset(covered)
+
+
+def _coverage_name(row: dict[str, Any], validator: str) -> str:
+    """The coverage key for one result row: its validator, plus its LLM stage.
+
+    ``SECURITY`` runs SkillSpector's static stage always and, with ``--llm``,
+    adds an LLM enrichment stage under the same validator name. A row that
+    records ``skillspector_llm_provenance`` ran that stage, so it covers
+    ``SECURITY+llm`` rather than ``SECURITY``; a static-only report then does
+    not compare its findings with an LLM-enriched one as like for like.
+    """
+    if validator and isinstance(row.get("skillspector_llm_provenance"), dict):
+        return f"{validator}+llm"
+    return validator
+
+
+def _stage_names(report: dict[str, Any]) -> dict[str, str]:
+    """Map each validator name to its coverage key for the rows that ran it."""
+    stages: dict[str, str] = {}
+    for row in _list(report.get("results")):
+        if not isinstance(row, dict) or _is_skipped_result(row):
+            continue
+        validator = _text(row.get("validator")).strip()
+        name = _coverage_name(row, validator)
+        if name != validator:
+            stages[validator] = name
+    return stages
+
+
+def _staged(validators: frozenset[str], stages: dict[str, str]) -> frozenset[str]:
+    return frozenset(stages.get(name, name) for name in validators) if stages else validators
 
 
 def _is_skipped_result(row: dict[str, Any]) -> bool:

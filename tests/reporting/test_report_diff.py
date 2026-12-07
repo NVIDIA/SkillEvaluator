@@ -852,6 +852,39 @@ def test_file_target_path_keeps_the_filename() -> None:
     assert (len(checkout.new), len(checkout.fixed), checkout.unchanged_count) == (0, 0, 1)
 
 
+def _security_document(findings: list[Finding], *, llm: bool) -> dict:
+    security = ValidationResult(validator_name="SECURITY")
+    for finding in findings:
+        security.add_finding(finding)
+    document = json.loads(JSONReporter(include_timestamp=False).render_all([security]))
+    if llm:
+        document["results"][0]["skillspector_llm_provenance"] = {"provider": "example", "models": ["m"]}
+    return document
+
+
+def test_llm_enriched_security_run_is_not_compared_with_a_static_only_run(tmp_path: Path) -> None:
+    static = _finding("unsafe_exec", "Unsafe exec", category="security", path="skills/my-skill/run.py", line=3)
+    llm_only = _finding("semantic_intent", "Hidden intent", category="security", line=5)
+    enriched = _security_document([static, llm_only], llm=True)
+    plain = _security_document([static], llm=False)
+
+    for base, new in ((enriched, plain), (plain, enriched)):
+        diff = diff_reports(base, new)
+        assert (diff.new, diff.fixed) == ((), ())
+        assert diff.coverage_warning is not None
+        assert "SECURITY+llm" in diff.coverage_warning
+
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    _write(before, plain)
+    _write(after, enriched)
+    result = CliRunner().invoke(cli, ["report-diff", str(before), str(after), "--fail-on-new"])
+    assert "Findings: 0 new, 0 fixed" in result.output
+
+    same = diff_reports(enriched, _security_document([static], llm=True))
+    assert [item.check_name for item in same.fixed] == ["semantic_intent"]
+    assert same.coverage_warning is None
+
+
 @pytest.mark.parametrize("root", ["skills/my-skill", "/repo/skills/my-skill"])
 def test_posix_backslash_in_a_filename_is_not_a_separator(tmp_path: Path, root: str) -> None:
     """On POSIX ``a\\b.md`` and ``a/b.md`` are different files."""

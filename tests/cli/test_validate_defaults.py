@@ -4,6 +4,7 @@
 """The ordinary validation path prepares and runs all three skill tiers."""
 
 import json
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -236,3 +237,77 @@ def test_default_tier3_runs_after_tier1_failure(monkeypatch, tmp_path):
     assert result.exit_code == 1
     assert calls == ["dataset", "tier3"]
     assert list((tmp_path / "reports").glob("*.json"))
+
+
+@pytest.mark.parametrize("flags", [[], ["--block-on-dedup"]])
+def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_path, flags):
+    # docs/ci-integration.mdx, "Require that a tier ran": an unconfigured
+    # embedding provider skips Tier 2 without failing the run, even with
+    # --block-on-dedup, and the report is where the skip shows.
+    from skillevaluator import provider_config
+
+    def unconfigured():
+        raise provider_config.ProviderConfigurationError("No provider is configured.")
+
+    monkeypatch.setattr(provider_config, "resolve_embedding_provider", unconfigured)
+    skill = Path(__file__).parent.parent / "fixtures" / "skills" / "simple"
+    output_dir = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli_module.cli,
+        ["validate", str(skill), "--tiers", "1,2", "--checks", "schema", *flags, "-r", "json", "-o", str(output_dir)],
+    )
+
+    assert result.exit_code == 0, result.output
+    report = json.loads(next(output_dir.glob("*.json")).read_text(encoding="utf-8"))
+    assert report["overall_status"] == "passed"
+    assert (report["total_skipped"], report["total_advisory_skipped"]) == (1, 0)
+    [skipped] = [entry for entry in report["results"] if entry["skipped"]]
+    assert skipped["status"] == "skipped"
+    assert skipped["skip_reason"]
+    # A skipped tier keeps its gating entry, so the keys cannot show that a tier ran.
+    assert report["gating"]["tiers"]["2"]["blocking"] is True
+    assert report["publication_status"] == "incomplete"
+
+    docs = (Path(__file__).parents[2] / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
+    assert ".total_skipped == 0" in docs
+    assert "| `total_skipped` |" in docs
+
+
+@pytest.mark.parametrize(
+    ("flags", "exit_code", "status"), [([], 1, "incomplete"), (["--no-block-on-dedup"], 0, "passed")]
+)
+def test_rejected_embedding_key_is_incomplete_not_skipped(monkeypatch, tmp_path, flags, exit_code, status):
+    # docs/ci-integration.mdx, "Require that a tier ran": a configured provider
+    # that rejects the key makes Tier 2 incomplete, which gates only while
+    # dedup gates, and `total_skipped` stays 0, so the jq check also reads `status`.
+    from skillevaluator.deduplication.intra_skill import intra_skill_validator
+    from skillevaluator.embedding.client import SimilarityConfigError
+
+    monkeypatch.setenv("SKILL_EVAL_EMBEDDING_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("SKILL_EVAL_EMBEDDING_API_KEY", "test-not-a-key")
+    monkeypatch.setenv("SKILL_EVAL_EMBEDDING_BASE_URL", "http://127.0.0.1:9/v1")
+
+    class RejectingClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def embed(self, _texts):
+            raise SimilarityConfigError("Embedding request failed (HTTP 401).")
+
+    monkeypatch.setattr(intra_skill_validator, "EmbeddingClient", RejectingClient)
+    skill = Path(__file__).parent.parent / "fixtures" / "skills" / "simple"
+    output_dir = tmp_path / "reports"
+    result = CliRunner().invoke(
+        cli_module.cli,
+        ["validate", str(skill), "--tiers", "1,2", "--checks", "schema", *flags, "-r", "json", "-o", str(output_dir)],
+    )
+
+    assert result.exit_code == exit_code, result.output
+    report = json.loads(next(output_dir.glob("*.json")).read_text(encoding="utf-8"))
+    assert report["overall_status"] == status
+    assert report["total_skipped"] == 0
+    [tier2] = [entry for entry in report["results"] if entry["status"] == "incomplete"]
+    assert tier2["skipped"] is False
+
+    docs = (Path(__file__).parents[2] / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
+    assert '.status != "incomplete"' in docs

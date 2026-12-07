@@ -22,7 +22,7 @@ its PR-comment step posts a short summary and links to the report artifact.
 | `1` | Validation failed — a gating check failed, the run could not complete, or an unexpected internal error occurred | Read the report or log; fix the skill, or re-run and file an issue if the run itself failed |
 | `2` | Usage error — an unknown flag, a value outside an option's type or choices, or a target path that does not exist | Fix the pipeline, not the skill |
 
-Quality and security checks always gate the exit code. Deduplication findings gate when dedup runs unless you pass `--no-block-on-dedup`; the recommended keyless gate below selects `--tiers 1` to exclude deduplication and live agent evaluation. Live-evaluation results are advisory inside `validate` unless you pass `--block-on-agent-eval`. Reports record the effective choice for each stage. Without an explicit scope, `validate` runs all three stages for skills, including live-evaluation autopilot.
+Quality and security checks always gate the exit code. Deduplication findings gate when dedup runs unless you pass `--no-block-on-dedup`; the recommended keyless gate below selects `--tiers 1` to exclude deduplication and live agent evaluation. Live-evaluation results are advisory inside `validate` unless you pass `--block-on-agent-eval`. Reports record the effective choice for each stage. Deduplication without an embedding provider, and advisory live evaluation without an LLM provider, are skipped and leave the exit code at `0`, even with `--block-on-dedup`; `--block-on-agent-eval` makes live evaluation that cannot start fail the run. See [Require that a tier ran](#require-that-a-tier-ran). Without an explicit scope, `validate` runs all three stages for skills, including live-evaluation autopilot.
 
 ## The recommended gate
 
@@ -293,6 +293,8 @@ You do not have to turn on the strictest gate on day one. A path that works well
   Tier 1 security checks and `--llm-verify` to review findings for false positives.
   Select `--tiers 1,2` to check repeated content inside each skill. Deduplication
   findings gate by default. Add `--no-block-on-dedup` to keep them advisory.
+  If the provider secret is missing, Tier 2 is skipped and the job still passes;
+  [require that it ran](#require-that-a-tier-ran) if the job must fail then.
   [Providers & Credentials](/skills/skillevaluator/configuration)
 
   For overlap across the collection, run
@@ -320,6 +322,63 @@ You do not have to turn on the strictest gate on day one. A path that works well
 <Note>
 Keep provider and agent keys as masked CI secrets in the job environment — never in the repo or in `evals/config.yml`. SkillEvaluator enforces this: a `harbor.runtime_env` entry that names or `${VAR}`-references an operator-owned credential (such as `OPENAI_API_KEY` or `NVIDIA_API_KEY`) fails the Tier 3 run with a hard error.
 </Note>
+
+## Require that a tier ran
+
+Deduplication and advisory live evaluation that cannot start are skipped, not
+failed. Without an embedding provider, `validate --tiers 1,2` still prints
+`PASS` and exits `0`, with or without `--block-on-dedup`: that flag decides
+whether Tier 2 findings gate, not whether Tier 2 runs.
+
+```text title="Summary without an embedding provider"
+✓ PASS   Passed required checks  ·  exit 0
+Tier 1: 11 of 11 checks passed; 0 failed, 0 incomplete, 0 skipped, 1 N/A
+Tier 2: 1 skipped, 0 N/A; no checks executed
+Tier 3: Not run (not requested)
+Publication eligibility: Incomplete
+```
+
+Tier 2 is skipped when the embedding provider is not configured, including a
+selected provider whose key is unset or empty, when its settings are invalid, or
+when the `tier2` extra is not installed. A configured provider that rejects the
+key or cannot be reached is different: Tier 2 is incomplete, not skipped. With
+deduplication gating, the default, the run exits `1`; with `--no-block-on-dedup`
+it exits `0` and the report still shows Tier 2 as incomplete. Without an LLM
+provider, `--tiers 1,3` also exits `0` and reports Tier 3 as skipped.
+
+To fail the job when a stage did not run, pick the route for that stage:
+
+| Require | How | If the stage cannot run |
+| --- | --- | --- |
+| Tier 2 | Run `skillevaluator tier2 ./my-skill` as its own step. It takes one skill directory, so loop over a collection | Exits `1` with `Error: No provider is configured.` and writes no report |
+| Tier 3 | Add `--block-on-agent-eval` to `validate`, or run `skillevaluator tier3 ./my-skill` | Exits `1` |
+| Any stage, from the saved reports | A `jq` check on the saved JSON reports, shown below | Exits `1` when any result in any report was skipped or incomplete |
+
+```bash title="Fail when a result was skipped or incomplete"
+jq -e -s 'length > 0 and all(.[]; .total_skipped == 0 and all(.results[]; .status != "incomplete"))' \
+  reports/*/skillevaluator-output-*.json
+```
+
+A folder target writes one report per skill, so this pattern fits `./skills` as
+the target. A single-skill target writes its report at the top of the directory
+(`reports/skillevaluator-output-*.json`), and a repository-root target with the
+skills in `skills/` writes them one level deeper
+(`reports/*/*/skillevaluator-output-*.json`). A pattern that matches no report
+makes `jq` exit `2`, so a wrong path fails the job.
+
+In the skipped case `overall_status` stays `passed` and `total_skipped` is `1`;
+the Tier 2 entry in `results[]` has `"skipped": true` and the reason in
+`skip_reason`. With `--no-block-on-dedup`, a Tier 2 whose provider rejects the
+key leaves `total_skipped` at `0` and shows only as `"status": "incomplete"` in
+`results[]`, which is why the check reads both. A target in which `validate`
+detects no supported content also counts its not-applicable Tier 1 checks as
+skipped, so the check fails it although `validate` exits `0`. Use
+`.total_skipped == .total_advisory_skipped` in place of `.total_skipped == 0` to
+tolerate a skipped advisory Tier 3 and nothing else.
+
+`publication_status` cannot answer this question. On a `--tiers 1,2` run it
+reads `incomplete` whether or not Tier 2 ran, because Tier 3 evidence is
+missing; `publication.reasons` says what. See the [JSON fields](#parse-the-json).
 
 ## Custom policy in CI
 
@@ -359,13 +418,16 @@ When the exit code is not enough — dashboards, custom thresholds, badge genera
 | `tier3.run_id` | string | Run-owned Tier 3 identity; duplicated in the Tier 3 summary for consistency checks |
 | `severity_counts` | object | Totals for `critical`, `high`, `medium`, `low` |
 | `total_errors`, `total_warnings` | number | Raw error and warning records across all validators; a finding that two validators report counts twice |
+| `total_skipped` | number | Results recorded as skipped, such as Tier 2 without an embedding provider, a Tier 1 check left out with `--skip`, a Tier 1 check that does not apply to the target's content type, or an advisory Tier 3 skip. None of these changes `overall_status`; see [Require that a tier ran](#require-that-a-tier-ran) |
+| `total_advisory_skipped` | number | The part of `total_skipped` that is a skipped advisory Tier 3 run |
+| `results[].skipped`, `results[].skip_reason` | boolean, string or null | `true` for a skipped result, with the reason in `skip_reason`; `false` and `null` otherwise |
 | `finding_counts` | object | Reconciled counts: `raw_occurrences`, `distinct_occurrences`, `unique_findings`, `duplicates_removed`, `occurrences_grouped`, `raw_by_severity`, `unique_by_severity` |
 | `finding_groups` | array | One entry per unique finding: `finding_id`, highest `severity`, `message`, `validators`, and every location in `occurrences[]` with its `occurrence_id`, including each location a finding lists in `metadata.occurrences` when its check folds repeats of one value into it (the PII scan does) |
 | `message_counts` | object | `independent_errors` and `independent_warnings`: error and warning strings with no finding behind them, such as `gate_failures` and scanner or execution errors (strings that mirror a finding, and the `Workflow scope:` note for a stage that configuration skips, are not counted); `informational`: informational messages, not counting the `[OK]` line recorded for each passed check |
 | `results[].findings[].finding_id`, `results[].findings[].occurrence_id` | string | Stable finding and location identities (see below) |
 | `skills` | array | Per-skill `{ name, passed, issue_count }`; `passed` is false for a skill that failed or has a blocking finding, and an advisory finding alone leaves it true; `issue_count` counts raw finding records. `validate`, `tier1` and `tier2` on one skill folder list that skill once, under its folder name, also when a narrowed run such as `--checks schema` reports no finding |
 | `top_issues` | array | Top issues across every tier in the report, most severe first: `message` (a security finding is grouped under the text before its first `: `), highest `severity`, `total_count` of raw finding records (the unit of `skills[].issue_count`, so a PII finding that folds repeats of one value counts once although `finding_groups` lists each of its locations), `skills_affected`, `category` and `suggestion`. The HTML report data carries the same rows; the HTML summary panel lists the Tier 1 rows only |
-| `gating.tiers` | object | `validate`, `tier1` and `tier2` runs: one entry per tier that ran (`"1"`, `"2"`, `"3"`). `blocking` is `true` when any of the tier's checks gates the exit code, `validators` lists the checks, and `validator_policies` gives each check's own `{ validator, blocking }` |
+| `gating.tiers` | object | `validate`, `tier1` and `tier2` runs: one entry per tier that ran or was skipped (`"1"`, `"2"`, `"3"`); a skipped tier keeps its entry, so the keys do not show that a tier ran. `blocking` is `true` when any of the tier's checks gates the exit code, `validators` lists the checks, and `validator_policies` gives each check's own `{ validator, blocking }` |
 | `quality_summary` | array | Quality details with `overall_score` (0–100) and `grade` (A–F); a folder target reports the collection average plus a `skill_count` |
 
 Every finding carries two stable IDs. `finding_id` (`SEF-` plus 20 hex
@@ -410,8 +472,8 @@ raw errors and warnings. Its raw finding count is in
 contributor totals still count raw records.
 
 `overall_status` and `overall_passed` describe the configured command gate. They
-can be green when an advisory tier did not run, so do not use them as a
-publication signal. Require `publication_status == "pass"` (or
+can be green when a tier was skipped, so do not use them to show that a tier ran
+or as a publication signal. Require `publication_status == "pass"` (or
 `publication.eligible == true`) before publishing a benchmark.
 
 A downstream job can apply a stricter score to the saved JSON reports.

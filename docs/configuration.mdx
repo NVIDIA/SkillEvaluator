@@ -163,7 +163,7 @@ For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `S
 
     The agent model comes from `--agent-model` or `--model`, then `harbor.agents.AGENT.model`, then the harness default. The run report records the model source. OpenCode uses the `openai/` prefix to select its adapter and strips the prefix before sending the catalog ID.
 
-    For Tier 3 in Docker, OpenCode requires Chat Completions, Codex requires Responses, and Claude Code requires Anthropic Messages, each with tool-call support. Selecting a shared URL does not add those APIs to a server. See the [Claude gateway requirements](https://code.claude.com/docs/en/llm-gateway).
+    For Tier 3 in Docker, OpenCode requires Chat Completions, Codex requires Responses, and Claude Code requires Anthropic Messages, each with tool-call support. Selecting a shared URL does not add those APIs to a server. With no `-a/--agents`, this provider runs Codex, so a gateway that serves Chat Completions but not Responses needs `-a opencode`. For Tier 3 on this route, `doctor --verify-models` reads only the model catalog and cannot show whether a gateway serves Responses; `--agent-runtime-preflight` runs one agent task to try the route before the measured matrix. See the [Claude gateway requirements](https://code.claude.com/docs/en/llm-gateway).
 
     Claude Code inherits the shared key and URL, stripping a terminal `/v1` from its API root while retaining any path prefix. An explicit `ANTHROPIC_BASE_URL` overrides that root. With the shared key, Claude Code runs with `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`, so it does not send pre-release request fields that a gateway forwarding to another provider rejects. An explicit `ANTHROPIC_API_KEY` selects an independent Claude route: without `ANTHROPIC_BASE_URL`, it keeps the native Anthropic endpoint and defaults to `claude-opus-5-5`. CLI and skill-config model overrides still take precedence. Existing native-provider routes are unchanged.
   </Tab>
@@ -326,10 +326,11 @@ Both roles resolve from the operator's environment; a skill's `evals/config.yml`
 - **NVIDIA Build, one key** (`--env-mode docker`, `kata`, or `local`): a single `NVIDIA_API_KEY` powers the evaluator and all three supported agents — `opencode` calls NVIDIA Build directly, while `claude-code` and `codex` route through SkillEvaluator's compatibility bridge (in-container in Docker and Kata modes; an authenticated in-process host bridge in `local` mode). Agent models must be full NVIDIA Build catalog IDs in `publisher/model` form.
 - **NVIDIA Build on Harbor cloud modes** (`daytona`, `e2b`, ...): the bridge is not available. `claude-code` needs its own native `ANTHROPIC_API_KEY`, `codex` needs a full OpenAI Responses API credential (`OPENAI_API_KEY` plus `OPENAI_BASE_URL`), and each needs an explicit model via `--agent-model` or `harbor.agents.<agent>.model`.
 - **Matching native provider**: when the evaluator provider is the agent's own (for example `anthropic` with `claude-code`, or `openai` with `codex`), the same key serves both roles automatically.
-- **OpenAI-compatible gateway**: Codex, OpenCode, and Claude Code inherit the shared URL and key. The gateway must support the selected harness's API and model. Explicit Claude credentials and endpoint settings take precedence as described above.
+- **OpenAI-compatible gateway**: Codex, OpenCode, and Claude Code inherit the shared URL and key. The gateway must support the selected harness's API and model. Explicit Claude credentials and endpoint settings take precedence as described above. Codex and OpenCode have no separate endpoint on this route: a host `OPENAI_API_KEY` or `OPENAI_BASE_URL` is ignored.
 
 When `--agents` is omitted, SkillEvaluator chooses that native route:
-NVIDIA Build uses OpenCode, OpenAI uses Codex, and Anthropic uses Claude Code.
+NVIDIA Build uses OpenCode, OpenAI and OpenAI-compatible gateways use Codex, and
+Anthropic and Bedrock use Claude Code.
 Passing `--agents` always replaces the automatic selection.
 
 ### Judge failures are not zero scores

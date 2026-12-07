@@ -87,8 +87,12 @@ would pass the deadline ends the judge with a timeout. The RAGAS goal scorer
 runs under the same budget. A judge that runs out of time is an infrastructure
 failure, not a `0.0` score (see
 [Tier 3 judge failure semantics](#tier-3-judge-failure-semantics)). The three
-required judges run one after another inside the generated task's 600-second
+required judges run one after another, each with its own full budget (540
+seconds in all at the default), inside the generated task's 600-second
 verifier timeout, so the default leaves time to write a failed-run report.
+`--timeout-multiplier` scales that timeout but not the budget; see
+[Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
+for lowering the budget when the verifier timeout is shorter.
 
 Set these variables in the host environment that runs `skillevaluator`. When
 one is set, Tier 3 stages it into the generated Harbor task's `[verifier.env]`,

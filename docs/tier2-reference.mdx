@@ -543,16 +543,23 @@ in the [plugin walkthrough](/skills/skillevaluator/tier2-deduplication#check-plu
   bundled skill. A bundle with no catalog records cross-catalog comparisons as
   skipped. If you supply a missing, malformed, or incompatible catalog, the
   report gives the reason, marks the affected comparisons incomplete, and exits with status
-  `1`. Completed overlap findings remain advisory.
+  `1`. Completed overlap findings remain advisory. With a catalog, `dedup-scan`
+  reports a description match for the bundle or one of its skills only from a
+  similarity of 0.90; matches on member names or a name collision do not depend
+  on it. Its `--threshold` sets the content clustering threshold and does not
+  lower that floor.
 - `tier2 similarity-check COLLECTION --type plugin --save-catalog FILE` builds
   a description catalog. Use a destination outside the collection. This
   indexes plugin names and descriptions and comparable bundled skills. If a
   bundle lacks a description, only its comparable skills can be indexed.
 - `tier2 similarity-check PLUGIN --catalog FILE` compares the bundle and its
   skills with the saved entries. Bundles can match on description similarity,
-  member-name overlap, or name collision. Add `--llm` to this command or to
-  `dedup-scan` for optional verdicts on bundle matches. Findings remain
-  advisory. Unsafe inputs can fail the scan.
+  member-name overlap, or name collision. Its `--threshold` (default `0.75`)
+  sets the reporting floor, so use it to see weaker matches than `dedup-scan`
+  reports; a match under 0.50 is named `DISTINCT`. Add `--llm` to this command
+  or to `dedup-scan` for optional verdicts on bundle matches;
+  [their names and severities](#bundle-match-names-and-severities) are below.
+  Findings remain advisory. Unsafe inputs can fail the scan.
 
 Plugin catalogs use description mode. Catalogs that contain plugin entries
 use JSON schema version 2, which requires a plugin query command. A plugin
@@ -627,6 +634,37 @@ against their limits, as in this line for the example above:
 ```text
 Plugin context budget: 716/1024 chunks collected; 66871296/100000000 scalar comparisons consumed.
 ```
+
+### Bundle match names and severities
+
+A match between a bundle and a catalog bundle carries one of these names. It is
+the finding's check name in the terminal report and in
+`results[].findings[].check_name` of the JSON report. Without `--llm`, or when
+a verdict cannot be obtained, a match carries one of the names not marked as an
+`--llm` verdict; with a verdict it carries the verdict's name instead.
+
+| Name | When it is reported | Severity |
+| --- | --- | --- |
+| `EXACT_DUPLICATE`, `HIGH_SIMILARITY`, `SIMILAR`, `LOOSELY_RELATED` | Description similarity in the [score bands used for skills](#compare-skills-across-a-collection) | MEDIUM; LOW for `LOOSELY_RELATED` |
+| `DISTINCT` | Description similarity is below 0.50 but at or above the reporting floor, which only `similarity-check --threshold` can set that low | INFO |
+| `MEMBER_OVERLAP` | At least half of the distinct member names of the two bundles are shared, the bundle names differ, and description similarity is below the reporting floor | LOW |
+| `NAME_COLLISION` | The bundle has the same name as a catalog bundle, and description similarity is below the reporting floor | LOW |
+| `WHOLE_DUPLICATE` | `--llm` verdict: the same capabilities without a meaningful addition | MEDIUM |
+| `PARTIAL_OVERLAP` | `--llm` verdict: shared capabilities with distinct additions | MEDIUM |
+| `UNIQUE` | `--llm` verdict: different purposes despite similar descriptions | No finding, unless the names collide: then `NAME_COLLISION` |
+
+Bundle findings are advisory, so a result that would be CRITICAL or HIGH is
+reported as MEDIUM. The finding's `native_severity` metadata keeps the original:
+CRITICAL for `EXACT_DUPLICATE` and `WHOLE_DUPLICATE`, HIGH for
+`HIGH_SIMILARITY`, and for `PARTIAL_OVERLAP` HIGH at a confidence of 0.70 or
+more and MEDIUM below it.
+
+A verdict is requested only for a match that would be reported anyway. In the
+JSON report, the finding's `metadata` carries `verdict`, `confidence` and
+`reasoning`, and the model's suggestion becomes the finding's fix text. When a
+verdict cannot be obtained, the match keeps the name it has without `--llm`,
+and a warning that begins `Optional bundle verdict` says why. Skills have no
+`--llm` verdict: for a skill target, `--llm` is a usage error (exit `2`).
 
 ## Run the registry overlap pilot
 
@@ -914,6 +952,29 @@ you intend to skip Tier 2 entirely.
 To include bundle overlap in a plugin validation on current GitHub source,
 run `validate PLUGIN --tiers 1,2`. The Tier 2 overlap findings are advisory
 for plugins. Unsafe bundle inputs can still fail validation.
+
+What the Tier 2 pass checks depends on the target:
+
+| `validate` target | Tier 2 checks that run | Not compared |
+| --- | --- | --- |
+| A skill | Repeated content inside the skill | Other skills |
+| A folder of skills | The same check, once for each skill | One skill with another, so `all N skills passed` is not an overlap result |
+| A bundle | Duplicate `skills.refs` and `rules.refs` entries in `agent_plugin.yaml` or `agent_plugin.yml` (the check does not apply to a `.claude-plugin/plugin.json` bundle); repeated content inside each bundled skill; the two catalog comparisons, shown as skipped with `No local catalog supplied` | Other bundles and catalog skills, because `validate` takes no catalog |
+
+To compare skills across a folder, run `similarity-check ./skills --type skill`
+([Compare skills across a collection](#compare-skills-across-a-collection)). To
+compare a bundle with a catalog, run
+`tier2 dedup-scan ./my-bundle --catalog FILE`
+([Plugin deduplication and catalogs](#plugin-deduplication-and-catalogs)).
+
+Without a configured embeddings provider, `validate` skips the whole pass. The
+summary reads `Tier 2: 1 skipped, 0 N/A; no checks executed`, and a run whose
+Tier 1 passes still exits `0`. For a bundle, the skipped pass includes the
+manifest check for duplicate references, which needs no provider.
+`tier2 dedup-scan ./my-bundle` runs that check without one. If a bundled skill
+has enough content to compare, its content check then needs the provider: it
+ends INCOMPLETE and the command exits `1`, and the manifest finding is still
+printed.
 
 ## Defaults and safety limits
 

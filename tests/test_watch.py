@@ -467,3 +467,63 @@ def test_watch_strips_terminal_control_sequences(tmp_path: Path, monkeypatch: py
     assert "\x1b" not in output
     assert "scripts/xy.py: syntax error" in output
     assert "gone" in output
+
+
+def _gone(root: Path) -> str:
+    return f"gone  {root.name}  (no SKILL.md under {root.resolve()})"
+
+
+def test_a_skill_that_loses_its_manifest_is_reported_gone_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    manifest = (alpha / "SKILL.md").read_text(encoding="utf-8")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            (alpha / "SKILL.md").unlink()
+        if phase["n"] == 4:
+            (alpha / "SKILL.md").write_text(manifest, encoding="utf-8")
+
+    console = _Capture()
+    code = watch_loop([alpha], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=6)
+
+    assert code == 0
+    assert console.lines.count(_gone(alpha)) == 1
+    gone_at = console.lines.index(_gone(alpha))
+    assert console.lines[gone_at - 1].endswith("UTC]")
+    # Restoring the manifest brings the skill back and checks it again.
+    assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 2
+    assert "PASS  alpha  schema" in console.lines[gone_at + 1 :]
+
+
+def test_a_renamed_skill_folder_is_reported_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check([]))
+
+    def rename(_seconds: float) -> None:
+        if alpha.exists():
+            alpha.rename(tmp_path / "renamed")
+
+    console = _Capture()
+    code = watch_loop([alpha], interval=0.5, min_score=70, console=console, sleep=rename, max_cycles=3)
+
+    assert code == 0
+    assert console.lines.count(_gone(alpha)) == 1
+
+
+def test_a_skill_that_vanishes_before_its_checks_is_reported_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    monkeypatch.setattr("skillevaluator.watch.run_precommit", lambda *_args, **_kwargs: (0, []))
+
+    console = _Capture()
+    code = watch_loop([alpha], interval=0.5, min_score=70, console=console, max_cycles=0)
+
+    assert code == 0
+    assert console.lines[1:] == [_gone(alpha)]

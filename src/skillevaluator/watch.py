@@ -115,11 +115,14 @@ def watch_loop(
 
     try:
         roots, before = _scan(watch_paths)
-        _run_checks(roots, min_score=min_score, console=console)
+        checked = _run_checks(roots, min_score=min_score, console=console)
+        # Skills whose last printed result is still on screen. One that is no
+        # longer discovered gets a single ``gone`` line instead of silence.
+        known = list(checked)
         baseline = _group(before, roots)
         pending: dict[Path, dict[Path, FileStamp]] = {}
         _, after = _scan(watch_paths)
-        _advance(baseline, pending, roots, _group(after, roots))
+        _advance(baseline, pending, checked, _group(after, roots))
         cycles = 0
         while max_cycles is None or cycles < max_cycles:
             sleep(interval)
@@ -128,6 +131,8 @@ def watch_loop(
             current_groups = _group(current, roots)
             baseline = _group(_flatten(baseline), roots)
             pending = {root: files for root, files in pending.items() if root in current_groups}
+            gone = [root for root in known if root not in current_groups]
+            known = [root for root in known if root in current_groups]
             ready: list[Path] = []
             for root in roots:
                 files = current_groups.get(root, {})
@@ -140,14 +145,16 @@ def watch_loop(
             # Files outside every root, including those of a skill that
             # disappeared, are never checked; keep the baseline current.
             baseline[None] = current_groups.get(None, {})
-            if not ready:
+            if not ready and not gone:
                 continue
             for root in ready:
                 baseline[root] = current_groups.get(root, {})
                 pending.pop(root, None)
-            _run_checks(ready, min_score=min_score, console=console)
-            _, after = _scan(watch_paths)
-            _advance(baseline, pending, ready, _group(after, roots))
+            checked = _run_checks(ready, gone=gone, min_score=min_score, console=console)
+            known = [root for root in known if root not in ready] + checked
+            if checked:
+                _, after = _scan(watch_paths)
+                _advance(baseline, pending, checked, _group(after, roots))
     except KeyboardInterrupt:
         return 0
     return 0
@@ -303,24 +310,48 @@ def _owning_root(path: Path, roots: AbstractSet[Path]) -> Path | None:
     return None
 
 
-def _run_checks(roots: Sequence[Path], *, min_score: int, console: SupportsPrint) -> None:
+def _run_checks(
+    roots: Sequence[Path],
+    *,
+    gone: Sequence[Path] = (),
+    min_score: int,
+    console: SupportsPrint,
+) -> list[Path]:
     """Print one dated pass over *roots* by delegating to ``run_precommit``.
 
     The hook's runner owns the per-root loop, the error lines, and the
     script-lint findings, so watch prints exactly what ``precommit-run``
     prints for the same skills. Its exit code is ignored: a failing check
     keeps the loop running.
+
+    Each root in *gone* (no longer discovered) gets one ``gone`` line, and so
+    does a root that vanished before its checks ran, which ``run_precommit``
+    skips without output. Returns the roots that printed a result.
     """
     stamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     _print(console, f"[{stamp}]")
-    if not roots:
+    for root in gone:
+        _print(console, _gone_line(root))
+    if not roots and not gone:
         _print(console, "no skills found")
-        return
+        return []
+    checked: list[Path] = []
     for root in roots:
+        printed = False
         for check in CHECKS:
             _code, lines = run_precommit(check, [root], cwd=root, min_score=min_score)
             for line in lines:
                 _print(console, line)
+                printed = True
+        if printed:
+            checked.append(root)
+        else:
+            _print(console, _gone_line(root))
+    return checked
+
+
+def _gone_line(root: Path) -> str:
+    return f"gone  {root.name}  (no SKILL.md under {root})"
 
 
 def _print(console: SupportsPrint, message: str) -> None:

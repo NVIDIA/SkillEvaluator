@@ -12,7 +12,9 @@ All notable changes to SkillEvaluator are documented in this file.
   reparse points as the pre-commit hook, and checks only the skill folders
   that changed. `--interval` (default 0.5 seconds) debounces a burst of saves
   into one run, separately for each skill, so a skill that keeps changing does
-  not hold back a settled edit in another. Ctrl-C exits 0. A missing path is a startup error.
+  not hold back a settled edit in another. A skill that loses its `SKILL.md`
+  or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.
+  A missing path is a startup error.
 
 - Add `discoverability.name_too_short` to the `--quality-config` file. It sets
   `points`, `message`, `suggestion` and `min_chars` for the check that a skill's

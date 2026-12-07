@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import ssl
@@ -349,6 +350,26 @@ def test_strict_connection_failure_moves_on_after_one_retry(verifier, monkeypatc
     assert requested == [PRIMARY, PRIMARY, "family/backup"]
 
 
+@pytest.mark.parametrize("recovers", [True, False], ids=["recovers", "moves-on"])
+@pytest.mark.parametrize(
+    "cut_off",
+    [
+        lambda: http.client.IncompleteRead(b'{"choices"', 40),
+        lambda: http.client.BadStatusLine("HTTP/1.1 429 content filter"),
+        lambda: io.BytesIO(b'{"choices": [{"mess'),
+        lambda: ConnectionResetError("Connection reset by peer"),
+    ],
+    ids=["incomplete-read", "bad-status-line", "json-cut-off", "connection-reset"],
+)
+def test_strict_counts_a_cut_off_reply_as_a_retried_request(verifier, monkeypatch, cut_off, recovers):
+    strict(monkeypatch)
+    outcomes = [cut_off(), completion("judged")] if recovers else [cut_off(), cut_off(), completion("judged")]
+    requested = replay(verifier, monkeypatch, outcomes)
+
+    assert verifier.call_public_llm("prompt") == ("judged", None)
+    assert requested == ([PRIMARY, PRIMARY] if recovers else [PRIMARY, PRIMARY, "family/backup"])
+
+
 def test_strict_certificate_failure_ends_the_judge(verifier, monkeypatch):
     strict(monkeypatch)
     failure = urllib.error.URLError(ssl.SSLCertVerificationError("certificate verify failed"))
@@ -639,6 +660,28 @@ def test_strict_candidates_share_the_judge_time_budget(verifier, monkeypatch):
 
     assert content is None and "time budget exhausted" in error
     assert requested == [PRIMARY, PRIMARY]
+
+
+def test_reply_reading_stops_at_the_judge_deadline(verifier, monkeypatch):
+    clock = verifier.time
+    reads = []
+
+    class TricklingReply(io.BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            clock.now += 60
+            return b" "
+
+    monkeypatch.setattr(verifier, "_JUDGE_BODY_MAX_BYTES", 1000)
+    requests = replay(verifier, monkeypatch, [TricklingReply(), completion("judged")])
+    token = verifier._ACTIVE_JUDGE_DEADLINE.set(100.0)
+    try:
+        content, error = verifier.call_public_llm("prompt")
+    finally:
+        verifier._ACTIVE_JUDGE_DEADLINE.reset(token)
+
+    assert content is None and "time budget exhausted" in error
+    assert (len(reads), len(requests), clock.sleeps) == (2, 1, [])
 
 
 def test_strict_retry_after_never_waits_past_the_judge_budget(verifier, monkeypatch):

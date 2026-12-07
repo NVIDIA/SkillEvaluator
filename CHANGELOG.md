@@ -52,6 +52,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 3 verifier retries a judge reply that is cut off, either because the
+  connection closes before the body is complete or because a reply with no
+  declared length ends inside its JSON, within `SKILL_EVAL_LLM_MAX_RETRIES` and
+  the judge's time budget. Under `LLM_JUDGE_RETRY_POLICY=strict` it counts as
+  one retried request. Such a reply used to fail the judge at once and leave
+  its condition unscored. The verifier also reads at most 2 MiB of a judge
+  reply, failing the judge without a retry on a longer one, and cuts an error
+  body at 2 MiB.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

@@ -5,9 +5,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import importlib.util
+import io
+import socket
+import socketserver
 import ssl
+import struct
+import sys
+import threading
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -50,11 +59,23 @@ def test_engine_and_verifier_share_the_status_rule(status, retriable) -> None:
     assert _template()._is_retriable_http_status(status) is retriable
 
 
-def test_certificate_failures_are_terminal_in_engine_and_verifier() -> None:
+def test_certificate_failures_are_terminal_in_engine_and_verifier(monkeypatch) -> None:
     wrapped = urllib.error.URLError(ssl.SSLCertVerificationError("bad ca"))
     assert _template()._is_certificate_failure(wrapped)
     assert not _template()._is_certificate_failure(urllib.error.URLError(ConnectionResetError()))
     assert not is_retriable_exception(wrapped)
+
+    module = _template()
+    opened = []
+
+    def refuse(request, timeout):
+        opened.append(request)
+        raise wrapped
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", refuse)
+    with pytest.raises(urllib.error.URLError):
+        module._urlopen_with_retry(urllib.request.Request("https://judge.example/v1", data=b"{}"))
+    assert len(opened) == 1
 
 
 def _tool(name: str) -> dict:
@@ -179,3 +200,178 @@ def test_verifier_retries_transient_loopback_statuses_only(monkeypatch, statuses
     finally:
         server.shutdown()
     assert len(seen) == calls
+
+
+JUDGE_REPLY = b'{"choices": [{"message": {"content": "judged"}}]}'
+CLOSE_DELIMITED = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+
+
+def _length_framed(body: bytes, promised: int | None = None) -> bytes:
+    return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % (len(body) if promised is None else promised) + body
+
+
+def _chunked(body: bytes, promised: int | None = None, finish: bool = True) -> bytes:
+    """A chunked reply: one chunk of ``body`` (sized ``promised`` when it should come up short), then the end."""
+    chunk = b"%x\r\n" % (len(body) if promised is None else promised) + body + b"\r\n" if body else b""
+    return b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + chunk + (b"0\r\n\r\n" if finish else b"")
+
+
+class _Reset(bytes):
+    """A raw reply the server follows by resetting the connection (RST) instead of closing it."""
+
+
+@contextlib.contextmanager
+def _raw_loopback(replies: list[bytes]):
+    """Answer the nth request with the nth raw reply (the last one repeats) and close the connection."""
+    seen: list[int] = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            length = 0
+            while (line := self.rfile.readline()) not in (b"\r\n", b""):
+                if line.lower().startswith(b"content-length:"):
+                    length = int(line.split(b":")[1])
+            self.rfile.read(length)
+            seen.append(1)
+            reply = replies[min(len(seen), len(replies)) - 1]
+            self.wfile.write(reply)
+            if isinstance(reply, _Reset):
+                self.request.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                self.wfile.close()
+                self.rfile.close()
+                self.request.close()
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        server.daemon_threads = True
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/", data=b"{}"), seen
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+CUT_OFF_REPLIES = {
+    "short-of-content-length": _length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY)),
+    "complete-json-short-of-content-length": _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 8),
+    "chunk-short-of-its-size": _chunked(JUDGE_REPLY[:20], len(JUDGE_REPLY)),
+    "chunked-without-the-last-chunk": _chunked(JUDGE_REPLY[:20], finish=False),
+    "reset-mid-body": _Reset(_length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY))),
+    "json-cut-in-a-string": CLOSE_DELIMITED + JUDGE_REPLY[:20],
+    "json-cut-between-tokens": CLOSE_DELIMITED + b'{"choices": [',
+    "json-cut-in-a-character": CLOSE_DELIMITED + '{"choices": "\u00e9'.encode()[:-1],
+    "empty-body": CLOSE_DELIMITED,
+    "unreadable-status-line": b"not http\r\n\r\n",
+}
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["recovers", "persists"])
+@pytest.mark.parametrize("cut_off", CUT_OFF_REPLIES.values(), ids=list(CUT_OFF_REPLIES))
+def test_verifier_retries_a_judge_reply_that_is_cut_off(monkeypatch, cut_off, persistent) -> None:
+    monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_BASE_DELAY", "0")
+    monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_MAX_DELAY", "0")
+    monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "2")
+    if isinstance(cut_off, _Reset) and sys.platform == "win32":
+        pytest.skip("the SO_LINGER reset is POSIX-only")
+    module = _template()
+    with _raw_loopback([cut_off] if persistent else [cut_off, _length_framed(JUDGE_REPLY)]) as (request, seen):
+        if persistent:
+            with pytest.raises((http.client.IncompleteRead, http.client.BadStatusLine, ConnectionResetError)):
+                module._urlopen_with_retry(request, timeout=10)
+        else:
+            assert module._urlopen_with_retry(request, timeout=10) == JUDGE_REPLY
+    assert len(seen) == (3 if persistent else 2)
+
+
+def _padded(size: int) -> bytes:
+    return b'{"padding": "' + b"x" * (size - 15) + b'"}'
+
+
+FRAMINGS = {
+    "length-framed": _length_framed,
+    "chunked": _chunked,
+    "close-delimited": lambda body: CLOSE_DELIMITED + body,
+}
+# Replies that arrive in full and that a retry cannot fix: the caller reports the JSON error.
+MALFORMED = {
+    "malformed": b'{"choices": }',
+    "extra-data": b'{"a": 1} extra',
+    "not-json": b"<html>Bad Gateway</html>",
+    "invalid-utf8": b'{"a": "\xff"}',
+    "control-character": b'{"a": "x\ny"}',
+}
+# A framed reply that ends inside its JSON is whole; only a close-delimited one can look cut off.
+ENDS_INSIDE_ITS_JSON = {"unterminated-string": b'{"a": "x", "b": "y}', "empty": b""}
+UNRETRIED_REPLIES = {
+    f"{name}-{framing}": (frame(body), body, 200)
+    for framing, frame in FRAMINGS.items()
+    for name, body in {**MALFORMED, **(ENDS_INSIDE_ITS_JSON if framing != "close-delimited" else {})}.items()
+}
+UNRETRIED_REPLIES |= {
+    "at-the-cap": (_length_framed(_padded(200)), _padded(200), 200),
+    "past-the-cap": (_length_framed(_padded(201)), ValueError, 200),
+    "far-past-the-cap": (_length_framed(_padded(1000)), ValueError, 200),
+    "at-a-cap-the-chunk-divides": (_length_framed(_padded(128)), _padded(128), 128),
+    "past-a-cap-the-chunk-divides": (_length_framed(_padded(129)), ValueError, 128),
+    "far-past-a-cap-the-chunk-divides": (_length_framed(_padded(300)), ValueError, 128),
+    "long-line": (b"HTTP/1.1 200 OK\r\nX-Long: " + b"a" * 65540 + b"\r\n\r\n", http.client.LineTooLong, 200),
+}
+
+
+@pytest.mark.parametrize(("reply", "outcome", "cap"), UNRETRIED_REPLIES.values(), ids=list(UNRETRIED_REPLIES))
+def test_verifier_sends_one_request_for_a_reply_a_retry_cannot_fix(monkeypatch, reply, outcome, cap) -> None:
+    module = _template()
+    monkeypatch.setattr(module, "_JUDGE_BODY_MAX_BYTES", cap)
+    monkeypatch.setattr(module, "_JUDGE_BODY_CHUNK_BYTES", 64)
+    with _raw_loopback([reply]) as (request, seen):
+        if isinstance(outcome, bytes):
+            assert module._urlopen_with_retry(request, timeout=10) == outcome
+        else:
+            with pytest.raises(outcome):
+                module._urlopen_with_retry(request, timeout=10)
+    assert len(seen) == 1
+
+
+def test_verifier_reads_a_reply_in_64_kib_pieces_up_to_2_mib_and_one_byte_more() -> None:
+    module = _template()
+    sizes: list[int] = []
+
+    class Recorder(io.BytesIO):
+        def read(self, size=-1):
+            sizes.append(size)
+            return super().read(size)
+
+    assert len(module._read_capped_body(Recorder(b"x" * (4 * 1024 * 1024)))) == 2097152 + 1
+    assert sizes == [65536] * 32 + [1]
+
+    sizes.clear()
+    token = module._ACTIVE_JUDGE_DEADLINE.set(-1.0)
+    try:
+        with pytest.raises(TimeoutError, match="time budget exhausted"):
+            module._read_capped_body(Recorder(b"x"), stop_at_deadline=True)
+    finally:
+        module._ACTIVE_JUDGE_DEADLINE.reset(token)
+    assert sizes == []
+
+
+def test_verifier_cuts_an_error_body_at_the_cap_even_after_the_judge_deadline(monkeypatch) -> None:
+    module = _template()
+    monkeypatch.setattr(module, "_JUDGE_BODY_MAX_BYTES", 100)
+
+    def failed(body: bytes) -> tuple[urllib.error.HTTPError, io.BytesIO]:
+        stream = io.BytesIO(body)
+        return urllib.error.HTTPError("https://judge.example/v1", 400, "Bad Request", {}, stream), stream
+
+    error, stream = failed(b"x" * 300)
+    token = module._ACTIVE_JUDGE_DEADLINE.set(-1.0)
+    try:
+        assert module._http_error_body(error) == "x" * 100
+    finally:
+        module._ACTIVE_JUDGE_DEADLINE.reset(token)
+    assert stream.tell() == 101
+
+    error, stream = failed(b"y" * 300)
+    module._is_schema_unsupported_http_error(error)
+    assert stream.tell() == 101
+    assert error.fp.getvalue() == b"y" * 100

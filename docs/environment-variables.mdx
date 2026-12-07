@@ -72,7 +72,12 @@ and timeouts are also retried, but TLS certificate verification failures are
 not: retrying cannot repair an untrusted or invalid certificate. The host LLM
 client inspects the underlying HTTP status in wrapped SDK errors; an adapter's
 generic 500 or 503 does not hide a terminal failure. In the verifier, Bedrock
-throttling and service-unavailable errors are also retried. Other HTTP errors,
+throttling and service-unavailable errors are also retried, and so is a reply
+that is cut off: the connection closes before the declared length or the
+chunked body is complete, or a reply that declares no length stops before its
+JSON does. Any other malformed reply, including one that arrives in full with
+a JSON syntax error, is not retried. The verifier reads at most 2 MiB of a
+reply: a longer one fails the judge without a retry. Other HTTP errors,
 such as 400, 401, 403, or 404, are not retried. When a retryable response carries
 a `Retry-After` header,
 either in seconds or as an HTTP date, the next attempt waits that long plus 0.1

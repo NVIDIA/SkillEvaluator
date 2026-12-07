@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
 import io
 import ipaddress
@@ -1127,7 +1128,7 @@ def _strict_judge_error_stops(error):
         text = _provider_error_fields(body)
         if text is None:
             text = body[:_STRICT_JUDGE_ERROR_BODY_CHARS]
-    elif isinstance(error, (urllib.error.URLError, OSError)):
+    elif isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return False
     else:
         response = getattr(error, "response", None)
@@ -1268,7 +1269,7 @@ def _http_error_body(error):
     if isinstance(body, str):
         return body
     try:
-        body = error.read().decode("utf-8", "replace").strip()
+        body = _read_capped_body(error)[:_JUDGE_BODY_MAX_BYTES].decode("utf-8", "replace").strip()
     except Exception:
         body = ""
     with contextlib.suppress(Exception):
@@ -1916,6 +1917,53 @@ def _compute_bounded_retry_delay(retry_after_str, *, attempt, base_delay, max_de
     return sleep_duration
 
 
+# Connection failures, and replies the server cut off: http.client raises IncompleteRead
+# for a body that ends early and BadStatusLine for a status line it cannot read.
+_TRANSIENT_NETWORK_ERRORS = (urllib.error.URLError, OSError, http.client.IncompleteRead, http.client.BadStatusLine)
+# A judge reply is read up to this many bytes. A longer reply fails the judge and a longer error body is cut.
+_JUDGE_BODY_MAX_BYTES = 2 * 1024 * 1024
+_JUDGE_BODY_CHUNK_BYTES = 64 * 1024
+
+
+def _read_capped_body(response, *, stop_at_deadline=False):
+    """Read a response body in chunks and return at most ``_JUDGE_BODY_MAX_BYTES + 1`` bytes.
+
+    The extra byte tells the caller the body was longer. ``read(size)`` ends quietly
+    when a body stops short of its Content-Length, so that case raises IncompleteRead
+    here, as ``read()`` does. With ``stop_at_deadline``, the judge's deadline is checked
+    before each chunk.
+    """
+    body = bytearray()
+    while len(body) <= _JUDGE_BODY_MAX_BYTES:
+        if stop_at_deadline:
+            _remaining_judge_timeout(1.0)  # raises TimeoutError once the deadline has passed
+        chunk = response.read(min(_JUDGE_BODY_CHUNK_BYTES, _JUDGE_BODY_MAX_BYTES + 1 - len(body)))
+        if not chunk:
+            missing = getattr(response, "length", None)
+            if isinstance(missing, int) and missing > 0:
+                raise http.client.IncompleteRead(bytes(body), missing)
+            break
+        body += chunk
+    return bytes(body)
+
+
+def _reject_cut_off_json(body):
+    """Raise IncompleteRead when *body* is JSON that stops before its document ends.
+
+    This is for a reply whose framing cannot show it was cut. A body with a syntax error
+    before its end is the caller's to parse and report.
+    """
+    try:
+        json.loads(body)
+    except ValueError as error:
+        if isinstance(error, json.JSONDecodeError):
+            cut_off = error.pos >= len(error.doc.rstrip()) or error.msg.startswith("Unterminated string")
+        else:
+            cut_off = isinstance(error, UnicodeDecodeError) and error.reason == "unexpected end of data"
+        if cut_off:
+            raise http.client.IncompleteRead(body) from error
+
+
 def _urlopen_with_retry(request, timeout=90):
     """Open a URL request with exponential backoff and full jitter on transient failures."""
     retry_config = _resolve_eval_retry_config()
@@ -1925,10 +1973,17 @@ def _urlopen_with_retry(request, timeout=90):
         _spend_strict_judge_request()
         try:
             with urllib.request.urlopen(request, timeout=request_timeout) as response:  # nosec B310
-                return response.read()
+                body = _read_capped_body(response, stop_at_deadline=True)
+                # A met Content-Length or a finished chunked body is complete whatever its text holds.
+                framed = getattr(response, "chunked", False) is True or getattr(response, "length", None) == 0
+            if len(body) > _JUDGE_BODY_MAX_BYTES:
+                raise ValueError(f"LLM judge reply is longer than {_JUDGE_BODY_MAX_BYTES} bytes")
+            if not framed:
+                _reject_cut_off_json(body)
+            return body
         except Exception as error:
             is_http = isinstance(error, urllib.error.HTTPError)
-            is_network = isinstance(error, (urllib.error.URLError, ConnectionError, OSError))
+            is_network = isinstance(error, _TRANSIENT_NETWORK_ERRORS)
             if (
                 attempt >= retry_config.max_retries
                 or (not is_http and not is_network)
@@ -2025,7 +2080,7 @@ def _is_schema_unsupported_http_error(error):
         return False
     body_text = ""
     try:
-        body_bytes = error.read()
+        body_bytes = _read_capped_body(error)[:_JUDGE_BODY_MAX_BYTES]
         error.fp = io.BytesIO(body_bytes)
         body_text = body_bytes.decode("utf-8", "replace")
     except Exception:
@@ -2474,7 +2529,7 @@ def _strict_judge_failure(error, provider=None):
         return detail, False
     if _is_certificate_failure(error) or _strict_judge_error_stops(error):
         return detail, False
-    if isinstance(error, (urllib.error.URLError, OSError)):
+    if isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return detail, True
     # Bedrock throttling and service errors (see _call_bedrock), or a model it cannot serve.
     return detail, _classify_bedrock_retry_error(error)[0] or _strict_model_unavailable(error)

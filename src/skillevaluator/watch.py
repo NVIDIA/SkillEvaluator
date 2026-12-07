@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import stat
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,57 +37,6 @@ class SupportsPrint(Protocol):
     """The slice of ``rich.console.Console`` the watch loop prints through."""
 
     def print(self, *objects: object, **kwargs: object) -> None: ...
-
-
-def snapshot(roots: Iterable[Path]) -> dict[Path, FileStamp]:
-    """Map each regular file under *roots* to ``(mtime_ns, size)``.
-
-    Skips ``SCAN_EXCLUDED_DIRS``, symlinks, and reparse points, matching the
-    pre-commit hook. A file that disappears between listing and stat is omitted.
-    """
-    stamps: dict[Path, FileStamp] = {}
-    for root in roots:
-        root = Path(root)
-        if root.name in SCAN_EXCLUDED_DIRS or is_link_or_reparse(root):
-            continue
-        if root.is_file():
-            _record_file(root, stamps)
-            continue
-        if not root.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            base = Path(dirpath)
-            dirnames[:] = sorted(name for name in dirnames if not _pruned_dir(base / name))
-            for name in filenames:
-                _record_file(base / name, stamps)
-    return stamps
-
-
-def changed_roots(
-    prev: dict[Path, FileStamp],
-    cur: dict[Path, FileStamp],
-    roots: Sequence[Path],
-) -> list[Path]:
-    """Return skill roots, in *roots* order, whose watched files differ.
-
-    Added, removed, and modified files all count. A path under nested roots
-    belongs to the deepest root. Files outside every root are ignored, which
-    drops a skill that disappeared between the two snapshots.
-    """
-    changed = [path for path in set(prev) | set(cur) if prev.get(path) != cur.get(path)]
-    owned: set[Path] = set()
-    root_set = frozenset(roots)
-    for path in changed:
-        owner = _owning_root(path, root_set)
-        if owner is not None:
-            owned.add(owner)
-    selected: list[Path] = []
-    seen: set[Path] = set()
-    for root in roots:
-        if root in owned and root not in seen:
-            seen.add(root)
-            selected.append(root)
-    return selected
 
 
 def watch_loop(
@@ -276,8 +225,7 @@ def _scan(paths: Sequence[Path]) -> tuple[list[Path], Groups]:
     Each folder is listed once, and the manifest check, the link check and
     the stamp all come from that listing's entries, so an idle poll costs one
     listing per folder and at most one stat per file. Files outside every
-    skill root are not stamped, matching ``snapshot`` over the discovered
-    roots.
+    skill root are not stamped.
     """
     roots: list[Path] = []
     seen: set[Path] = set()
@@ -363,22 +311,6 @@ def _entry_is_link(entry: os.DirEntry[str]) -> bool:
 def _is_reparse(metadata: os.stat_result) -> bool:
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     return bool(getattr(metadata, "st_file_attributes", 0) & reparse_flag)
-
-
-def _pruned_dir(path: Path) -> bool:
-    return path.name in SCAN_EXCLUDED_DIRS or is_link_or_reparse(path)
-
-
-def _record_file(path: Path, stamps: dict[Path, FileStamp]) -> None:
-    if is_link_or_reparse(path):
-        return
-    try:
-        metadata = path.lstat()
-    except OSError:
-        return
-    if not stat.S_ISREG(metadata.st_mode):
-        return
-    stamps[path] = (metadata.st_mtime_ns, metadata.st_size)
 
 
 def _owning_root(path: Path, roots: AbstractSet[Path]) -> Path | None:

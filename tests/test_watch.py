@@ -15,7 +15,7 @@ from rich.console import Console
 from skillevaluator.cli import cli
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.precommit import CHECKS, run_precommit
-from skillevaluator.watch import changed_roots, snapshot, watch_loop
+from skillevaluator.watch import watch_loop
 
 _SKILL_MD = """\
 ---
@@ -54,72 +54,6 @@ def _passing_check(calls: list[tuple[str, str]]):
         return [ValidationResult(validator_name=check, passed=True)]
 
     return run_check
-
-
-def test_snapshot_diff_selects_the_edited_skill(tmp_path: Path) -> None:
-    parent = tmp_path / "skills"
-    alpha = _write_skill(parent, "alpha")
-    beta = _write_skill(parent, "beta")
-    before = snapshot([alpha, beta])
-
-    assert alpha / "SKILL.md" in before
-    assert beta / "SKILL.md" in before
-    assert changed_roots(before, before, [alpha, beta]) == []
-
-    _append(alpha / "SKILL.md")
-    edited = snapshot([alpha, beta])
-    assert changed_roots(before, edited, [alpha, beta]) == [alpha]
-
-    notes = beta / "notes.md"
-    notes.write_text("note\n", encoding="utf-8")
-    added = snapshot([alpha, beta])
-    assert changed_roots(edited, added, [alpha, beta]) == [beta]
-    notes.unlink()
-    assert changed_roots(added, snapshot([alpha, beta]), [alpha, beta]) == [beta]
-
-
-def test_changed_roots_prefers_the_nested_skill(tmp_path: Path) -> None:
-    outer = _write_skill(tmp_path, "outer")
-    inner = _write_skill(outer, "inner")
-    before = snapshot([outer, inner])
-
-    _append(inner / "SKILL.md")
-
-    assert changed_roots(before, snapshot([outer, inner]), [outer, inner]) == [inner]
-
-
-def test_snapshot_ignores_excluded_dirs_and_symlinks(tmp_path: Path) -> None:
-    skill = _write_skill(tmp_path, "alpha")
-    git_file = skill / ".git" / "config"
-    git_file.parent.mkdir()
-    git_file.write_text("bare\n", encoding="utf-8")
-    module = skill / "node_modules" / "pkg" / "index.js"
-    module.parent.mkdir(parents=True)
-    module.write_text("module\n", encoding="utf-8")
-    outside = tmp_path / "outside.txt"
-    outside.write_text("secret\n", encoding="utf-8")
-    link = skill / "alias.txt"
-    try:
-        link.symlink_to(outside)
-    except OSError:
-        pytest.skip("symlinks are unavailable")
-
-    before = snapshot([skill])
-
-    assert skill / "SKILL.md" in before
-    assert all(".git" not in path.parts and "node_modules" not in path.parts for path in before)
-    assert link not in before
-    assert outside not in before
-
-    _append(git_file, "\nchanged\n")
-    _append(module, "\nchanged\n")
-    _append(outside, "\nchanged\n")
-    link.unlink()
-    replacement = skill / "alias.txt"
-    replacement.symlink_to(outside)
-
-    assert snapshot([skill]) == before
-    assert changed_roots(before, snapshot([skill]), [skill]) == []
 
 
 def test_watch_reruns_only_the_changed_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -423,6 +357,42 @@ def _rerun_after(watch: Path, edit, monkeypatch: pytest.MonkeyPatch) -> tuple[li
     assert code == 0
     names = [name for _check, name in calls]
     return names[: phase["initial"]], names[phase["initial"] :]
+
+
+def test_an_added_or_removed_file_reruns_only_its_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = tmp_path / "skills"
+    _write_skill(parent, "alpha")
+    beta = _write_skill(parent, "beta")
+    notes = beta / "notes.md"
+
+    initial, rerun = _rerun_after(parent, lambda: notes.write_text("note\n", encoding="utf-8"), monkeypatch)
+
+    assert sorted(initial) == sorted(["alpha", "beta"] * len(CHECKS))
+    assert rerun == ["beta"] * len(CHECKS)
+
+    _initial, rerun = _rerun_after(parent, notes.unlink, monkeypatch)
+
+    assert rerun == ["beta"] * len(CHECKS)
+
+
+def test_a_replaced_symlink_does_not_rerun_its_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = _write_skill(tmp_path, "alpha")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret\n", encoding="utf-8")
+    link = skill / "alias.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    def replace_link() -> None:
+        link.unlink()
+        link.symlink_to(outside)
+        _append(outside, "\nchanged\n")
+
+    _initial, rerun = _rerun_after(skill, replace_link, monkeypatch)
+
+    assert rerun == []
 
 
 def test_file_target_keeps_watching_its_skill_after_the_file_is_removed(

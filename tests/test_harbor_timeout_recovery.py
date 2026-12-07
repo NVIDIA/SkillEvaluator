@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ import pytest
 
 pytest.importorskip("harbor")
 
+from harbor.agents.installed import base as harbor_agent_base
 from harbor.models.job.result import JobResult, JobStats
 from harbor.models.trial.result import TrialResult
 
@@ -25,6 +27,7 @@ from skillevaluator.evaluation.tier3_report import (
 )
 from skillevaluator.reporting import HTMLReporter
 from skillevaluator.tier3.harbor.collector import (
+    _TRANSIENT_RECOVERY_TYPES,
     _pass_summary,
     _recovery_kind,
     _shared_metric_scorer,
@@ -88,15 +91,15 @@ def test_pass_summary_recovery_uses_shared_score_and_physical_ordinal(shared_val
 
 TRANSIENT_ERRORS = ["ApiRateLimitError", "NetworkConnectionError", "ApiOverloadedError", "ApiConnectionClosedError"]
 RECOVERABLE_ERRORS = ["AgentTimeoutError", *TRANSIENT_ERRORS]
-# Agent failures that a later scored attempt must not recover.
-STRICT_ERRORS = [
-    "NonZeroAgentExitCodeError",
-    "AgentAuthenticationError",
-    "ModelNotFoundError",
-    "ApiUsageLimitError",
-    "ApiInternalServerError",
-    "UnknownApiError",
-]
+# Every other failure type Harbor records for an agent command: its non-zero exit error and
+# every subclass of it except the four transient ones. A later scored attempt must not recover any.
+STRICT_ERRORS = sorted(
+    name
+    for name, kind in vars(harbor_agent_base).items()
+    if isinstance(kind, type)
+    and issubclass(kind, harbor_agent_base.NonZeroAgentExitCodeError)
+    and name not in TRANSIENT_ERRORS
+)
 
 
 def native_attempt(
@@ -352,6 +355,8 @@ def test_recovered_transient_failure_does_not_hide_another_attempts_provider_err
 
 @pytest.mark.parametrize("error_type", STRICT_ERRORS)
 def test_other_agent_failures_are_not_recovered_by_a_later_scored_attempt(tmp_path, error_type):
+    # The allowlist is exactly the four transient types; a timeout is recovered apart from it.
+    assert frozenset(TRANSIENT_ERRORS) == _TRANSIENT_RECOVERY_TYPES
     failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
     passed = native_attempt(tmp_path / "attempts", 2)
     assert not harbor_timeout_job_recovered(failed, passed)
@@ -551,15 +556,16 @@ RECOVERED_HINT = (
 # A report that holds a recovered transient failure also explains its chip.
 TRANSIENT_HINT = RECOVERED_HINT.replace("recovered timeouts", "recovered failed attempts").replace(
     "marks an agent timeout that",
-    'marks an agent timeout and "Transient failure, recovered" marks a transient provider or network failure '
-    "of the agent that",
+    'marks an agent timeout and "Transient failure, recovered" marks an agent failure typed by Harbor as a '
+    "transient provider or network failure that",
 )
 PASS_ON_2 = "A2: 1.00 PASS 1 of 3 scored 1.00 passed on attempt 2"
 
 
 TIMEOUT_CHIP_TITLE = "agent timed out; a later scored attempt recovered it. Not scored."
 TRANSIENT_CHIP_TITLE = (
-    "agent hit a transient provider or network failure; a later scored attempt recovered it. Not scored."
+    "agent failed, typed by Harbor as a transient provider or network failure; "
+    "a later scored attempt recovered it. Not scored."
 )
 
 
@@ -669,7 +675,10 @@ def test_attempt_details_read_recovered_attempt_numbers_from_the_rows_own_arm(tm
 
 
 TIMEOUT_COUNT_TITLE = "Agent timeouts that later scored attempts recovered. Not scored."
-TRANSIENT_COUNT_TITLE = "Transient provider or network failures that later scored attempts recovered. Not scored."
+TRANSIENT_COUNT_TITLE = (
+    "Failures typed by Harbor as transient provider or network failures that later scored attempts recovered. "
+    "Not scored."
+)
 
 
 @pytest.mark.parametrize(
@@ -734,16 +743,40 @@ def test_attempt_details_say_when_a_recovered_case_has_no_attempt_rows(tmp_path,
     ]
 
 
-@pytest.mark.parametrize("value", ["1", -3, True])
-@pytest.mark.parametrize("field", ["attempts_recovered", "attempts_recovered_transient"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        *itertools.product(("attempts_recovered", "attempts_recovered_transient"), ("1", -3, True)),
+        # A transient count above the recovered count reads as the recovered count, and a result
+        # saved before the failure type was recorded has no type on its items and no transient count.
+        ("attempts_recovered_transient", 5),
+        ("exception_type", None),
+    ],
+)
 def test_attempt_details_ignore_an_invalid_recovered_count(tmp_path, field, value):
     result, agent = recovered_run_report(tmp_path)
-    agent["pass_at_k"]["with_skill"]["cases"]["case-a"][field] = value
+    condition = agent["conditions"]["with_skill"]
+    if field == "exception_type":
+        for item in condition["recovered_attempts"]:
+            del item["exception_type"]
+        condition.pop("recovered_transient_total", None)
+    else:
+        agent["pass_at_k"]["with_skill"]["cases"]["case-a"][field] = value
+    if value == 5:
+        # Without the arm's recovery list the row can only show a count.
+        del condition["recovered_attempts"]
 
     html = HTMLReporter(report_scope="tier3").render(result)
 
-    if field == "attempts_recovered_transient":
-        # The recovery reads as a timeout, as without the count.
+    if value == 5:
+        assert attempt_details_rows(html) == [
+            "opencode With skill case-a A2: 1.00 PASS 1 transient failure, recovered "
+            "1 of 3 scored 1.00 passed on attempt 2"
+        ]
+        assert attempt_details_hint(html) == TRANSIENT_HINT
+        return
+    if field != "attempts_recovered":
+        # The recovery reads as a timeout, as without the count or the type.
         assert attempt_details_rows(html) == [f"opencode With skill case-a A1: timed out, recovered {PASS_ON_2}"]
         assert attempt_details_hint(html) == RECOVERED_HINT
         return
@@ -767,12 +800,14 @@ def test_attempt_details_ignore_an_invalid_recovered_count(tmp_path, field, valu
         (
             ("ApiRateLimitError",),
             "opencode: 1 failed attempt recovered by a later scored attempt (1 with skill; "
-            "1 transient provider or network failure); the failed attempt is not scored and stays in the run history.",
+            "1 attempt typed by Harbor as a transient provider or network failure); "
+            "the failed attempt is not scored and stays in the run history.",
         ),
         (
             ("ApiRateLimitError", "ApiOverloadedError"),
             "opencode: 2 failed attempts recovered by a later scored attempt (2 with skill; "
-            "2 transient provider or network failures); the failed attempts are not scored and stay in the run history.",
+            "2 attempts typed by Harbor as a transient provider or network failure); "
+            "the failed attempts are not scored and stay in the run history.",
         ),
     ],
 )
@@ -825,10 +860,11 @@ def test_tier3_evaluate_prints_one_recovery_line_per_agent_with_recovered_timeou
         "baseline-only: 1 agent timeout recovered by a later scored attempt (1 baseline); "
         "the timed-out attempt is not scored and stays in the run history.",
         "mixed: 3 failed attempts recovered by a later scored attempt (2 with skill, 1 baseline; "
-        "1 agent timeout and 2 transient provider or network failures); "
+        "1 agent timeout and 2 attempts typed by Harbor as a transient provider or network failure); "
         "the failed attempts are not scored and stay in the run history.",
         "capped: 1 failed attempt recovered by a later scored attempt (1 with skill; "
-        "1 transient provider or network failure); the failed attempt is not scored and stays in the run history.",
+        "1 attempt typed by Harbor as a transient provider or network failure); "
+        "the failed attempt is not scored and stays in the run history.",
         "bad-transient: 2 agent timeouts recovered by a later scored attempt (1 with skill, 1 baseline); "
         "timed-out attempts are not scored and stay in the run history.",
     ]

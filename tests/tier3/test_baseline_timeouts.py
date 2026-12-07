@@ -1194,7 +1194,7 @@ def _attempt_job(root: Path, agent: str, variant: str, case: str, attempt: int, 
     trial.mkdir(parents=True)
     start = datetime(2026, 11, 1, tzinfo=UTC) + timedelta(minutes=attempt)
     finish = start + timedelta(seconds=30)
-    error = {"timeout": "AgentTimeoutError", "rate-limit": "ApiRateLimitError"}.get(outcome)
+    error = {"timeout": "AgentTimeoutError", "rate": "ApiRateLimitError", "overload": "ApiOverloadedError"}.get(outcome)
     score = 1.0 if outcome == "pass" else 0.2
     result = TrialResult.model_validate(
         {
@@ -1291,7 +1291,7 @@ def test_stop_on_pass_timeouts_are_matched_attempt_by_attempt(tmp_path: Path) ->
     assert refused["execution_status"] == "failed"
 
 
-@pytest.mark.parametrize("recovered_outcome", ["timeout", "rate-limit"])
+@pytest.mark.parametrize("recovered_outcome", ["timeout", "rate", "overload"])
 def test_stop_on_pass_recovered_timeout_beside_unrecovered_ones(tmp_path: Path, recovered_outcome: str) -> None:
     pytest.importorskip("harbor")
     from skillevaluator.tier3.harbor.runner import _merge_attempt_jobs
@@ -1336,7 +1336,7 @@ def test_stop_on_pass_recovered_timeout_beside_unrecovered_ones(tmp_path: Path, 
     # Harbor's errored count includes the recovered timeout.
     assert opencode["job_failures"]["without_skill"] == "Harbor job did not complete successfully: 3 errored"
     assert opencode["conditions"]["without_skill"]["recovered_attempts_total"] == 1
-    if recovered_outcome == "rate-limit":  # A recovered provider failure is not a tolerated timeout.
+    if recovered_outcome != "timeout":  # A recovered provider failure is not a tolerated timeout.
         assert (opencode[REJECTION_KEY], results["execution_status"]) == ("reason_not_tolerated", "failed")
         return
     assert results["execution_status"] == "succeeded", results.get("warnings")

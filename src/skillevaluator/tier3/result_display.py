@@ -371,8 +371,9 @@ def _attempt_coverage(data: Mapping[str, Any]) -> str:
 def _recovered_attempt_lines(agents: Mapping[str, Any]) -> list[str]:
     """One line per agent whose failed attempts a later scored attempt recovered.
 
-    An agent timeout is the usual case. A transient provider or network failure
-    is named as such, so the line never calls it a timeout.
+    An agent timeout is the usual case. An attempt that Harbor typed as a
+    transient provider or network failure says so, so the line neither calls it
+    a timeout nor states its cause as fact.
     """
 
     def positive(value: object) -> int:
@@ -396,10 +397,10 @@ def _recovered_attempt_lines(agents: Mapping[str, Any]) -> list[str]:
             arms = ", ".join(f"{count} {label}" for label, count in counts.items())
             if transient:
                 kinds = " and ".join(
-                    f"{count} {noun}{'s' if count != 1 else ''}"
+                    f"{count} {noun.format('s' if count != 1 else '')}"
                     for count, noun in (
-                        (total - transient, "agent timeout"),
-                        (transient, "transient provider or network failure"),
+                        (total - transient, "agent timeout{}"),
+                        (transient, "attempt{} typed by Harbor as a transient provider or network failure"),
                     )
                     if count
                 )

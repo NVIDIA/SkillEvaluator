@@ -63,10 +63,14 @@ All notable changes to SkillEvaluator are documented in this file.
   though the retry had run and scored. The failed attempt is never scored, nor is any
   verifier or security result it recorded, and stays in
   `recovered_trial_failures` under its own type. The HTML **Attempt Details**
-  row reads `A1: transient failure, recovered`, and `tier3 evaluate` and the
-  reports count it as a failed attempt, not a timeout. Harbor picks these types
-  by matching the failed command's output, so a skill whose own script crashes
-  with matching output (for example `Connection refused`) is recovered too.
+  row reads `A1: transient failure, recovered`, and the reports count it as a
+  failed attempt, not a timeout. `tier3 evaluate` and the Attempt Details hint
+  and tooltips say that Harbor typed it as a transient provider or network
+  failure. Harbor picks these types by matching the failed command's output, so
+  a skill whose own script crashes with matching output (for example
+  `Connection refused`) is recovered too, and so is a trial that uses up the
+  evaluator's own cap on model requests, which the loopback bridge of Codex and
+  Claude Code answers with a 429 rate limit.
   Every other failure (non-zero agent exit, authentication, model, usage-limit,
   setup or verifier errors) and every run without `--stop-on-pass` still fails
   as before. A baseline with such a recovered failure beside agent timeouts is

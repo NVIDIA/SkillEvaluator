@@ -3332,7 +3332,7 @@
                     and scored security is at least
                     {{ "%.2f" | format(t3_verdict_policy.get('security_pass_threshold', 1.0)) }}.
                     "Not scored" means no reward was found for that expected attempt; it is excluded from pass/fail.
-                    {% if t3_recovered_rows.any %}"Timed out, recovered" marks an agent timeout{% if t3_recovered_rows.transient %} and "Transient failure, recovered" marks a transient provider or network failure of the agent{% endif %} that a later scored
+                    {% if t3_recovered_rows.any %}"Timed out, recovered" marks an agent timeout{% if t3_recovered_rows.transient %} and "Transient failure, recovered" marks an agent failure typed by Harbor as a transient provider or network failure{% endif %} that a later scored
                     attempt of the same case recovered; the chip shows the attempt number when the report has it,
                     and otherwise a count. It is not scored, but it used one of the case's attempts, so it counts
                     in the attempt total under Scored Attempts (the second number), not in the scored count.{% endif %}
@@ -3394,7 +3394,7 @@
                                         {% set att_idx_value = att.get('attempt') %}
                                         {% set att_idx = att_idx_value | int if att_idx_value is not none else loop.index %}
                                         {% for ordinal in pending_recovered.ordinals if ordinal < att_idx %}
-                                            {% set transient_attempt = ordinal in transient_ordinals %}<span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent {{ 'hit a transient provider or network failure' if transient_attempt else 'timed out' }}; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: {{ 'transient failure' if transient_attempt else 'timed out' }}, recovered</span>
+                                            {% set transient_attempt = ordinal in transient_ordinals %}<span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent {{ 'failed, typed by Harbor as a transient provider or network failure' if transient_attempt else 'timed out' }}; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: {{ 'transient failure' if transient_attempt else 'timed out' }}, recovered</span>
                                         {% endfor %}
                                         {% set pending_recovered.ordinals = pending_recovered.ordinals | reject('lt', att_idx) | list %}
                                         {% set attempt_verdict = t3_attempt_verdict_by_trial.get((row.agent, row.condition, att.get('trial'))) or {} %}
@@ -3409,10 +3409,10 @@
                                         {% endif %}
                                     {% endfor %}
                                     {% for ordinal in pending_recovered.ordinals %}
-                                        {% set transient_attempt = ordinal in transient_ordinals %}<span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent {{ 'hit a transient provider or network failure' if transient_attempt else 'timed out' }}; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: {{ 'transient failure' if transient_attempt else 'timed out' }}, recovered</span>
+                                        {% set transient_attempt = ordinal in transient_ordinals %}<span class="t3-attempt-chip muted" title="Attempt {{ ordinal }}: agent {{ 'failed, typed by Harbor as a transient provider or network failure' if transient_attempt else 'timed out' }}; a later scored attempt recovered it. Not scored.">A{{ ordinal }}: {{ 'transient failure' if transient_attempt else 'timed out' }}, recovered</span>
                                     {% endfor %}
                                     {% if attempts_recovered and not recovered_ordinals %}
-                                        {% if attempts_recovered > attempts_recovered_transient %}<span class="t3-attempt-chip muted" title="Agent timeouts that later scored attempts recovered. Not scored.">{{ attempts_recovered - attempts_recovered_transient }} timed out, recovered</span>{% endif %}{% if attempts_recovered_transient %}<span class="t3-attempt-chip muted" title="Transient provider or network failures that later scored attempts recovered. Not scored.">{{ attempts_recovered_transient }} transient failure{{ 's' if attempts_recovered_transient != 1 else '' }}, recovered</span>{% endif %}
+                                        {% if attempts_recovered > attempts_recovered_transient %}<span class="t3-attempt-chip muted" title="Agent timeouts that later scored attempts recovered. Not scored.">{{ attempts_recovered - attempts_recovered_transient }} timed out, recovered</span>{% endif %}{% if attempts_recovered_transient %}<span class="t3-attempt-chip muted" title="Failures typed by Harbor as transient provider or network failures that later scored attempts recovered. Not scored.">{{ attempts_recovered_transient }} transient failure{{ 's' if attempts_recovered_transient != 1 else '' }}, recovered</span>{% endif %}
                                     {% endif %}
                                     {# Published attempt rows are capped per run, so a recovered case can arrive with no
                                        rows; say so instead of letting the recovered chip read as the whole history. #}

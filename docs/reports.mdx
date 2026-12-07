@@ -1867,10 +1867,11 @@ score.
   baseline is comparable, its lift, followed by **Needs attention: other
   execution failures remain**. In a `validate` run, `BENCHMARK.md` shows the
   same lines under its unchanged overall verdict.
-- When `--stop-on-pass` recovered a timeout or a transient provider or network failure of that
-  agent with a later scored attempt, the HTML report (in the collapsed **Run details &
-  provenance** panel), `tier3-benchmark.md` and, in a `validate` run, `BENCHMARK.md` give its
-  number of recovered attempts, worded as failed attempts when any was a transient failure.
+- When `--stop-on-pass` recovered a timeout, or a failure that Harbor typed as a transient
+  provider or network failure, of that agent with a later scored attempt, the HTML report (in the
+  collapsed **Run details & provenance** panel), `tier3-benchmark.md` and, in a `validate` run,
+  `BENCHMARK.md` give its number of recovered attempts, worded as failed attempts when any was a
+  transient failure.
   Timeouts and transient failures that other agents recovered are not counted. The failed
   attempts stay in the failure history and are not scored. The HTML report and
   `tier3-benchmark.md` also give this count when every agent finished.

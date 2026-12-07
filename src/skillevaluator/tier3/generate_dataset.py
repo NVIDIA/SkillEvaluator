@@ -420,9 +420,9 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
             heading = lower.lstrip("# ").strip()
             if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
                 current_section = "negatives"
-            elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
+            elif "notes" not in heading and any(k in heading for k in ("question", "prompt", "query", "scenario")):
                 current_section = "questions"
-            elif any(k in heading for k in ("behavior", "expectation", "criteria")):
+            elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
                 current_section = "behaviors"
             else:
                 current_section = "notes"

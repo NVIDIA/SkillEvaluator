@@ -39,6 +39,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `create-eval-dataset` template generation reads an EVAL.md `## Prompt notes`
+  section as notes instead of questions, so a note no longer becomes the eval
+  prompt, and reads `## Behaviours` as behaviors, so those lines stay
+  assertions.
+
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.

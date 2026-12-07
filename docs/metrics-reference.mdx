@@ -45,7 +45,7 @@ Two things to know before reading further:
 | [Pass-rate difference, as displayed](#attempt-verdicts-and-passk) | HTML, CLI | −100 to +100 percentage points | The same difference, multiplied by 100 for display |
 | [Skill Lift](#skill-lift) | CLI, HTML, `lift.json` | −1.0 to +1.0, in Overall Score units | With-skill Overall minus baseline Overall |
 | [Paired-case lift interval](#skill-lift) | Lift Uncertainty table, `statistics.json` | −1.0 to +1.0, in Overall Score units | Paired case bootstrap of the per-case lift |
-| [Power plan](#skill-lift) | Power Analysis table, `statistics.json` | Greater than 0, at most 1.0, in Overall Score units; case count ≥ observed pairs | Student's t quantiles over the same paired differences |
+| [Power plan](#skill-lift) | Power Analysis table, `statistics.json` | Greater than 0, in Overall Score units (shown as > 1.00 above 1.0); case count ≥ observed pairs | Student's t quantiles over the same paired differences |
 | [pass^k](#reliability-across-attempts) | Reliability table, `statistics.json` | 0.0–1.0 (shown as a percentage) | Counting cases where every one of the `k` attempts passed |
 | [Uplift in `BENCHMARK.md`](#percentages-and-points-in-benchmarkmd) | `BENCHMARK.md` | percentage points | Difference of the two displayed percentages |
 | [Quality Score](#tier-1-quality-score) | `quality-check`, `validate`, HTML | 0–100 points | Tier 1 static analysis of `SKILL.md` |

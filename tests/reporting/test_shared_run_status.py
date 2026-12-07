@@ -85,13 +85,17 @@ def test_report_surfaces_share_failure_precedence():
     assert sarif["runs"][0]["properties"]["status"] == "failed"
 
 
+_REFERENCES = {"skillspector_reference_summary": {"affected_artifacts": 2, "reference_occurrences": 3}}
+
+
 @pytest.mark.parametrize(
-    ("name", "metadata", "blocking", "heading", "failed", "incomplete"),
+    ("name", "metadata", "blocking", "details", "heading", "failed", "incomplete"),
     [
         (
             "AGENT_EVAL",
             {"agent_eval": {"verdict": "fail", "summary": {"verdict": "fail"}}},
             False,
+            True,
             "### ❌ AGENT_EVAL",
             1,
             0,
@@ -100,17 +104,27 @@ def test_report_surfaces_share_failure_precedence():
             "AGENT_EVAL",
             {"agent_eval": {"verdict": "inconclusive", "summary": {"verdict": "inconclusive"}}},
             False,
+            True,
             "### ⚠️ INCOMPLETE AGENT_EVAL",
             0,
             1,
         ),
-        ("QUALITY", {"quality_scores": {"grade": "B"}, "confirmed_failure": True}, False, "### ❌ B QUALITY", 1, 0),
-        ("SECURITY", {}, True, "### ❌ SECURITY", 1, 0),
+        (
+            "QUALITY",
+            {"quality_scores": {"grade": "B"}, "confirmed_failure": True},
+            False,
+            True,
+            "### ❌ B QUALITY",
+            1,
+            0,
+        ),
+        ("SECURITY", _REFERENCES, True, True, "### ❌ SECURITY", 1, 0),
+        ("SECURITY", _REFERENCES, True, False, "### ❌ SECURITY", 1, 0),
     ],
-    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure", "blocking-finding"],
+    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure", "blocking-finding", "blocking-no-details"],
 )
 def test_markdown_reports_a_result_stored_as_passed_by_its_status(
-    name, metadata, blocking, heading, failed, incomplete
+    name, metadata, blocking, details, heading, failed, incomplete
 ):
     from skillevaluator.reporting.html import HTMLReporter
     from skillevaluator.reporting.markdown import MarkdownReporter
@@ -120,7 +134,8 @@ def test_markdown_reports_a_result_stored_as_passed_by_its_status(
     # Stored as passed: a completed Tier 3 run whatever its verdict, a graded result with a confirmed failure,
     # and a result with a blocking finding.
     result = ValidationResult(validator_name=name)
-    result.add_success(name.lower(), f"{name} complete")
+    if details:
+        result.add_success(name.lower(), f"{name} complete")
     result.metadata.update(metadata)
     if blocking:
         result.add_finding(failure_and_missing().findings[0])
@@ -134,10 +149,19 @@ def test_markdown_reports_a_result_stored_as_passed_by_its_status(
     assert "| ✅ Passed | 1 |" in markdown
     assert f"| ❌ Failed | {failed} |" in markdown
     assert f"| ⚠️ Incomplete | {incomplete} |" in markdown
-    assert heading in markdown.splitlines()
-    # The body follows the status too: no [OK] mark and no non-blocking label on a result that is not PASSED.
-    assert f"- **{name.lower()}**: {name} complete" in markdown.splitlines()
+    lines = markdown.splitlines()
+    assert heading in lines
+    # The body follows the status too: no [OK] mark, no "All checks passed", no non-blocking label, and no
+    # error and warning counts stored while the result passed. A blocking finding is listed after a blank line.
+    assert (f"- **{name.lower()}**: {name} complete" in lines) is details
+    assert "- All checks passed" not in lines
     assert "Non-blocking findings" not in markdown
+    assert not any(re.fullmatch(r"\*\*\d+ errors, \d+ warnings\*\*", line) for line in lines)
+    table = "| Severity | Issue | Location |"
+    assert (table in lines) is blocking
+    assert not blocking or lines[lines.index(table) - 1] == ""
+    referenced = any(line.startswith("- skillspector could not completely inspect 2 referenced") for line in lines)
+    assert referenced is (metadata is _REFERENCES)
 
 
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():

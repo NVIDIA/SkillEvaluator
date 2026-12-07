@@ -595,7 +595,7 @@ class MarkdownReporter(ReporterBase):
                 lines.append(f"| {dname.title()} | {ddata.get('score', 0):.1f} | {ddata.get('weight', 0) * 100:.0f}% |")
             lines.append("")
 
-        self._render_reference_summary(result, lines)
+        self._render_reference_summary(result, status, lines)
 
         if result.is_incomplete:
             self._render_incomplete(result, lines)
@@ -611,11 +611,12 @@ class MarkdownReporter(ReporterBase):
                 lines.append("")
                 self._render_findings(result.findings, lines)
         elif result.passed:
-            # Stored as passed, but a verdict, a gate or a blocking finding sets another status.
+            # Stored as passed, but a verdict, a gate or a blocking finding sets another status. Its stored
+            # error and warning counts were taken while it passed, so the body shows its errors and findings only.
             self._render_success(result, lines, passed=False)
-            if result.success_details or result.messages:
+            if (result.success_details or result.messages) and (additional_errors(result) or result.findings):
                 lines.append("")
-            self._render_failure(result, lines)
+            self._render_failure(result, lines, counts=False)
         else:
             self._render_failure(result, lines)
 
@@ -633,12 +634,12 @@ class MarkdownReporter(ReporterBase):
         elif passed:
             lines.append("- All checks passed")
 
-    def _render_failure(self, result: ValidationResult, lines: list[str]) -> None:
+    def _render_failure(self, result: ValidationResult, lines: list[str], *, counts: bool = True) -> None:
         """Render failure details with findings table and expandable details."""
-        # Summary counts
-        s = result.summary
-        lines.append(f"**{s.errors} errors, {s.warnings} warnings**")
-        lines.append("")
+        if counts:
+            s = result.summary
+            lines.append(f"**{s.errors} errors, {s.warnings} warnings**")
+            lines.append("")
 
         errors = additional_errors(result)
         if errors:
@@ -695,12 +696,12 @@ class MarkdownReporter(ReporterBase):
             lines.append("")
 
     @staticmethod
-    def _render_reference_summary(result: ValidationResult, lines: list[str]) -> None:
-        """List how many referenced artifacts SkillSpector did not completely inspect in a failed result."""
+    def _render_reference_summary(result: ValidationResult, status: Status, lines: list[str]) -> None:
+        """List how many referenced artifacts SkillSpector did not completely inspect in a result that did not pass."""
         from skillevaluator.skillspector_references import reference_summary_message
 
         summary = reference_summary_message(result.metadata.get("skillspector_reference_summary"))
-        if summary and not result.passed:
+        if summary and status != Status.PASSED:
             lines.append(f"- {summary}")
             lines.append("")
 

@@ -220,7 +220,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - The body under each Markdown result heading follows the result's status too.
   A result that is stored as passed but whose verdict, gate or blocking finding
   fails it no longer lists its checks as `[OK]` or its findings as non-blocking;
-  it shows the error and warning counts and the findings table of a failure.
+  it shows its errors and findings table, without the error and warning counts
+  it stored while it passed, and the line on referenced artifacts SkillSpector
+  could not completely inspect.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.

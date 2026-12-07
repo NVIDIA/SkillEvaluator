@@ -59,6 +59,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
+- The text-analyzer reference skill counts a word in curly quotes, guillemets
+  or Markdown `*` emphasis as the word itself in its top words. Only ASCII
+  quotes and brackets were stripped, so `yes` in curly quotes or guillemets,
+  or written `**yes**`, was counted apart from `yes`.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI

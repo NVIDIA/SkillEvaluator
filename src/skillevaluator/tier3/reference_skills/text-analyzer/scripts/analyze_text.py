@@ -20,6 +20,10 @@ from pathlib import Path
 # terminator of a run, so long runs split in linear time.
 _SENTENCE_END = re.compile("(?<![.!?])[.!?]+(?:[\"')\\]}\u201d\u2019\u00bb\u203a*_]|\\[\\^?\\d+\\])*(?:\\s+|$)")
 
+# Stripped from both ends of a word before it counts in the top words: ASCII
+# punctuation, typographic quotes, guillemets and Markdown emphasis asterisks.
+_WORD_EDGE_CHARS = ".,;:!?\"'()[]{}*\u201c\u201d\u2018\u2019\u00ab\u00bb\u2039\u203a"
+
 
 def analyze(text: str) -> dict:
     lines = text.splitlines()
@@ -32,7 +36,7 @@ def analyze(text: str) -> dict:
 
     avg_word_len = round(sum(len(w) for w in words) / max(word_count, 1), 2)
 
-    tokens = (w.lower().strip(".,;:!?\"'()[]{}") for w in words)
+    tokens = (w.lower().strip(_WORD_EDGE_CHARS) for w in words)
     freq = Counter(t for t in tokens if any(ch.isalnum() for ch in t))
     top_words = freq.most_common(5)
 

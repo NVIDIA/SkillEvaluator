@@ -47,6 +47,14 @@ def test_top_words_keep_numbers_and_inner_punctuation() -> None:
     ]
 
 
+def test_top_words_strip_typographic_quotes_and_emphasis() -> None:
+    stats = _load_analyzer().analyze(
+        "yes \u201cYes\u201d \u2018yes\u2019 \u00abyes\u00bb \u2039yes\u203a **yes** *yes*. don\u2019t \u201cdon\u2019t\u201d"
+    )
+
+    assert stats["top_words"] == [{"word": "yes", "count": 7}, {"word": "don\u2019t", "count": 2}]
+
+
 def test_starter_eval_text_statistics_are_unchanged() -> None:
     stats = _load_analyzer().analyze(
         "The quick brown fox jumps over the lazy dog. The dog barked at the fox. The fox ran away quickly."

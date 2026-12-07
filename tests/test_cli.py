@@ -6,6 +6,9 @@ from __future__ import annotations
 import builtins
 import contextlib
 import json
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import click
@@ -95,6 +98,42 @@ def test_quality_check_writes_badge_endpoint(tmp_path: Path) -> None:
     assert isinstance(payload["message"], str)
     assert isinstance(payload["color"], str)
     assert payload["cacheSeconds"] == 3600
+
+
+@pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None, reason="needs bash and jq")
+def test_ci_quality_gate_recipe_reads_only_full_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The documented jq gate passes a mixed json,badge,sarif run and still reads the full report."""
+    monkeypatch.delenv("SKILLEVALUATOR_PROFILE", raising=False)
+    monkeypatch.delenv("SKILLEVALUATOR_PREVIOUS_VERSION", raising=False)
+    repo = Path(__file__).resolve().parents[1]
+    skill = tmp_path / "text-analyzer"
+    shutil.copytree(repo / "src/skillevaluator/tier3/reference_skills/text-analyzer", skill)
+    reports = tmp_path / "reports"
+    args = ["validate", str(skill), "--tiers", "1", "--no-llm", "--checks", "quality"]
+    result = CliRunner().invoke(cli, [*args, "-r", "json,badge,sarif", "-o", str(reports)])
+    assert result.exit_code == 0, result.output
+    assert len(list(reports.glob("skillevaluator-output-*.badge.json"))) == 1
+    assert len(list(reports.glob("skillevaluator-output-*.sarif.json"))) == 1
+
+    docs = (repo / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
+    recipe = re.search(r'```bash title="Gate on quality score with jq"\n(.*?)```', docs, re.DOTALL)
+    assert recipe is not None
+
+    def gate() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", "-c", recipe.group(1)], cwd=tmp_path, capture_output=True, text=True)
+
+    passed = gate()
+    assert passed.returncode == 0, passed.stderr
+
+    # A failing score in the full report still fails the gate.
+    [full_report] = [path for path in reports.glob("skillevaluator-output-*.json") if path.suffixes == [".json"]]
+    payload = json.loads(full_report.read_text(encoding="utf-8"))
+    for summary in payload["quality_summary"]:
+        summary["overall_score"] = 50
+    full_report.write_text(json.dumps(payload), encoding="utf-8")
+    failed = gate()
+    assert failed.returncode == 1
+    assert full_report.name in failed.stderr
 
 
 def test_top_level_help_groups_commands_by_workflow() -> None:

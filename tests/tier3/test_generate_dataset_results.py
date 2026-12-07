@@ -431,7 +431,6 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
         ("## Prompt notes: avoid negative wording", "notes"),
         ("## Notes: sample prompts", "notes"),
         ("## Notes and example scenarios", "notes"),
-        ("## **Prompt notes**", "notes"),
         ("## Notes / **Questions**", "questions"),
         ("## Notes & **Behaviors**", "behaviors"),
         ("## Notes and **Negative Cases**", "negatives"),

@@ -13,7 +13,18 @@ from click.testing import CliRunner
 
 from skillevaluator.cli import cli
 from skillevaluator.constants import PLUGIN_COMPONENT_MAX_ITEMS, PLUGIN_CONFIG_MAX_BYTES
-from skillevaluator.harness import evaluate_plugin, is_plugin_root, load_profiles, plugin_facts
+from skillevaluator.harness import (
+    ProfileError,
+    evaluate_plugin,
+    evaluate_profile,
+    facts_for,
+    is_plugin_root,
+    load_profiles,
+    plugin_facts,
+)
+from skillevaluator.harness.evaluation import evaluate_target
+from skillevaluator.harness.overlay import _no_target_facts, profile_names, skill_facts
+from skillevaluator.harness.plugin import _no_target_plugin_facts
 
 AGENT_V1 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 
@@ -745,6 +756,11 @@ def test_profile_that_names_an_unknown_fact_or_outcome_is_a_clear_error(tmp_path
         evaluate_plugin(newer_fact, facts)
     with pytest.raises(ValueError, match="unknown plugin component outcome 'not_an_outcome'"):
         evaluate_plugin(newer_outcome, facts)
+    # A skill rule gets the same error as a plugin rule.
+    skill = _quoted_skill(tmp_path)
+    newer_fact["rules"].append({"id": "CC-NEW", "when": "not_a_fact", "effect": "advisory", "message": "m"})
+    with pytest.raises(ProfileError, match="claude-code profile: rule CC-NEW reads the fact 'not_a_fact'"):
+        evaluate_profile(newer_fact, facts_for([skill], [newer_fact])[skill])
 
 
 @pytest.mark.parametrize("outcome", ["not_an_outcome", ["delivered"]])
@@ -783,9 +799,15 @@ def test_incompatible_profile_comparison_names_the_rule(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="cannot evaluate rule CC-PLUGIN-NEW"):
         evaluate_plugin(profile, facts)
+    skill = _quoted_skill(tmp_path)
+    profile["rules"].append({"id": "CC-NEW", "when": "skill_name > 3", "effect": "advisory", "message": "m"})
+    with pytest.raises(ProfileError, match="claude-code profile: cannot evaluate rule CC-NEW: "):
+        evaluate_profile(profile, facts_for([skill], [profile])[skill])
 
 
-def test_harness_check_reports_a_profile_it_cannot_read_as_a_usage_error(tmp_path: Path):
+def test_harness_check_reports_a_profile_it_cannot_read_as_a_usage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     root = _plugin(tmp_path / "p", ".claude-plugin/plugin.json", components=("skills", "mcp"))
     profiles = tmp_path / "profiles"
     profiles.mkdir()
@@ -795,6 +817,288 @@ def test_harness_check_reports_a_profile_it_cannot_read_as_a_usage_error(tmp_pat
     args = ["harness-check", str(root), "--harness", "claude-code", "--harness-profiles", str(profiles)]
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 2 and "unknown plugin component outcome" in result.output
+
+    # A profile problem that shows only while a target is evaluated is reported the same way, before any panel.
+    def late(*_args, **_kwargs):
+        raise ProfileError("fixture profile: cannot evaluate rule FX-DESC: late")
+
+    monkeypatch.setattr("skillevaluator.harness.report.evaluate_target", late)
+    folder = _profiles(tmp_path / "late", _PROFILE)
+    result = CliRunner().invoke(cli, ["harness-check", str(_quoted_skill(tmp_path)), "--harness-profiles", str(folder)])
+    assert result.exit_code == 2 and len(result.output.splitlines()) == 4, result.output
+    assert "Invalid value for --harness-profiles: fixture profile: cannot evaluate rule FX-DESC: late" in result.output
+
+
+_PROFILE = """\
+harness: fixture
+verified: {version: 1.0.0, date: 2026-01-01}
+roots: {project: [.agents/skills], user: [~/.agents/skills]}
+listing: {cut: 1024}
+rules:
+  - {id: FX-DESC, when: description_missing, effect: not_loaded, message: A description is required.}
+  - {id: FX-LONG, when: "description_codepoints > 1024", effect: degraded, message: The description is cut.}
+plugin:
+  rules:
+    - {id: FX-PLUGIN-FORMAT, when: not fmt_claude, effect: not_loaded, message: A Claude manifest is required.}
+  components: {skills: listed, commands: not_observed}
+"""
+# Case -> (profile text, or None for a folder with no profile files; the start of the error message).
+_USAGE_ERRORS = {
+    "malformed-yaml": ("harness: fixture\nrules: [\n  - {id: FX-DESC\n", "fixture.yaml: cannot read the file (line 3"),
+    "empty-file": ("", "fixture.yaml: the profile is empty"),
+    "list": ("- harness: fixture\n- rules: []\n", "fixture.yaml: the profile must be a mapping"),
+    "no-harness": (_PROFILE.replace("harness: fixture\n", ""), "fixture.yaml: the profile has no harness name"),
+    "no-effect": (
+        _PROFILE.replace("effect: not_loaded, message: A description", "message: A description"),
+        "fixture.yaml: rule FX-DESC has no text for 'effect'",
+    ),
+    "unknown-component-outcome": (
+        _PROFILE.replace("commands: not_observed", "commands: not_an_outcome"),
+        "fixture.yaml: unknown plugin component outcome 'not_an_outcome'",
+    ),
+    "skill-rule-fact": (
+        _PROFILE.replace("when: description_missing", "when: no_such_fact"),
+        "fixture.yaml: rule FX-DESC reads the fact 'no_such_fact', which this version does not provide",
+    ),
+    "plugin-rule-fact": (
+        _PROFILE.replace("when: not fmt_claude", "when: not no_such_fact"),
+        "fixture.yaml: rule FX-PLUGIN-FORMAT reads the fact 'no_such_fact', which this version does not provide",
+    ),
+    "skill-rule-unlike-values": (
+        _PROFILE.replace("when: description_missing", 'when: "skill_name > 3"'),
+        "fixture.yaml: cannot evaluate rule FX-DESC: '>' not supported between instances of 'str' and 'int'",
+    ),
+    "plugin-rule-unlike-values": (
+        _PROFILE.replace("when: not fmt_claude", 'when: "plugin_name > 3"'),
+        "fixture.yaml: cannot evaluate rule FX-PLUGIN-FORMAT: '>' not supported between instances of 'str' and 'int'",
+    ),
+    "roots-not-a-list": (
+        _PROFILE.replace("project: [.agents/skills]", "project: 3"),
+        "fixture.yaml: roots.project must be a list of text",
+    ),
+    "listing-not-a-number": (
+        _PROFILE.replace("cut: 1024", "cut: abc"),
+        "fixture.yaml: listing.cut must be a whole number, not 'abc'",
+    ),
+    "empty-folder": (None, "No harness profiles (*.yaml) found in "),
+}
+
+
+def _profiles(root: Path, text: str | None) -> Path:
+    folder = root / "profiles"
+    folder.mkdir(parents=True)
+    if text is not None:
+        # Latin-1 writes ASCII as UTF-8 does, and turns any other character into a byte that is not UTF-8.
+        (folder / "fixture.yaml").write_text(text, encoding="latin-1")
+    return folder
+
+
+def _targets(root: Path) -> dict[str, Path]:
+    """One target of each kind the two commands take."""
+    skill, plugin = _quoted_skill(root), _plugin(root / "plugins" / "p", ".claude-plugin/plugin.json")
+    return {
+        "skill": skill,
+        "skill-file": skill / "SKILL.md",
+        "skills-folder": skill.parent,
+        "plugin": plugin,
+        "plugin-manifest": plugin / ".claude-plugin" / "plugin.json",
+        "plugins-folder": plugin.parent,
+    }
+
+
+@pytest.mark.parametrize(
+    "target", ["skill", "skill-file", "skills-folder", "plugin", "plugin-manifest", "plugins-folder"]
+)
+@pytest.mark.parametrize("case", [*_USAGE_ERRORS, "unknown-harness-name"])
+def test_a_profile_the_code_cannot_read_is_a_usage_error_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, target: str
+):
+    text, message = _USAGE_ERRORS.get(case, (_PROFILE, "Unknown harness: nope. Supported: fixture"))
+    profiles, path = _profiles(tmp_path, text), str(_targets(tmp_path)[target])
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    # No output option: validate would write to ``reports/`` in the working folder.
+    commands = [
+        ["harness-check", path],
+        ["validate", path, "--tiers", "1", "--checks", "schema,harness"],
+        ["validate", path, "--tiers", "1", "--checks", "schema", "--skip", "harness"],
+    ]
+    option, selections = "--harness", [["--harness", "nope"]]
+    if case in _USAGE_ERRORS:
+        option, selections = "--harness-profiles", [[], ["--harness", "fixture"]]
+
+    for argv in commands:
+        for selection in selections:
+            result = CliRunner().invoke(cli, [*argv, "--harness-profiles", str(profiles), *selection])
+
+            lines = result.output.splitlines()
+            assert result.exit_code == 2, result.output
+            # The usage lines, then the one error line: no panel, no progress line and no traceback.
+            assert len(lines) == 4 and lines[0].startswith("Usage: "), result.output
+            assert lines[3].startswith(f"Error: Invalid value for {option}: {message}"), result.output
+            assert list(work.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("display_name: Fixture", "display_name: Fixturé", "cannot read the file ('utf-8' codec"),
+        ("harness: fixture", "harness: ''", "the profile has no harness name"),
+        ("harness: fixture", "harness: [fixture]", "the profile has no harness name"),
+        ("rules:\n", "rules: {a: b}\nold_rules:\n", "rules must be a list"),
+        ("rules:\n", "rules:\nold_rules:\n", "rules must be a list"),
+        ("  - {id: FX-DESC,", "  - FX-DESC\n  - {id: FX-NEXT,", "rules entry 1 must be a mapping with a text id"),
+        ("{id: FX-LONG, ", "{", "rules entry 2 must be a mapping with a text id"),
+        ("{id: FX-LONG, ", "{id: 7, ", "rules entry 2 must be a mapping with a text id"),
+        ("when: description_missing, ", "", "rule FX-DESC has no text for 'when'"),
+        ("message: A description is required.", "fix: Add one.", "rule FX-DESC has no text for 'message'"),
+        # A list or a mapping is not text. Read as text, this list would be a rule that fires on every skill.
+        ("when: description_missing", "when: [description_missing]", "rule FX-DESC has no text for 'when'"),
+        ("message: A description is required.", "message: {skill_name}", "rule FX-DESC has no text for 'message'"),
+        ("effect: degraded", "effect: catastrophic", "rule FX-LONG has the unknown effect 'catastrophic'"),
+        ("effect: degraded", "effect: [degraded]", "rule FX-LONG has no text for 'effect'"),
+        ("when: description_missing", 'when: "description_missing and"', "cannot read: 'description_missing and'"),
+        ("when: description_missing", 'when: "len(skill_name) > 3"', "rule FX-DESC has a when expression"),
+        ("when: description_missing", "when: \"skill_name == 'a' or no_such_fact\"", "reads the fact 'no_such_fact'"),
+        ("when: description_missing", 'when: "skill_md_bytes > None > no_such_fact"', "reads the fact 'no_such_fact'"),
+        # Given to a loose skill only, so a rule may not read it: a skill bundled in a plugin has no such fact.
+        ("when: description_missing", "when: user_copies", "reads the fact 'user_copies'"),
+        # A rule that would fail only on some targets is found without one: every operand is evaluated.
+        ("when: description_missing", 'when: "description_missing or skill_name > 3"', "cannot evaluate rule FX-DESC"),
+        ("when: description_missing", 'when: "description_text.first"', "a str value has no attribute 'first'"),
+        ("when: description_missing", "when: \"'a' in skill_md_bytes\"", "cannot evaluate rule FX-DESC"),
+        ("when: not fmt_claude", 'when: "components.not_a_kind > 0"', "cannot evaluate rule FX-PLUGIN-FORMAT"),
+        ("when: not fmt_claude", 'when: "fmt_claude and plugin_name.first"', "cannot evaluate rule FX-PLUGIN-FORMAT"),
+        # A fact with no value on some targets is checked with a value of the kind it has on the others.
+        ("when: description_missing", 'when: "install_root > 3"', "cannot evaluate rule FX-DESC: '>' not supported"),
+        ("when: description_missing", "when: \"trigger_end > 'a'\"", "cannot evaluate rule FX-DESC: '>' not supported"),
+        ("when: not fmt_claude", 'when: "manifest_format > 3"', "cannot evaluate rule FX-PLUGIN-FORMAT: '>' not"),
+        ("when: not fmt_claude", 'when: "skill_namespace > 3"', "cannot evaluate rule FX-PLUGIN-FORMAT: '>' not"),
+        # Every link of a chained comparison is checked, also after one that does not hold.
+        ("when: description_missing", "when: \"skill_md_bytes > 9 > 'a'\"", "cannot evaluate rule FX-DESC: '>' not"),
+        ("listing: {cut: 1024}", "listing: {text_fact: no_such_fact}", "listing.text_fact is 'no_such_fact'"),
+        ("listing: {cut: 1024}", "listing: {text_fact: }", "listing.text_fact is None"),
+        ("listing: {cut: 1024}", "listing: {size_fact: census_sise}", "listing.size_fact is 'census_sise'"),
+        ("listing: {cut: 1024}", "listing: {text_fact: catalog_size}", "is 'catalog_size', not a text fact"),
+        ("listing: {cut: 1024}", "listing: {size_fact: description_text}", "is 'description_text', not a number fact"),
+        ("listing: {cut: 1024}", "listing: {chars_fact: skill_name}", "is 'skill_name', not a number fact"),
+        (
+            "listing: {cut: 1024}",
+            "listing: {dropped_when: [pi_not_loaded]}",
+            "listing.dropped_when is ['pi_not_loaded']",
+        ),
+        ("listing: {cut: 1024}", "listing: [cut]", "listing must be a mapping"),
+        ("listing: {cut: 1024}", "listing: {cut: 10.5}", "listing.cut must be a whole number, not 10.5"),
+        ("listing: {cut: 1024}", "listing: {drop_over_utf16: true}", "listing.drop_over_utf16 must be a whole number"),
+        ("listing: {cut: 1024}", "listing: {budget: 8000}", "listing.budget must be a mapping"),
+        (
+            "listing: {cut: 1024}",
+            "listing: {budget: {desc_chars: many}}",
+            "listing.budget.desc_chars must be a whole number",
+        ),
+        ("listing: {cut: 1024}", "listing: {budget: {chars_per_context_token: '4%'}}", "must be a number, not '4%'"),
+        ("listing: {cut: 1024}", "listing: {budget: {chars_per_context_token: .nan}}", "must be a number, not nan"),
+        ("listing: {cut: 1024}", "listing: {budget: {chars_per_context_token: .inf}}", "must be a number, not inf"),
+        ("listing: {cut: 1024}", "listing: {cut: 10000000000000000}", "listing.cut must be a whole number, not 1000"),
+        (
+            "listing: {cut: 1024}",
+            "config_defaults: {custom_provider_context_tokens: abc}",
+            "config_defaults.custom_provider_context_tokens must be a whole number, not 'abc'",
+        ),
+        ("roots: {project: [.agents/skills], user: [~/.agents/skills]}", "roots: [.agents/skills]", "roots must be"),
+        ("project: [.agents/skills]", "project: .agents/skills", "roots.project must be a list of text"),
+        ("user: [~/.agents/skills]", "user: [[~/.agents/skills]]", "roots.user must be a list of text"),
+        ("verified: {version: 1.0.0, date: 2026-01-01}", "verified: 1.0.0", "verified must be a mapping"),
+        ("plugin:\n", "plugin: [rules]\nold_plugin:\n", "plugin must be a mapping"),
+        ("components: {skills: listed, commands: not_observed}", "components: [skills]", "plugin components must be"),
+        ("commands: not_observed", "commands: [not_observed]", "component outcome ['not_observed']"),
+        ("  rules:\n", "  rules: FX-PLUGIN-FORMAT\n  old_rules:\n", "plugin rules must be a list"),
+        ("{id: FX-PLUGIN-FORMAT, ", "{", "plugin rules entry 1 must be a mapping with a text id"),
+        ("effect: not_loaded, message: A Claude", "effect: fatal, message: A Claude", "unknown effect 'fatal'"),
+        ("when: not fmt_claude", 'when: "components.skills > 0 and not skill_name"', "reads the fact 'skill_name'"),
+    ],
+)
+def test_load_profiles_refuses_a_profile_the_code_cannot_read(tmp_path: Path, old: str, new: str, message: str):
+    text = "display_name: Fixture\n" + _PROFILE
+    assert text.count(old) >= 1
+
+    with pytest.raises(ValueError) as caught:
+        load_profiles("all", _profiles(tmp_path, text.replace(old, new, 1)))
+
+    assert type(caught.value) is ProfileError
+    assert str(caught.value).startswith("fixture.yaml: ") and message in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("", ""),
+        ("when: description_missing", "when: always"),
+        ("when: description_missing", "when: true"),
+        ("when: description_missing", 'when: "install_root not in roots"'),
+        ("when: description_missing", 'when: "install_root in roots.project or install_root in roots.user"'),
+        # A fact with no value on some targets: an ordering or a membership test with it does not hold there.
+        ("when: description_missing", "when: \"'.claude' in install_root and trigger_end > 3\""),
+        ("when: description_missing", 'when: "3 < trigger_end or not 60 >= trigger_end"'),
+        ("when: not fmt_claude", "when: \"'x' in skill_namespace or 'claude' not in manifest_format\""),
+        ("when: description_missing", 'when: "context_tokens > 0 and not custom_provider"'),
+        ("when: description_missing", 'when: "explicit_invocation or headless or native_root or plugin_skill"'),
+        ("when: description_missing", "when: \"harness_version != ''\""),
+        ("when: description_missing", 'when: "catalog_desc_chars > list_budget_chars"'),
+        ("when: description_missing", "when: \"user_copy and user_copy_paths != ''\""),
+        ("when: not fmt_claude", "when: \"always and components.skills > 0 and plugin_name != ''\""),
+        ("when: not fmt_claude", "when: \"manifest_format in ['claude', 'codex'] and skill_namespace != 'p'\""),
+        ("project: [.agents/skills], user: [~/.agents/skills]", "user: [], project_requires_trust: true"),
+        ("listing: {cut: 1024}", "listing:"),
+        (
+            "listing: {cut: 1024}",
+            "listing: {dropped_when: pi_not_loaded, size_fact: census_size, chars_fact: census_desc_chars}",
+        ),
+        (
+            "listing: {cut: 1024}",
+            "listing: {text_fact: claude_listing_text, name_only_over: 900, drop_over_utf16: 2048}",
+        ),
+        (
+            "listing: {cut: 1024}",
+            "listing: {budget: {skills: 150, desc_chars: 18000, cut: 220, chars_per_context_token: 0.04}}\n"
+            "config_defaults: {custom_provider_context_tokens: 128000}",
+        ),
+        (_PROFILE, "harness: fixture\nplugin:\n"),
+    ],
+)
+def test_a_profile_that_loads_can_be_evaluated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str):
+    """A profile that loads runs on every kind of target: real targets give its rules what it was checked with."""
+    assert old in _PROFILE
+    targets, folder = _targets(tmp_path), _profiles(tmp_path, _PROFILE.replace(old, new, 1))
+    skill, plugin = targets["skill"], targets["plugin"]
+
+    (profile,) = load_profiles("fixture", folder)
+
+    for config in (None, {"context_tokens": 200000, "custom_provider": True, "harness_versions": {"fixture": "2"}}):
+        facts, parent = facts_for([skill], [profile])[skill], plugin_facts(plugin, harness="fixture")
+        # The same skill and plugin again with no value for the facts that may have none.
+        for missing in ({}, {"install_root": None, "trigger_end": None, "manifest_format": None}):
+            assert evaluate_profile(profile, {**facts, **missing}, config).harness == "fixture"
+            assert evaluate_plugin(profile, {**parent, **missing}, config).harness == "fixture"
+        assert all(evaluate_target(path, [profile], config) for path in (skill.parent, plugin.parent))
+    # The check reads the facts of a target that is not there. A real skill, loose or bundled in a plugin, and a
+    # real plugin give their rules the same names, with the same kinds of value.
+    loose, bundled = facts_for([skill], [profile])[skill], skill_facts(plugin / "skills" / "demo")
+    pairs = [(loose, _no_target_facts()), (bundled, _no_target_facts())]
+    pairs += [
+        (plugin_facts(plugin, harness=name), _no_target_plugin_facts(name)) for name in [*profile_names(), "fixture"]
+    ]
+    for real, checked in pairs:
+        assert set(real) - {"user_copies"} == set(checked) and None not in checked.values()
+        assert all(type(real[key]) is type(value) for key, value in checked.items() if None not in (real[key], value))
+    if old:
+        return
+    monkeypatch.chdir(tmp_path)  # validate writes its reports to the working folder
+    for path in targets.values():
+        for argv in (["harness-check", str(path)], ["validate", str(path), "--tiers", "1", "--checks", "harness"]):
+            result = CliRunner().invoke(cli, [*argv, "--harness-profiles", str(folder)])
+            assert result.exit_code == 0 and "fixture" in result.output, result.output
 
 
 @pytest.mark.parametrize(

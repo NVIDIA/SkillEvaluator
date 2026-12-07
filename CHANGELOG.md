@@ -32,6 +32,23 @@ All notable changes to SkillEvaluator are documented in this file.
   reads; otherwise, and for a resumed step or a step whose count was invalid,
   the total stays unknown. The fix applies when a run is collected, so re-run
   a baseline stored by an earlier release to compare its tokens like for like.
+- `harness-check` and `validate` report a custom harness profile they cannot
+  read (`--harness-profiles`) as a usage error (exit 2) before anything runs,
+  naming the file and the problem, and `validate` leaves no report folder
+  behind. That covers invalid YAML, a missing `harness` name, a rule without a
+  text `id`, `when` or `message` or a known `effect`, a rule that reads an
+  unknown fact or compares unlike values, a `listing` or `config_defaults`
+  limit that is not a plain number (a quoted, empty or decimal value such as
+  `8000.0` is refused where a whole number is expected), a `listing` fact name
+  such as `size_fact` that is unknown or of the wrong kind, `roots` that are
+  not lists of text, an unknown plugin component outcome and a folder with no
+  profile files. Most of these ended in a traceback. A rule without an
+  `effect`, a `when` written as a list and an unknown `size_fact` or
+  `chars_fact` passed silently. Rules are checked without a target, so
+  `validate` refuses the profile even when the harness check is not run
+  (`--skip harness`, or `--checks` without it). A rule such as
+  `3 < trigger_end` no longer fails on a skill where the fact has no value: it
+  does not fire.
 
 ## 1.5.0 - 2026-12-14
 

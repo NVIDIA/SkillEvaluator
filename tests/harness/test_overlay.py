@@ -5,6 +5,7 @@
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -49,10 +50,13 @@ def _rooted(root: Path) -> Path:
     return skill
 
 
-def test_packaged_profiles_load_and_pin_versions():
+def test_packaged_profiles_load_and_pin_versions(tmp_path: Path):
     profiles = load_profiles("all")
 
     assert sorted(p["harness"] for p in profiles) == HARNESSES
+    assert [p["harness"] for name in HARNESSES for p in load_profiles(name)] == HARNESSES
+    # A custom copy of the packaged profiles loads as the packaged ones do.
+    assert load_profiles("all", Path(shutil.copytree(PROFILES_DIR, tmp_path / "copy"))) == profiles
     assert all(p["verified"]["version"] and p["verified"]["date"] for p in profiles)
     assert len(list(PROFILES_DIR.glob("*.yaml"))) == 7
 

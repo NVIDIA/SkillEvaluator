@@ -510,6 +510,12 @@ def test_template_last_resort_judge_follows_the_selected_provider(judge_env, pro
         "us.anthropic.claude-opus-5-5",
         "apac.anthropic.claude-opus-5-5",
         "us-gov.anthropic.claude-sonnet-5-5",
+        "arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+        "bedrock/arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+        "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-5",
+        "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+        "arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/team-profile.v2:1",
+        "openai/application-inference-profile/team-model",
         "aws/anthropic/bedrock-claude-opus-5",
         "aws/anthropic/bedrock-claude-opus-5-5",
         "claude-3-5-sonnet-20241022",
@@ -731,6 +737,180 @@ def test_template_native_openai_gpt5_payload_matches_eval_core(model):
     assert "max_tokens" not in template_payload
 
 
+def test_template_azure_arbitrary_deployment_payload_matches_eval_core(monkeypatch):
+    """An Azure deployment named "judge-prod" gets reasoning-model request shaping, in
+    both the shared judge and the in-sandbox template, once SKILL_EVAL_LLM_REASONING_MODEL
+    names its underlying model -- the deployment name itself stays on the wire."""
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
+    kwargs = {
+        "model": "judge-prod",
+        "prompt": "Judge this response",
+        "max_tokens": 321,
+        "temperature": 0.25,
+        "provider": "openai-compatible",
+        "request_url": "https://my-resource.openai.azure.com/openai/v1/chat/completions",
+    }
+
+    template_payload = eval_template._chat_completion_payload(**kwargs)
+    assert template_payload == llm_judge._chat_completion_payload(**kwargs)
+    assert template_payload["model"] == "judge-prod"
+    assert "max_completion_tokens" in template_payload
+    assert "max_tokens" not in template_payload
+    assert "temperature" not in template_payload
+
+
+def test_template_azure_arbitrary_deployment_without_override_matches_eval_core(monkeypatch):
+    """Without SKILL_EVAL_LLM_REASONING_MODEL, "judge-prod" is indistinguishable from a
+    non-reasoning deployment in both the shared judge and the in-sandbox template."""
+    monkeypatch.delenv("SKILL_EVAL_LLM_REASONING_MODEL", raising=False)
+    kwargs = {
+        "model": "judge-prod",
+        "prompt": "Judge this response",
+        "max_tokens": 321,
+        "temperature": 0.25,
+        "provider": "openai-compatible",
+        "request_url": "https://my-resource.openai.azure.com/openai/v1/chat/completions",
+    }
+
+    template_payload = eval_template._chat_completion_payload(**kwargs)
+    assert template_payload == llm_judge._chat_completion_payload(**kwargs)
+    assert template_payload["model"] == "judge-prod"
+    assert template_payload["max_tokens"] == 321
+    assert "max_completion_tokens" not in template_payload
+    assert template_payload["temperature"] == 0.25
+
+
+def test_template_canonical_azure_chat_url_is_classified_as_azure_openai():
+    assert (
+        eval_template._is_azure_openai_chat_url(
+            "openai-compatible", "https://my-resource.openai.azure.com/openai/v1/chat/completions"
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize(
+    "request_url",
+    [
+        pytest.param("https://my-resource.openai.azure.com/openai/v1/chat/completions?route=proxy", id="query"),
+        pytest.param("https://my-resource.openai.azure.com/openai/v1/chat/completions#fragment", id="fragment"),
+        pytest.param(
+            "https://my-resource.openai.azure.com/openai/v1/chat/completions;transport=proxy", id="params"
+        ),
+        pytest.param("https://my-resource.openai.azure.com/openai/v1/chat/completions/extra", id="other-path"),
+        pytest.param(
+            "https://my-resource.openai.azure.com.evil.test/openai/v1/chat/completions", id="suffix-host"
+        ),
+        pytest.param(
+            "https://user:pass@my-resource.openai.azure.com/openai/v1/chat/completions", id="userinfo"
+        ),
+        pytest.param("http://my-resource.openai.azure.com/openai/v1/chat/completions", id="http"),
+        pytest.param("https://my-resource.openai.azure.com:444/openai/v1/chat/completions", id="other-port"),
+        pytest.param("https://evil.test/openai/v1/chat/completions", id="non-azure-host"),
+        pytest.param("https://api.openai.com/v1/chat/completions", id="native-openai-not-azure"),
+    ],
+)
+def test_template_noncanonical_chat_url_is_not_classified_as_azure_openai(request_url):
+    """Mirrors the client's non-canonical Azure base-URL cases
+    (test_noncanonical_raw_url_is_not_classified_as_azure_openai in test_llm_client.py) for the
+    sandboxed template's independent reimplementation, which cannot import the client and so
+    needs its own guard against the same host-check being loosened to accept any https host."""
+    assert eval_template._is_azure_openai_chat_url("openai-compatible", request_url) is False
+
+
+def test_template_native_provider_ignores_stray_reasoning_model_override_matches_eval_core(monkeypatch):
+    """A stray SKILL_EVAL_LLM_REASONING_MODEL (e.g. left over from a prior Azure setup) must
+    not affect a native OpenAI request -- only openai-compatible can have an arbitrary
+    deployment name standing in for the real model, so only it reads the override."""
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
+    kwargs = {
+        "model": "gpt-4o",
+        "prompt": "Judge this response",
+        "max_tokens": 321,
+        "temperature": 0.25,
+        "provider": "openai",
+        "request_url": llm_judge.OPENAI_CHAT_URL,
+    }
+
+    template_payload = eval_template._chat_completion_payload(**kwargs)
+    assert template_payload == llm_judge._chat_completion_payload(**kwargs)
+    assert template_payload["max_tokens"] == 321
+    assert "max_completion_tokens" not in template_payload
+    assert template_payload["temperature"] == 0.25
+
+
+def test_template_independent_judge_model_ignores_primary_deployments_override_matches_eval_core(monkeypatch):
+    """SKILL_EVAL_LLM_REASONING_MODEL describes the SKILL_EVAL_LLM_MODEL deployment
+    ("judge-prod"). An independently configured judge model (e.g. LLM_JUDGE_MODEL=gpt-4o)
+    is a different model and must not inherit that deployment's reasoning shaping, in
+    both the shared judge and the in-sandbox template."""
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
+    kwargs = {
+        "model": "gpt-4o",
+        "prompt": "Judge this response",
+        "max_tokens": 321,
+        "temperature": 0.25,
+        "provider": "openai-compatible",
+        "request_url": "https://my-resource.openai.azure.com/openai/v1/chat/completions",
+    }
+
+    template_payload = eval_template._chat_completion_payload(**kwargs)
+    assert template_payload == llm_judge._chat_completion_payload(**kwargs)
+    assert template_payload["model"] == "gpt-4o"
+    assert template_payload["max_tokens"] == 321
+    assert "max_completion_tokens" not in template_payload
+    assert template_payload["temperature"] == 0.25
+
+
+def test_template_fallback_model_ignores_primary_deployments_override_matches_eval_core(monkeypatch):
+    """A fallback model (from LLM_JUDGE_FALLBACK_MODELS) is a different model from the
+    SKILL_EVAL_LLM_MODEL deployment the reasoning override describes, so it must not
+    inherit that override either, in both the shared judge and the in-sandbox template."""
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
+    kwargs = {
+        "model": "gpt-4o-mini",
+        "prompt": "Judge this response",
+        "max_tokens": 321,
+        "temperature": 0.25,
+        "provider": "openai-compatible",
+        "request_url": "https://my-resource.openai.azure.com/openai/v1/chat/completions",
+    }
+
+    template_payload = eval_template._chat_completion_payload(**kwargs)
+    assert template_payload == llm_judge._chat_completion_payload(**kwargs)
+    assert template_payload["model"] == "gpt-4o-mini"
+    assert template_payload["max_tokens"] == 321
+    assert "max_completion_tokens" not in template_payload
+    assert template_payload["temperature"] == 0.25
+
+
+def test_template_claude_behind_the_gateway_ignores_the_deployments_gpt6_override_matches_eval_core(monkeypatch):
+    """SKILL_EVAL_LLM_REASONING_MODEL=gpt-6.1-sol describes the judge-prod deployment, not
+    every request on the same openai-compatible gateway. A claude-opus-5-5 request must not
+    inherit that identity and pick up a reasoning_effort an OpenAI-compatible Claude route
+    rejects -- in both the shared judge and the in-sandbox template."""
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-6.1-sol")
+    kwargs = {
+        "model": "claude-opus-5-5",
+        "prompt": "Judge this response",
+        "max_tokens": 321,
+        "temperature": 0.25,
+        "provider": "openai-compatible",
+        "request_url": "https://my-resource.openai.azure.com/openai/v1/chat/completions",
+    }
+
+    template_payload = eval_template._chat_completion_payload(**kwargs)
+    assert template_payload == llm_judge._chat_completion_payload(**kwargs)
+    assert template_payload["model"] == "claude-opus-5-5"
+    assert template_payload["max_tokens"] == 321
+    assert "max_completion_tokens" not in template_payload
+    assert "reasoning_effort" not in template_payload
+
+
 def test_template_schema_and_payload_match_eval_core():
     assert eval_template.ACCURACY_JSON_SCHEMA == llm_judge.ACCURACY_JSON_SCHEMA
     assert eval_template.GOAL_ACCURACY_JSON_SCHEMA == llm_judge.GOAL_ACCURACY_JSON_SCHEMA
@@ -875,6 +1055,46 @@ def test_template_required_judge_records_the_model_that_answered(judge_env, repl
     assert result["judge_model_used"] == "claude-opus-4-8"
     assert result["judge_reasoning_effort"] == "medium"
     assert result["judge_fallback_used"] is True
+
+
+def test_template_required_judge_records_the_reasoning_effort_sent_for_a_declared_deployment(judge_env):
+    """An Azure deployment named "judge-prod" sends reasoning_effort=medium once
+    SKILL_EVAL_LLM_REASONING_MODEL names its real GPT-6 identity -- the recorded judge
+    provenance must match what the request actually sent, not the deployment name."""
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+    judge_env.setenv("SKILL_EVAL_LLM_API_KEY", "test-key")
+    judge_env.setenv("SKILL_EVAL_LLM_BASE_URL", "https://my-resource.openai.azure.com/openai/v1")
+    judge_env.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    judge_env.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-6.1-sol")
+    _replay(judge_env, [{"choices": [{"message": {"content": VALID_GOAL_RESPONSE}}]}])
+
+    result = eval_template._call_required_judge(
+        "goal_accuracy", eval_template._judge_goal_accuracy_custom, "q", "gt", "agent", ""
+    )
+
+    assert result["score"] == 1.0
+    assert result["judge_model_used"] == "judge-prod"
+    assert result["judge_reasoning_effort"] == "medium"
+
+
+def test_template_required_judge_ignores_the_declared_deployment_for_an_independent_judge_model(judge_env):
+    """LLM_JUDGE_MODEL names its own model, independently of the primary deployment's
+    SKILL_EVAL_LLM_REASONING_MODEL override, so its recorded provenance must not inherit it."""
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+    judge_env.setenv("SKILL_EVAL_LLM_API_KEY", "test-key")
+    judge_env.setenv("SKILL_EVAL_LLM_BASE_URL", "https://my-resource.openai.azure.com/openai/v1")
+    judge_env.setenv("SKILL_EVAL_LLM_MODEL", "judge-prod")
+    judge_env.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-6.1-sol")
+    judge_env.setenv("LLM_JUDGE_MODEL", "gpt-4o")
+    _replay(judge_env, [{"choices": [{"message": {"content": VALID_GOAL_RESPONSE}}]}])
+
+    result = eval_template._call_required_judge(
+        "goal_accuracy", eval_template._judge_goal_accuracy_custom, "q", "gt", "agent", ""
+    )
+
+    assert result["score"] == 1.0
+    assert result["judge_model_used"] == "gpt-4o"
+    assert result["judge_reasoning_effort"] is None
 
 
 def test_template_anthropic_reply_model_is_ignored_without_server_side_fallback(judge_env):

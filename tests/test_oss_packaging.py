@@ -595,6 +595,7 @@ def test_public_sources_use_the_public_nvidia_build_contract() -> None:
 
 
 def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Path) -> None:
+    runtime_files = PACKAGED_NVIDIA_BUILD_RUNTIME_FILES | {"skillevaluator/config/skillspector-openai-model-registry.yaml"}
     result = subprocess.run(
         [sys.executable, "-m", "build", "--outdir", str(tmp_path)],
         cwd=REPO_ROOT,
@@ -613,7 +614,7 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
         wheel_members = set(archive.namelist())
         metadata_member = next(member for member in wheel_members if member.endswith(".dist-info/METADATA"))
         wheel_metadata = archive.read(metadata_member).decode("utf-8")
-    missing_from_wheel = PACKAGED_NVIDIA_BUILD_RUNTIME_FILES - wheel_members
+    missing_from_wheel = runtime_files - wheel_members
     assert not missing_from_wheel, f"wheel is missing runtime bridge files: {sorted(missing_from_wheel)}"
     assert wheel_members >= PACKAGED_CHART_FILES
     assert not any(member.startswith("skillevaluator/telemetry/") for member in wheel_members)
@@ -623,7 +624,7 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
 
     with tarfile.open(sdists[0], "r:gz") as archive:
         sdist_members = {member.name.partition("/")[2] for member in archive.getmembers()}
-    expected_sdist_members = {f"src/{path}" for path in PACKAGED_NVIDIA_BUILD_RUNTIME_FILES}
+    expected_sdist_members = {f"src/{path}" for path in runtime_files}
     missing_from_sdist = expected_sdist_members - sdist_members
     assert not missing_from_sdist, f"sdist is missing runtime bridge files: {sorted(missing_from_sdist)}"
     assert {f"src/{path}" for path in PACKAGED_CHART_FILES} <= sdist_members

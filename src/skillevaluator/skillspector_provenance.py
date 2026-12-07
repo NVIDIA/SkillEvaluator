@@ -78,7 +78,9 @@ SKILLSPECTOR_LLM_PROVENANCE_CONTROL_ADAPTERS = {
 }
 # SkillEvaluator providers the SkillSpector bridge resolves (``--llm``). They
 # name the SkillEvaluator configuration, which SkillSpector's own adapter label
-# cannot: ``nv_build`` and ``openai-compatible`` both run as its ``openai`` adapter.
+# cannot: ``nv_build`` uses the Build registry with OpenAI-compatible transport.
+# ``openai-compatible`` runs as ``openai_compatible`` when both extra headers and
+# an API key are configured. Otherwise it runs as ``openai``, as ``aimlapi`` does.
 SKILLSPECTOR_PROVIDER_IDS = frozenset({"aimlapi", "anthropic", "bedrock", "nv_build", "openai", "openai-compatible"})
 SKILLSPECTOR_LLM_PROVENANCE_MIN_SEED = -(1 << 63)
 SKILLSPECTOR_LLM_PROVENANCE_MAX_SEED = (1 << 63) - 1

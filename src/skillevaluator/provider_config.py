@@ -26,6 +26,8 @@ import idna
 CREDENTIAL_SOURCE_ADC = "ADC"
 CREDENTIAL_SOURCE_ENV = "SKILL_EVAL_LLM_CREDENTIAL_SOURCE"
 CREDENTIAL_EXPIRY_ENV = "SKILL_EVAL_LLM_CREDENTIAL_EXPIRY"
+# Names a deployment's underlying model for capability checks, independently of its model/deployment name.
+REASONING_MODEL_ENV = "SKILL_EVAL_LLM_REASONING_MODEL"
 GOOGLE_ADC_TOKEN_LIFETIME_SEC = 3600.0
 _ADC_MIN_REMAINING_LIFETIME_SEC = 30.0
 _ADC_MAX_SAFETY_MARGIN_SEC = 300.0
@@ -110,6 +112,13 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _HEX_DIGIT_BYTES = frozenset(b"0123456789abcdefABCDEF")
 _UNRESERVED_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 _NO_CUSTOM_TEMPERATURE_MODEL_IDS = frozenset({"claude-mythos-preview"})
+# A Bedrock application inference profile ARN names an opaque profile ID, not its model:
+# ``[bedrock/]arn:<partition>:bedrock:<region>:<account>:application-inference-profile/<id>``,
+# where the partition is ``aws`` or ``aws-<name>`` (``aws-us-gov``, ``aws-cn``) and the ID may hold
+# ``-``, ``:`` and ``.`` (the CreateInferenceProfile ARN grammar).
+_BEDROCK_APPLICATION_PROFILE_RE = re.compile(
+    r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9:.-]+"
+)
 # Bedrock inference-profile geographies: two letters (``us``, ``eu``), a two-letter
 # ``-gov`` partition (``us-gov``), ``apac`` and ``global``.
 _BEDROCK_VENDOR_PREFIX_RE = re.compile(r"^(?:(?:[a-z]{2}(?:-gov)?|apac|global)\.)?(?:anthropic|openai)\.")
@@ -180,6 +189,27 @@ def is_gpt6_model(model: str) -> bool:
     return _model_leaf(model).startswith("gpt-6")
 
 
+def reasoning_model_override(model: str, environ: Mapping[str, str] | None = None) -> str | None:
+    """Return ``SKILL_EVAL_LLM_REASONING_MODEL`` when ``model`` is the ``SKILL_EVAL_LLM_MODEL``
+    deployment it describes, or ``None`` when unset, blank, or describing a different model.
+
+    The override names one deployment's true model identity. An independently configured
+    judge model, a fallback model, or any other ``model`` keeps its own reasoning capability
+    instead of inheriting a deployment it was never paired with.
+    """
+    env = os.environ if environ is None else environ
+    value = env.get(REASONING_MODEL_ENV, "").strip()
+    if not value:
+        return None
+    configured_model = env.get("SKILL_EVAL_LLM_MODEL", "").strip()
+    return value if configured_model and model == configured_model else None
+
+
+def capability_model(config: ProviderConfig) -> str:
+    """Return the model name reasoning-capability checks should key off."""
+    return config.reasoning_model or config.model
+
+
 def is_claude_5_5_or_later(model: str) -> bool:
     """Return whether ``model`` is a Claude 5.5 or later model."""
     version = _claude_version(model)
@@ -187,8 +217,15 @@ def is_claude_5_5_or_later(model: str) -> bool:
 
 
 def _supports_custom_temperature(model: str) -> bool:
-    """Return whether ``model`` accepts a non-default temperature value."""
+    """Return whether ``model`` accepts a non-default temperature value.
+
+    A Bedrock application inference profile hides its model, which may be one that
+    rejects ``temperature`` (Claude 4.7 and later), so it gets none. Every model
+    accepts a request without one.
+    """
     if is_openai_reasoning_model(model) or _model_leaf(model) in _NO_CUSTOM_TEMPERATURE_MODEL_IDS:
+        return False
+    if _BEDROCK_APPLICATION_PROFILE_RE.fullmatch(str(model or "").strip().casefold()):
         return False
     version = _claude_version(model)
     return version is None or version < (4, 7)
@@ -240,6 +277,8 @@ class ProviderConfig:
     credential_env: str | None = None
     base_url_env: str | None = None
     credential_expiry: float | None = None
+    # Underlying model for capability checks, when it differs from ``model``. See REASONING_MODEL_ENV.
+    reasoning_model: str | None = None
     # Extra HTTP headers for the ``openai-compatible`` chat client, as (name, value)
     # pairs so the frozen dataclass stays hashable. Values may be secrets: never
     # print them. ``extra_headers_dict`` returns them in SDK form.
@@ -267,6 +306,8 @@ class ProviderConfig:
             environment["SKILL_EVAL_LLM_BASE_URL"] = self.base_url
         elif self.provider == "bedrock" and self.region:
             environment["AWS_REGION"] = self.region
+        if self.reasoning_model:
+            environment[REASONING_MODEL_ENV] = self.reasoning_model
 
         return environment
 
@@ -626,6 +667,8 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
             region=env.get("AWS_REGION") or "us-west-2",
         )
 
+    # Only openai-compatible can have model be an arbitrary deployment name, so only it reads the override.
+    reasoning_model = reasoning_model_override(model, env)
     base_url = _required(env, "SKILL_EVAL_LLM_BASE_URL").rstrip("/")
     api_key = env.get("SKILL_EVAL_LLM_API_KEY")
     extra_headers = resolve_extra_headers(env)
@@ -647,6 +690,7 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
         credential_env="SKILL_EVAL_LLM_API_KEY",
         base_url_env="SKILL_EVAL_LLM_BASE_URL",
         extra_headers=extra_headers,
+        reasoning_model=reasoning_model,
     )
 
 

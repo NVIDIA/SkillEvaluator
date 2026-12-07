@@ -5,6 +5,7 @@ variables:
   SKILL_EVAL_SCAN_MODE: auto
   SKILL_EVAL_MIN_SCORE: '70'
   SKILL_EVAL_SECURITY_BASELINES: 'false'
+  # Set to exactly 'true' or 'false'. Any other value also disables the feedback request job.
   SKILL_EVAL_PUBLISH_MR_FEEDBACK: 'true'
   SKILL_EVAL_RUNNER: docker
   SKILL_EVAL_ENVIRONMENT: skillevaluator

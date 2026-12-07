@@ -282,24 +282,72 @@ def test_gitlab_bridge_rules_do_not_disable_their_own_feedback_flag():
     assert all("SKILL_EVAL_FEEDBACK" not in rule["if"] for rule in bridge["rules"])
 
 
-def test_gitlab_feedback_opt_out_precedes_same_project_mr_admission():
+# Top-level keys of ci/gitlab/all-tiers.yml that are not jobs. `default`, `workflow`, `stages` and
+# `include` would apply to the consumer's whole pipeline, so adding one must be a deliberate edit here.
+GITLAB_NON_JOB_KEYS = {"variables"}
+EVALUATOR_ENV = {"GIT_DEPTH": "0", "PYTHON_DOTENV_DISABLED": "1"}
+# Every job the include adds and the evaluator settings it must run with. A job outside the evaluation
+# would map to {} so that it keeps the consumer's own Git depth and dotenv behavior.
+GITLAB_ALL_TIER_JOBS = {
+    "skill-evaluation": EVALUATOR_ENV,
+    "skill-evaluation-native": EVALUATOR_ENV,
+    "skill-evaluation-native-tier2": EVALUATOR_ENV,
+    "skill-evaluation-image-tier2": EVALUATOR_ENV,
+    "skill-evaluation-image-tier3": EVALUATOR_ENV,
+    "skill-evaluation-tier1-llm": EVALUATOR_ENV,
+    "skill-evaluation-aggregate": EVALUATOR_ENV,
+    "skill-evaluation-request-feedback": EVALUATOR_ENV,
+}
+
+
+def _gitlab_overlay(base, child):
+    return {**base, **child, "variables": {**base.get("variables", {}), **child.get("variables", {})}}
+
+
+def _gitlab_job(config, name, chain=()):
+    """Resolve `extends` for the keys read here: `variables` merge key by key; `rules` and other keys are replaced."""
+    assert name not in chain, f"circular extends: {[*chain, name]}"
+    parents = config[name].get("extends", [])
+    job = {}
+    for parent in [parents] if isinstance(parents, str) else parents:
+        job = _gitlab_overlay(job, _gitlab_job(config, parent, (*chain, name)))
+    return _gitlab_overlay(job, {key: value for key, value in config[name].items() if key != "extends"})
+
+
+def _gitlab_all_tier_jobs():
+    """Return the include and every non-hidden job in it with `extends` resolved."""
     config = load("ci/gitlab/all-tiers.yml")
+    names = [key for key in config if not key.startswith(".") and key not in GITLAB_NON_JOB_KEYS]
+    for name in names:
+        assert isinstance(config[name], dict) and {"script", "extends"} & config[name].keys(), f"{name} is not a job"
+    return config, {name: _gitlab_job(config, name) for name in names}
+
+
+def test_gitlab_feedback_opt_out_precedes_same_project_mr_admission():
+    config, jobs = _gitlab_all_tier_jobs()
     setting = "SKILL_EVAL_PUBLISH_MR_FEEDBACK"
     assert config["variables"].get(setting) == "true"
-    assert config["skill-evaluation-request-feedback"]["rules"] == [
+    assert jobs["skill-evaluation-request-feedback"]["rules"] == [
         {"if": '$SKILL_EVAL_PUBLISH_MR_FEEDBACK != "true"', "when": "never"},
         {"if": '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID'},
     ]
-    for job in ("skill-evaluation", "skill-evaluation-native", "skill-evaluation-aggregate"):
-        assert all(setting not in rule["if"] for rule in config[job]["rules"])
+    # Only the request job honors the opt-out; every other job, however it inherits its rules, ignores it.
+    for name, job in jobs.items():
+        if name != "skill-evaluation-request-feedback":
+            assert setting not in str(job.get("rules", [])), name
 
 
 def test_gitlab_evaluator_defaults_do_not_apply_to_unrelated_jobs():
-    config = load("ci/gitlab/all-tiers.yml")
-    for key, value in {"GIT_DEPTH": "0", "PYTHON_DOTENV_DISABLED": "1"}.items():
+    config, jobs = _gitlab_all_tier_jobs()
+    # A new job must be classified in the table above before it can ship.
+    assert set(jobs) == set(GITLAB_ALL_TIER_JOBS), "classify every job in GITLAB_ALL_TIER_JOBS"
+    for key, value in EVALUATOR_ENV.items():
         assert key not in config["variables"]
         assert config["skill-evaluation"]["variables"][key] == value
         assert config[".skill-evaluation-tools"]["variables"][key] == value
+    for name, job in jobs.items():
+        effective = {**config["variables"], **job["variables"]}
+        assert {k: v for k, v in effective.items() if k in EVALUATOR_ENV} == GITLAB_ALL_TIER_JOBS[name], name
 
 
 def test_gitlab_feedback_bootstrap_isolates_process_configuration():

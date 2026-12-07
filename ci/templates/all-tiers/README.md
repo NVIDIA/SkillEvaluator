@@ -452,13 +452,24 @@ stop with an error until you merge by hand.
 
 ### Run checks with existing includes
 
-For a manual setup with report artifacts, use the pinned `all-tiers.yml`
-evaluation include and set `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` in the
-root `.gitlab-ci.yml`. Keep your other includes and workflow rules, including
-the rules that admit detached merge-request and default-branch pipelines. If your file
-lists `stages`, keep `test`. Replace any previous SkillEvaluator include that
-defines `skill-evaluation` and use the evaluation settings from the rendered
-all-tier configuration.
+For a manual setup with report artifacts and no trusted feedback, use the
+`all-tiers.yml` evaluation include and turn off its feedback request job. Keep
+your other includes and workflow rules, including the rules that admit detached
+merge-request and default-branch pipelines. If your file lists `stages`, keep
+`test`. Replace any previous SkillEvaluator include that defines
+`skill-evaluation` and use the evaluation settings from the rendered all-tier
+configuration.
+
+Two settings turn the request job off. Use both; setting both is harmless.
+
+- The root job override of `skill-evaluation-request-feedback` shown below, a
+  single `when: never` rule, works with every template version.
+- `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` needs an `all-tiers.yml` from a
+  release after v1.4.0. Older pins ignore it, including the v1.4.0 pin in the
+  bundled release descriptor and in the include that `ci init --mode preview`
+  prints, and they still request feedback for same-project merge requests. Set
+  the value to exactly `true` or `false`. Any other value, such as `True`, `1`
+  or an empty string, also turns feedback off, and nothing reports it.
 
 You can copy `ci/gitlab/all-tiers.yml` from the release descriptor's immutable
 `gitlab_ref` into your repository and use an `include:local` entry:
@@ -467,8 +478,25 @@ You can copy `ci/gitlab/all-tiers.yml` from the release descriptor's immutable
 include:
   - local: .gitlab/skillevaluator-all-tiers.yml
 variables:
+  # Also add the rendered SKILL_EVAL_* variables.
   SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"
+skill-evaluation-request-feedback:
+  rules:
+    - when: never
+# Rendered by ci init with --env-mode local --timeout-minutes 45.
+skill-evaluation-native:
+  timeout: 45 minutes
+  services: []
 ```
+
+`skillevaluator ci init --tiers 1,2,3 --mode preview` prints the rendered
+`variables`, workflow rules and a `skill-evaluation-native` job override. Copy
+the variables and the job override into the root file, and keep your own
+workflow rules. The default Docker mode renders only `timeout` (`300 minutes` unless
+you pass `--timeout-minutes`). Local mode also renders `services: []`. Without
+the override, the job keeps the template's Docker-in-Docker service and its
+five-hour timeout. In local mode on a runner without Docker-in-Docker,
+`services: []` is the part that matters.
 
 Keep the template, `SKILL_EVAL_IMAGE`, and `SKILL_EVAL_TOOLS_REF` from the same
 reviewed release. If you use prebuilt Tier 2 or Tier 3 images, pin digests built
@@ -478,23 +506,34 @@ runtime images, tools, and configured providers.
 
 Leave out `.gitlab/skill-feedback.yml` and its token for this setup. The normal
 evaluation and aggregate jobs still run, with downloadable artifacts and the
-same Tier 1 gate. Existing jobs need no feedback guards. Provider-backed
-jobs still require current-source admission and may need the separate
-`SKILLEVALUATOR_GITLAB_READ_TOKEN`.
+same Tier 1 gate. Existing jobs need no feedback guards only while the request
+job is off. Otherwise each same-project merge request requests a default-branch
+pipeline with `SKILL_EVAL_FEEDBACK` set to `true`, and any job without the
+[feedback guard](#merge-into-an-existing-root-configuration) can run in it.
+
+Tier 2 and Tier 3 produce evidence only for an eligible same-project merge
+request pipeline at the merge request's current head, or a `push` or `web`
+pipeline at the current head of the protected default branch. Provider-backed
+jobs verify this at admission, before any provider work, and may need the
+separate `SKILLEVALUATOR_GITLAB_READ_TOKEN`. Your other jobs can keep other
+triggers alongside these checks. Scheduled, API, trigger and downstream
+(`pipeline` and `parent_pipeline`) pipelines on the default branch still run
+the Tier 1 job and the aggregate, but the paid jobs stop at admission and show
+as allowed failures. The same holds for any pipeline on an unprotected default
+branch and for a retried pipeline that is no longer at the current head. The
+aggregate records Tier 2 and Tier 3 as incomplete for these pipelines, which
+does not change the Tier 1 gate.
+
+`skillevaluator ci init` and `ci status` recognize only the
+[two-include feedback layout](#merge-into-an-existing-root-configuration).
+`ci status --tiers 1,2,3` reports this setup as present but not an all-tier
+configuration and shows `Trusted feedback: missing`, and `ci init` prints merge
+steps that end in the two-include layout.
 
 GitLab applies your pipeline's `default` settings to the evaluation jobs too.
 If a shared `before_script` or service is incompatible with the evaluation
 image, override it on the affected job or select the defaults to inherit
 with `inherit:default`.
-
-Older pinned templates, including v1.4.0, can disable the request with this root
-job override:
-
-```yaml
-skill-evaluation-request-feedback:
-  rules:
-    - when: never
-```
 
 ### Merge into an existing root configuration
 

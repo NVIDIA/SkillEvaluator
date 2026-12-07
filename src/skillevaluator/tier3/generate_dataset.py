@@ -684,17 +684,6 @@ def _generate_full(skill: dict[str, Any]) -> list[dict[str, Any]]:
     return _normalize_generated_cases(cases)
 
 
-def _parse_reply_json(text: str) -> Any:
-    """Parse a reply's first code fence (any tag), else the whole reply, else one JSON value inside prose."""
-    from skillevaluator.tier3.eval_core.llm_judge import _extract_json
-
-    fence = re.search(r"```[^\n]*\n(.*?)```", text, re.DOTALL)
-    try:
-        return json.loads(fence.group(1) if fence else text)
-    except json.JSONDecodeError:
-        return _extract_json(text)
-
-
 async def _generate_with_llm(
     skill: dict[str, Any],
     full: bool = False,
@@ -810,6 +799,7 @@ No other fields."""
 
     try:
         from skillevaluator.inference.client import LLMClient
+        from skillevaluator.tier3.eval_core.llm_judge import _parse_reply_json
 
         if announce_provider:
             print(f"  Using public provider: {provider.provider} / {provider.model}")
@@ -1394,6 +1384,7 @@ Return ONLY the refined JSON array. No other text."""
 
     try:
         from skillevaluator.inference.client import LLMClient
+        from skillevaluator.tier3.eval_core.llm_judge import _parse_reply_json
 
         print(f"  Refining with public provider: {provider.provider} / {provider.model}")
         text = await asyncio.to_thread(

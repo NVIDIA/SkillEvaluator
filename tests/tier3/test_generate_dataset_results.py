@@ -818,6 +818,9 @@ _REPLY_CASE = {
     "expected_behavior": ["The agent reports the completed work."],
 }
 _REPLY = json.dumps([_REPLY_CASE])
+_REPLY_WITH_FENCE = json.dumps([{**_REPLY_CASE, "expected_behavior": ["The agent shows:\n```bash\nls -la\n```"]}])
+_OTHER_REPLY = json.dumps([{**_REPLY_CASE, "id": "case-2", "question": "Do other work."}])
+_EXAMPLE_THEN_REPLY = f"Shape:\n```json\n{{}}\n```\nCases:\n```json\n{_REPLY}\n```"
 
 
 def _fake_llm_reply(monkeypatch, reply: str) -> None:
@@ -851,7 +854,15 @@ def _fake_llm_reply(monkeypatch, reply: str) -> None:
         pytest.param(f"```json\n{_REPLY}\n```\nAlso tried [] first.", True, id="empty-array-after-fence"),
         pytest.param(f"Options [a, b:\n```json\n{_REPLY}\n```", True, id="unclosed-bracket-before-fence"),
         pytest.param('[{"id": "dup", ' + _REPLY[2:], True, id="duplicate-key-stays-lenient"),
+        pytest.param(_EXAMPLE_THEN_REPLY, True, id="object-example-then-fenced-array"),
+        pytest.param(
+            f"Prep:\n```python\nrows = [1, 2]\n```\n```json\n{_REPLY}\n```", True, id="python-list-fence-then-array"
+        ),
+        pytest.param(f"See note [1].\n```json\n{_REPLY_WITH_FENCE}\n```", True, id="backticks-inside-json-string"),
         pytest.param(f"{_REPLY}\n{_REPLY}", False, id="two-arrays-ambiguous"),
+        pytest.param(f"```json\n{_REPLY}\n```\n```json\n{_OTHER_REPLY}\n```", False, id="two-fenced-arrays-ambiguous"),
+        pytest.param(f"```json\n{_REPLY}\n```\n```json\n{_REPLY}\n```", False, id="repeated-fenced-array-ambiguous"),
+        pytest.param(f"```json\n{_REPLY}\n```\n[a:\n```json\n{_OTHER_REPLY}\n```", False, id="bracket-between-fences"),
         pytest.param(f"Case [1]:\n{_REPLY}", False, id="citation-in-unfenced-prose"),
         pytest.param(json.dumps({"cases": [_REPLY_CASE]}), False, id="object-wrapper"),
         pytest.param("", False, id="empty-reply"),
@@ -876,8 +887,15 @@ def test_llm_generation_reads_cases_from_reply_shapes(tmp_path, monkeypatch, rep
             generate()
 
 
-def test_llm_refinement_reads_cases_from_any_fence_tag(monkeypatch):
-    _fake_llm_reply(monkeypatch, f"```JSON\n{_REPLY}\n```")
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(f"```JSON\n{_REPLY}\n```", id="uppercase-fence"),
+        pytest.param(_EXAMPLE_THEN_REPLY, id="object-example-then-fenced-array"),
+    ],
+)
+def test_llm_refinement_reads_cases_from_fenced_reply(monkeypatch, reply):
+    _fake_llm_reply(monkeypatch, reply)
     authored = {**_REPLY_CASE, "expected_behavior": []}
 
     refined = asyncio.run(

@@ -415,6 +415,31 @@ def _extract_json(text: str) -> dict[str, Any] | list[Any] | None:
     return documents[0] if documents else None
 
 
+def _parse_reply_json(text: str) -> Any:
+    """Parse a model reply that should hold a JSON list of case objects.
+
+    Takes the one fenced block, with any tag, that decodes to a non-empty list of
+    objects. A closing fence must start its own line, so backticks inside a JSON
+    string do not end a block. Several such blocks are ambiguous and return None.
+    With none, the whole reply is decoded, then :func:`_extract_json` looks for
+    exactly one value inside prose.
+    """
+    lists = []
+    for block in re.findall(r"```[^\n]*\n(.*?)\n[ \t]*```", text, re.DOTALL):
+        try:
+            value = json.loads(block)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+            lists.append(value)
+    if lists:
+        return lists[0] if len(lists) == 1 else None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return _extract_json(text)
+
+
 def _is_json_string_prefix(text: str) -> bool:
     """Return whether an unfinished bounded string can be completed as JSON."""
     if not text.startswith('"'):

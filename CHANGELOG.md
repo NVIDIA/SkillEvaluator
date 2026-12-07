@@ -41,9 +41,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
-  prose. Generation no longer falls back to template cases for these replies,
-  and `--refine` no longer template-refines every case while reporting an
-  LLM refinement. A reply with no single clear JSON value still fails as before.
+  prose, including after an unrelated fenced example. Generation no longer
+  falls back to template cases for these replies, and `--refine` no longer
+  template-refines every case while reporting an LLM refinement. A reply with
+  two or more fenced case arrays, even identical ones, is now treated as
+  ambiguous instead of using the first one, so it falls back like any other
+  unusable reply. A reply with no single clear JSON value still fails as before.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.

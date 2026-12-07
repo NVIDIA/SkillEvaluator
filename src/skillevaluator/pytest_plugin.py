@@ -7,17 +7,33 @@ Pytest loads this module through the ``pytest11`` entry point. It is the only
 SkillEvaluator module that imports pytest. Collection is unchanged unless
 ``--skillevaluator`` is passed or ``skillevaluator_paths`` is set. A run that
 names test paths or node ids only adds skill items when the flag is passed.
+
+The checks need pytest 7.2 or newer. On an older pytest the module still
+loads, so ordinary runs are unaffected, and enabling the checks is a usage
+error that names the minimum.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
 
-_SESSION_WRAPPED = pytest.StashKey[bool]()
 _NODE_PREFIX = "skill"
+_MIN_PYTEST = (7, 2)
+
+
+def _pytest_version(version: str) -> tuple[int, int]:
+    """Major and minor release, so "7.2.0rc1" reads as (7, 2)."""
+    match = re.match(r"(\d+)\.(\d+)", version)
+    return (int(match[1]), int(match[2])) if match else (0, 0)
+
+
+_SUPPORTED = _pytest_version(pytest.__version__) >= _MIN_PYTEST
+# StashKey and Config.ArgsSource are missing before pytest 7.2.
+_SESSION_WRAPPED = pytest.StashKey[bool]() if _SUPPORTED else None
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -40,10 +56,21 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     parser.addini(
         "skillevaluator_paths",
-        type="paths",
+        # pytest 6 has no "paths" ini type; the value is only read on 7.2+.
+        type="paths" if _SUPPORTED else "linelist",
         default=[],
         help="Skill files or directories to check. Setting this enables the plugin.",
     )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Refuse to enable the checks on a pytest that cannot run them."""
+    if _SUPPORTED:
+        return
+    if config.getoption("skillevaluator") is None and not config.getini("skillevaluator_paths"):
+        return
+    minimum = ".".join(map(str, _MIN_PYTEST))
+    raise pytest.UsageError(f"--skillevaluator needs pytest>={minimum} (found {pytest.__version__}).")
 
 
 def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
@@ -196,7 +223,7 @@ def pytest_collectstart(collector: pytest.Collector) -> None:
     ``pytest_collect_file`` or ``pytest_collection_modifyitems``, so a normal
     pytest run does not scan skills or rewrite the collected tests.
     """
-    if not isinstance(collector, pytest.Session):
+    if not _SUPPORTED or not isinstance(collector, pytest.Session):
         return
     if collector.stash.get(_SESSION_WRAPPED, False):
         return

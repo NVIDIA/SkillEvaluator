@@ -18,7 +18,9 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator_paths` adds skill items only to a run that names no test
   paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
   The plugin makes no network or model call, and it collects nothing until
-  enabled. Pytest is not a SkillEvaluator dependency.
+  enabled. Pytest is not a SkillEvaluator dependency. The checks need pytest
+  7.2 or newer; on an older pytest, ordinary runs are unchanged and enabling
+  the checks is a usage error.
   See [Pytest](docs/repository-integration.mdx#pytest).
 
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.

@@ -277,6 +277,9 @@ you enable it.
 Releases through 1.4.0 do not include the plugin. Install a later
 SkillEvaluator release into the environment that runs pytest. That
 environment needs Python 3.12, 3.13, or 3.14, the same range as the hooks.
+The checks need pytest 7.2 or newer. An older pytest still loads the plugin
+and runs its own tests as before; enabling the checks there stops with a
+usage error that names the minimum.
 
 ### Enable the checks
 

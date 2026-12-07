@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator import pytest_plugin
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE
 from skillevaluator.precommit import CHECKS, run_precommit
 from skillevaluator.testing import assert_skill, nearest_skill_root, skill_roots_from_paths
@@ -138,6 +139,35 @@ def test_flag_without_paths_or_ini_is_a_usage_error(pytester: pytest.Pytester) -
 
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "needs at least one PATH" in result.stderr.str()
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [("6.2.5", (6, 2)), ("7.1.3", (7, 1)), ("7.2.0rc1", (7, 2)), ("8.4.0", (8, 4)), ("dev", (0, 0))],
+)
+def test_pytest_version_reads_major_and_minor(version: str, expected: tuple[int, int]) -> None:
+    assert pytest_plugin._pytest_version(version) == expected
+
+
+def test_old_pytest_runs_plain_tests_and_refuses_to_enable_checks(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pytest_plugin, "_SUPPORTED", False)
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+
+    plain = pytester.runpytest_inprocess(*_PLUGIN, "-v")
+    plain.assert_outcomes(passed=1)
+    assert "skill::" not in plain.stdout.str()
+
+    flagged = pytester.runpytest_inprocess(*_PLUGIN, "--skillevaluator", "skills")
+    assert flagged.ret == pytest.ExitCode.USAGE_ERROR
+    assert "needs pytest>=7.2" in flagged.stderr.str()
+
+    pytester.makeini("[pytest]\nskillevaluator_paths = skills\n")
+    configured = pytester.runpytest_inprocess(*_PLUGIN)
+    assert configured.ret == pytest.ExitCode.USAGE_ERROR
+    assert "needs pytest>=7.2" in configured.stderr.str()
 
 
 def test_path_without_skills_is_not_a_silent_pass(pytester: pytest.Pytester) -> None:

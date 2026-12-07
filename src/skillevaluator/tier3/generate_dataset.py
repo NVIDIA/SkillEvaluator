@@ -428,7 +428,7 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
         stripped = line.strip()
         lower = stripped.lower()
         if lower.startswith("## ") or lower.startswith("# "):
-            heading = lower.lstrip("# ").strip()
+            heading = re.sub(r"[*_`~]+", "", lower.lstrip("# ")).strip()
             current_section = "notes"
             if not _NOTES_HEADING.search(heading):
                 if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):

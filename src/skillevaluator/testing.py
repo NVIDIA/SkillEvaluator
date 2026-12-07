@@ -293,28 +293,30 @@ def skill_manifest(skill_root: Path) -> Path:
     return skill_root
 
 
-def offline_check_lines(skill_root: Path, *, min_score: int) -> tuple[bool, list[str]]:
-    """Return ``(failed, lines)`` for every offline check of one skill.
+def offline_check_lines(skill_root: Path, *, min_score: int) -> tuple[list[str], list[str]]:
+    """Return ``(failing_checks, lines)`` for every offline check of one skill.
 
+    *failing_checks* names each check that failed, in run order, so callers do
+    not have to parse it back out of a line whose skill name may hold spaces.
     The lines match :func:`skillevaluator.precommit.run_precommit` for the same
     skill, including advisory script-lint findings. Lint findings do not fail
     the skill.
     """
     lines: list[str] = []
-    failed = False
+    failing: list[str] = []
     for check in CHECKS:
         try:
             results = run_check(check, skill_root, min_score=min_score)
         except Exception as exc:  # one broken check must not hide the others
             lines.append(f"FAIL  {skill_root.name}  {check}  error: {type(exc).__name__}: {exc}")
-            failed = True
+            failing.append(check)
             continue
         lines.append(format_result_line(skill_root.name, check, results, min_score=min_score))
         if check == CHECK_LINT_SCRIPTS:
             lines.extend(format_lint_findings(results))
         if not all(result.passed for result in results):
-            failed = True
-    return failed, lines
+            failing.append(check)
+    return failing, lines
 
 
 def assert_skill(path: str | Path, *, min_score: int = QUALITY_DEFAULT_MIN_SCORE) -> None:
@@ -337,6 +339,6 @@ def assert_skill(path: str | Path, *, min_score: int = QUALITY_DEFAULT_MIN_SCORE
     skill_root = nearest_skill_root(path)
     if skill_root is None:
         raise AssertionError(f"No skill found at {path}")
-    failed, lines = offline_check_lines(skill_root, min_score=min_score)
-    if failed:
+    failing, lines = offline_check_lines(skill_root, min_score=min_score)
+    if failing:
         raise AssertionError("\n".join(lines))

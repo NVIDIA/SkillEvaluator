@@ -106,6 +106,17 @@ def test_failure_summary_names_the_failing_checks(pytester: pytest.Pytester) -> 
     result.stdout.fnmatch_lines(["FAILED *skill::broken-skill - skill checks failed: *schema*"])
 
 
+def test_failure_summary_names_the_check_when_the_skill_path_has_spaces(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "has space", body=_BROKEN_SKILL_MD)
+
+    result = _run(pytester, "--skillevaluator", "skills", "-rf")
+
+    result.assert_outcomes(failed=1)
+    summary = next(line for line in result.stdout.lines if line.startswith("FAILED"))
+    assert "skill checks failed: schema" in summary
+    assert "skill checks failed: space" not in summary
+
+
 def test_repeated_flag_checks_every_path(pytester: pytest.Pytester) -> None:
     _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
     _write_skill(pytester.path / "skills", "good-skill")

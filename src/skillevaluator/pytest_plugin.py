@@ -140,9 +140,8 @@ def _item_names(roots: list[Path], rootdir: Path) -> list[str]:
     return names
 
 
-def _failure_message(lines: list[str]) -> str:
+def _failure_message(failing: list[str], lines: list[str]) -> str:
     """Lead with the failing checks so pytest's one-line summary names them."""
-    failing = [line.split()[2] for line in lines if line.startswith("FAIL") and len(line.split()) > 2]
     header = f"skill checks failed: {', '.join(dict.fromkeys(failing))}" if failing else "skill checks failed"
     return "\n".join([header, *lines])
 
@@ -170,9 +169,9 @@ class SkillCheckItem(pytest.Item):
     def runtest(self) -> None:
         from skillevaluator.testing import offline_check_lines
 
-        failed, lines = offline_check_lines(self.skill_root, min_score=self.min_score)
-        if failed:
-            raise SkillCheckFailure(_failure_message(lines))
+        failing, lines = offline_check_lines(self.skill_root, min_score=self.min_score)
+        if failing:
+            raise SkillCheckFailure(_failure_message(failing, lines))
 
     def repr_failure(self, excinfo: pytest.ExceptionInfo[BaseException], style: object = None) -> object:
         if isinstance(excinfo.value, SkillCheckFailure):

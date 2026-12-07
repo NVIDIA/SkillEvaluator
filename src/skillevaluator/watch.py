@@ -104,8 +104,10 @@ def watch_loop(
     rerun of a nested skill also reruns the skills that enclose it, whose
     checks read the nested files. With
     no *paths*, the current directory is watched. ``KeyboardInterrupt``
-    (Ctrl-C) returns 0. A missing path returns 1 before any check runs. A
-    failing check is printed and does not change the exit code.
+    (Ctrl-C) returns 0. A missing path, or a file outside every skill,
+    returns 1 before any check runs. A symlinked folder argument is watched
+    at its target. A failing check is printed and does not change the exit
+    code.
 
     Each poll observes the watched tree once: a single walk discovers the
     skill roots and records the file stamps together.
@@ -234,7 +236,14 @@ def _coerce_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:
         if not path.exists():
             return [], f"watch: path not found: {path}"
         if path.is_file() and not is_link_or_reparse(path):
-            path = _skill_dir_for_file(path) or path
+            skill_dir = _skill_dir_for_file(path)
+            if skill_dir is None:
+                return [], f"watch: not inside a skill: {path}"
+            path = skill_dir
+        elif path.is_dir() and is_link_or_reparse(path):
+            # The scan skips links it finds inside the tree, but a folder the
+            # user named is followed once here, like a file argument.
+            path = path.resolve()
         if path not in coerced:
             coerced.append(path)
     return coerced, None
@@ -269,7 +278,7 @@ def _scan(paths: Sequence[Path]) -> tuple[list[Path], dict[Path, FileStamp]]:
     stamps: dict[Path, FileStamp] = {}
     for path in paths:
         # File arguments were resolved to their skill folders at startup;
-        # a file left here is outside every skill and is not watched.
+        # a file left here is a link and is not watched.
         if is_link_or_reparse(path):
             continue
         if path.is_dir() and path.name not in SCAN_EXCLUDED_DIRS:

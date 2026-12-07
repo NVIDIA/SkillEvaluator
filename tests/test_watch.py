@@ -375,6 +375,37 @@ def test_watch_command_forwards_options_and_rejects_a_bad_path(tmp_path: Path, m
     assert captured["interval"] == 3600.0
 
 
+def test_symlinked_folder_argument_is_watched_at_its_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alpha = _write_skill(tmp_path / "real", "alpha")
+    link = tmp_path / "harness" / "alpha"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(alpha, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    initial, rerun = _rerun_after(link, lambda: _append(alpha / "SKILL.md"), monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+    assert rerun == ["alpha"] * len(CHECKS)
+
+
+def test_file_outside_every_skill_is_a_startup_error(tmp_path: Path) -> None:
+    console = _Capture()
+    notes = tmp_path / "notes.txt"
+    notes.write_text("notes\n", encoding="utf-8")
+    slept = {"called": False}
+
+    def fake_sleep(_seconds: float) -> None:
+        slept["called"] = True
+
+    code = watch_loop([notes], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=1)
+
+    assert code == 1
+    assert slept["called"] is False
+    assert console.lines == [f"watch: not inside a skill: {notes}"]
+
+
 def _rerun_after(watch: Path, edit, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:
     """Watch *watch*, run *edit* on the first poll, and split check calls into initial and rerun names."""
     calls: list[tuple[str, str]] = []

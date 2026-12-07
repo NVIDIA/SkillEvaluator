@@ -461,12 +461,18 @@ class QualityScoreValidator(ValidatorBase):
                     check_name="skill_manifest",
                     message="SKILL.md not found",
                     file_path=str(skill_path),
+                    metadata={"severity_locked": True},
                 )
             )
-            result.metadata["quality_scores"] = qs.to_dict()
             return result
 
-        content = manifest.read_text(encoding="utf-8-sig")
+        try:
+            content = manifest.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            result.fail_gate(
+                f"Cannot compute quality score for {manifest}: could not read the manifest as UTF-8 text ({exc})"
+            )
+            return result
         lines = content.split("\n")
 
         try:
@@ -838,13 +844,9 @@ class QualityScoreValidator(ValidatorBase):
             dim.deduct(purpose["points"], "info", purpose["message"], purpose["suggestion"])
 
         sn = qs.skill_name
-        if len(sn) < 5:
-            dim.deduct(
-                10,
-                "warning",
-                f"Skill name very short: '{sn}'",
-                "Use descriptive names like 'crypto-utils' not 'crypto'",
-            )
+        name_short = self.quality_config["discoverability"]["name_too_short"]
+        if name_short["points"] and len(sn) < name_short["min_chars"]:
+            dim.deduct(name_short["points"], "warning", f"{name_short['message']}: '{sn}'", name_short["suggestion"])
         if not re.match(r"^[a-z][a-z0-9_-]*$", sn):
             dim.deduct(
                 10,

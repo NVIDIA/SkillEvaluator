@@ -387,7 +387,7 @@
     },
     "precommit-run": {
       "params": [
-        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer"},
+        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
         {"choices": ["quality", "schema", "lint-scripts"], "name": "check", "opts": ["check"], "param_type": "argument", "required": true},
         {"name": "paths", "opts": ["paths"], "param_type": "argument", "type": "text"}
@@ -396,7 +396,7 @@
     "quality-check": {
       "params": [
         {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
-        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer"},
+        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
         {
           "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
@@ -421,7 +421,7 @@
     "rubric-eval": {
       "params": [
         {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
-        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer"},
+        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {
           "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
           "default": "('cli',)",
@@ -512,7 +512,7 @@
         "quality-check": {
           "params": [
             {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
-            {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer"},
+            {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
             {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
             {
               "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
@@ -528,7 +528,7 @@
         "rubric-eval": {
           "params": [
             {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
-            {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer"},
+            {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
             {
               "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
               "default": "('cli',)",
@@ -1237,7 +1237,7 @@
         {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
         {"multiple": true, "name": "skillspector_baseline_for", "opts": ["--skillspector-baseline-for"], "param_type": "option", "type": "<text file>"},
         {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
-        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer"},
+        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
         {"name": "pii_waivers", "opts": ["--pii-waivers"], "param_type": "option", "type": "file"},
         {"name": "profile", "opts": ["--profile"], "param_type": "option", "type": "text"},

@@ -44,6 +44,7 @@ from skillevaluator.utils.structured_data import (
 )
 from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN, format_validation_location
+from skillevaluator.validators.markdown import markdown_has_atx_title
 from skillevaluator.validators.policy import AUTHOR_SHAPE_PATTERN, ValidationPolicy, default_policy
 
 logger = get_logger(__name__)
@@ -928,7 +929,7 @@ class SchemaValidator(ValidatorBase):
         match = FRONTMATTER_PATTERN.match(content)
         body = match.group(2) if match else content
 
-        if not re.search(r"^# .+", body, re.MULTILINE):
+        if not markdown_has_atx_title(body):
             result.add_finding(
                 Finding(
                     category="SCHEMA",

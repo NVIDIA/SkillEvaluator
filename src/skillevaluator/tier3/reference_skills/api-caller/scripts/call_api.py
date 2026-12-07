@@ -169,6 +169,8 @@ def build_url_from_spec(
         placeholder = "{" + key + "}"
         if placeholder in url_path:
             path_value = _encode_path_value(key, value)
+            if not path_value:
+                raise ValueError(f"Path parameter '{key}' must not be empty")
             if path_value in {".", ".."}:
                 raise ValueError(f"Path parameter '{key}' must not be '.' or '..'")
             url_path = url_path.replace(placeholder, path_value)

@@ -53,7 +53,8 @@ All notable changes to SkillEvaluator are documented in this file.
   from JSON `--params` in the OpenAPI `simple` style: booleans as `true`/`false`
   and a list joined with commas (`a,b`). They went out as Python values, so
   `{"id": true}` requested `/items/True`. A `null`, empty-list or object path
-  value is now an input error instead of `/items/None`.
+  value is now an input error instead of `/items/None`, and so is a value that
+  encodes to an empty segment, such as `""` or `[""]`, which gave `/items/`.
 - The Bedrock provider sends no `temperature` when the model is an application
   inference profile ARN, which names no model. Claude Opus 5.5 behind such a
   profile rejected every request with HTTP 400.

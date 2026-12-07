@@ -5,15 +5,19 @@
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from skillevaluator.cli import cli
 from skillevaluator.models import Finding, Severity, ValidationResult
+from skillevaluator.reporting import SARIFReporter
 from skillevaluator.reporting.junit_reporter import JUnitReporter, junit_target_identity
 from skillevaluator.tier1.commands import emit_reports
 
@@ -809,3 +813,41 @@ def test_repeated_case_names_skip_names_that_already_have_numeric_suffixes() -> 
         "check-2-3",
     ]
     _assert_counts_match(root)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="backslashes are separators on Windows")
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("symlink", [False, True])
+def test_native_backslash_paths_match_between_junit_and_sarif(tmp_path: Path, absolute: bool, symlink: bool) -> None:
+    skill = tmp_path / "alpha"
+    (skill / "design").mkdir(parents=True)
+    (skill / "compat").mkdir()
+    (skill / "design" / "notes.md").write_text("nested file\n", encoding="utf-8")
+    (skill / "compat" / "notes.md").write_text("separator control\n", encoding="utf-8")
+    literal = skill / "design\\notes.md"
+    if symlink:
+        outside = tmp_path.parent / f"{tmp_path.name}-outside.md"
+        outside.write_text("symlink target\n", encoding="utf-8")
+        literal.symlink_to(outside)
+    else:
+        literal.write_text("literal backslash\n", encoding="utf-8")
+    result = ValidationResult(validator_name="SCHEMA")
+    for name in (str(literal) if absolute else literal.name, "design/notes.md", "compat\\notes.md"):
+        result.add_finding(
+            Finding(
+                category="SCHEMA",
+                severity=Severity.HIGH,
+                check_name="schema",
+                message="issue",
+                file_path=name,
+                line_number=1,
+            )
+        )
+    sarif = json.loads(SARIFReporter(workspace_root=tmp_path, scan_root=skill).render(result))
+    junit = ET.fromstring(JUnitReporter(workspace_root=tmp_path, scan_root=skill).render(result))
+    expected = ["alpha/design%5Cnotes.md", "alpha/design/notes.md", "alpha/compat/notes.md"]
+    assert [
+        item["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for item in sarif["runs"][0]["results"]
+    ] == expected
+    assert [case.attrib["file"] for case in _cases(junit)] == expected
+    _assert_counts_match(junit)

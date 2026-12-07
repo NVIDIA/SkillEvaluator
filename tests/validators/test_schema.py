@@ -671,6 +671,153 @@ Example.
         assert not result.passed
         assert any("heading" in err.lower() for err in result.errors)
 
+    @pytest.mark.parametrize(
+        "hidden_title",
+        [
+            "```bash\n# install dependencies\npip install foo\n```",
+            "~~~python\n# configure the client\nclient = Client()\n~~~",
+            "    # indented code comment\n    run --fast",
+            "<!--\n# Draft Title\n-->",
+            "> # Report example",
+            "- # Nested in a list item",
+            "# <!-- Draft title goes here -->",
+            "   # <!-- Draft title goes here -->",
+            "#\t<!-- Draft title goes here -->",
+            "   # <b></b>",
+            "   # <br>",
+            "   # \u200b",
+            "   # <imgur></imgur>",
+            "# <img>",
+            '# <img src="" alt="">',
+            '# <img data-src="logo.png" title="Illustration">',
+            '# <img srcset=" , ">',
+            "# ![]()",
+        ],
+        ids=[
+            "backtick-fence",
+            "tilde-fence",
+            "indented-code",
+            "html-comment",
+            "blockquote",
+            "list-item",
+            "comment-only-heading",
+            "indented-comment-only-heading",
+            "tab-comment-only-heading",
+            "empty-html-heading",
+            "break-only-heading",
+            "zero-width-heading",
+            "img-prefixed-tag-heading",
+            "bare-img-heading",
+            "empty-raw-img-heading",
+            "raw-img-unrelated-attributes",
+            "raw-img-empty-srcset",
+            "empty-markdown-img-heading",
+        ],
+    )
+    def test_hash_line_outside_markdown_heading_is_not_a_title(self, tmp_path: Path, hidden_title: str):
+        """A '# ...' line inside code, an HTML comment, a blockquote or a list item is not the body's title."""
+        skill_dir = tmp_path / "code-comment"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: code-comment\ndescription: A skill whose only hash line is not a heading\n---\n\n"
+            f"This body has no heading at all.\n\n{hidden_title}\n\n"
+            "## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        headings = [f for f in result.findings if f.check_name == "body_heading"]
+        assert len(headings) == 1
+        assert headings[0].severity == Severity.HIGH
+        assert not result.passed
+
+    def test_title_after_code_with_hash_comments_is_accepted(self, tmp_path: Path):
+        """A real '# Title' is still found when code blocks also contain '#' comments."""
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a title and commented code\n---\n\n"
+            "```bash\n# install dependencies\n```\n\n# Titled Skill\n\n"
+            "## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "   # Titled Skill",
+            "#\tTitled Skill",
+            "# Titled <!-- draft --> Skill",
+            "# <!-- draft --> Titled Skill",
+            "# <b>Titled</b> Skill",
+            "# `titled-skill`",
+            "# ![Titled Skill](logo.png)",
+            "# ![](logo.png)",
+            "# ![Titled Skill]()",
+            "# ![Titled Skill][logo]\n\n[logo]: logo.png",
+            '# <img src="logo.png" alt="Titled Skill">',
+            '   # <IMG SRC="logo.png"/>',
+            '# <img srcset="logo.png 1x">',
+            '# <img alt="Titled Skill">',
+        ],
+        ids=[
+            "indented",
+            "tab-after-hash",
+            "inline-comment",
+            "leading-comment",
+            "inline-html",
+            "code",
+            "image",
+            "image-source-only",
+            "image-with-fallback",
+            "reference-image",
+            "raw-img",
+            "indented-uppercase-raw-img",
+            "raw-img-srcset",
+            "raw-img-with-fallback",
+        ],
+    )
+    def test_visible_title_is_accepted(self, tmp_path: Path, title: str):
+        """Indentation, a tab after the '#', inline HTML or an image, Markdown or raw, still leave a visible title."""
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a visible title\n---\n\n"
+            f"{title}\n\n## Instructions\n\n1. Do things\n\n## Examples\n\nExample.\n"
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+
+    def test_title_parsing_uses_shared_inline_html_rule(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        from skillevaluator.validators import markdown
+
+        original = markdown.html_inline
+        seen = []
+
+        def observe_html_inline(state, silent):
+            if state.src.startswith("<strong>Titled Skill</strong>", state.pos):
+                seen.append(state.src)
+            return original(state, silent)
+
+        monkeypatch.setattr(markdown, "html_inline", observe_html_inline)
+        skill_dir = tmp_path / "titled"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: titled\ndescription: A skill with a visible title\n---\n\n"
+            "# <strong>Titled Skill</strong>\n\n## Instructions\n\n1. Do things\n",
+            encoding="utf-8",
+        )
+
+        result = SchemaValidator().validate(skill_dir)
+
+        assert not [f for f in result.findings if f.check_name == "body_heading"]
+        assert seen
+
     def test_missing_examples_section_is_medium(self, tmp_path: Path):
         """Missing ## Examples produces a MEDIUM finding (recommended, not required)."""
         from skillevaluator.models.result import Severity
@@ -1762,7 +1909,9 @@ def test_nested_alias_frontmatter_reports_complexity_finding(tmp_path: Path) -> 
 def test_yaml_syntax_finding_keeps_the_parser_line(tmp_path: Path) -> None:
     skill_dir = tmp_path / "demo-skill"
     skill_dir.mkdir()
-    (skill_dir / "SKILL.md").write_text("---\nname: demo-skill\ndescription: [unclosed\n---\n# Demo\n", encoding="utf-8")
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: [unclosed\n---\n# Demo\n", encoding="utf-8"
+    )
 
     result = SchemaValidator().validate(skill_dir)
 

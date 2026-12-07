@@ -72,6 +72,12 @@ license is retained at `/usr/local/share/licenses/gitleaks/LICENSE`.
 | SkillSpector | [c323ad4](https://github.com/NVIDIA/SkillSpector/tree/c323ad4c43e3c8f2de051572cc25b2711d11e648) | Apache-2.0 |
 | Gitleaks | [v8.30.0](https://github.com/gitleaks/gitleaks/tree/v8.30.0) | MIT |
 
+The SkillEvaluator distribution includes SkillSpector 2.13.7's OpenAI model
+registry under Apache-2.0 at
+`skillevaluator/config/skillspector-openai-model-registry.yaml`. Its SHA-256
+is `6b4ac66470037cf7d10eb530011aee496bb965e57d79403ed49efe1b42a32bb5`.
+[Upstream registry](https://github.com/NVIDIA/SkillSpector/blob/c323ad4c43e3c8f2de051572cc25b2711d11e648/src/skillspector/providers/openai/model_registry.yaml)
+
 ## Tier 3 CI container
 
 The Tier 3 controller includes these Apache-2.0 tools from the digest-pinned

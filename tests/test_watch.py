@@ -473,9 +473,7 @@ def _gone(root: Path) -> str:
     return f"gone  {root.name}  (no SKILL.md under {root.resolve()})"
 
 
-def test_a_skill_that_loses_its_manifest_is_reported_gone_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_skill_that_loses_its_manifest_is_reported_gone_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     alpha = _write_skill(tmp_path, "alpha")
     manifest = (alpha / "SKILL.md").read_text(encoding="utf-8")
     calls: list[tuple[str, str]] = []

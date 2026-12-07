@@ -3395,6 +3395,20 @@ def test_badge_endpoint_score_color_and_headline(score: float | None, status: st
     assert BadgeReporter().get_file_extension() == ".badge.json"
 
 
+def test_badge_shows_not_run_when_no_check_ran() -> None:
+    skipped = ValidationResult(validator_name="Security Scan")
+    skipped.metadata["skipped"] = True
+    for results in ([], [skipped]):
+        payload = badge_payload(results)
+        _assert_shields_endpoint(payload)
+        assert payload["label"] == "skillevaluator"
+        assert payload["message"] == "not run"
+        assert payload["color"] == "lightgrey"
+    # One executed check is enough for the headline to stand.
+    payload = badge_payload([skipped, ValidationResult(validator_name="PII Scan")])
+    assert (payload["message"], payload["color"]) == ("passed", "green")
+
+
 def test_badge_keeps_the_recorded_grade_at_the_rounding_boundary() -> None:
     # 89.96 is stored as score 90.0 with grade B (graded before rounding); the badge must
     # not regrade the rounded score as A.

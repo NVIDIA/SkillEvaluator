@@ -7,8 +7,10 @@
 A quality score is ``<score>/100 <grade>`` (the lowest score, plus a skill
 count, when several skills were scored), using the same grade thresholds as
 the quality check. A run with no score shows the headline ``passed``,
-``failed``, or ``incomplete``. Color follows the shown score and grade, except a failed run is
-always red and an incomplete scan is always light grey.
+``failed``, or ``incomplete``, or ``not run`` in light grey when no check ran
+(no results, or every result was skipped or not applicable). Color follows the
+shown score and grade, except a failed run is always red and an incomplete scan
+is always light grey.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from typing import TYPE_CHECKING
 from skillevaluator.constants import QUALITY_GRADE_THRESHOLDS
 from skillevaluator.models.quality import score_to_grade
 from skillevaluator.reporting.base import ReporterBase
+from skillevaluator.reporting.presentation import result_execution_status
 from skillevaluator.reporting.run_status import Status, resolve_run_status
 
 if TYPE_CHECKING:
@@ -121,7 +124,8 @@ def badge_payload(results: Iterable[ValidationResult]) -> dict[str, object]:
     """Return one shields.io endpoint object for *results*."""
     recorded = tuple(results)
     scores = _quality_scores(recorded)
-    status = resolve_run_status(recorded).headline
+    run = resolve_run_status(recorded)
+    status = run.headline
     if scores:
         label = "skill quality"
         lowest, grade = _lowest_score(scores)
@@ -133,6 +137,13 @@ def badge_payload(results: Iterable[ValidationResult]) -> dict[str, object]:
         label = "skillevaluator"
         message = status.value
         color = _PASSING_COLOR
+        executed = any(
+            result_execution_status(result, run.of(result)) not in ("skipped", "not_applicable") for result in recorded
+        )
+        if status is Status.PASSED and not executed:
+            # Nothing was checked: a green "passed" would claim more than the run did.
+            message = "not run"
+            color = "lightgrey"
     if status is Status.FAILED:
         color = "red"
     elif status is Status.INCOMPLETE:

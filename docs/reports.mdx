@@ -132,6 +132,9 @@ eligibility: a `validate` run that skipped Tier 2 and Tier 3 can still show a
 passing color. With no quality score, the label is `skillevaluator` and the
 message is the headline `passed`, `failed`, or `incomplete` for the command that
 wrote the badge, so a `pii-scan -r badge` badge covers only the PII scan.
+Skipped and not-applicable checks do not change that headline, but when no check
+ran at all (every result was skipped or not applicable) the message is `not run`
+in light grey.
 The file sets `cacheSeconds` to 3600 and embeds no logo.
 `quality-check` and `tier1` write fixed names (`skillevaluator-quality.badge.json`,
 `skillevaluator-tier1.badge.json`), and `quality-check` on a folder writes one

@@ -58,7 +58,8 @@ failing gate still writes the badge but ends the CI job, so publish it with
 `|| true` first. The
 message is `<score>/100 <grade>` (the lowest score, followed by `(N skills)`, when
 several skills were scored), or `passed` / `failed` / `incomplete` when the run
-has no quality score. A failed run is red and an incomplete scan is light grey.
+has no quality score, or `not run` when every check was skipped or not
+applicable. A failed run is red; an incomplete scan or `not run` is light grey.
 
 Adopt progressively: run with `|| true` (advisory), then gate on Tier 1,
 raise `--min-score`, add `--llm --tiers 1,2` with a masked provider secret,

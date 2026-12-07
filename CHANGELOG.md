@@ -16,8 +16,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Add a shields.io badge report with `-r badge`. The run writes
   `<basename>.badge.json` with the quality score and grade, or `passed` /
-  `failed` / `incomplete` when the run has no score. A failed run is red and
-  an incomplete scan is light grey.
+  `failed` / `incomplete` when the run has no score, or `not run` when every
+  check was skipped or not applicable. A failed run is red and an incomplete
+  scan or a run with nothing checked is light grey.
   [Reports](docs/reports.mdx#badge)
 
 ### Fixed

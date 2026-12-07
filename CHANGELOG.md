@@ -52,6 +52,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 now masks a run's credential values that match no known key shape in
+  the per-trial copies under `<agent>/<arm>/trials/` (`trial.log`,
+  `result.json`, `exception.txt`, agent logs, `trajectory.json` and each step's
+  files), in the error text of `failure.json`, and in each arm's `summary.json`
+  and the run's `result.json`. The exact value of every environment variable
+  passed to Harbor whose name contains `api_key`, `access_key`, `auth`,
+  `credential`, `password`, `secret` or `token`, and of the selected provider's
+  API key, is replaced when it has at least eight characters. The
+  `_harbor-jobs/` directory that `--harbor-keep-jobs` keeps is still not masked.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

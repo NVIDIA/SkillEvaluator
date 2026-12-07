@@ -1364,6 +1364,7 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     assert launched_task_selectors == {"opencode": ["case-001"], "claude-code": ["case-001"]}
     assert collected["expected_case_ids"] == ["logical-case-001"]
     assert collected["case_id_by_task_selector"] == {"case-001": "logical-case-001"}
+    assert "provider-key" in collected["secret_values"]
     assert launched["opencode"][2]["LLM_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["SKILL_EVAL_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["LLM_JUDGE_FALLBACK_MODELS"] == "fallback-one,fallback-two"

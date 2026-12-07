@@ -20,7 +20,7 @@ import shutil
 import stat
 import sys
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from fractions import Fraction
@@ -84,6 +84,8 @@ TRUNCATED_AGGREGATE_ATTEMPT_PREFIX = "__skillevaluator_attempt"
 _MAX_JSON_SAFE_INTEGER = (1 << 53) - 1
 DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES = 5 * 1024 * 1024
 DIAGNOSTIC_ARTIFACT_HARD_MAX_BYTES = 64 * 1024 * 1024
+# A run secret shorter than this is not masked in persisted copies, so a value such as "1" or "true" cannot rewrite them.
+_MIN_EXACT_ARTIFACT_SECRET_CHARS = 8
 REWARD_DIAGNOSTIC_STRING_MAX_CHARS = 8192
 REWARD_METADATA_TEXT_MAX_CHARS = 512
 REWARD_IDENTITY_TEXT_MAX_BYTES = 512
@@ -268,9 +270,12 @@ def _remove_generated_output_path(path: Path, output_root: Path) -> None:
         shutil.rmtree(path)
 
 
-def _write_generated_root_json(path: Path, output_root: Path, payload: Any) -> None:
-    """Publish one bounded generated artifact without following replacements."""
+def _write_generated_root_json(
+    path: Path, output_root: Path, payload: Any, *, secret_values: Collection[str] | None = None
+) -> None:
+    """Publish one bounded generated artifact without following replacements, masking any ``secret_values``."""
     _assert_safe_generated_output_path(path, output_root, follow_target=False)
+    payload = _mask_exact_secrets(payload, secret_values)
     _validate_generated_json_value(
         payload,
         max_depth=REWARD_JSON_MAX_DEPTH,
@@ -1319,10 +1324,41 @@ def _without_atif_token_id_fields(value: Any) -> Any:
     return value
 
 
-def _redacted_trajectory_data(value: Any) -> dict[str, Any] | None:
+def _exact_artifact_secrets(values: Iterable[str] | None) -> set[str] | None:
+    """Return the run secrets that persisted copies mask, with the forms JSON writes them in."""
+    exact = {value for value in values or () if len(value) >= _MIN_EXACT_ARTIFACT_SECRET_CHARS}
+    exact |= {json.dumps(value, ensure_ascii=ascii_only)[1:-1] for value in exact for ascii_only in (True, False)}
+    return exact or None
+
+
+def _mask_exact_text(text: str, secrets: Collection[str]) -> str:
+    """Replace every exact ``secrets`` value in ``text``, merging overlapping matches into one marker."""
+    if not any(secret in text for secret in secrets):
+        return text
+    from skillevaluator.tier3.harbor.stream_redaction import StreamingSecretRedactor
+
+    return StreamingSecretRedactor(secrets).feed(text, final=True)
+
+
+def _mask_exact_secrets(value: Any, secrets: Collection[str] | None) -> Any:
+    """Return ``value`` with the exact ``secrets`` masked in every string it holds."""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        return _mask_exact_text(value, secrets)
+    if isinstance(value, dict):
+        return {key: _mask_exact_secrets(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_mask_exact_secrets(item, secrets) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_mask_exact_secrets(item, secrets) for item in value)
+    return value
+
+
+def _redacted_trajectory_data(value: Any, *, secret_values: set[str] | None = None) -> dict[str, Any] | None:
     """Redact one ATIF document without changing schema field types."""
     try:
-        validated = _validated_trajectory_dict(value)
+        validated = _validated_trajectory_dict(value, secret_values=secret_values)
         without_token_ids = _without_atif_token_id_fields(validated)
         return _validated_trajectory_dict(redact_sensitive_data(without_token_ids))
     except (_TrajectoryMergeError, RecursionError, MemoryError):
@@ -1367,7 +1403,7 @@ def _write_redacted_text_copy(
     source_root: Path | None = None,
     secret_values: set[str] | None = None,
 ) -> tuple[bool, dict[str, Any] | None]:
-    """Copy a Harbor text artifact while masking common credential shapes."""
+    """Copy a Harbor text artifact while masking common credential shapes and any exact ``secret_values``."""
     max_bytes = _diagnostic_artifact_max_bytes()
     try:
         path_metadata = src.lstat()
@@ -1414,9 +1450,7 @@ def _write_redacted_text_copy(
         logger.debug("Failed to read Harbor artifact %s: %s", src, e)
         return False, {"name": src.name, "reason": "read_failed", "size_bytes": size_bytes}
     if secret_values:
-        from skillevaluator.tier3.harbor.stream_redaction import StreamingSecretRedactor
-
-        text = StreamingSecretRedactor(secret_values).feed(text, final=True)
+        text = _mask_exact_text(text, secret_values)
     redacted = _redacted_artifact_text(src, text)
     if redacted is None:
         return False, {"name": src.name, "reason": "invalid_json", "size_bytes": size_bytes}
@@ -1442,6 +1476,7 @@ def _copy_trial_artifacts(
     trial_out: Path,
     *,
     include_root_trajectory: bool = True,
+    secret_values: set[str] | None = None,
 ) -> list[str]:
     copied: list[str] = []
     manifest: dict[str, Any] = {"copied": [], "skipped": []}
@@ -1454,7 +1489,9 @@ def _copy_trial_artifacts(
             return None
         except OSError:
             pass  # present but not statable: the copy below records stat_failed
-        ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
+        ok, record = _write_redacted_text_copy(
+            src, trial_out / artifact_name, source_root=trial_dir, secret_values=secret_values
+        )
         if ok:
             copied.append(artifact_name)
             manifest["copied"].append(record)
@@ -1492,7 +1529,7 @@ def _copy_trial_artifacts(
     return copied
 
 
-def _copy_step_artifacts(trial_dir: Path, trial_out: Path) -> list[str]:
+def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set[str] | None = None) -> list[str]:
     """Publish each named step's redacted trajectory and verifier output under ``steps/<name>/``.
 
     A partial episode keeps the steps that ran even when its merged trajectory is incomplete.
@@ -1513,7 +1550,9 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path) -> list[str]:
                 trajectory, _reference_key = _materialize_trajectory_file(trajectory_path.parent, trajectory_path.name)
             except (OSError, SecurePathError, _TrajectoryMergeError, RecursionError):
                 trajectory = None
-        safe_trajectory = _redacted_trajectory_data(trajectory) if trajectory is not None else None
+        safe_trajectory = (
+            _redacted_trajectory_data(trajectory, secret_values=secret_values) if trajectory is not None else None
+        )
         if safe_trajectory is not None:
             step_out.mkdir(parents=True, exist_ok=True)
             (step_out / "trajectory.json").write_text(
@@ -1524,7 +1563,9 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path) -> list[str]:
         for artifact_name in STEP_VERIFIER_ARTIFACTS:
             src = trial_dir / "steps" / name / "verifier" / artifact_name
             if src.exists() or src.is_symlink():
-                ok, _record = _write_redacted_text_copy(src, step_out / artifact_name, source_root=trial_dir)
+                ok, _record = _write_redacted_text_copy(
+                    src, step_out / artifact_name, source_root=trial_dir, secret_values=secret_values
+                )
                 if ok:
                     copied.append(f"steps/{name}/{artifact_name}")
     return copied
@@ -1548,7 +1589,12 @@ def _record_skipped_trajectory(trial_out: Path, reason: str) -> None:
     _write_artifact_manifest(trial_out, manifest)
 
 
-def _trial_error_summary(trial_dir: Path) -> dict[str, Any]:
+def _trial_error_summary(trial_dir: Path, *, secret_values: Collection[str] | None = None) -> dict[str, Any]:
+    """Summarize a trial's recorded error, masking any ``secret_values`` before the text is bounded."""
+
+    def masked(value: Any) -> Any:
+        return _mask_exact_secrets(value, secret_values)
+
     result_file = trial_dir / "result.json"
     summary: dict[str, Any] = {}
     result = _read_json(result_file)
@@ -1563,13 +1609,13 @@ def _trial_error_summary(trial_dir: Path) -> dict[str, Any]:
         config_agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
         model = agent_info.get("model_name") or config_agent.get("model_name")
         if model:
-            summary["model"] = model
+            summary["model"] = masked(model)
 
         exception_info = result.get("exception_info")
         if isinstance(exception_info, dict) and exception_info:
             error = {
                 "type": exception_info.get("exception_type"),
-                "message": _safe_text(exception_info.get("exception_message")),
+                "message": _safe_text(masked(exception_info.get("exception_message"))),
                 "occurred_at": exception_info.get("occurred_at"),
             }
             summary["error"] = {k: v for k, v in error.items() if v not in (None, "")}
@@ -1582,7 +1628,7 @@ def _trial_error_summary(trial_dir: Path) -> dict[str, Any]:
             if lines:
                 summary["error"] = {
                     "type": "HarborTrialError",
-                    "message": _safe_text(lines[-1]),
+                    "message": _safe_text(masked(lines[-1])),
                 }
 
     return summary
@@ -1684,6 +1730,7 @@ def _save_unscored_trials(
     case_id_by_task_selector: dict[str, str] | None = None,
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
+    secret_values: set[str] | None = None,
 ) -> None:
     """Persist each Harbor trial without a scored reward with a ``failure.json`` record.
 
@@ -1727,11 +1774,13 @@ def _save_unscored_trials(
 
         trial_out = trials_dir / persisted_names.get(trial_src.name, "unknown")
         trial_out.mkdir(parents=True, exist_ok=True)
-        copied = _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False)
-        copied.extend(_copy_step_artifacts(trial_src, trial_out))
+        copied = _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False, secret_values=secret_values)
+        copied.extend(_copy_step_artifacts(trial_src, trial_out, secret_values=secret_values))
         materialized_trajectory, trajectory_reason = _materialized_trial_trajectory(trial_src, None)
         safe_trajectory = (
-            _redacted_trajectory_data(materialized_trajectory) if materialized_trajectory is not None else None
+            _redacted_trajectory_data(materialized_trajectory, secret_values=secret_values)
+            if materialized_trajectory is not None
+            else None
         )
         if safe_trajectory is not None:
             (trial_out / "trajectory.json").write_text(
@@ -1776,7 +1825,7 @@ def _save_unscored_trials(
             failure["evaluation_status"] = "failed"
             if "evaluation_errors" in judge_diagnostic:
                 failure["evaluation_errors"] = judge_diagnostic["evaluation_errors"]
-        error_summary = _trial_error_summary(trial_src)
+        error_summary = _trial_error_summary(trial_src, secret_values=secret_values)
         if agent_model:
             error_summary.pop("model", None)
         failure.update(error_summary)
@@ -2223,17 +2272,9 @@ def _validated_trajectory_dict(data: Any, *, secret_values: set[str] | None = No
 
         trajectory = Trajectory.model_validate(candidate)
         if secret_values:
-            from skillevaluator.tier3.harbor.stream_redaction import collision_safe_redaction_marker
-
-            secrets = sorted(secret_values - {""}, key=len, reverse=True)
-            marker = collision_safe_redaction_marker(secrets)
-
-            def mask(text: str) -> str:
-                for secret in secrets:
-                    text = text.replace(secret, marker)
-                return text
-
-            trajectory = Trajectory.model_validate(_mask_atif_fields(trajectory, mask))
+            trajectory = Trajectory.model_validate(
+                _mask_atif_fields(trajectory, lambda text: _mask_exact_text(text, secret_values))
+            )
         validated = trajectory.to_json_dict()
         _validate_generated_json_value(
             validated,
@@ -6728,6 +6769,7 @@ def _save_trials(
     case_id_by_task_selector: dict[str, str] | None = None,
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
+    secret_values: set[str] | None = None,
 ) -> None:
     """Save per-trial reward.json and trajectory.json into the results directory."""
     agent = _bounded_reward_metadata_text(agent) or "unknown"
@@ -6750,7 +6792,9 @@ def _save_trials(
                 trial_src,
                 reward.get("_step_name"),
             )
-        safe_materialized_traj = _redacted_trajectory_data(materialized_traj) if materialized_traj else None
+        safe_materialized_traj = (
+            _redacted_trajectory_data(materialized_traj, secret_values=secret_values) if materialized_traj else None
+        )
         if materialized_traj is not None and safe_materialized_traj is None:
             trajectory_reason = "trajectory_redaction_or_validation_failed"
         if safe_materialized_traj is None:
@@ -6828,9 +6872,9 @@ def _save_trials(
         )
 
         if trial_src:
-            _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False)
+            _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False, secret_values=secret_values)
             if not reward.get("_step_name"):
-                _copy_step_artifacts(trial_src, trial_out)
+                _copy_step_artifacts(trial_src, trial_out, secret_values=secret_values)
         if safe_materialized_traj:
             (trial_out / "trajectory.json").write_text(
                 json.dumps(
@@ -6856,6 +6900,7 @@ def _save_trials(
         case_id_by_task_selector=case_id_by_task_selector,
         arm_suffix=arm_suffix,
         task_entry_id_map=task_entry_id_map,
+        secret_values=secret_values,
     )
 
 
@@ -7832,6 +7877,7 @@ def collect_harbor_results(
     grading_mode: str | None = None,
     tolerate_baseline_timeouts: bool = False,
     budget_not_run: list[dict[str, Any]] | None = None,
+    secret_values: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Collect results from Harbor jobs into evals/results/<agent>/ structure.
 
@@ -7847,6 +7893,8 @@ def collect_harbor_results(
     needs both arms run in this collection (no reused baseline) and dimension
     grading, and ``launch_errors`` must be the runner's launch errors so the
     run-level rule can account for them.
+    ``secret_values`` are the run's exact credential values. The persisted trial copies mask each value of at
+    least eight characters, in addition to common key shapes.
     """
     if skip_baseline and skip_with_skill:
         raise ValueError("skip_baseline and skip_with_skill are mutually exclusive (no arm would run)")
@@ -7860,6 +7908,7 @@ def collect_harbor_results(
         expected_case_ids,
     )
     budget_not_run = budget_not_run or []
+    exact_secrets = _exact_artifact_secrets(secret_values)
 
     def budget_expectations(
         agent: str,
@@ -8126,6 +8175,7 @@ def collect_harbor_results(
                 case_id_by_task_selector=case_id_by_task_selector,
                 arm_suffix=with_arm_suffix,
                 task_entry_id_map=with_task_entry_ids,
+                secret_values=exact_secrets,
             )
             with_summary = {
                 "agent": agent,
@@ -8158,7 +8208,9 @@ def collect_harbor_results(
                     "trial_failure_details", _split_recovered_failures(with_trial_failures, with_recovered)[0]
                 ),
             }
-            _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
+            _write_generated_root_json(
+                agent_dir / "with-skill" / "summary.json", output_dir, with_summary, secret_values=exact_secrets
+            )
             logger.debug(
                 "Agent %s with-skill: %d trials, scores=%s",
                 agent,
@@ -8221,6 +8273,7 @@ def collect_harbor_results(
                     "trial_failures": [],
                     **({"skill_activation": _skipped_with_skill_activation()} if skip_with_skill else {}),
                 },
+                secret_values=exact_secrets,
             )
 
         without_collected_rewards: list[dict[str, Any]] = []
@@ -8404,6 +8457,7 @@ def collect_harbor_results(
                         case_id_by_task_selector=case_id_by_task_selector,
                         arm_suffix=without_arm_suffix,
                         task_entry_id_map=without_task_entry_ids,
+                        secret_values=exact_secrets,
                     )
                 without_summary = {
                     "reused": reused_baseline_dir is not None,
@@ -8437,7 +8491,12 @@ def collect_harbor_results(
                         _split_recovered_failures(without_trial_failures, without_recovered)[0],
                     ),
                 }
-                _write_generated_root_json(agent_dir / "without-skill" / "summary.json", output_dir, without_summary)
+                _write_generated_root_json(
+                    agent_dir / "without-skill" / "summary.json",
+                    output_dir,
+                    without_summary,
+                    secret_values=exact_secrets,
+                )
                 logger.debug(
                     "Agent %s without-skill: %d trials, scores=%s",
                     agent,
@@ -8495,6 +8554,7 @@ def collect_harbor_results(
                     "job_failure": without_job_failure,
                     "trial_failures": [],
                 },
+                secret_values=exact_secrets,
             )
 
         if (
@@ -8508,7 +8568,12 @@ def collect_harbor_results(
                 with_policy = without_policy
                 if with_summary is not None:
                     with_summary["score_policy"] = with_policy
-                    _write_generated_root_json(agent_dir / "with-skill" / "summary.json", output_dir, with_summary)
+                    _write_generated_root_json(
+                        agent_dir / "with-skill" / "summary.json",
+                        output_dir,
+                        with_summary,
+                        secret_values=exact_secrets,
+                    )
             elif without_policy_ambiguous and not with_policy_ambiguous:
                 without_policy = with_policy
                 if without_summary is not None:
@@ -8517,6 +8582,7 @@ def collect_harbor_results(
                         agent_dir / "without-skill" / "summary.json",
                         output_dir,
                         without_summary,
+                        secret_values=exact_secrets,
                     )
         scored_policy = without_policy if skip_with_skill else with_policy
         all_results["score_policy"] = scored_policy
@@ -8539,7 +8605,9 @@ def collect_harbor_results(
                 if summary is not None:
                     summary.update(execution)
                     summary.update({"scores": {}, "custom_scores": {}, "overall_score": None, "pass_at_k": {}})
-                    _write_generated_root_json(agent_dir / condition / "summary.json", output_dir, summary)
+                    _write_generated_root_json(
+                        agent_dir / condition / "summary.json", output_dir, summary, secret_values=exact_secrets
+                    )
             with_scores = {}
             without_scores = {}
             with_custom_scores = {}
@@ -8654,6 +8722,7 @@ def collect_harbor_results(
                     case_id_by_task_selector=case_id_by_task_selector,
                     arm_suffix=with_arm_suffix,
                     task_entry_id_map=with_task_entry_ids,
+                    secret_values=exact_secrets,
                 )
 
         agent_execution = _aggregate_execution([with_execution, without_execution])
@@ -8936,7 +9005,8 @@ def collect_harbor_results(
 
     if budget_not_run:
         all_results["partial"] = True
-    return all_results
+    # The returned aggregate carries the same failure text the summaries do and is published next to them.
+    return _mask_exact_secrets(all_results, exact_secrets)
 
 
 def _build_comparison(agents_data: dict[str, Any]) -> dict[str, Any]:

@@ -7112,6 +7112,7 @@ def _run_harbor_eval_impl(
             grading_mode=grading_mode,
             tolerate_baseline_timeouts=tolerate_baseline_timeouts,
             budget_not_run=active_budget.not_run if active_budget is not None else [],
+            secret_values=runtime_secret_values,
         )
     except Exception:
         reporter.emit(ProgressEvent(stage="collection", state="failed", detail="result collection failed"))

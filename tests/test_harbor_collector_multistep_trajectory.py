@@ -2192,6 +2192,64 @@ def test_unscored_multistep_trial_persists_materialized_trajectory(tmp_path: Pat
     assert "trajectory.json" in failure["artifacts"]
 
 
+@pytest.mark.parametrize("scored", (True, False), ids=("scored", "unscored"))
+def test_persisted_multistep_copies_mask_exact_run_secret_values(tmp_path: Path, scored: bool) -> None:
+    secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    trial_root = tmp_path / "jobs" / "trial-1"
+    steps = tuple(
+        (
+            name,
+            _trajectory(
+                f"session-{name}",
+                (f"{name} {secret}",),
+                prompt_tokens=1,
+                completion_tokens=1,
+                reasoning_tokens=0,
+                cost_usd=0,
+            ),
+        )
+        for name in ("one", "two")
+    )
+    _write_multistep_trial(trial_root, steps, resume_trajectory=False)
+    (trial_root / "trial.log").write_text(f"invalid credential {secret}\n", encoding="utf-8")
+    for name, _trajectory_data in steps:
+        (trial_root / "steps" / name / "verifier").mkdir()
+        (trial_root / "steps" / name / "verifier" / "test-stdout.txt").write_text(f"saw {secret}\n", encoding="utf-8")
+    trials_dir = tmp_path / "results"
+    if scored:
+        reward = {
+            "entry_id": "case-001",
+            "metric_set": DEFAULT_METRIC_SET,
+            **dict.fromkeys(DEFAULT_METRICS, 1.0),
+            "_trial_name": "trial-1",
+            "_trial_root_name": "trial-1",
+        }
+        _save_trials(
+            [reward],
+            trials_dir,
+            tmp_path / "jobs",
+            skill_name="demo",
+            agent="opencode",
+            variant="with_skill",
+            secret_values={secret},
+        )
+    else:
+        _save_unscored_trials(
+            [], trials_dir, tmp_path / "jobs", agent="opencode", variant="with", secret_values={secret}
+        )
+
+    for name in (
+        "trial.log",
+        "trajectory.json",
+        "steps/one/trajectory.json",
+        "steps/one/test-stdout.txt",
+        "steps/two/trajectory.json",
+        "steps/two/test-stdout.txt",
+    ):
+        copied = (trials_dir / "trial-1" / name).read_text(encoding="utf-8")
+        assert secret not in copied and "<redacted>" in copied, name
+
+
 def test_trajectory_redaction_omits_token_id_arrays_and_remains_atif_valid(tmp_path: Path) -> None:
     trajectory = _trajectory(
         "session-1",

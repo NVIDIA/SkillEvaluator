@@ -4087,6 +4087,165 @@ def test_diagnostic_copy_rejects_symlinked_agent_directory(
     assert external_marker not in json.dumps(manifest)
 
 
+@pytest.mark.parametrize("scored", (True, False), ids=("scored", "unscored"))
+def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_path: Path, scored: bool) -> None:
+    plain = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    longer = plain + "-xxxxxxxx"  # a value that extends another: no tail of either may stay in a trajectory
+    eight = "tok-4321"  # exactly the eight-character floor
+    first, second = "ovl-aaaabbbb", "aabbbb-cccc1111"  # overlap on "aabbbb": one match, whichever is tried first
+    quoted = 'pa"ss\\w\u00f6rd-pa"ss\\w\u00f6rd'  # JSON escapes its quote, backslash and non-ASCII letter
+    short_values = {"true", "abc1234"}  # under the floor
+
+    def collect(root: Path, secret_values: set[str]) -> dict[str, object]:
+        for variant in ("with", "without"):
+            job_dir = root / "jobs" / f"demo-opencode-{variant}"
+            trial = job_dir / "case-001__attempt"
+            (trial / "agent").mkdir(parents=True)
+            # The log ends in the start of a value, which may still be completed, so it must be kept.
+            (trial / "trial.log").write_text(
+                f"start\ninvalid credential {plain}\nsaw {eight}\nenabled=true value abc1234\n"
+                f"overlap {first}-cccc1111 end\nsvc-l",
+                encoding="utf-8",
+            )
+            stream = {"type": "user", "message": {"content": f"echo {quoted} and {plain}"}}
+            (trial / "agent" / "claude-code.txt").write_text(
+                json.dumps(stream) + "\n" + json.dumps(stream, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+            trajectory = {
+                "schema_version": "ATIF-v1.4",
+                "session_id": "session-1",
+                "agent": {"name": "opencode", "version": "1"},
+                "steps": [
+                    {
+                        "step_id": 1,
+                        "source": "agent",
+                        "message": f"used {plain}, {eight}, {quoted} and {longer}, then {first}-cccc1111",
+                    }
+                ],
+            }
+            (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory), encoding="utf-8")
+            if scored:
+                _write_reward(job_dir, trial.name, _default_reward("case-001", 0.9))
+            _write_complete_job_result(job_dir, [trial.name])
+        return collect_harbor_results(
+            "demo",
+            ["opencode"],
+            root / "results",
+            root / "jobs",
+            expected_case_ids=["case-001"],
+            expected_trials=1,
+            secret_values=secret_values,
+        )
+
+    run_secrets = {plain, longer, eight, quoted, first, second}
+    masked = collect(tmp_path / "masked", run_secrets | short_values)
+    control = collect(tmp_path / "control", short_values)  # nothing is long enough to mask
+
+    forms = {
+        form
+        for secret in run_secrets
+        for form in (secret, *(json.dumps(secret, ensure_ascii=a)[1:-1] for a in (True, False)))
+    }
+    results = tmp_path / "masked" / "results"
+    for arm in ("with-skill", "without-skill"):
+        trial_out = results / "opencode" / arm / "trials" / "case-001__attempt"
+        for name in ("trial.log", "claude-code.txt", "trajectory.json"):
+            assert "<redact" in (trial_out / name).read_text(encoding="utf-8"), (arm, name)
+        log = (trial_out / "trial.log").read_text(encoding="utf-8")
+        assert log.startswith("start\ninvalid credential ") and log.endswith(" end\nsvc-l")
+        message = json.loads((trial_out / "trajectory.json").read_text(encoding="utf-8"))["steps"][0]["message"]
+        assert message.startswith("used ") and " and " in message
+        for text in (log, message):  # no tail of an extended value, no leftover of an overlapped one
+            assert not {"xxxxxxxx", "ovl", "aaaa", "cccc", "1111"} & set(re.findall(r"[A-Za-z0-9]+", text)), text
+    assert [
+        p.name for p in results.rglob("*") if p.is_file() and any(f in p.read_text(encoding="utf-8") for f in forms)
+    ] == []
+    # Masking changes neither the scores nor the persisted reward records.
+    assert {k: v for k, v in masked["agents"]["opencode"].items() if k != "output_dir"} == {
+        k: v for k, v in control["agents"]["opencode"].items() if k != "output_dir"
+    }
+    rewards = sorted(p.relative_to(results) for p in results.rglob("reward.json"))
+    assert bool(rewards) == scored
+    for reward in rewards:
+        assert (results / reward).read_bytes() == (tmp_path / "control" / "results" / reward).read_bytes()
+
+
+def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path) -> None:
+    secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    for variant in ("with", "without"):
+        job_dir = tmp_path / "jobs" / f"demo-opencode-{variant}"
+        trial = job_dir / "case-001__attempt"
+        trial.mkdir(parents=True)
+        (trial / "exception.txt").write_text(f"Traceback\nRuntimeError: bad credential {secret}\n", encoding="utf-8")
+        exception_info = {"exception_type": "RuntimeError", "exception_message": f"bad credential {secret}"}
+        (trial / "result.json").write_text(
+            json.dumps(
+                {
+                    "task_name": "case-001",
+                    "trial_name": trial.name,
+                    "agent_info": {"model_name": f"model-{secret}"},
+                    "exception_info": exception_info,
+                }
+            ),
+            encoding="utf-8",
+        )
+        _write_complete_job_result(job_dir, [trial.name])
+        job_result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
+        job_result["stats"]["n_errored_trials"] = 1
+        (job_dir / "result.json").write_text(json.dumps(job_result), encoding="utf-8")
+
+    collected = collect_harbor_results(
+        "demo",
+        ["opencode"],
+        tmp_path / "results",
+        tmp_path / "jobs",
+        expected_case_ids=["case-001"],
+        expected_trials=1,
+        secret_values={secret},
+    )
+
+    results = tmp_path / "results" / "opencode"
+    for arm in ("with-skill", "without-skill"):
+        failure = json.loads(
+            (results / arm / "trials" / "case-001__attempt" / "failure.json").read_text(encoding="utf-8")
+        )
+        assert failure["error"]["type"] == "RuntimeError"
+        assert failure["error"]["message"].startswith("bad credential ") and "<redacted>" in failure["error"]["message"]
+        assert failure["model"].startswith("model-") and "<redacted>" in failure["model"]
+        summary = json.loads((results / arm / "summary.json").read_text(encoding="utf-8"))
+        assert summary["trial_failures"][0]["reason"].startswith("RuntimeError: bad credential ")
+        assert "<redacted>" in summary["trial_failures"][0]["reason"]
+    # The failure stays reported, with the value masked in the aggregate the run publishes next to the files.
+    assert any(
+        error.startswith("Unscoreable reward in case-001__attempt: RuntimeError: bad credential ")
+        for error in collected["agents"]["opencode"]["execution_errors"]
+    )
+    assert secret not in json.dumps(collected)
+    assert [
+        p.name for p in (tmp_path / "results").rglob("*") if p.is_file() and secret in p.read_text(encoding="utf-8")
+    ] == []
+
+    # A run whose jobs never started reports the launch error in each arm's summary.
+    (tmp_path / "no-jobs").mkdir()
+    collect_harbor_results(
+        "demo",
+        ["opencode"],
+        tmp_path / "launch-results",
+        tmp_path / "no-jobs",
+        expected_case_ids=["case-001"],
+        launch_errors=[
+            f"opencode {arm}-skill Harbor run failed: bad credential {secret}" for arm in ("with", "without")
+        ],
+        secret_values={secret},
+    )
+    for arm in ("with-skill", "without-skill"):
+        summary = json.loads(
+            (tmp_path / "launch-results" / "opencode" / arm / "summary.json").read_text(encoding="utf-8")
+        )
+        assert summary["job_failure"].startswith("bad credential ") and "<redacted>" in summary["job_failure"]
+        assert secret not in json.dumps(summary)
+
+
 def test_diagnostic_copy_preserves_bounded_redacted_regular_file(tmp_path: Path) -> None:
     source = tmp_path / "trial.log"
     destination = tmp_path / "out" / "trial.log"

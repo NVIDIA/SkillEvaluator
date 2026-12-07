@@ -72,6 +72,15 @@ def test_openapi_path_dot_segments_are_rejected(value: str) -> None:
         caller.build_url_from_spec(spec, "/items/{id}", {"id": value})
 
 
+@pytest.mark.parametrize("value", ["", [""]])
+def test_openapi_path_values_that_encode_to_nothing_are_rejected(value: object) -> None:
+    caller = _load_script("call_api")
+    spec = {"servers": [{"url": "https://example.invalid/v1"}]}
+
+    with pytest.raises(ValueError, match="Path parameter 'id' must not be empty"):
+        caller.build_url_from_spec(spec, "/items/{id}/x", {"id": value})
+
+
 @pytest.mark.parametrize("value", [None, [], [None], [["a"]], {"a": 1}])
 def test_openapi_path_values_without_a_segment_form_are_rejected(value: object) -> None:
     caller = _load_script("call_api")

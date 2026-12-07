@@ -401,9 +401,10 @@ def _template_negative_question(skill: dict[str, Any], eval_hints: dict[str, lis
     return None
 
 
+_SECTION_WORDS = r"question|prompt|query|scenario|behavio|expectation|criteria|negative|off.skill|counterexample"
 _NOTES_HEADING = re.compile(
-    r"^(?:notes?|(?:(?!question|prompt|query|scenario|behavio|expectation|criteria|negative|"
-    r"off.skill|counterexample).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b(?!\s*[-:&/,]\s*\w|\s+and\b)"
+    rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
+    rf"(?!\s*(?:[-:&/,]|and\b).*\b(?:{_SECTION_WORDS}))"
 )
 
 

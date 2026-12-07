@@ -889,24 +889,45 @@ def test_deep_relative_target_path_tries_only_suffixes_the_finding_paths_can_hol
 
 
 def test_repeated_folder_names_locate_roots_in_linear_work() -> None:
-    """Every suffix size is tried, and each matches at thousands of places, without cubic work or memory."""
+    """Every suffix size is tried across thousands of matches without cubic work or memory.
+
+    The located root pairs both findings across checkouts.
+    """
     depth = 3_000
     target = "a/" * depth + "skill"
 
-    def scan(root: str) -> dict:
-        findings = [
-            _stable_at(f"{root}/one/{'a/' * depth}skill/scripts/run.py", 3),
-            _stable_at(f"{root}/two/{'a/' * depth}skill/scripts/run.py", 4),
-        ]
-        document = _document(findings)
-        document["target_path"] = target
-        return document
+    def scan(root: str, tag: str) -> dict:
+        return {
+            "version": "1",
+            "target_path": target,
+            "finding_groups": [
+                {
+                    "finding_id": "SEF-name",
+                    "severity": "high",
+                    "category": "schema",
+                    "check_name": "name_consistency",
+                    "message": "Directory name 'x' doesn't match the skill name",
+                    "occurrences": [
+                        {
+                            "occurrence_id": f"{tag}-0",
+                            "file_path": f"{root}/{target}/scripts/run.py",
+                            "line_number": 3,
+                        },
+                        {
+                            "occurrence_id": f"{tag}-1",
+                            "file_path": f"{root}/{target}/references/guide.md",
+                            "line_number": 4,
+                        },
+                    ],
+                }
+            ],
+        }
 
-    base, new = scan("/work/base"), scan("/work/new")
+    base, new = scan("/work/base", "base"), scan("/work/new", "new")
     started = time.perf_counter()
     diff = diff_reports(base, new)
     assert time.perf_counter() - started < 2.0
-    assert diff.unchanged_count + len(diff.new) == 2
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 2)
 
 
 def test_parent_relative_target_path_sets_no_checkout_prefix() -> None:

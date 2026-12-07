@@ -16,6 +16,15 @@ from url_safety import join_url_path, resolve_openapi_server_url, validate_http_
 _UNSET = object()
 
 
+def _decode_body(raw: bytes, headers) -> str:
+    """Decode a response body with the charset its Content-Type declares, else UTF-8."""
+    charset = headers.get_content_charset() if headers is not None else None
+    try:
+        return raw.decode(charset or "utf-8")
+    except LookupError:
+        return raw.decode("utf-8")
+
+
 def make_request(
     url: str, method: str = "GET", data: object = _UNSET, headers: dict | None = None, timeout: int = 30
 ) -> dict:
@@ -68,7 +77,7 @@ def _request_with_final_url(
             result["headers"] = dict(response.headers)
 
             # Read and parse response
-            content = response.read().decode("utf-8")
+            content = _decode_body(response.read(), response.headers)
 
             # Try to parse as JSON
             try:
@@ -83,7 +92,7 @@ def _request_with_final_url(
         result["status_code"] = e.code
         result["error"] = f"HTTP {e.code}: {e.reason}"
         try:
-            error_content = e.read().decode("utf-8")
+            error_content = _decode_body(e.read(), e.headers)
             try:
                 result["data"] = json.loads(error_content)
             except json.JSONDecodeError:

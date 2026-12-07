@@ -59,6 +59,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
+- The api-caller reference skill's `call_api.py` decodes a response body with
+  the charset its `Content-Type` declares, falling back to UTF-8. It always
+  used UTF-8, so an HTTP 200 reply declared `charset=ISO-8859-1` with a
+  non-ASCII character was reported as a failure with a decode error and no
+  body, and a non-UTF-8 error body was dropped.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI

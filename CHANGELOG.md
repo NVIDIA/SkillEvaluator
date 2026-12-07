@@ -52,6 +52,19 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 1 PII check reads `.csv` and `.tsv` files, which it skipped, so a
+  skill that bundles a contact list of emails or phone numbers could pass. A row
+  that starts with `#` or `//` is scanned. Only the card and phone checks read
+  the header (the first record): a card-shaped or phone-shaped number is not
+  reported when every column that holds it has a timestamp or digest header
+  (`timestamp_us`, `epoch`, `sha256`), so epoch-microsecond timestamps under
+  such a header are not reported as card numbers. Other headers, such as `id`,
+  `ts` or `time_us`, are not recognized. A header is not used for a quoted field
+  that spans lines, a row of another width or over 65,536 characters, or a
+  header with a payment word such as `card`. A skill that ships such a file can
+  now fail Tier 1; accept a reviewed value with `--pii-waivers`, which covers one
+  value at one place. A row of thousands of decimal columns is slow to scan, as
+  it is in a `.txt` or `.json` file.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

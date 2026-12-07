@@ -505,11 +505,11 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Instruction content in `.mdc` rules and workflow files is included, for both
     direct file inputs and directory scans.
 
-    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the source files `.c`,
-    `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, and `.tsx`; and files without an extension
-    that start with a `#!` line naming Python, `sh`, `bash`, or `zsh` within the first 256 bytes, such as
-    `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are skipped. Those scripts are read like
-    `.py` and `.sh` files.
+    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the delimited data files
+    `.csv` and `.tsv`; the source files `.c`, `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`,
+    and `.tsx`; and files without an extension that start with a `#!` line naming Python, `sh`, `bash`, or `zsh`
+    within the first 256 bytes, such as `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are
+    skipped. Those scripts are read like `.py` and `.sh` files.
 
     A line that starts with a comment marker is skipped: `#` in Python, shell, and Ruby files, and `//` in the other
     source languages, where a `#` line such as `#define` is scanned. Heredoc bodies, Python docstrings, and block
@@ -527,6 +527,29 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Common placeholders such as `YOUR_API_KEY_HERE`, `example`, `test`, `dummy`, and `placeholder`, along with `@example.com` and `@test.com`, are excluded, as are configured allowed paths.
 
     Proton (Steam Play) game prefixes are not personal paths: `pfx/drive_c/users/steamuser/` is the same fixed Windows profile for every player. Other user names, the same profile outside a `pfx/drive_c` prefix (for example `~/.wine/drive_c/users/steamuser/` or `/Users/steamuser/`), and a profile path followed by a `..` segment anywhere later on its line are still reported, as is any other personal path on the same line.
+
+    A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. Its first record is
+    the header, so a title or comment line above the real header is read as the header and the columns below it are not
+    recognized. A column header can stand in for the label of a value. A card-shaped or phone-shaped number is not
+    reported when every column of its row that contains it has a timestamp or digest header: one that the labels above
+    accept, such as `timestamp_us`, `event-timestamp`, `eventTimestamp`, `unix time`, `epoch`, `sha256`, or `checksum`,
+    with a space, hyphen, or underscore between its words and in any letter case. A column of epoch-microsecond
+    timestamps under such a header is therefore not reported as card numbers, and a UTC offset such as `+0530` in a
+    `timestamp` column is not reported as a phone number. Other headers are not recognized, so a card-shaped or
+    phone-shaped number in a column headed `id`, `created_at`, `ts`, `time_us`, or `unix_ts` is reported, and a
+    [PII waiver](#pii-waivers) covers one value at one place. Only these two checks read headers: an email address or
+    SSN in a `timestamp` column is reported.
+
+    A number is attributed to a column only on a row that fits on one line, has as many fields as the header, and is at
+    most 65,536 characters long. Numbers stay reported on a row that spans lines (a quoted field with a line break), on a
+    row with another number of fields, on a longer row, and in every row of a file whose first record spans lines or that
+    has a field longer than 131,072 characters. A column whose header has a payment word (`card`, `credit`, `payment`,
+    `pan`, and similar) or a character other than letters, digits, `_`, `-`, and spaces (as in `timestamp (us)`) is
+    never treated as a timestamp or digest column.
+
+    Scanning time grows with the size of the file. A row of thousands of decimal columns, such as an embedding matrix, is
+    slow, because the GPS check takes time that grows with the square of the row width, as it does in a `.txt` or
+    `.json` file.
 
     A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
 

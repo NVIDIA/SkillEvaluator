@@ -9,13 +9,17 @@ one finding per (check, matched value) with an occurrence count and the
 line list, so repeated values read as one row instead of pages of noise.
 """
 
+import csv
 import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from skillevaluator.constants import PII_DELIMITED_MAX_RECORD_CHARS
+from skillevaluator.validators import base
 from skillevaluator.validators.security import SecurityValidator
 
 _SLASH_COMMENT_SOURCES = (".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx")
@@ -24,6 +28,11 @@ _SOURCE_EXTENSIONS = (*_SLASH_COMMENT_SOURCES, ".rb")
 _PACKAGE_SUFFIXES = "apk conda crate deb egg gem jar nupkg rpm tgz tbz2 txz tar.bz2 tar.xz tar.zst"
 # A wheel file name whose six compressed platform tags end the suffix 148 characters after the version.
 _LONG_WHEEL = "pkg-1.2.3.4-cp312-cp312-" + ".".join(f"manylinux_2_{minor}_x86_64" for minor in range(17, 23)) + ".whl"
+# A Luhn-valid epoch-microsecond timestamp, and a card number.
+_TS = "1699999912345003"
+_CARD = "4532015112830366"
+# The padding that makes the record "1,<_TS>,<padding>" exactly as long as a record may be and still have columns.
+_PAD_TO_CAP = PII_DELIMITED_MAX_RECORD_CHARS - len(f"1,{_TS},")
 
 
 @pytest.fixture
@@ -122,6 +131,15 @@ class TestPiiGroupingByValue:
             ("tool", "#!/usr/bin/env".ljust(254) + "zsh\nOWNER=z3@acme-corp.io\n", {}),
             ("tool.bin", "#!/bin/sh\nOWNER=b1@acme-corp.io\n", {}),
             ("README", "Write to r1@acme-corp.io\n", {}),
+            # Delimited data files are read, and a row that starts with # or // is data, not a comment.
+            ("a.csv", "name,email\nJane,j1@acme-corp.io\n", {"j1@acme-corp.io": 2}),
+            ("a.tsv", "name\temail\nJane\tj2@acme-corp.io\n", {"j2@acme-corp.io": 2}),
+            (
+                "a.csv",
+                "id,email\n#1,h1@acme-corp.io\n// 2,s1@acme-corp.io\n",
+                {"h1@acme-corp.io": 2, "s1@acme-corp.io": 3},
+            ),
+            ("a.csv", 'name,note,email\n"Roe, Jane","a\nb",q1@acme-corp.io\n', {"q1@acme-corp.io": 3}),
         ],
     )
     def test_source_and_script_pii_follows_the_language(self, tmp_path, name, text, reported):
@@ -130,6 +148,123 @@ class TestPiiGroupingByValue:
         findings = [f for f in result.findings if f.check_name in {"emails", "ip_addresses"}]
         assert {f.metadata["matched_value"]: f.line_number for f in findings} == reported
         assert {f.file_path for f in findings} <= {name}
+
+    @pytest.mark.parametrize(
+        ("name", "text", "reported"),
+        [
+            ("a.csv", f"id,timestamp,latency\n1,{_TS},12\n", {}),
+            # A text file has no header, so the same timestamp is reported there.
+            ("a.txt", f"id,timestamp,latency\n1,{_TS},12\n", {_TS: 2}),
+            ("a.csv", f"id,latency\n{_TS},12\n", {_TS: 2}),
+            # Only the columns that hold the value count, whatever else is in the row.
+            ("a.csv", f"id,timestamp,card_number\n1,{_TS},{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"card_number,timestamp\n{_CARD},{_TS}\n", {_CARD: 2}),
+            ("a.csv", f"timestamp,card_number\n{_CARD},{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"id,card_timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,Card Timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,credit-card-timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,my_card_timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,customerCardTimestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,payment:timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", "id,timestamp\n1,bob.k@acme-corp.io\n", {"bob.k@acme-corp.io": 2}),
+            ("a.csv", "id,timestamp\n1,123-45-6789\n", {"123-45-6789": 2}),
+            # Header labels follow the label rule of the other file types, in any case and style.
+            ("a.csv", f"file,sha256\nx.bin,{_TS}\n", {}),
+            ("a.csv", f"id,eventTimestamp\n1,{_TS}\n", {}),
+            ("a.csv", f"id,Event_Timestamp_US\n1,{_TS}\n", {}),
+            ("a.csv", f"id,event-timestamp\n1,{_TS}\n", {}),
+            ("a.csv", f"id,Unix Time\n1,{_TS}\n", {}),
+            ("a.csv", f"id,checksum\n1,{_TS}\n", {}),
+            ("a.csv", f"id,\u00e9 timestamp\n1,{_TS}\n", {}),
+            ("a.csv", f"id,timestamp (us)\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,card.timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,created_at\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id;timestamp\n1;{_TS}\n", {_TS: 2}),
+            ("a.csv", "id,timestamp\n1,2024-01-15T10:00:00+0530\n", {}),
+            ("a.csv", "id,created\n1,2024-01-15T10:00:00+0530\n", {"+0530": 2}),
+            # Quoting, a byte order mark and a CRLF line end do not change the column.
+            ("a.csv", f'"id","timestamp_us"\n"1","{_TS}"\n', {}),
+            ("a.csv", f'name,timestamp\n"Doe, John",{_TS}\n', {}),
+            ("a.csv", f"\ufefftimestamp,id\n{_TS},1\n", {}),
+            ("a.csv", f"id,timestamp\r\n1,{_TS}\r\n2,{_TS}\r\n", {}),
+            ("a.tsv", f"id\ttimestamp\n1\t{_TS}\n", {}),
+            ("a.tsv", f"id,timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.tsv", "timestamp\tx\ty\tz\n1699\t9999\t1234\t5003\n", {"1699\t9999\t1234\t5003": 2}),
+            # A row is judged only when its columns are certain: width, header position and spanning records.
+            ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),
+            ("a.csv", f"id,timestamp\n{_TS}\n", {_TS: 2}),
+            ("a.csv", f"exported on 2024-01-15\nid,timestamp\n1,{_TS}\n", {_TS: 3}),
+            ("a.csv", f'id,note,timestamp\n1,"a\nb",{_TS}\n', {_TS: 3}),
+            ("a.csv", f'timestamp,note\n5,"p\n{_TS},r"\n', {_TS: 3}),
+            ("a.csv", f'"timestamp\n",id\n{_TS},5\n', {_TS: 3}),
+            ("a.csv", f'"a\nb",x\ntimestamp,id\n{_TS},5\n', {_TS: 4}),
+            ("a.csv", f'id,timestamp\n"unterminated\n1,{_TS}\n', {_TS: 3}),
+            pytest.param(
+                "a.csv",
+                f'id,timestamp\n"{"x" * 140_000}\n1,{_TS}\n',
+                {_TS: 3},
+                id="quote-runs-past-the-csv-field-limit",
+            ),
+            # A record is attributed to columns only up to a length cap, which bounds the work on a very wide row.
+            pytest.param(
+                "a.csv", f"id,timestamp,pad\n1,{_TS},{'x' * _PAD_TO_CAP}\n", {}, id="record-at-the-length-cap"
+            ),
+            pytest.param(
+                "a.csv",
+                f"id,timestamp,pad\n1,{_TS},{'x' * (_PAD_TO_CAP + 1)}\n",
+                {_TS: 2},
+                id="record-over-the-length-cap",
+            ),
+        ],
+    )
+    def test_numbers_in_delimited_data_follow_their_column_header(self, tmp_path, name, text, reported):
+        (tmp_path / name).write_bytes(text.encode("utf-8"))
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        findings = [f for f in result.findings if f.check_name in {"credit_cards", "phone_numbers", "emails", "ssn"}]
+        assert {f.metadata["matched_value"]: f.line_number for f in findings} == reported
+
+    def test_a_row_is_parsed_once_however_many_numbers_it_holds(self, tmp_path, monkeypatch):
+        """Each number of a row asks which column holds it; the row must not be parsed again for each."""
+        parsed: list[int] = []
+
+        def counting_reader(lines, **kwargs):
+            parsed.append(len(lines))
+            return csv.reader(lines, **kwargs)
+
+        monkeypatch.setattr(base, "csv", SimpleNamespace(reader=counting_reader, Error=csv.Error))
+
+        def parses_for(columns: int) -> int:
+            folder = tmp_path / f"wide-{columns}"
+            folder.mkdir()
+            text = f"{','.join(['timestamp'] * columns)}\n{','.join([_TS] * columns)}\n"
+            (folder / "a.csv").write_text(text, encoding="utf-8")
+            parsed.clear()
+            result = SecurityValidator().validate_pii_only(folder)
+            assert [f for f in result.findings if f.check_name == "credit_cards"] == []
+            return len(parsed)
+
+        narrow = parses_for(2)
+        assert narrow > 0
+        assert parses_for(60) == narrow
+
+    def test_delimited_data_is_scanned_outside_evals_and_as_a_file_target(self, tmp_path):
+        for folder in ("data", "evals"):
+            (tmp_path / folder).mkdir()
+            (tmp_path / folder / "contacts.csv").write_text("name,email\nJane,j1@acme-corp.io\n", encoding="utf-8")
+
+        folder_run = SecurityValidator().validate_pii_only(tmp_path)
+        file_run = SecurityValidator().validate_pii_only(tmp_path / "data" / "contacts.csv")
+
+        assert {(f.file_path, f.line_number) for f in _email_findings(folder_run)} == {("data/contacts.csv", 2)}
+        assert {(f.metadata["matched_value"], f.line_number) for f in _email_findings(file_run)} == {
+            ("j1@acme-corp.io", 2)
+        }
+
+        # The tree walk skips A.CSV, as it skips A.TXT, but a direct read finds the extension in any case.
+        capitals = tmp_path / "A.CSV"
+        capitals.write_text(f"id,timestamp\n1,{_TS}\n", encoding="utf-8")
+        candidates = SecurityValidator()._scan_file_for_pii(capitals)
+        assert [c for c in candidates if c["category"] == "credit_cards"] == []
 
     def test_minified_bundle_with_version_like_numbers_finishes(self, tmp_path):
         bundle = tmp_path / "bundle.js"

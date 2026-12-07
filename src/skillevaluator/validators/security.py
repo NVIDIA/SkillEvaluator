@@ -46,6 +46,7 @@ from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
     HOME_PATH_SUBMITTER_ENV_VARS,
     LINE_COMMENT_PREFIXES,
+    PII_DELIMITED_EXTENSIONS,
     PII_SCANNABLE_EXTENSIONS,
     SCAN_EXCLUDED_DIRS,
     SCAN_EXCLUDED_FILES,
@@ -89,6 +90,7 @@ from skillevaluator.utils.secure_fs import (
 from skillevaluator.utils.structured_data import preflight_json_structure, reject_duplicate_object_pairs
 from skillevaluator.utils.tool_runner import Tools, parse_json_output
 from skillevaluator.validators.base import (
+    DelimitedColumns,
     Finding,
     Severity,
     ValidationResult,
@@ -6891,6 +6893,17 @@ class SecurityValidator(ValidatorBase):
         return False
 
     @classmethod
+    def _is_non_payment_header(cls, header: str) -> bool:
+        """Return whether a column header is a timestamp or digest label (``event_timestamp_us``) with no payment word."""
+        label = cls._CAMEL_CASE_BOUNDARY.sub("_", header.strip())
+        words = re.split(r"[_ -]+", label.lower())
+        return (
+            re.fullmatch(r"[\w -]+", label) is not None
+            and not any(word in cls._PAYMENT_LABEL_WORDS for word in words)
+            and cls._NON_PAYMENT_NUMBER_CONTEXT_PATTERN.search(f"{label}: ") is not None
+        )
+
+    @classmethod
     def _cue_text_variants(cls, text: str) -> tuple[str, ...]:
         """Return *text* with underscores as spaces, unsplit and camelCase-split.
 
@@ -7152,6 +7165,8 @@ class SecurityValidator(ValidatorBase):
             return []
 
         lines = content.split("\n")
+        delimiter = PII_DELIMITED_EXTENSIONS.get(file_path.suffix.lower())
+        columns = DelimitedColumns(lines, delimiter, self._is_non_payment_header) if delimiter else None
         author_emails = self._frontmatter_author_emails(file_path, lines)
         skill_root = file_path.parent if skill_root is None else skill_root
         is_root_manifest = skill_root in (file_path.parent, file_path)
@@ -7175,6 +7190,7 @@ class SecurityValidator(ValidatorBase):
                 comment_lines,
                 ownership_spans,
                 waive=waive,
+                columns=columns,
             )
         return findings
 
@@ -7234,6 +7250,7 @@ class SecurityValidator(ValidatorBase):
         ownership_spans: dict[int, list[tuple[int, int]]] | None = None,
         *,
         waive: Callable[[str, int, str], bool] | None = None,
+        columns: DelimitedColumns | None = None,
     ) -> None:
         """Check all lines against a single compiled PII pattern.
 
@@ -7241,7 +7258,8 @@ class SecurityValidator(ValidatorBase):
         filtered before that choice, so a value that is not reported (a version
         literal, the Proton profile, an unrelated home directory, a number that
         is not a card number, or a waived value) does not hide another value on
-        the same line.
+        the same line. ``columns`` is the header of a delimited data file: a card or phone candidate that sits only
+        in columns headed by a timestamp or digest label is not reported.
         """
         protected_usernames = protected_usernames or set()
         author_emails = author_emails or {}
@@ -7307,6 +7325,8 @@ class SecurityValidator(ValidatorBase):
                 # Check every candidate: a GUID or non-Luhn number must not hide a later card.
                 previous_line = lines[line_num - 2] if line_num > 1 else ""
                 matches = [match for match in matches if self._is_card_number_candidate(match, line, previous_line)]
+            if columns is not None and category in ("credit_cards", "phone_numbers"):
+                matches = [m for m in matches if not columns.only_in_columns(line_num, m.group())]
             # A waiver is consulted only for a value that would be reported, so
             # it never counts as applied for a value the scan already dropped.
             if waive is not None:

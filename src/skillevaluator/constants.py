@@ -184,11 +184,27 @@ SCANNABLE_EXTENSIONS = {".py", ".sh", ".yaml", ".yml", ".json", ".md", ".mdc", "
 # Source languages whose line comments start with "//" and not "#".
 SLASH_COMMENT_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx"})
 
-# File extensions the PII scan reads: the ones above, those source languages and Ruby.
-PII_SCANNABLE_EXTENSIONS = frozenset(SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"})
+# Delimited data files the PII scan reads, with each file's field delimiter. A column header can show that a number
+# is a timestamp.
+PII_DELIMITED_EXTENSIONS = {".csv": ",", ".tsv": "\t"}
 
-# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment.
-LINE_COMMENT_PREFIXES = {".rb": ("#",), **dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",))}
+# The longest record, in characters, whose values the PII scan attributes to columns. Each question about a record is
+# a substring search of it, so the cap keeps the cost of a row with many values from growing with the square of its
+# width.
+PII_DELIMITED_MAX_RECORD_CHARS = 65_536
+
+# File extensions the PII scan reads: the ones above, those source languages, Ruby and the delimited data files.
+PII_SCANNABLE_EXTENSIONS = frozenset(
+    SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"} | PII_DELIMITED_EXTENSIONS.keys()
+)
+
+# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment, and
+# a delimited data file has no comments: a row can start with "#".
+LINE_COMMENT_PREFIXES = {
+    ".rb": ("#",),
+    **dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",)),
+    **dict.fromkeys(PII_DELIMITED_EXTENSIONS, ()),
+}
 
 # Directories to skip at any depth during Tier 1 file-tree walks (scan artifact roots, version snapshots, build caches).
 SCAN_EXCLUDED_DIRS = frozenset(

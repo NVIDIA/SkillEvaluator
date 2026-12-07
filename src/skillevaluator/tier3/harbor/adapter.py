@@ -285,6 +285,7 @@ _VERIFIER_PROVIDER_ENV_VARS = frozenset(
     {
         "SKILL_EVAL_LLM_PROVIDER",
         "SKILL_EVAL_LLM_MODEL",
+        "SKILL_EVAL_LLM_REASONING_MODEL",
         "SKILL_EVAL_LLM_API_KEY",
         "SKILL_EVAL_LLM_BASE_URL",
         "OPENAI_API_KEY",
@@ -1242,6 +1243,14 @@ def _repo_context_ignore_file(
     return False
 
 
+def _mkdir_staged_runtime_directory(path: Path) -> None:
+    """Give new runtime projection directories stable traversal while preserving authored directories."""
+    existed = path.exists()
+    path.mkdir(parents=True, exist_ok=True)
+    if not existed:
+        path.chmod(0o755)
+
+
 def _copy_repo_context_file(
     src: Path,
     dest_root: Path,
@@ -1263,7 +1272,8 @@ def _copy_repo_context_file(
         logger.warning("Skipping repo context after total size limit: %s", src)
         return False
     dest = dest_root / rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    for relative_parent in reversed(rel.parents):
+        _mkdir_staged_runtime_directory(dest_root / relative_parent)
     copy_file_secure(src, dest, allowed_root=source_root)
     total_bytes[0] += size
     return True
@@ -3107,7 +3117,7 @@ def _ensure_empty_docker_input_compatibility(
     # External base images can carry ONBUILD COPY input/ triggers that are not
     # visible in the authored Dockerfile. An empty reserved directory keeps
     # those builds valid without exposing any fixture bytes.
-    (context_dir / "input").mkdir(parents=True, exist_ok=True)
+    _mkdir_staged_runtime_directory(context_dir / "input")
 
 
 def _ensure_empty_custom_docker_input_compatibility(env_dir: Path, dockerfile: Path, *, has_input: bool) -> None:
@@ -3241,7 +3251,7 @@ def _ensure_empty_compose_input_compatibility(env_dir: Path, *, has_input: bool)
                         "Custom Docker Compose input contexts must use the canonical lowercase path 'input'"
                     )
                 if normalized.casefold() == "input":
-                    (env_dir / "input").mkdir(parents=True, exist_ok=True)
+                    _mkdir_staged_runtime_directory(env_dir / "input")
                 elif normalized.casefold().startswith("input/"):
                     raise ValueError(
                         "Custom Docker Compose references a specific input context, but this eval entry stages no input files"
@@ -4160,13 +4170,15 @@ def _resolve_entry_file_ref(
 
 def _copy_input_ref(source: Path, input_dir: Path, rel: Path, *, allowed_root: Path) -> None:
     dest = input_dir if rel == Path() else input_dir / rel
+    # Referenced inputs can need generated parents; keep their runtime traversal independent of the staging umask.
+    for relative_parent in reversed(dest.relative_to(input_dir).parents):
+        _mkdir_staged_runtime_directory(input_dir / relative_parent)
     if source.is_dir():
         if dest.exists() and dest.is_file():
             dest.unlink()
         copytree_secure(source, dest, dirs_exist_ok=True, allowed_root=allowed_root)
         return
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
     copy_file_secure(source, dest, allowed_root=allowed_root)
 
 
@@ -4194,7 +4206,7 @@ def _stage_task_inputs(
             evals_dir=evals_dir,
             input_files_dir=input_files_dir,
         )
-        input_dir.mkdir(parents=True, exist_ok=True)
+        _mkdir_staged_runtime_directory(input_dir)
         _copy_input_ref(source, input_dir, rel, allowed_root=evals_dir)
 
     return input_dir.exists()
@@ -4272,7 +4284,7 @@ def _write_dockerfile(
         )
 
     skills_dir = env_dir / "skills"
-    skills_dir.mkdir(parents=True, exist_ok=True)
+    _mkdir_staged_runtime_directory(skills_dir)
 
     if has_skill and skill_path and skill_path.exists():
         dest = skills_dir / skill_path.name
@@ -4454,6 +4466,7 @@ def _write_dockerfile(
         )
 
         (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+        (env_dir / "Dockerfile").chmod(0o644)
         return
 
     pip_reqs = _collect_txt_deps(skills_dir, "requirements.txt")
@@ -4501,6 +4514,7 @@ def _write_dockerfile(
     )
 
     (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+    (env_dir / "Dockerfile").chmod(0o644)
 
 
 def _copy_skill_dirs(
@@ -4515,7 +4529,7 @@ def _copy_skill_dirs(
 ) -> None:
     """Stage target/workspace skills into a task environment."""
     skills_dir = env_dir / "skills"
-    skills_dir.mkdir(parents=True, exist_ok=True)
+    _mkdir_staged_runtime_directory(skills_dir)
 
     if has_skill and skill_path and skill_path.exists():
         dest = skills_dir / skill_path.name
@@ -4589,6 +4603,7 @@ def _write_default_environment_dockerfile(
             agent_config_lines=agent_config_lines,
         )
         (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+        (env_dir / "Dockerfile").chmod(0o644)
         return
 
     pip_reqs = _collect_txt_deps(env_dir / "skills", "requirements.txt")
@@ -4630,6 +4645,7 @@ def _write_default_environment_dockerfile(
     )
     dockerfile_lines.extend(["", "WORKDIR /workspace"])
     (env_dir / "Dockerfile").write_text("\n".join(dockerfile_lines) + "\n", encoding="utf-8")
+    (env_dir / "Dockerfile").chmod(0o644)
 
 
 def _prepare_native_environment(
@@ -5410,14 +5426,19 @@ def _native_verifier_passes(task_dir: Path, config: Any, paths: Any, steps: list
     return passes
 
 
-def _native_custom_only_tests_are_complete(task_dir: Path) -> bool:
-    """Return whether Harbor can resolve an authored test script for every pass."""
+def _read_native_verifier_passes(task_dir: Path) -> tuple[Any, Any, list[_NativeVerifierPass]]:
     config = _validated_native_task_model(
         task_dir,
         tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8")),
     )
     paths, steps = _validated_native_task_steps(task_dir, config)
-    for verifier_pass in _native_verifier_passes(task_dir, config, paths, steps):
+    return config, paths, _native_verifier_passes(task_dir, config, paths, steps)
+
+
+def _native_custom_only_tests_are_complete(task_dir: Path) -> bool:
+    """Return whether Harbor can resolve an authored test script for every pass."""
+    config, paths, verifier_passes = _read_native_verifier_passes(task_dir)
+    for verifier_pass in verifier_passes:
         definition = verifier_pass.definition
         task_os = definition.config.os if definition is not None else config.environment.os
         if definition is not None and definition.bundled_tests:
@@ -5436,16 +5457,26 @@ def _native_custom_only_tests_are_complete(task_dir: Path) -> bool:
 
 def _native_dedicated_verifier_scopes(task_dir: Path) -> list[str]:
     """Return verify passes whose dedicated image never receives uploaded tests."""
-    config = _validated_native_task_model(
-        task_dir,
-        tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8")),
-    )
-    paths, steps = _validated_native_task_steps(task_dir, config)
+    _, _, verifier_passes = _read_native_verifier_passes(task_dir)
     return [
         verifier_pass.scope
-        for verifier_pass in _native_verifier_passes(task_dir, config, paths, steps)
+        for verifier_pass in verifier_passes
         if verifier_pass.definition is not None and verifier_pass.definition.bundled_tests
     ]
+
+
+def _native_verifier_build_contexts(task_dir: Path) -> tuple[Path, ...]:
+    """Find staged context directories used by dedicated native verifiers."""
+    _, paths, verifier_passes = _read_native_verifier_passes(task_dir)
+    contexts: set[Path] = set()
+    for verifier_pass in verifier_passes:
+        definition = verifier_pass.definition
+        if definition is None or not definition.bundled_tests:
+            continue
+        # A Compose file can build sidecars even when the main image is prebuilt.
+        if not definition.config.docker_image or (definition.directory / "docker-compose.yaml").is_file():
+            contexts.add(task_dir / definition.directory.relative_to(paths.task_dir))
+    return tuple(sorted(contexts))
 
 
 def _reject_native_windows_execution(

@@ -721,6 +721,37 @@ def test_packaged_description_too_long_matches_former_hard_coded_values() -> Non
     assert type(rule["points"]) is int
 
 
+PACKAGED_NAME_TOO_SHORT = {
+    "points": 10,
+    "message": "Skill name very short",
+    "suggestion": "Use descriptive names like 'crypto-utils' not 'crypto'",
+    "min_chars": 5,
+}
+
+
+def test_packaged_name_too_short_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["discoverability"]["name_too_short"]
+
+    assert rule == PACKAGED_NAME_TOO_SHORT
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_a_name_minimum_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text("discoverability:\n  name_too_short:\n    min_chars: 8\n", encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["discoverability"] == {
+        **packaged["discoverability"],
+        "name_too_short": {**PACKAGED_NAME_TOO_SHORT, "min_chars": 8},
+    }
+    assert {key: value for key, value in config.items() if key != "discoverability"} == {
+        key: value for key, value in packaged.items() if key != "discoverability"
+    }
+
+
 def test_custom_file_with_only_a_description_maximum_keeps_every_other_packaged_value(tmp_path: Path) -> None:
     config_path = tmp_path / "quality.yaml"
     config_path.write_text("discoverability:\n  description_too_long:\n    max_chars: 300\n", encoding="utf-8")
@@ -777,6 +808,16 @@ def test_custom_file_with_only_a_description_minimum_keeps_every_other_packaged_
             r"invalid YAML: .*integer size exceeds 14000 bits",
         ),
         ("discoverability:\n  description_too_long:\n    points: -5\n", r"\.points must be a non-negative"),
+        ("discoverability:\n  name_too_short: 5\n", r"discoverability\.name_too_short must be a mapping"),
+        (
+            "discoverability:\n  name_too_short:\n    min_char: 5\n",
+            r"unknown key\(s\) in discoverability\.name_too_short: min_char "
+            r"\(allowed: message, min_chars, points, suggestion\)",
+        ),
+        ("discoverability:\n  name_too_short:\n    min_chars: 0\n", r"\.min_chars must be a positive integer"),
+        ("discoverability:\n  name_too_short:\n    min_chars: 5.5\n", r"\.min_chars must be a positive integer"),
+        ("discoverability:\n  name_too_short:\n    min_chars: true\n", r"\.min_chars must be a positive integer"),
+        ("discoverability:\n  name_too_short:\n    points: -5\n", r"\.points must be a non-negative"),
         (
             "discoverability:\n  description_too_short: 20\n",
             r"discoverability\.description_too_short must be a mapping",
@@ -1012,6 +1053,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "person_phrases",
         "broad_description",
         "purpose_heading",
+        "name_too_short",
     }
     assert set(packaged["efficiency"]) == {"token_budget", "action_verbs", "buzzwords", "reference_names"}
     assert set(packaged["correctness"]) == {

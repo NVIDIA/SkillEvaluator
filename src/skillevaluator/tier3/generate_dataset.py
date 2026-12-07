@@ -418,14 +418,14 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
         lower = stripped.lower()
         if lower.startswith("## ") or lower.startswith("# "):
             heading = lower.lstrip("# ").strip()
+            named_notes = re.split(r"\b(?:about|for|on|of|in|with)\b", heading)[0].rstrip().endswith(("note", "notes"))
+            current_section = "notes"
             if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
                 current_section = "negatives"
-            elif "notes" not in heading and any(k in heading for k in ("question", "prompt", "query", "scenario")):
+            elif not named_notes and any(k in heading for k in ("question", "prompt", "query", "scenario")):
                 current_section = "questions"
             elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
                 current_section = "behaviors"
-            else:
-                current_section = "notes"
             continue
         if stripped.startswith("- ") or stripped.startswith("* "):
             hints[current_section].append(stripped.lstrip("-* ").strip())

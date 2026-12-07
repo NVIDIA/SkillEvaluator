@@ -256,6 +256,80 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
 
 
 @pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"info": None}, {"api_name": "Unknown API", "version": "", "total_operations": 1}),
+        ({"info": "Items"}, {"api_name": "Unknown API", "version": "", "total_operations": 1}),
+        ({"paths": None}, {"api_name": "Items", "version": "1.0", "total_operations": 0}),
+        ({"paths": ["/items"]}, {"api_name": "Items", "version": "1.0", "total_operations": 0}),
+    ],
+    ids=["null-info", "non-dict-info", "null-paths", "non-dict-paths"],
+)
+def test_specs_with_null_info_or_paths_are_parsed(fields: dict, expected: dict) -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Items", "version": "1.0"},
+        "paths": {"/items": {"get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}}}},
+        **fields,
+    }
+
+    result = parser.parse_spec(spec)
+
+    assert {key: result[key] for key in expected} == expected
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ({"parameters": None}, None),
+        ({"parameters": "filter"}, None),
+        ({"requestBody": "Item"}, None),
+        ({"requestBody": [{"content": {}}]}, None),
+        (
+            {"requestBody": {"content": {"application/json": {"schema": {"properties": "name"}}}}},
+            {"type": "object"},
+        ),
+        (
+            {"requestBody": {"content": {"application/json": {"schema": {"properties": ["name"]}}}}},
+            {"type": "object"},
+        ),
+    ],
+    ids=[
+        "null-parameters",
+        "non-list-parameters",
+        "string-request-body",
+        "list-request-body",
+        "string-properties",
+        "list-properties",
+    ],
+)
+def test_operations_with_non_dict_parameters_body_or_properties_are_listed(
+    operation: dict, expected: dict | None
+) -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "parameters": [{"name": "filter", "in": "query", "schema": {"type": "string"}}],
+                "get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}},
+                "post": {"operationId": "createItem", **operation, "responses": {"200": {"description": "OK"}}},
+            },
+        },
+    }
+
+    operations = parser.parse_spec(spec)["operations"]
+
+    assert [op["operation_id"] for op in operations] == ["listItems", "createItem"]
+    for op in operations:
+        assert op["parameters"] == [
+            {"name": "filter", "in": "query", "required": False, "type": "string", "description": ""}
+        ]
+    assert operations[1].get("request_body") == expected
+
+
+@pytest.mark.parametrize(
     ("schema", "expected"),
     [
         (

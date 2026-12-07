@@ -91,6 +91,8 @@ agent runtime preflight fails. The extra execution is disabled by default.
 
 Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `bedrock`, or `openai-compatible`. The selected provider determines which credential SkillEvaluator reads. Each ships a default evaluator model that `SKILL_EVAL_LLM_MODEL` overrides.
 
+For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `SKILL_EVAL_LLM_REASONING_MODEL` to the underlying GPT-5 or GPT-6 model (for example `gpt-5-mini`). SkillEvaluator sends the deployment name from `SKILL_EVAL_LLM_MODEL` (for example `judge-prod`) and uses the underlying model to determine which reasoning options apply. Azure OpenAI v1 reasoning requests use `max_completion_tokens` and omit custom `temperature`. Judge and fallback requests to a different deployment keep their own model identity.
+
 <Tabs>
   <Tab title="OpenAI" language="openai">
     ```bash title="OpenAI setup"
@@ -137,6 +139,8 @@ Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `bedr
     ```
 
     Default model: `us.anthropic.claude-opus-5-5` on the AWS Bedrock Runtime (US geo inference profile for Claude Opus 5.5).
+
+    When `SKILL_EVAL_LLM_MODEL` is an application inference profile ARN (`arn:aws:bedrock:REGION:ACCOUNT:application-inference-profile/ID`), the ARN does not name the model behind it, so SkillEvaluator sends no `temperature`. A model behind the profile that accepts one then runs at its own default instead of the configured temperature.
   </Tab>
   <Tab title="OpenAI-compatible" language="openai-compatible">
     ```bash title="OpenAI-compatible setup"
@@ -237,7 +241,7 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
     export SKILL_EVAL_EMBEDDING_MODEL='exact-embedding-id'
     ```
 
-    For routing headers, set `SKILL_EVAL_LLM_EXTRA_HEADERS` after running the recipe. Only chat requests from the shared LLM client send these headers. Catalog discovery uses the gateway key as bearer authentication. Embeddings, Tier 3 agents, and Tier 3 judges use separate request paths. See [Environment variables](/skills/skillevaluator/environment-variables).
+    For routing headers, set `SKILL_EVAL_LLM_EXTRA_HEADERS` after running the recipe. Only chat requests from the shared LLM client and the Tier 1 SkillSpector LLM security scan send these headers. Catalog discovery uses the gateway key as bearer authentication. Embeddings, Tier 3 agents, and Tier 3 judges use separate request paths. See [Environment variables](/skills/skillevaluator/environment-variables).
 
     If embeddings use a separate OpenAI-compatible service, set its provider, URL, model ID, and credential together.
 
@@ -416,6 +420,8 @@ variables.
 ## SkillSpector bridge
 
 The `--llm` security analysis runs [SkillSpector](https://github.com/NVIDIA/SkillSpector), which has its own provider environment (`SKILLSPECTOR_PROVIDER` plus per-provider credential variables). SkillEvaluator bridges your configured provider automatically for that invocation, so the one key above is all you need. For `nv_build`, the bridge selects SkillSpector's `nv_build` provider, so its Build model registry sets output-token limits, and sends the key through SkillSpector's OpenAI-compatible provider path (`OPENAI_API_KEY`, with `OPENAI_BASE_URL` pointed at the public Build endpoint). The same `NVIDIA_API_KEY` covers this too; it does not create a second NVIDIA credential name.
+
+When `openai-compatible` is configured with extra headers and an API key, the bridge uses the `openai_compatible` adapter and forwards the headers with its credentials. SkillEvaluator supplies the pinned OpenAI model registry to preserve input and output token limits. Set `SKILLSPECTOR_MODEL_REGISTRY` to use your own complete registry. See [SkillSpector bridge](/skills/skillevaluator/environment-variables#skillspector-bridge) for supported scanner versions.
 
 The subprocess environment is isolated. Only the selected provider settings and basic process environment variables (`PATH`, `HOME`, TLS bundles, temp dirs) pass through — other ambient credentials in your shell are never forwarded. Your SkillSpector model settings (`SKILLSPECTOR_MODEL_<SLOT>`, `SKILLSPECTOR_MODEL_REGISTRY`, `SKILLSPECTOR_REASONING_EFFORT`) pass through too; `SKILLSPECTOR_TEMPERATURE` does not.
 

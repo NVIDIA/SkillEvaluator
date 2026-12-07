@@ -44,6 +44,7 @@ from skillevaluator.utils.structured_data import (
 )
 from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN, format_validation_location
+from skillevaluator.validators.markdown import markdown_has_atx_title
 from skillevaluator.validators.policy import AUTHOR_SHAPE_PATTERN, ValidationPolicy, default_policy
 
 logger = get_logger(__name__)
@@ -283,8 +284,10 @@ class SchemaValidator(ValidatorBase):
         result.merge(self._validate_folder_compliance(skill_path))
 
         declared_ids: dict[str, list[Path]] = {}
+        labels = self._member_labels(skill_path, skill_dirs)
         for skill_dir in skill_dirs:
             skill_result = self._validate_single_skill(skill_dir)
+            skill_name = labels[skill_dir]
             metadata_id = skill_result.metadata.get("metadata_id")
             if isinstance(metadata_id, str):
                 declared_ids.setdefault(metadata_id, []).append(skill_dir)
@@ -303,7 +306,7 @@ class SchemaValidator(ValidatorBase):
 
                 advisories = len(skill_result.findings)
                 result.add_success(
-                    check_name=skill_dir.name,
+                    check_name=skill_name,
                     message=(
                         "All schema and structure checks passed"
                         if not advisories
@@ -317,9 +320,9 @@ class SchemaValidator(ValidatorBase):
                 # named after the skill they came from, without merging its
                 # successes a second time; the roll-up above only says that
                 # nothing blocked.
-                result.merge_advisories_with_prefix(skill_result, skill_dir.name)
+                result.merge_advisories_with_prefix(skill_result, skill_name)
             else:
-                result.merge_with_prefix(skill_result, skill_dir.name)
+                result.merge_with_prefix(skill_result, skill_name)
 
         result.merge(self._validate_metadata_id_uniqueness(declared_ids, skill_path))
         return result
@@ -926,7 +929,7 @@ class SchemaValidator(ValidatorBase):
         match = FRONTMATTER_PATTERN.match(content)
         body = match.group(2) if match else content
 
-        if not re.search(r"^# .+", body, re.MULTILINE):
+        if not markdown_has_atx_title(body):
             result.add_finding(
                 Finding(
                     category="SCHEMA",

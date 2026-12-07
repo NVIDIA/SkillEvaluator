@@ -470,11 +470,15 @@ def test_harbor_cases_is_accepted_and_exclusive_with_max_cases(tmp_path: Path) -
     (skill / "evals").mkdir(parents=True)
     config_path = skill / "evals" / "config.yml"
     config_path.write_text(
-        "schema_version: 1\nharbor:\n  cases:\n    - case-001\n    - api-*\n",
+        "schema_version: 1\nharbor:\n  cases:\n    - case-001\n    - api-*\n    - 42\n",
         encoding="utf-8",
     )
     config, _path = load_evals_config(skill)
-    assert config["harbor"]["cases"] == ["case-001", "api-*"]
+    assert config["harbor"]["cases"] == ["case-001", "api-*", "42"]
+
+    config_path.write_text("schema_version: 1\nharbor:\n  cases:\n    - true\n", encoding="utf-8")
+    with pytest.raises(EvalsConfigError, match=r"harbor\.cases: case ids must be a list of patterns"):
+        load_evals_config(skill)
 
     config_path.write_text(
         "schema_version: 1\nharbor:\n  max_cases: 1\n  cases:\n    - case-001\n",

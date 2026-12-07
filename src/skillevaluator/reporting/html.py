@@ -124,6 +124,7 @@ from skillevaluator.skillspector_provenance import skillspector_provenance_recor
 from skillevaluator.source_identity import recorded_evaluated_source
 from skillevaluator.subject_wording import reword, reword_filter, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -1580,6 +1581,9 @@ def _sanitize_tier3_display_payload(value: dict[str, Any]) -> dict[str, Any]:
     baseline = payload.get("baseline")
     if isinstance(baseline, dict) and baseline:
         payload["baseline_description"] = baseline_description(baseline)
+    selection = payload.get("case_selection") or payload["summary"].get("case_selection")
+    if selection_line := partial_case_selection_line(selection):
+        payload["case_selection_description"] = selection_line
     if comparison := payload.get("prior_version_comparison"):
         payload["prior_version_lines"] = version_comparison_lines(comparison)
     payload["summary"]["runtime_seconds"] = (

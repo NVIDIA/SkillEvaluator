@@ -174,7 +174,7 @@ errors, such as an option the workflow does not accept, exit `2`.
 | `--checks TEXT` | All applicable static checks, including dependency auditing | Comma-separated subset of static checks |
 | `--skip CHECKS` | none | Comma-separated checks to leave out, e.g. `secrets` for the Gitleaks scan. Skipped checks are shown and reported as skipped, nothing is installed for them, and the run cannot certify Tier 1 for publication |
 | `--llm / --no-llm` | Enabled when a provider is configured | Enable or skip rubric, LLM security, and finding verification; explicit `--llm` requires valid provider configuration |
-| `--min-score INTEGER` | `70` | Minimum passing quality and rubric score, from 0 to 100; quality severity overrides cannot waive the minimum |
+| `--min-score INTEGER RANGE` | `70` | Minimum passing quality and rubric score, from 0 to 100; quality severity overrides cannot waive the minimum |
 | `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 | `--profile TEXT` | `SKILLEVALUATOR_PROFILE`, then `default` | Validation policy: `default` or `registry`. `external` is a compatibility alias for `default`. |
@@ -337,7 +337,7 @@ Static checks; LLM-free by default. Tier 1 gates the exit code and always runs.
 | `--skillspector-baseline FILE` | unset | Audited SkillSpector suppression baseline for the `security` check; never discovered from the skill. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--skillspector-baseline-for UNIT FILE` | unset | Repeat to apply a reviewed baseline to each named bundle scan unit. Use `.` for bundle-owned content or the exact bundle-relative member path. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines). |
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
-| `--min-score INTEGER` | `70` | Minimum quality score (0–100) required per skill when the `quality` check runs; policy severity overrides cannot waive this gate. |
+| `--min-score INTEGER RANGE` | `70` | Minimum quality score (0–100) required per skill when the `quality` check runs; policy severity overrides cannot waive this gate. |
 | `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the quality check's expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words; settings it omits keep their packaged values. See [Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks). |
 | `--pii-waivers PATH` | none | Reviewed, expiring PII waivers applied by the `pii` check; forwarded to each skill of a catalog run. See [PII waivers](/skills/skillevaluator/tier1-reference#pii-waivers). |
 | `--repo-root DIRECTORY` | unset | Repository root used to resolve same-repository plugin component references. A bundle's Tier 3 run gets it too. |
@@ -378,7 +378,7 @@ For a bundle, Tier 3 is off unless you ask for it with `--tiers 1,3`, `--tier3` 
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--case TEXT` | unset | Run only cases whose ids match this pattern. Repeatable. Shell-style globs such as `api-*` are matched case-sensitively against case ids, in dataset order. An unknown id stops the run and lists the known ids. Mutually exclusive with `--max-cases` and `--rerun-failed`. `harbor.cases` is the config form; this flag overrides it and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
-| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run that ran an agent). Errors when the run is missing, a selected agent is not in it, or nothing failed. Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run of any kind that ran an agent, including a previous `--case` or `--rerun-failed` run). The baseline arm reruns too unless `--skip-baseline` is set. Errors when the run is missing, a selected agent is not in it, nothing failed, or the dataset changed since that run and dropped a failed case (`Unknown failed case id`). Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--n-attempts INTEGER` | unset | Attempts per eval case (pass@k). |
 | `--pass-threshold FLOAT` | unset | Score threshold (0.0–1.0) for a case to count as passed. |
 | `--max-agent-tokens INTEGER` | unset | Maximum measured agent-model tokens. |
@@ -429,7 +429,7 @@ skillevaluator quality-check ./my-skill
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--min-score INTEGER` | `70` | Minimum composite score required per skill; passing also requires no HIGH or CRITICAL quality findings. |
+| `--min-score INTEGER RANGE` | `70` | Minimum composite score (0–100) required per skill; passing also requires no HIGH or CRITICAL quality findings. |
 | `--quality-config PATH` | packaged `quality-default.yaml` | YAML file that adjusts the expected headings, error-handling rules, token budget, description length limits, keyword lists, and reserved name words used for grading; settings it omits keep their packaged values. |
 
 Plus the standard report options. A collection's displayed average does not
@@ -447,7 +447,7 @@ skillevaluator rubric-eval ./my-skill
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--min-score INTEGER` | `70` | Minimum weighted rubric score required to pass; every criterion must also score at least 7/10. |
+| `--min-score INTEGER RANGE` | `70` | Minimum weighted rubric score (0–100) required to pass; every criterion must also score at least 7/10. |
 
 Plus the standard report options.
 
@@ -711,7 +711,7 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--case TEXT` | unset | Run only cases whose ids match this pattern. Repeatable. Shell-style globs such as `api-*` are matched case-sensitively against case ids, in dataset order. An unknown id stops the run and lists the known ids. Mutually exclusive with `--max-cases` and `--rerun-failed`. `harbor.cases` is the config form; this flag overrides it and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
-| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run that ran an agent). Errors when the run is missing, a selected agent is not in it, or nothing failed. Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run of any kind that ran an agent, including a previous `--case` or `--rerun-failed` run). The baseline arm reruns too unless `--skip-baseline` is set. Errors when the run is missing, a selected agent is not in it, nothing failed, or the dataset changed since that run and dropped a failed case (`Unknown failed case id`). Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--model TEXT` | unset | Global agent model override. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable), e.g. `--agent-model codex=gpt-6.1-sol`. Accepts the `claude` alias for `claude-code`. |
 | `--custom-dockerfile-mode [preserve\|rebase]` | unset | How a custom `evals/environment/Dockerfile` is applied: `rebase` (built-in default) swaps its `FROM` line onto the eval base image; `preserve` keeps your `FROM` and appends the eval dependencies. |

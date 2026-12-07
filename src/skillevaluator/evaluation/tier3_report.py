@@ -4958,8 +4958,17 @@ def _case_selection(run_config: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(selection, dict):
         selection = {}
     summary = {key: selection.get(key) for key in ("policy", "limit", "total", "selected", "skipped")}
-    if isinstance(selection.get("source_run"), str):
-        summary["source_run"] = selection["source_run"]
+    source_run = selection.get("source_run")
+    if isinstance(source_run, str):
+        summary["source_run"] = source_run
+    elif isinstance(source_run, dict):
+        recorded_source = {
+            key: value
+            for key in ("run_id", "run_dir", "dataset_digest")
+            if isinstance((value := source_run.get(key)), str) and value
+        }
+        if recorded_source:
+            summary["source_run"] = recorded_source
     return summary
 
 

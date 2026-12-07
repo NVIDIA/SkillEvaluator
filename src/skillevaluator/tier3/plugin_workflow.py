@@ -88,6 +88,7 @@ def _cases_the_run_will_use(
     harbor: Mapping[str, Any],
     results_dir: Path,
     agents: Sequence[str],
+    expected_skill_name: str | None = None,
 ) -> list[Any]:
     """Keep the dataset rows the Harbor run will stage.
 
@@ -120,7 +121,13 @@ def _cases_the_run_will_use(
     known = [case.case_id for case in entries if case.case_id is not None]
     if rerun is not None:
         source = resolve_retained_run(results_dir, rerun)
-        matched = match_case_ids(failed_case_ids(source, agents), known, unknown_label="failed case id", literal=True)
+        matched = match_case_ids(
+            failed_case_ids(source, agents, expected_skill_name=expected_skill_name),
+            known,
+            unknown_label="failed case id",
+            literal=True,
+            unknown_hint="the dataset changed since that run",
+        )
     else:
         matched = match_case_ids(patterns or [], known)
     chosen = set(matched)
@@ -232,6 +239,8 @@ def evaluate_plugin(
     # for, or whose signal fields cannot be scored, stops here instead of after the agents have run. The
     # runner keeps the same subset: --case / harbor.cases, --rerun-failed, or the first --max-cases
     # (else harbor.max_cases).
+    from skillevaluator.publication_identity import publication_target_name
+
     member_names = [Path(str(member.path)).name for member in package.skills]
     entries = _cases_the_run_will_use(
         read_dataset_entries(package, dataset),
@@ -239,6 +248,7 @@ def evaluate_plugin(
         harbor=config.get("harbor", {}),
         results_dir=results_dir,
         agents=agents,
+        expected_skill_name=publication_target_name(inventory.root) or inventory.root.name,
     )
     readiness = check_dataset(entries, member_names)
     readiness.require_valid_fields()

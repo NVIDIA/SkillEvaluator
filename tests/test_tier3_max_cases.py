@@ -423,16 +423,23 @@ def test_harbor_cases_select_matching_cases(monkeypatch: pytest.MonkeyPatch, tmp
     assert result["run_config"]["case_selection"]["selected_ids"] == ["case-001", "case-003"]
 
 
-def _write_retained_run(root: Path, agent_cases: dict[str, dict[str, dict[str, Any]]]) -> Path:
+def _write_retained_run(
+    root: Path,
+    agent_cases: dict[str, dict[str, dict[str, Any]]],
+    *,
+    expected_case_ids: list[str] | None = None,
+    skill_name: str | None = None,
+    dataset_digest: str | None = None,
+) -> Path:
     run = root / "20260101_120000"
     run.mkdir(parents=True)
     (run / "run_config.json").write_text(
         json.dumps({"agents": {agent: {"model": "test-model"} for agent in agent_cases}}),
         encoding="utf-8",
     )
-    payload = {
+    payload: dict[str, Any] = {
         "run_id": run.name,
-        "expected_case_ids": list(CASES),
+        "expected_case_ids": list(CASES) if expected_case_ids is None else expected_case_ids,
         "agents": {
             agent: {
                 "output_dir": str(run / agent),
@@ -442,6 +449,10 @@ def _write_retained_run(root: Path, agent_cases: dict[str, dict[str, dict[str, A
             for agent, cases in agent_cases.items()
         },
     }
+    if skill_name is not None:
+        payload["skill_name"] = skill_name
+    if dataset_digest is not None:
+        payload["dataset_digest"] = dataset_digest
     (run / "result.json").write_text(json.dumps(payload), encoding="utf-8")
     return run
 
@@ -461,8 +472,11 @@ def _codex_failures() -> dict[str, dict[str, Any]]:
 
 
 def test_rerun_failed_latest_runs_only_the_failed_cases(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    _write_retained_run(
-        tmp_path / "results", {"opencode": _prior_cases(failed=True), "codex": _prior_cases(failed=False)}
+    source = _write_retained_run(
+        tmp_path / "results",
+        {"opencode": _prior_cases(failed=True), "codex": _prior_cases(failed=False)},
+        skill_name="demo",
+        dataset_digest="sha256:source-digest",
     )
 
     result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
@@ -475,11 +489,104 @@ def test_rerun_failed_latest_runs_only_the_failed_cases(monkeypatch: pytest.Monk
         "selected": 2,
         "skipped": 3,
         "selected_ids": selected,
-        "source_run": "20260101_120000",
+        "source_run": {
+            "run_id": "20260101_120000",
+            "run_dir": str(source.resolve()),
+            "dataset_digest": "sha256:source-digest",
+        },
     }
-    assert ("case-selection", "complete", "running 2 of 5 cases (rerun_failed from 20260101_120000)") in captured[
-        "progress"
-    ]
+    assert any(
+        stage == "case-selection"
+        and state == "complete"
+        and "running 2 of 5 cases (rerun_failed from 20260101_120000)" in detail
+        and "dataset digest changed since source run" in detail
+        for stage, state, detail in captured["progress"]
+    )
+
+
+def test_rerun_failed_refuses_source_run_for_different_skill(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _write_retained_run(
+        tmp_path / "results",
+        {"opencode": _prior_cases(failed=True), "codex": _prior_cases(failed=False)},
+        skill_name="other-skill",
+    )
+
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
+
+    assert result["error"]
+    assert "other-skill" in result["error"][0]
+    assert "demo" in result["error"][0]
+    assert captured["pairs"] == []
+
+
+def test_rerun_failed_reports_dataset_drift_and_removed_failed_cases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Added cases since source run are noted in case-selection progress detail.
+    _write_retained_run(
+        tmp_path / "results",
+        {
+            "opencode": {
+                "case-001": {"passed": False, "attempts": [{"passed": False}]},
+                "case-002": {"passed": True, "attempts": [{"passed": True}]},
+            },
+            "codex": {
+                "case-001": {"passed": True, "attempts": [{"passed": True}]},
+                "case-002": {"passed": True, "attempts": [{"passed": True}]},
+            },
+        },
+        expected_case_ids=["case-001", "case-002"],
+        skill_name="demo",
+    )
+
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
+    _assert_selected(result, captured, ["case-001"])
+    assert any(
+        stage == "case-selection"
+        and state == "complete"
+        and "3 cases added since source run were not part of it" in detail
+        for stage, state, detail in captured["progress"]
+    )
+
+    # A failed case removed from the dataset explains that the dataset changed since that run.
+    drift_tmp = tmp_path / "removed"
+    _write_retained_run(
+        drift_tmp / "results",
+        {
+            "opencode": {"case-deleted": {"passed": False, "attempts": [{"passed": False}]}},
+            "codex": {"case-deleted": {"passed": True, "attempts": [{"passed": True}]}},
+        },
+        expected_case_ids=["case-deleted"],
+        skill_name="demo",
+    )
+    missing_result, missing_captured = _run_engine(monkeypatch, drift_tmp, rerun_failed="latest")
+    assert missing_result["error"]
+    assert "Unknown failed case id: case-deleted" in missing_result["error"][0]
+    assert "the dataset changed since that run" in missing_result["error"][0]
+    assert missing_captured["pairs"] == []
+
+
+def test_full_dataset_case_selector_preserves_baseline_compatibility(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from skillevaluator.tier3.baseline_store import comparison_mismatches
+
+    full_result, _ = _run_engine(monkeypatch, tmp_path / "full")
+    wildcard_result, _ = _run_engine(monkeypatch, tmp_path / "wildcard", case_ids=["*"])
+    partial_result, _ = _run_engine(monkeypatch, tmp_path / "partial", case_ids=["case-001"])
+
+    assert "error" not in full_result
+    assert "error" not in wildcard_result
+    assert "error" not in partial_result
+    # Provenance keeps the selector, while baseline comparison compares selected ids and staged digests.
+    assert wildcard_result["run_config"]["case_selection"]["policy"] == "by_id"
+    assert wildcard_result["run_config"]["case_selection"]["skipped"] == 0
+    assert comparison_mismatches(wildcard_result["comparison_identity"], full_result["comparison_identity"]) == []
+    # A partial subset must still fail baseline comparison against the full suite.
+    partial_mismatches = comparison_mismatches(
+        partial_result["comparison_identity"], full_result["comparison_identity"]
+    )
+    assert any("dataset changed" in reason for reason in partial_mismatches)
 
 
 def test_rerun_failed_reads_only_the_failures_of_the_agents_being_run(
@@ -673,3 +780,346 @@ def test_validate_forwards_case_and_rerun_failed(monkeypatch: pytest.MonkeyPatch
     conflict = CliRunner().invoke(cli, [*base, "--case", "case-001", "--max-cases", "1"])
     assert conflict.exit_code == 2
     assert "--case and --max-cases are mutually exclusive" in conflict.output
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected_label"),
+    [
+        pytest.param(
+            {"policy": "by_id", "total": 5, "selected": 3, "skipped": 2, "selected_ids": ["a", "b", "c"]},
+            "Ran 3 of 5 cases (by_id); score and lift cover only these cases.",
+            id="by-id",
+        ),
+        pytest.param(
+            {
+                "policy": "rerun_failed",
+                "total": 5,
+                "selected": 1,
+                "skipped": 4,
+                "selected_ids": ["a"],
+                "source_run": {"run_id": "20260101_120000", "run_dir": "/tmp/20260101_120000"},
+            },
+            "Reran 1 of 5 cases from run 20260101_120000; score and lift cover only these cases.",
+            id="rerun-failed",
+        ),
+        pytest.param(
+            {"policy": "first_n", "limit": 2, "total": 5, "selected": 2, "skipped": 3},
+            "Ran 2 of 5 cases (max_cases); score and lift cover only these cases.",
+            id="max-cases",
+        ),
+    ],
+)
+def test_partial_case_selection_label_appears_in_cli_markdown_benchmark_and_html_reports(
+    selection: dict[str, Any], expected_label: str
+) -> None:
+    import io
+
+    from rich.console import Console
+
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.reporting.benchmark import BenchmarkReporter
+    from skillevaluator.reporting.cli import CLIReporter
+    from skillevaluator.reporting.html import HTMLReporter
+    from skillevaluator.reporting.markdown import MarkdownReporter
+    from skillevaluator.tier3.result_display import render_evaluation_result
+
+    agents = {
+        "codex": {
+            "model": "test-model",
+            "execution_status": "succeeded",
+            "with_skill": {"overall": 0.8},
+            "without_skill": {"overall": 0.4},
+        }
+    }
+    payload = build_agent_eval_payload("demo", agents, run_config={"case_selection": selection})
+    assert payload is not None
+
+    validation = ValidationResult(validator_name="AGENT_EVAL", metadata={"agent_eval": payload})
+    validation.add_success("agent_eval", "Tier 3 completed")
+
+    # 1. tier3 evaluate CLI summary (result_display)
+    eval_console = Console(file=io.StringIO(), width=160, force_terminal=False)
+    render_evaluation_result(
+        {"execution_status": "succeeded", "agents": {}, "run_config": {"case_selection": selection}},
+        console=eval_console,
+    )
+    assert expected_label in eval_console.file.getvalue()
+
+    # 2. validate --tier3 CLI reporter
+    cli_console = Console(file=io.StringIO(), width=160, force_terminal=False)
+    CLIReporter(console=cli_console).render_all([validation])
+    assert expected_label in cli_console.file.getvalue()
+
+    # 3. Markdown report header
+    markdown_out = MarkdownReporter().render_all([validation])
+    assert expected_label in markdown_out
+
+    # 4. tier3-benchmark.md
+    benchmark_out = BenchmarkReporter(skill_name="demo", report_scope="tier3").render_all([validation])
+    assert expected_label.replace("_", "\\_") in benchmark_out
+
+    # 5. HTML report
+    html_out = HTMLReporter(report_scope="tier3", tabs=[{"id": "tier3", "label": "Tier 3"}]).render_all([validation])
+    assert expected_label in html_out
+
+
+def test_full_case_selection_omits_partial_run_label() -> None:
+    import io
+
+    from rich.console import Console
+
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.reporting.markdown import MarkdownReporter
+    from skillevaluator.tier3.result_display import render_evaluation_result
+
+    full_selection = {"policy": "by_id", "total": 5, "selected": 5, "skipped": 0, "selected_ids": list(CASES)}
+    agents = {
+        "codex": {
+            "model": "test-model",
+            "execution_status": "succeeded",
+            "with_skill": {"overall": 0.8},
+            "without_skill": {"overall": 0.4},
+        }
+    }
+    payload = build_agent_eval_payload("demo", agents, run_config={"case_selection": full_selection})
+    assert payload is not None
+    validation = ValidationResult(validator_name="AGENT_EVAL", metadata={"agent_eval": payload})
+    validation.add_success("agent_eval", "Tier 3 completed")
+
+    eval_console = Console(file=io.StringIO(), width=160, force_terminal=False)
+    render_evaluation_result(
+        {"execution_status": "succeeded", "agents": {}, "run_config": {"case_selection": full_selection}},
+        console=eval_console,
+    )
+    assert "score and lift cover only these cases" not in eval_console.file.getvalue()
+    assert "score and lift cover only these cases" not in MarkdownReporter().render_all([validation])
+
+
+def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from functools import partial
+    from types import SimpleNamespace
+
+    from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
+    from skillevaluator.tier3 import commands
+    from tier3.test_private_runtime_report_acceptance import _harbor_result
+
+    skill = tmp_path / "offline-skill"
+    (skill / "evals").mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: offline-skill\ndescription: Use this skill when testing offline CLI selection.\n---\n"
+        "# Offline Skill\n\nFollow instructions.\n",
+        encoding="utf-8",
+    )
+    (skill / "evals" / "evals.json").write_text(
+        json.dumps(
+            {
+                "skill_name": "offline-skill",
+                "evals": [
+                    {"id": "case-001", "prompt": "First prompt.", "expected_output": "First output."},
+                    {"id": "case-002", "prompt": "Second prompt.", "expected_output": "Second output."},
+                    {"id": "case-003", "prompt": "Third prompt.", "expected_output": "Third output."},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    provider = ProviderConfig(
+        provider="anthropic",
+        model="claude-sonnet-4-6",
+        api_key="offline-fixture-credential",
+        base_url="https://provider.example.invalid",
+        litellm_model="anthropic/claude-sonnet-4-6",
+    )
+    monkeypatch.setattr(commands, "resolve_llm_provider", lambda: provider)
+    monkeypatch.setattr(runner, "resolve_llm_provider", lambda: provider)
+    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        runtime_preflight,
+        "probe_model",
+        lambda selected: SimpleNamespace(
+            ok=True,
+            provider=selected.provider,
+            model=selected.model,
+            detail="offline fixture",
+            failure_kind=None,
+            http_status=None,
+        ),
+    )
+    monkeypatch.setattr(
+        runner, "render_agent_eval_html_report", partial(render_agent_eval_html_report, use_llm_judge=False)
+    )
+
+    launches: list[tuple[str, list[str]]] = []
+
+    def fake_harbor(**kwargs: Any) -> tuple[bool, str]:
+        tasks = sorted(path for path in kwargs["dataset"].iterdir() if path.is_dir())
+        launches.append((kwargs["job_name"].rsplit("-", 1)[-1], [path.name for path in tasks]))
+        job = kwargs["jobs_dir"] / kwargs["job_name"]
+        _harbor_result(job, tasks, kwargs["n_attempts"])
+        return True, ""
+
+    monkeypatch.setattr(runner, "_run_harbor", fake_harbor)
+
+    results_root = tmp_path / "results"
+    validate_outcome = CliRunner().invoke(
+        cli,
+        [
+            "validate",
+            "--no-autopilot",
+            str(skill),
+            "--no-llm",
+            "--no-tier2",
+            "--tier3",
+            "--checks",
+            "schema",
+            "--agents",
+            "claude-code",
+            "--env-mode",
+            "docker",
+            "--n-attempts",
+            "1",
+            "--case",
+            "case-002",
+            "--results-dir",
+            str(results_root),
+            "--output-dir",
+            str(tmp_path / "reports"),
+            "--progress",
+            "off",
+        ],
+    )
+    assert validate_outcome.exit_code == 0, validate_outcome.output
+    assert launches == [("with", ["case-002"]), ("without", ["case-002"])]
+    assert "Ran 1 of 3 cases (by_id); score and lift cover only these cases." in validate_outcome.output
+
+    # Now seed a completed retained run where only case-003 failed, and run `tier3 evaluate --rerun-failed latest`.
+    per_skill_root = results_root / "offline-skill"
+    prior = per_skill_root / "20261231_235959"
+    prior.mkdir(parents=True)
+    (prior / "run_config.json").write_text(
+        json.dumps({"agents": {"claude-code": {"model": "claude-sonnet-4-6"}}}),
+        encoding="utf-8",
+    )
+    (prior / "result.json").write_text(
+        json.dumps(
+            {
+                "run_id": prior.name,
+                "skill_name": "offline-skill",
+                "dataset_digest": "sha256:prior-digest",
+                "expected_case_ids": ["case-001", "case-002", "case-003"],
+                "agents": {
+                    "claude-code": {
+                        "output_dir": str(prior / "claude-code"),
+                        "conditions": {"with_skill": {"execution_status": "succeeded"}},
+                        "pass_at_k": {
+                            "with_skill": {
+                                "cases": {
+                                    "case-001": {"passed": True, "attempts": [{"passed": True}]},
+                                    "case-002": {"passed": True, "attempts": [{"passed": True}]},
+                                    "case-003": {"passed": False, "attempts": [{"passed": False}]},
+                                }
+                            }
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    launches.clear()
+    rerun_outcome = CliRunner().invoke(
+        cli,
+        [
+            "tier3",
+            "evaluate",
+            str(skill),
+            "--agents",
+            "claude-code",
+            "--env-mode",
+            "docker",
+            "--n-attempts",
+            "1",
+            "--rerun-failed",
+            "latest",
+            "--results-dir",
+            str(results_root),
+            "--progress",
+            "off",
+        ],
+    )
+    assert rerun_outcome.exit_code == 0, rerun_outcome.output
+    assert launches == [("with", ["case-003"]), ("without", ["case-003"])]
+    assert (
+        f"Reran 1 of 3 cases from run {prior.name}; score and lift cover only these cases." in rerun_outcome.output
+    )
+
+
+def test_offline_evaluate_plugin_bundle_with_case_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from tier3.test_private_runtime_report_acceptance import _harbor_result, _offline_engine, _prepared, _trajectory
+
+    bundle_root = tmp_path / "bundle"
+    _prepared(bundle_root)
+    _offline_engine(monkeypatch)
+
+    launches: list[tuple[str, list[str]]] = []
+
+    def launch_selected(**kwargs: Any) -> tuple[bool, str]:
+        tasks = sorted(path for path in kwargs["dataset"].iterdir() if path.is_dir())
+        variant = kwargs["job_name"].rsplit("-", 1)[-1]
+        launches.append((variant, [path.name for path in tasks]))
+        job = kwargs["jobs_dir"] / kwargs["job_name"]
+        _harbor_result(job, tasks, kwargs["n_attempts"])
+        for trial in job.iterdir():
+            if not trial.is_dir():
+                continue
+            if variant != "without":
+                startup_path = trial / "agent/claude-code.txt"
+                startup = json.loads(startup_path.read_text(encoding="utf-8"))
+                startup["skills"] = (
+                    ["acceptance:member", "acceptance:support"] if variant == "with" else ["member", "support"]
+                )
+                startup_path.write_text(json.dumps(startup) + "\n", encoding="utf-8")
+            (trial / "agent/trajectory.json").write_text(json.dumps(_trajectory(variant)), encoding="utf-8")
+        return True, ""
+
+    monkeypatch.setattr(runner, "_run_harbor", launch_selected)
+
+    results_root = tmp_path / "results"
+    outcome = CliRunner().invoke(
+        cli,
+        [
+            "tier3",
+            "evaluate-plugin",
+            str(bundle_root),
+            "-a",
+            "claude-code",
+            "--env-mode",
+            "docker",
+            "--n-attempts",
+            "1",
+            "--n-concurrent",
+            "1",
+            "--case",
+            "member-case-1",
+            "--case",
+            "member-case-2",
+            "--progress",
+            "off",
+            "--results-dir",
+            str(results_root),
+        ],
+    )
+    assert outcome.exit_code == 0, outcome.output
+    assert launches
+    assert all(task_names == ["member-case-1", "member-case-2"] for _variant, task_names in launches)
+    [run_dir] = [path for path in (results_root / "bundle").iterdir() if path.is_dir() and not path.is_symlink()]
+    run_config = json.loads((run_dir / "run_config.json").read_text(encoding="utf-8"))
+    assert run_config["case_selection"]["policy"] == "by_id"
+    assert run_config["case_selection"]["selected_ids"] == ["member-case-1", "member-case-2"]
+    assert "Ran 2 of 5 cases (by_id); score and lift cover only these cases." in outcome.output

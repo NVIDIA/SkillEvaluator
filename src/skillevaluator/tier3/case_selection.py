@@ -10,19 +10,92 @@ functions that need them so importing this module stays cheap.
 from __future__ import annotations
 
 import fnmatch
+import os
 import stat
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
 _MAX_PATTERN_CHARS = 256
+_MAX_KNOWN_IDS_SHOWN = 20
+_INTERRUPTED_RUN_ARTIFACTS = (
+    "_harbor-tasks",
+    "_harbor-jobs",
+    "_nemo-gym",
+    "attempt_policy.json",
+    "dataset_snapshot.json",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RerunSource:
+    """Validated metadata and failed case ids read from a retained source run."""
+
+    run_id: str
+    run_dir: Path
+    failed_ids: list[str]
+    expected_case_ids: list[str]
+    skill_name: str | None
+    dataset_digest: str | None
+
+    def source_run_record(self) -> dict[str, str]:
+        """Return the traceable ``source_run`` record written to run provenance."""
+        record: dict[str, str] = {
+            "run_id": self.run_id,
+            "run_dir": str(self.run_dir.resolve()),
+        }
+        if self.dataset_digest:
+            record["dataset_digest"] = self.dataset_digest
+        return record
+
+
+def source_run_id(source_run: object) -> str | None:
+    """Extract the retained run id from a string or structured ``source_run`` record."""
+    if isinstance(source_run, str) and source_run:
+        return source_run
+    if isinstance(source_run, Mapping):
+        run_id = source_run.get("run_id")
+        if isinstance(run_id, str) and run_id:
+            return run_id
+    return None
+
+
+def partial_case_selection_line(selection: object) -> str | None:
+    """Return a single-line notice when a run skipped cases, or ``None`` for a full run."""
+    if not isinstance(selection, Mapping):
+        return None
+    total = selection.get("total")
+    selected = selection.get("selected")
+    skipped = selection.get("skipped")
+    if (
+        isinstance(total, bool)
+        or not isinstance(total, int)
+        or isinstance(selected, bool)
+        or not isinstance(selected, int)
+        or isinstance(skipped, bool)
+        or not isinstance(skipped, int)
+        or skipped <= 0
+        or not 0 < selected < total
+    ):
+        return None
+    policy = selection.get("policy")
+    if policy == "by_id":
+        return f"Ran {selected} of {total} cases (by_id); score and lift cover only these cases."
+    if policy == "rerun_failed":
+        run_id = source_run_id(selection.get("source_run"))
+        source = f" from run {run_id}" if run_id else " from a prior run"
+        return f"Reran {selected} of {total} cases{source}; score and lift cover only these cases."
+    return f"Ran {selected} of {total} cases (max_cases); score and lift cover only these cases."
 
 
 def normalize_case_patterns(value: object) -> list[str] | None:
     """Return stripped case patterns, or ``None`` when the selection is unset.
 
     A bare string is rejected: it is a sequence of characters, not one pattern.
-    An empty sequence is unset so a config value can still apply.
+    An empty sequence is unset so a config value can still apply. Non-bool
+    integers are converted to decimal strings, matching ``validate_case_id``.
     """
     if value is None:
         return None
@@ -30,9 +103,9 @@ def normalize_case_patterns(value: object) -> list[str] | None:
         raise ValueError("case ids must be a list of patterns")
     patterns: list[str] = []
     for item in value:
-        if not isinstance(item, str):
+        if isinstance(item, bool) or not isinstance(item, (str, int)):
             raise ValueError("case ids must be a list of patterns")
-        text = item.strip()
+        text = str(item).strip()
         if not text or any(ord(character) < 32 or ord(character) == 127 for character in text):
             raise ValueError("case id patterns must be non-empty and contain no control characters")
         if len(text) > _MAX_PATTERN_CHARS:
@@ -106,6 +179,7 @@ def match_case_ids(
     *,
     unknown_label: str = "case id",
     literal: bool = False,
+    unknown_hint: str | None = None,
 ) -> list[str]:
     """Return known ids matching any pattern, in ``known_ids`` order.
 
@@ -131,8 +205,15 @@ def match_case_ids(
     if unmatched:
         unique = list(dict.fromkeys(unmatched))
         noun = unknown_label if len(unique) == 1 else f"{unknown_label}s"
-        known_text = ", ".join(known) if known else "(none)"
-        raise ValueError(f"Unknown {noun}: {', '.join(unique)}. Known case ids: {known_text}")
+        if not known:
+            known_text = "(none)"
+        elif len(known) <= _MAX_KNOWN_IDS_SHOWN:
+            known_text = ", ".join(known)
+        else:
+            shown = ", ".join(known[:_MAX_KNOWN_IDS_SHOWN])
+            known_text = f"{shown}, ... ({len(known)} total)"
+        hint = f" ({unknown_hint})" if unknown_hint else ""
+        raise ValueError(f"Unknown {noun}: {', '.join(unique)}{hint}. Known case ids: {known_text}")
     return [case_id for case_id in known if case_id in selected]
 
 
@@ -161,6 +242,28 @@ def _expected_case_ids(result: Mapping[str, Any]) -> list[str]:
     return [case_id for case_id in raw if isinstance(case_id, str) and case_id]
 
 
+def _recorded_skill_name(result: Mapping[str, Any]) -> str | None:
+    raw = result.get("skill_name")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    target = result.get("publication_target")
+    nested = target.get("skill_name") if isinstance(target, Mapping) else None
+    if isinstance(nested, str) and nested.strip():
+        return nested.strip()
+    return None
+
+
+def _recorded_dataset_digest(result: Mapping[str, Any]) -> str | None:
+    raw = result.get("dataset_digest")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    identity = result.get("comparison_identity")
+    nested = identity.get("dataset_digest") if isinstance(identity, Mapping) else None
+    if isinstance(nested, str) and nested.strip():
+        return nested.strip()
+    return None
+
+
 def _mapping_get(value: object, key: str) -> object:
     return value.get(key) if isinstance(value, Mapping) else None
 
@@ -173,6 +276,24 @@ def _is_valid_case_id(case_id: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _real_subpath(root: Path, *parts: str) -> Path | None:
+    """Return ``root / parts`` only when every component is a real directory inside ``root``."""
+    if not _is_real_directory(root):
+        return None
+    current = root
+    for part in parts:
+        if not part or part in {".", ".."} or "/" in part or "\\" in part:
+            return None
+        current = current / part
+        if not _is_real_directory(current):
+            return None
+    try:
+        current.resolve(strict=True).relative_to(root.resolve(strict=True))
+    except (OSError, ValueError):
+        return None
+    return current
 
 
 def _agent_dir(run_dir: Path, name: str, payload: Mapping[str, Any]) -> Path | None:
@@ -190,20 +311,12 @@ def _agent_dir(run_dir: Path, name: str, payload: Mapping[str, Any]) -> Path | N
     else:
         candidate = run_dir / name
     try:
-        root = run_dir.resolve(strict=True)
         relative = candidate.relative_to(run_dir)
-    except (OSError, ValueError):
+    except ValueError:
         return None
     if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
         return None
-    for index in range(1, len(relative.parts) + 1):
-        if not _is_real_directory(run_dir / Path(*relative.parts[:index])):
-            return None
-    try:
-        candidate.resolve(strict=True).relative_to(root)
-    except (OSError, ValueError):
-        return None
-    return candidate
+    return _real_subpath(run_dir, *relative.parts)
 
 
 def _pass_threshold(payload: Mapping[str, Any], result: Mapping[str, Any]) -> float:
@@ -233,7 +346,13 @@ def _rebuilt_with_skill_cases(
     counted as one passing attempt per step.
     """
     from skillevaluator.tier3.attempt_verdict import attempt_verdict
-    from skillevaluator.tier3.case_summary import _SAFE_TRIAL, _evaluation_failed, _load_json, _trial_case_id
+    from skillevaluator.tier3.case_summary import (
+        _MAX_TRIAL_PATHS_SCANNED,
+        _SAFE_TRIAL,
+        _evaluation_failed,
+        _load_json,
+        _trial_case_id,
+    )
     from skillevaluator.tier3.harbor.collector import _logical_attempt_rewards, _overall_score
     from skillevaluator.tier3.harbor.report_data import logical_trial_reward_groups
 
@@ -242,11 +361,14 @@ def _rebuilt_with_skill_cases(
     def case(case_id: str) -> dict[str, Any]:
         return cases.setdefault(case_id, {"attempts": []})
 
-    trials = agent_dir / "with-skill" / "trials" if agent_dir is not None else None
+    trials = _real_subpath(agent_dir, "with-skill", "trials") if agent_dir is not None else None
     rows: list[dict[str, Any]] = []
-    if trials is not None and _is_real_directory(trials):
-        for trial in sorted(trials.iterdir()):
-            if not _SAFE_TRIAL.fullmatch(trial.name) or not _is_real_directory(trial):
+    if trials is not None:
+        for entry in sorted(islice(trials.iterdir(), _MAX_TRIAL_PATHS_SCANNED)):
+            if not _SAFE_TRIAL.fullmatch(entry.name) or entry.name in {".", ".."}:
+                continue
+            trial = _real_subpath(trials, entry.name)
+            if trial is None:
                 continue
             reward = _load_json(trial / "reward.json", root=agent_dir)
             if not isinstance(reward, Mapping):
@@ -268,13 +390,14 @@ def _rebuilt_with_skill_cases(
             for step, row in enumerate(group)
         ]
         for logical in _logical_attempt_rewards(logical_rows):
-            # Score the attempt the way the collector does, so metric-only rewards count.
+            # Score the attempt the way the collector does, rounding before comparing with threshold.
             score = _overall_score(logical)
             if score is None:
                 continue
+            rounded = round(score, 4)
             attempts = case(case_id)["attempts"]
-            verdict = attempt_verdict(score, threshold, reward=logical)
-            attempts.append({"attempt": len(attempts) + 1, "score": round(score, 4), "passed": verdict.passed})
+            verdict = attempt_verdict(rounded, threshold, reward=logical)
+            attempts.append({"attempt": len(attempts) + 1, "score": rounded, "passed": verdict.passed})
 
     failures = _mapping_get(payload.get("trial_failures"), "with_skill")
     errored: dict[str, int] = {}
@@ -284,8 +407,8 @@ def _rebuilt_with_skill_cases(
             continue
         case_id = trial_name.split("__", 1)[0]
         if trials is not None and _SAFE_TRIAL.fullmatch(trial_name) and trial_name not in {".", ".."}:
-            trial = trials / trial_name
-            if _is_real_directory(trial):
+            trial = _real_subpath(trials, trial_name)
+            if trial is not None:
                 case_id = _trial_case_id(trial, _load_json(trial / "reward.json", root=agent_dir))
         errored[case_id] = errored.get(case_id, 0) + 1
     for case_id, count in errored.items():
@@ -297,7 +420,7 @@ def _rebuilt_with_skill_cases(
 def _with_skill_cases(
     run_dir: Path, name: str, agent_payload: Mapping[str, Any], result: Mapping[str, Any]
 ) -> tuple[str, Mapping[str, Any]]:
-    """Return ``skipped`` or ``ran`` and the with-skill case map for one agent.
+    """Return ``skipped``, ``budget_exhausted``, or ``ran`` and the with-skill case map.
 
     The retained pass@k case summary is canonical. Only when it is missing or
     truncated are outcomes rebuilt from the agent's trials under ``run_dir``,
@@ -306,7 +429,10 @@ def _with_skill_cases(
     conditions = agent_payload.get("conditions")
     with_condition = conditions.get("with_skill") if isinstance(conditions, Mapping) else None
     status = with_condition.get("execution_status") if isinstance(with_condition, Mapping) else None
+    skip_reason = with_condition.get("skip_reason") if isinstance(with_condition, Mapping) else None
     if status == "skipped":
+        if skip_reason == "budget_exhausted":
+            return "budget_exhausted", {}
         return "skipped", {}
     variant = _mapping_get(agent_payload.get("pass_at_k"), "with_skill")
     published = _mapping_get(variant, "cases")
@@ -320,13 +446,18 @@ def _with_skill_cases(
     return "ran", rebuilt
 
 
-def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[str]:
-    """Return with-skill cases that failed, errored, or were unscored.
+def read_rerun_source(
+    run_dir: Path,
+    agents: str | Sequence[str] | None,
+    *,
+    expected_skill_name: str | None = None,
+) -> RerunSource:
+    """Validate a retained run and extract its failed, errored, or unscored with-skill cases.
 
     ``agents`` limits the read to one agent or several, each of which must be
     in the run. ``None`` unions every agent that ran a with-skill arm. Passed
-    cases and extra cases are omitted. Expected case ids missing from every
-    ran arm are unscored and included.
+    cases and extra cases are omitted. Expected case ids missing from any
+    selected arm (including a budget-exhausted arm) are unscored and included.
     """
     from skillevaluator.tier3.history import _read
     from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
@@ -339,6 +470,13 @@ def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[s
         raise ValueError(f"Retained run {run_dir.name} is unreadable") from exc
     if result_error:
         raise ValueError(f"Retained run {run_dir.name} has a missing or corrupt result.json")
+
+    recorded_skill = _recorded_skill_name(result)
+    if expected_skill_name and recorded_skill and recorded_skill != expected_skill_name:
+        raise ValueError(
+            f"Retained run {run_dir.name} is for skill {recorded_skill!r}, not {expected_skill_name!r}"
+        )
+
     agents_payload = result.get("agents")
     if not isinstance(agents_payload, dict):
         agents_payload = {}
@@ -357,6 +495,8 @@ def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[s
         names = list(discovered)
 
     ran_maps: list[Mapping[str, Any]] = []
+    ran_count = 0
+    budget_denied_count = 0
     for name in names:
         payload = agents_payload.get(name)
         if not isinstance(payload, Mapping):
@@ -367,9 +507,16 @@ def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[s
             raise ValueError(f"Retained run {run_dir.name} has unreadable case outcomes for {name}") from exc
         if state == "skipped":
             continue
+        if state == "budget_exhausted":
+            budget_denied_count += 1
+            ran_maps.append({})
+            continue
+        ran_count += 1
         ran_maps.append(cases)
     if not ran_maps:
         raise ValueError(f"Run {run_dir.name} has no with-skill case outcomes to rerun")
+    if ran_count == 0 and budget_denied_count > 0:
+        raise ValueError(f"Run {run_dir.name} has no with-skill case outcomes to rerun: budget exhausted")
 
     expected = _expected_case_ids(result)
     expected_set = set(expected)
@@ -404,26 +551,112 @@ def failed_case_ids(run_dir: Path, agents: str | Sequence[str] | None) -> list[s
     failed = [case_id for case_id in failed if _is_valid_case_id(case_id)]
     if not failed:
         raise ValueError(f"No failed, errored, or unscored with-skill cases in run {run_dir.name}")
-    return failed
+    recorded_run_id = result.get("run_id")
+    run_id = recorded_run_id if isinstance(recorded_run_id, str) and recorded_run_id.strip() else run_dir.name
+    return RerunSource(
+        run_id=run_id,
+        run_dir=run_dir,
+        failed_ids=failed,
+        expected_case_ids=expected,
+        skill_name=recorded_skill,
+        dataset_digest=_recorded_dataset_digest(result),
+    )
+
+
+def failed_case_ids(
+    run_dir: Path,
+    agents: str | Sequence[str] | None,
+    *,
+    expected_skill_name: str | None = None,
+) -> list[str]:
+    """Return with-skill cases that failed, errored, or were unscored."""
+    return read_rerun_source(run_dir, agents, expected_skill_name=expected_skill_name).failed_ids
 
 
 def _is_real_directory(path: Path) -> bool:
+    from skillevaluator.tier3.results_location import _path_is_link_or_reparse
+
     try:
         metadata = path.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(metadata.st_mode) and not stat.S_ISLNK(metadata.st_mode)
+    return stat.S_ISDIR(metadata.st_mode) and not _path_is_link_or_reparse(path, metadata)
+
+
+def _is_real_file(path: Path) -> bool:
+    from skillevaluator.tier3.results_location import _path_is_link_or_reparse
+
+    try:
+        metadata = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(metadata.st_mode) and not _path_is_link_or_reparse(path, metadata)
+
+
+def _is_link(path: Path) -> bool:
+    from skillevaluator.tier3.results_location import _path_is_link_or_reparse
+
+    try:
+        metadata = path.lstat()
+    except OSError:
+        return False
+    return _path_is_link_or_reparse(path, metadata)
+
+
+def _has_legacy_summary_layout(candidate: Path) -> bool:
+    """Return whether an unmarked run directory holds pre-result.json agent summaries."""
+    if not _is_real_file(candidate / "run_config.json"):
+        return False
+    try:
+        children = list(islice(candidate.iterdir(), 64))
+    except OSError:
+        return False
+    for child in children:
+        if child.name.startswith(("_", ".")) or not _is_real_directory(child):
+            continue
+        if _is_real_file(child / "summary.json"):
+            return True
+        with_skill = _real_subpath(child, "with-skill")
+        if with_skill is not None and _is_real_file(with_skill / "summary.json"):
+            return True
+    return False
+
+
+def _is_legacy_run_dir(candidate: Path) -> bool:
+    from skillevaluator.tier3.results_location import GENERATED_OUTPUT_MARKER, run_directory_sort_key
+
+    if os.path.lexists(candidate / GENERATED_OUTPUT_MARKER):
+        return False
+    if run_directory_sort_key(candidate, require_completed_result=True) is not None:
+        return True
+    return _has_legacy_summary_layout(candidate)
+
+
+def _is_interrupted_run_dir(candidate: Path) -> bool:
+    from skillevaluator.tier3.results_location import GENERATED_OUTPUT_MARKER, _run_timestamp_parts
+
+    if os.path.lexists(candidate / GENERATED_OUTPUT_MARKER):
+        return True
+    if _is_real_file(candidate / "run_config.json"):
+        return True
+    if any(os.path.lexists(candidate / name) for name in _INTERRUPTED_RUN_ARTIFACTS):
+        return True
+    return _run_timestamp_parts(candidate.name) is not None
 
 
 def _require_retained_dir(candidate: Path, requested: str) -> Path:
     if not _is_real_directory(candidate):
         raise ValueError(f"Retained run not found: {requested}")
     result = candidate / "result.json"
-    try:
-        metadata = result.lstat()
-    except OSError as exc:
-        raise ValueError(f"Retained run not found: {requested}") from exc
-    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+    if not os.path.lexists(result):
+        if _is_legacy_run_dir(candidate):
+            raise ValueError(
+                f"Retained run {requested} predates the result.json format and cannot be used with --rerun-failed"
+            )
+        if _is_interrupted_run_dir(candidate):
+            raise ValueError(f"Retained run {requested} is incomplete or was interrupted (missing result.json)")
+        raise ValueError(f"Retained run not found: {requested}")
+    if not _is_real_file(result):
         raise ValueError(f"Retained run not found: {requested}")
     return candidate
 
@@ -448,27 +681,44 @@ def _failed_before_execution(run_dir: Path) -> bool:
     return error is None and result.get("execution_status") == "failed" and not result.get("agents")
 
 
+def _resolve_latest_retained_run(results_root: Path, *, exclude: Path | None = None) -> Path:
+    from skillevaluator.tier3.results_location import ordered_run_directories
+
+    for candidate in ordered_run_directories(results_root, completed_only=True):
+        if exclude is not None and _same_directory(candidate, exclude):
+            continue
+        if not _is_real_file(candidate / "result.json"):
+            continue
+        if _failed_before_execution(candidate):
+            continue
+        return candidate
+    raise ValueError(f"No completed retained run found under {results_root}")
+
+
 def resolve_retained_run(results_root: Path, requested: str, *, exclude: Path | None = None) -> Path:
     """Resolve ``latest``, a run id under ``results_root``, or a filesystem path.
 
-    ``latest`` is the newest completed retained run that ran at least one
-    agent, skipping ``exclude`` (the run being started) and runs that failed
-    before execution. Symlinked run directories are rejected.
+    ``latest`` is the newest completed retained run with a root ``result.json``
+    that ran at least one agent, skipping ``exclude`` (the run being started),
+    legacy pre-result runs, and runs that failed before execution. The path of
+    the ``latest`` link itself is accepted as meaning ``latest`` under its
+    parent directory. Other symlinked run directories are rejected.
     """
-    from skillevaluator.tier3.results_location import ordered_run_directories
-
     text = requested.strip()
     if text == "latest":
-        for candidate in ordered_run_directories(results_root, completed_only=True):
-            if exclude is not None and _same_directory(candidate, exclude):
-                continue
-            if _failed_before_execution(candidate):
-                continue
-            return candidate
-        raise ValueError(f"No completed retained run found under {results_root}")
+        return _resolve_latest_retained_run(results_root, exclude=exclude)
     if text not in {".", ".."} and "/" not in text and "\\" not in text and Path(text).name == text:
         return _require_retained_dir(results_root / text, requested)
-    candidate = Path(text).expanduser()
+    try:
+        candidate = Path(text).expanduser()
+    except RuntimeError as exc:
+        raise ValueError(f"Retained run not found: {requested}") from exc
     if not candidate.is_absolute():
         candidate = Path.cwd() / candidate
+    if candidate.name == "latest" and _is_link(candidate):
+        parent = candidate.parent
+        if _is_real_directory(parent):
+            same_root = _same_directory(parent, results_root)
+            return _resolve_latest_retained_run(parent, exclude=exclude if same_root else None)
+        raise ValueError(f"Retained run not found: {requested}")
     return _require_retained_dir(candidate, requested)

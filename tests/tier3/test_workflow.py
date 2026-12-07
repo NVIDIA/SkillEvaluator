@@ -801,7 +801,7 @@ def test_gke_workflow_resolves_env_vars_and_enforces_precedence_before_preflight
 )
 def test_tier3_cli_selector_overrides_the_config_selector(skill, configured, config_selector, flags):
     _dataset(skill)
-    (skill / "evals" / "config.yml").write_text(f"schema_version: 1\nharbor:\n  {config_selector}\n")
+    (skill / "evals" / "config.yml").write_text(f"schema_version: 1\nharbor:\n  {config_selector}\n", encoding="utf-8")
 
     result = CliRunner().invoke(_command(), [str(skill), "--progress", "off", *flags])
 

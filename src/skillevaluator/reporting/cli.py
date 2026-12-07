@@ -61,6 +61,7 @@ from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, T
 from skillevaluator.reporting.tier2_views import tier2_target_label
 from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -485,6 +486,11 @@ class CLIReporter(ReporterBase):
         render_declarative_coverage(console, agent_eval.get("agents"))
         if agent_eval.get("baseline"):
             console.print(escape_markup(baseline_description(agent_eval["baseline"])))
+        selection = agent_eval.get("case_selection") or (
+            agent_eval["summary"].get("case_selection") if isinstance(agent_eval.get("summary"), dict) else None
+        )
+        if selection_line := partial_case_selection_line(selection):
+            console.print(f"  [yellow]{escape_markup(selection_line)}[/yellow]")
         verdict = agent_eval.get("verdict", "unknown")
         best_agent = agent_eval.get("best_agent")
         multiple_agents = isinstance(agent_eval.get("agents_run"), list) and len(agent_eval["agents_run"]) > 1

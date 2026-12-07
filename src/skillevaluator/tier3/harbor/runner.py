@@ -105,6 +105,7 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_JUDGE_MODEL_ENV_VARS,
     _VERIFIER_RETRY_ENV_VARS,
     _native_entry_id,
+    _native_verifier_build_contexts,
     _prevalidate_baseline_skill_candidates,
     _read_regular_evals_file,
     build_eval_base_image,
@@ -2086,6 +2087,7 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     environment = {
         "SKILL_EVAL_LLM_PROVIDER": config.provider,
         "SKILL_EVAL_LLM_MODEL": config.model,
+        "SKILL_EVAL_LLM_REASONING_MODEL": getattr(config, "reasoning_model", None) or "",
     }
     environment.update(
         {
@@ -3169,13 +3171,16 @@ def _judge_model_config(
         model = provider.model
         source = "SKILL_EVAL_LLM_MODEL" if os.environ.get("SKILL_EVAL_LLM_MODEL", "").strip() else "provider default"
         override_applied = False
+    # Use the configured reasoning identity only for requests to that deployment,
+    # including when a judge override explicitly selects it.
+    capability = (getattr(provider, "reasoning_model", None) or model) if model == provider.model else model
     configuration = {
         "enabled": True,
         "provider": provider.provider,
         "model": model,
         "source": source,
         "override_applied": override_applied,
-        "reasoning_effort": effective_reasoning_effort(provider.provider, model, JUDGE_REASONING_EFFORT),
+        "reasoning_effort": effective_reasoning_effort(provider.provider, capability, JUDGE_REASONING_EFFORT),
     }
     if character_facts := provider_env.get("SKILL_EVAL_JUDGE_CHARACTER_FACTS"):
         configuration["character_facts"] = character_facts
@@ -3616,7 +3621,7 @@ def _select_staged_cases(
     selected_selectors: Sequence[str],
     *,
     policy: str,
-    source_run: str | None = None,
+    source_run: str | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Keep ``selected_selectors`` and describe the selection.
 
@@ -3634,8 +3639,48 @@ def _select_staged_cases(
         "selected_ids": [case_id_by_task_selector[selector] for selector in selected],
     }
     if source_run is not None:
-        record["source_run"] = source_run
+        record["source_run"] = dict(source_run) if isinstance(source_run, Mapping) else source_run
     return record
+
+
+def _staged_dataset_digest(run_dir: Path, *, fallback_task_ids: list[str]) -> str | None:
+    """Compute the current staged dataset digest without writing the snapshot file."""
+    try:
+        entries = load_staged_harbor_dataset(run_dir)
+        if getattr(entries, "_report_truncation", None):
+            return None
+        if not entries:
+            entries = [{"id": task_id} for task_id in fallback_task_ids]
+        snapshot = build_dataset_snapshot(entries, evaluator_version=__version__)
+    except (DatasetSnapshotContractError, MemoryError, OSError, RecursionError, TypeError, UnicodeError, ValueError):
+        return None
+    digest = snapshot.get("dataset_digest")
+    return digest if isinstance(digest, str) and digest else None
+
+
+def _rerun_dataset_drift_note(
+    source_expected: Sequence[str],
+    source_digest: str | None,
+    current_ids: Sequence[str],
+    current_digest: str | None,
+) -> str | None:
+    """Summarize dataset drift between a rerun's source run and the current dataset."""
+    notes: list[str] = []
+    if source_expected:
+        source_set = set(source_expected)
+        current_set = set(current_ids)
+        added = [case_id for case_id in current_ids if case_id not in source_set]
+        removed = [case_id for case_id in source_expected if case_id not in current_set]
+        if added:
+            noun = "case" if len(added) == 1 else "cases"
+            verb = "was" if len(added) == 1 else "were"
+            notes.append(f"{len(added)} {noun} added since source run {verb} not part of it")
+        if removed:
+            noun = "case" if len(removed) == 1 else "cases"
+            notes.append(f"{len(removed)} {noun} removed since source run")
+    if not notes and source_digest and current_digest and current_digest != source_digest:
+        notes.append("dataset digest changed since source run")
+    return "; ".join(notes) if notes else None
 
 
 def _limit_staged_cases(
@@ -5908,8 +5953,8 @@ def _run_harbor_eval_impl(
     max_agents = max_agents if max_agents is not None else harbor_config.get("max_agents", len(agents))
     from skillevaluator.tier3.case_selection import (
         active_case_selection,
-        failed_case_ids,
         match_case_ids,
+        read_rerun_source,
         resolve_retained_run,
     )
 
@@ -6753,8 +6798,27 @@ def _run_harbor_eval_impl(
                 )
             elif requested_rerun is not None:
                 source = resolve_retained_run(run_dir.parent, requested_rerun, exclude=run_dir)
-                failed_ids = failed_case_ids(source, agents)
-                matched = set(match_case_ids(failed_ids, known_ids, unknown_label="failed case id", literal=True))
+                source_info = read_rerun_source(source, agents, expected_skill_name=publication_name)
+                matched = set(
+                    match_case_ids(
+                        source_info.failed_ids,
+                        known_ids,
+                        unknown_label="failed case id",
+                        literal=True,
+                        unknown_hint="the dataset changed since that run",
+                    )
+                )
+                current_full_digest = (
+                    _staged_dataset_digest(run_dir, fallback_task_ids=known_ids)
+                    if source_info.dataset_digest
+                    else None
+                )
+                drift_note = _rerun_dataset_drift_note(
+                    source_info.expected_case_ids,
+                    source_info.dataset_digest,
+                    known_ids,
+                    current_full_digest,
+                )
                 selected_selectors = [selector for selector in all_task_selectors if all_case_ids[selector] in matched]
                 case_selection = _select_staged_cases(
                     all_task_selectors,
@@ -6762,12 +6826,14 @@ def _run_harbor_eval_impl(
                     staged_task_paths,
                     selected_selectors,
                     policy="rerun_failed",
-                    source_run=source.name,
+                    source_run=source_info.source_run_record(),
                 )
                 detail = (
                     f"running {case_selection['selected']} of {case_selection['total']} cases "
-                    f"(rerun_failed from {source.name})"
+                    f"(rerun_failed from {source_info.run_id})"
                 )
+                if drift_note:
+                    detail = f"{detail}; {drift_note}"
             else:
                 assert requested_patterns is not None
                 matched = set(match_case_ids(requested_patterns, known_ids))
@@ -6786,6 +6852,11 @@ def _run_harbor_eval_impl(
         expected_task_selectors = selected_selectors
         expected_case_id_by_task_selector = {selector: all_case_ids[selector] for selector in expected_task_selectors}
         staged_task_paths = [path for path in staged_task_paths if path.name in expected_case_id_by_task_selector]
+        for agent_emitted in emitted_tasks.values():
+            for arm_key, arm_paths in list(agent_emitted.items()):
+                agent_emitted[arm_key] = tuple(
+                    path for path in arm_paths if path.name in expected_case_id_by_task_selector
+                )
         run_config["case_selection"] = case_selection
         reporter.emit(ProgressEvent(stage="case-selection", state="complete", detail=detail))
 
@@ -6809,7 +6880,20 @@ def _run_harbor_eval_impl(
         identity_digest = identity_dataset_digest(
             next(iter(baseline_task_dirs.values()), ()), planted_canary=planted_canary
         )
-        task_tree_digest = baseline_task_tree_digest(baseline_task_dirs, planted_canary=planted_canary)
+        verifier_contexts = {}
+        if task_source == "native_harbor" and grading_mode == "custom_only":
+            selected_paths = set(staged_task_paths)
+            verifier_contexts = {
+                task_dir: _native_verifier_build_contexts(task_dir)
+                for task_dirs in baseline_task_dirs.values()
+                for task_dir in task_dirs
+                if task_dir in selected_paths
+            }
+        task_tree_digest = baseline_task_tree_digest(
+            baseline_task_dirs,
+            planted_canary=planted_canary,
+            verifier_contexts_by_task=verifier_contexts,
+        )
     except (OSError, UnicodeError, ValueError) as exc:
         return _persist_pre_execution_failure([f"could not record baseline task identity: {exc}"])
     run_config["baseline_task_tree_digest"] = task_tree_digest

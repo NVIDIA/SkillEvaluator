@@ -579,3 +579,193 @@ def test_truncated_rebuild_scores_metric_only_rewards(tmp_path: Path) -> None:
     _set_truncated_agent(run, _agent({}, output_dir=str(agent_dir), truncated=True), ["case-001", "case-002"])
 
     assert case_selection.failed_case_ids(run, None) == ["case-002"]
+
+
+def test_normalize_case_patterns_accepts_non_bool_ints_and_rejects_bools() -> None:
+    assert case_selection.normalize_case_patterns([1, 2, "api-*"]) == ["1", "2", "api-*"]
+    with pytest.raises(ValueError, match="list of patterns"):
+        case_selection.normalize_case_patterns([True])
+    with pytest.raises(ValueError, match="list of patterns"):
+        case_selection.normalize_case_patterns([False, "case-001"])
+
+
+def test_match_case_ids_literal_matches_exact_ids_only() -> None:
+    known = ["case-001", "case-002", "api-1"]
+    assert case_selection.match_case_ids(["case-002", "case-001"], known, literal=True) == ["case-001", "case-002"]
+    for wildcard in ("*", "case-00?", "api-*"):
+        with pytest.raises(ValueError, match=r"Unknown case id"):
+            case_selection.match_case_ids([wildcard], known, literal=True)
+
+
+def test_match_case_ids_caps_known_id_list_in_unknown_errors() -> None:
+    known = [f"case-{i:03d}" for i in range(1, 26)]
+    with pytest.raises(ValueError, match=r"Unknown case id: missing") as raised:
+        case_selection.match_case_ids(["missing"], known)
+    message = str(raised.value)
+    assert "case-001" in message
+    assert "case-020" in message
+    assert "case-021" not in message
+    assert "(25 total)" in message
+
+
+def test_read_rerun_source_validates_skill_name_and_records_traceable_metadata(tmp_path: Path) -> None:
+    run = _write_run(
+        tmp_path,
+        "20260101_120000",
+        {"opencode": _agent({"case-001": {"passed": False, "attempts": [{"passed": False}]}})},
+        expected=["case-001"],
+    )
+    payload = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    payload["skill_name"] = "other-skill"
+    payload["dataset_digest"] = "sha256:abc123"
+    (run / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"for skill 'other-skill', not 'my-skill'"):
+        case_selection.read_rerun_source(run, None, expected_skill_name="my-skill")
+
+    source = case_selection.read_rerun_source(run, None, expected_skill_name="other-skill")
+    assert source.failed_ids == ["case-001"]
+    assert source.source_run_record() == {
+        "run_id": "20260101_120000",
+        "run_dir": str(run.resolve()),
+        "dataset_digest": "sha256:abc123",
+    }
+
+
+def test_budget_exhausted_arm_counts_expected_cases_as_unscored_for_that_agent(tmp_path: Path) -> None:
+    passing = {
+        "case-001": {"passed": True, "attempts": [{"passed": True}]},
+        "case-002": {"passed": True, "attempts": [{"passed": True}]},
+    }
+    denied = _agent({}, status="skipped")
+    denied["conditions"]["with_skill"]["skip_reason"] = "budget_exhausted"
+    run = _write_run(
+        tmp_path,
+        "20260101_120000",
+        {"opencode": _agent(passing), "codex": denied},
+        expected=["case-001", "case-002"],
+    )
+
+    assert case_selection.failed_case_ids(run, ["opencode", "codex"]) == ["case-001", "case-002"]
+
+
+def test_all_budget_exhausted_arms_raise_budget_exhausted_error(tmp_path: Path) -> None:
+    denied_a = _agent({}, status="skipped")
+    denied_a["conditions"]["with_skill"]["skip_reason"] = "budget_exhausted"
+    denied_b = _agent({}, status="skipped")
+    denied_b["conditions"]["with_skill"]["skip_reason"] = "budget_exhausted"
+    run = _write_run(
+        tmp_path,
+        "20260101_120000",
+        {"opencode": denied_a, "codex": denied_b},
+        expected=["case-001", "case-002"],
+    )
+
+    with pytest.raises(ValueError, match="budget exhausted"):
+        case_selection.failed_case_ids(run, ["opencode", "codex"])
+
+
+def test_rebuilt_verdict_rounds_score_before_pass_threshold_comparison(tmp_path: Path) -> None:
+    run = _write_run(tmp_path, "20260101_120000", {})
+    agent_dir = run / "opencode"
+    # Collector rounds to 4 decimals before checking >= threshold: 0.49996 -> 0.5000 (pass), 0.49994 -> 0.4999 (fail).
+    _write_trial(agent_dir, "case-pass__1", {"overall": 0.49996, "entry_id": "case-pass"})
+    _write_trial(agent_dir, "case-fail__1", {"overall": 0.49994, "entry_id": "case-fail"})
+    _set_truncated_agent(
+        run,
+        _agent({}, output_dir=str(agent_dir), truncated=True),
+        ["case-pass", "case-fail"],
+    )
+
+    assert case_selection.failed_case_ids(run, None) == ["case-fail"]
+
+
+def test_rebuilt_trials_reject_symlinked_intermediate_components_and_cap_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.tier3 import case_summary
+
+    outside = tmp_path / "outside"
+    _write_trial(outside, "case-001__1", {"overall": 1.0, "entry_id": "case-001"})
+
+    # Symlinked with-skill directory must not be traversed.
+    run = _write_run(tmp_path / "runs", "20260101_120000", {})
+    agent_dir = run / "opencode"
+    agent_dir.mkdir(parents=True)
+    (agent_dir / "with-skill").symlink_to(outside / "with-skill", target_is_directory=True)
+    _set_truncated_agent(run, _agent({}, output_dir=str(agent_dir), truncated=True), ["case-001"])
+    # Because with-skill symlink was rejected, case-001 is unscored rather than reading the outside pass.
+    assert case_selection.failed_case_ids(run, None) == ["case-001"]
+
+    # Scan cap limits how many entries are read from trials.iterdir().
+    capped_run = _write_run(tmp_path / "capped", "20260101_120000", {})
+    capped_agent = capped_run / "opencode"
+    for idx in range(1, 5):
+        _write_trial(capped_agent, f"case-{idx:03d}__1", {"overall": 1.0, "entry_id": f"case-{idx:03d}"})
+    _set_truncated_agent(
+        capped_run,
+        _agent({}, output_dir=str(capped_agent), truncated=True),
+        ["case-001", "case-002", "case-003", "case-004"],
+    )
+    monkeypatch.setattr(case_summary, "_MAX_TRIAL_PATHS_SCANNED", 2)
+    # Only 2 of 4 passing trials can be scanned, leaving at least 2 cases unscored.
+    assert len(case_selection.failed_case_ids(capped_run, None)) >= 2
+
+
+def test_resolve_retained_run_handles_legacy_interrupted_latest_link_and_expanduser_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.tier3.results_location import GENERATED_OUTPUT_MARKER
+
+    usable = _write_run(
+        tmp_path,
+        "20260101_120000",
+        {"opencode": _agent({"case-001": {"passed": False, "attempts": [{"passed": False}]}})},
+    )
+
+    # Newer legacy completed run (no root result.json, has run_config.json + agent summary.json).
+    legacy = tmp_path / "20260102_120000"
+    (legacy / "opencode" / "with-skill").mkdir(parents=True)
+    (legacy / "run_config.json").write_text(json.dumps({"agents": {"opencode": {"model": "m"}}}), encoding="utf-8")
+    (legacy / "opencode" / "with-skill" / "summary.json").write_text(
+        json.dumps(
+            {
+                "agent": "opencode",
+                "num_trials": 1,
+                "metrics": ["goal_accuracy"],
+                "scores": {"goal_accuracy": 0.5},
+                "custom_scores": {},
+                "pass_at_k": {"pass_at_1": 0.5},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Interrupted run (marked, no result.json).
+    interrupted = tmp_path / "20260103_120000"
+    interrupted.mkdir()
+    (interrupted / GENERATED_OUTPUT_MARKER).write_text("marker", encoding="utf-8")
+
+    # latest skips both the interrupted run and the newer legacy run without result.json.
+    assert case_selection.resolve_retained_run(tmp_path, "latest") == usable
+
+    # Explicit legacy run explains it predates result.json.
+    with pytest.raises(ValueError, match=r"predates the result\.json format"):
+        case_selection.resolve_retained_run(tmp_path, legacy.name)
+
+    # Explicit interrupted run explains it is incomplete/interrupted rather than not found.
+    with pytest.raises(ValueError, match=r"incomplete or was interrupted"):
+        case_selection.resolve_retained_run(tmp_path, interrupted.name)
+
+    # The path of the `latest` symlink itself resolves as meaning latest.
+    latest_link = tmp_path / "latest"
+    latest_link.symlink_to(legacy, target_is_directory=True)
+    assert case_selection.resolve_retained_run(tmp_path, str(latest_link)) == usable
+
+    # Path.expanduser raising RuntimeError becomes "Retained run not found".
+    def _broken_expanduser(self: Path) -> Path:
+        raise RuntimeError("Could not determine home directory")
+
+    monkeypatch.setattr(Path, "expanduser", _broken_expanduser)
+    with pytest.raises(ValueError, match=r"Retained run not found: ~/missing-run"):
+        case_selection.resolve_retained_run(tmp_path, "~/missing-run")

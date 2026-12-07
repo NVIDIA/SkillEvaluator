@@ -1495,8 +1495,10 @@ def agent_eval_case_selection_issue(payload: dict[str, Any] | None) -> str | Non
         if policy == "by_id":
             ran = f"ran only {selected} of {total} cases selected by id (--case or harbor.cases)"
         elif policy == "rerun_failed":
-            source_run = selection.get("source_run")
-            source = f"run {source_run}" if isinstance(source_run, str) and source_run else "a prior run"
+            from skillevaluator.tier3.case_selection import source_run_id
+
+            source_id = source_run_id(selection.get("source_run"))
+            source = f"run {source_id}" if source_id else "a prior run"
             ran = f"reran only {selected} of {total} cases, those not passed in {source} (--rerun-failed)"
         else:
             ran = f"ran only the first {selected} of {total} cases (max_cases)"

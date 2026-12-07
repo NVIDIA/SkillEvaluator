@@ -29,31 +29,70 @@ from skillevaluator.utils.tier2_paths import is_link_or_reparse
 __all__ = ["assert_skill"]
 
 
-def _manifests_under(directory: Path) -> list[Path]:
-    """Return skill manifests under *directory*, skipping excluded and linked dirs."""
+def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
+    """Return ``(manifests, skipped)`` for a directory scan.
+
+    The walk does not follow links and does not enter ``SCAN_EXCLUDED_DIRS``
+    folders, matching folder-mode validation and the hooks. *skipped* names
+    each skill that rule leaves out: a link to a skill directory or manifest,
+    and a skill under an excluded folder that is not some skill's own fixture
+    folder (``alpha/evals/`` belongs to ``alpha``; ``skills/evals/x`` is skipped).
+    """
     found: list[Path] = []
-    pending = [directory]
+    links: list[Path] = []
+    excluded: list[Path] = []
+    pending = [(directory, _has_skill_manifest(directory))]
     while pending:
-        current = pending.pop()
+        current, inside_skill = pending.pop()
         try:
             entries = list(current.iterdir())
         except OSError:
             continue
         for entry in entries:
-            if is_link_or_reparse(entry):
-                continue
             try:
+                if is_link_or_reparse(entry):
+                    if entry.name in SKILL_MANIFEST_VARIANTS or (entry.is_dir() and _has_skill_manifest(entry)):
+                        links.append(entry)
+                    continue
                 if entry.is_dir():
                     if entry.name in SCAN_EXCLUDED_DIRS:
+                        if not inside_skill:
+                            excluded.append(entry)
                         continue
-                    pending.append(entry)
+                    pending.append((entry, inside_skill or _has_skill_manifest(entry)))
                     continue
                 if entry.is_file() and entry.name in SKILL_MANIFEST_VARIANTS:
                     found.append(entry)
             except OSError:
                 continue
     found.sort(key=lambda path: path.as_posix())
-    return found
+    skipped: list[str] = []
+    scanned = {_resolved(manifest.parent) for manifest in found}
+    for link in sorted(links, key=lambda path: path.as_posix()):
+        target = link.parent if link.name in SKILL_MANIFEST_VARIANTS else link
+        if link.name not in SKILL_MANIFEST_VARIANTS and _resolved(target) in scanned:
+            continue  # the linked skill is checked through its real path
+        skipped.append(f"{target}: linked skill not followed in a directory scan; pass the link path to check it")
+    for folder in sorted(excluded, key=lambda path: path.as_posix()):
+        manifests = _scan_manifests(folder)[0]
+        if _has_skill_manifest(folder) or manifests:
+            skipped.append(
+                f"{folder}: skills under a folder named {folder.name!r} are not checked; "
+                "the hooks and folder-mode validation skip that name too"
+            )
+    return found, skipped
+
+
+def _resolved(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
+def _manifests_under(directory: Path) -> list[Path]:
+    """Return skill manifests under *directory*, skipping excluded and linked dirs."""
+    return _scan_manifests(directory)[0]
 
 
 def _existing_target(path: Path) -> Path:
@@ -216,6 +255,29 @@ def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Pa
     for raw in paths:
         roots.extend(root for root in _roots_for_path(raw, cwd) if root not in roots)
     return roots
+
+
+def skipped_skills(paths: Sequence[str | Path], *, cwd: Path) -> list[str]:
+    """Describe skills a directory scan of *paths* leaves out.
+
+    Each line names a linked skill (links are not followed during a scan) or
+    a skill under a ``SCAN_EXCLUDED_DIRS`` folder that is not a skill's own
+    fixture folder. Files, and links named directly in *paths*, are not scans
+    and report nothing.
+    """
+    lines: list[str] = []
+    for raw in paths:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = cwd / candidate
+        candidate = _existing_target(candidate)
+        try:
+            is_dir = candidate.is_dir()
+        except OSError:
+            continue
+        if is_dir:
+            lines.extend(line for line in _scan_manifests(candidate)[1] if line not in lines)
+    return lines
 
 
 def skill_manifest(skill_root: Path) -> Path:

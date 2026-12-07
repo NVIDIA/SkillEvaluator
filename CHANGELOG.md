@@ -14,7 +14,8 @@ All notable changes to SkillEvaluator are documented in this file.
   and fails on a path that does not exist instead of checking its enclosing skill.
   Skill lookup is bounded by the project root (the pytest rootdir/working
   directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
-  manifests are ignored.
+  manifests are ignored. A directory scan does not follow symlinks or enter
+  folders the hooks skip, and warns about each skill it leaves out that way.
   `skillevaluator_paths` adds skill items only to a run that names no test
   paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
   The plugin makes no network or model call, and it collects nothing until

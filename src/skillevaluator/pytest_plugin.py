@@ -16,6 +16,7 @@ error that names the minimum.
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -194,7 +195,7 @@ class SkillCheckCollector(pytest.Collector):
         self.rootdir = rootdir
 
     def collect(self) -> Iterable[SkillCheckItem]:
-        from skillevaluator.testing import skill_manifest, skill_roots_from_paths
+        from skillevaluator.testing import skill_manifest, skill_roots_from_paths, skipped_skills
 
         roots: list[Path] = []
         empty: list[str] = []
@@ -205,6 +206,9 @@ class SkillCheckCollector(pytest.Collector):
             roots.extend(root for root in found if root not in roots)
         if empty:
             raise pytest.UsageError(f"--skillevaluator: no skills found under {', '.join(empty)}")
+        for line in skipped_skills(self.paths, cwd=self.rootdir):
+            # A skipped skill must not read as a passed one.
+            warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)
         names = _item_names(roots, self.rootdir)
         for skill_root, name in zip(roots, names, strict=True):
             yield SkillCheckItem.from_parent(

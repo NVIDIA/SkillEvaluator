@@ -12,7 +12,7 @@ import pytest
 from skillevaluator import pytest_plugin
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE
 from skillevaluator.precommit import CHECKS, run_precommit
-from skillevaluator.testing import assert_skill, nearest_skill_root, skill_roots_from_paths
+from skillevaluator.testing import assert_skill, nearest_skill_root, skill_roots_from_paths, skipped_skills
 
 REFERENCE_SKILLS = Path(__file__).resolve().parents[1] / "src" / "skillevaluator" / "tier3" / "reference_skills"
 _PLUGIN = ("-p", "no:skillevaluator", "-p", "skillevaluator.pytest_plugin")
@@ -303,6 +303,54 @@ def test_skill_roots_from_a_directory_skip_eval_fixtures(tmp_path: Path) -> None
     other = _write_skill(tmp_path / "skills", "other")
 
     assert skill_roots_from_paths([tmp_path / "skills"], cwd=tmp_path) == [skill.resolve(), other.resolve()]
+
+
+def _mixed_skill_folder(root: Path) -> Path:
+    skills = root / "skills"
+    _write_skill(skills, "good-skill")
+    _write_skill(root / "real", "linked-bad", body=_BROKEN_SKILL_MD)
+    try:
+        (skills / "linked-bad").symlink_to(root / "real" / "linked-bad", target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    _write_skill(skills / "evals", "eval-bad", body=_BROKEN_SKILL_MD)
+    _write_skill(skills / "results", "results-bad", body=_BROKEN_SKILL_MD)
+    return skills
+
+
+def test_directory_scan_warns_about_linked_and_excluded_skills(pytester: pytest.Pytester) -> None:
+    _mixed_skill_folder(pytester.path)
+
+    result = _run(pytester, "--skillevaluator", "skills", "-v")
+
+    result.assert_outcomes(passed=1, warnings=3)
+    output = result.stdout.str()
+    assert "skill::good-skill" in output
+    result.stdout.fnmatch_lines(
+        [
+            "*PytestWarning: --skillevaluator skipped *linked-bad: linked skill not followed*",
+            "*PytestWarning: --skillevaluator skipped *evals: skills under a folder named 'evals' are not checked*",
+            "*PytestWarning: --skillevaluator skipped *results: skills under a folder named 'results'*",
+        ],
+        consecutive=False,
+    )
+
+
+def test_skipped_skills_ignores_a_skills_own_fixture_folder(tmp_path: Path) -> None:
+    skills = _mixed_skill_folder(tmp_path)
+    alpha = _write_skill(skills, "alpha")
+    _write_skill(alpha / "evals" / "fixtures", "bad-fixture", body=_BROKEN_SKILL_MD)
+    (skills / "alias").symlink_to(alpha, target_is_directory=True)
+
+    lines = skipped_skills([skills], cwd=tmp_path)
+
+    assert [line.split(":", 1)[0] for line in lines] == [
+        str(skills / "linked-bad"),
+        str(skills / "evals"),
+        str(skills / "results"),
+    ]
+    assert skipped_skills([alpha], cwd=tmp_path) == []
+    assert skipped_skills([skills / "linked-bad"], cwd=tmp_path) == []
 
 
 @pytest.mark.parametrize("excluded", ["evals", ".versions"])

@@ -302,6 +302,18 @@ def test_math_and_variability():
     assert gv.summarize([])["variability"]["rate"] is None
 
 
+@pytest.mark.parametrize("denominator", [3, 6, 7, 10, 13])
+def test_wilson_interval_contains_an_observed_rate_of_zero_or_one(denominator):
+    """An observed rate of 0 or 1 stays inside its Wilson interval instead of one ulp outside it."""
+    none_seen = gv.rate(0, denominator)
+    all_seen = gv.rate(denominator, denominator)
+
+    assert none_seen["wilson_95"][0] == 0.0
+    assert none_seen["wilson_95"][0] <= none_seen["rate"] <= none_seen["wilson_95"][1]
+    assert all_seen["wilson_95"][1] == 1.0
+    assert all_seen["wilson_95"][0] <= all_seen["rate"] <= all_seen["wilson_95"][1]
+
+
 def test_behavior_pool():
     case = {"id": "mixed", "expected": {"overall": "fail", "metrics": {"behavior_check": [True, False]}}}
     reward = {

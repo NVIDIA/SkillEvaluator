@@ -612,3 +612,75 @@ def test_an_idle_poll_lists_each_folder_once_and_stats_no_file_by_path(
     assert listings == dict.fromkeys(folders, 1)
     # Only the watched folder itself is checked by path (link check, resolve).
     assert [path for path in stats if path != inside] == []
+
+
+def test_a_skill_created_on_the_first_poll_is_checked_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = tmp_path / "skills"
+    _write_skill(parent, "alpha")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            _write_skill(parent, "beta")
+
+    code = watch_loop([parent], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=3)
+
+    assert code == 0
+    assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) + ["beta"] * len(CHECKS)
+
+
+def test_a_subfolder_that_gains_a_manifest_regroups_its_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    inner = alpha / "inner"
+    inner.mkdir()
+    (inner / "notes.md").write_text("notes\n", encoding="utf-8")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            (inner / "SKILL.md").write_text(_SKILL_MD.format(name="inner"), encoding="utf-8")
+        if phase["n"] == 2:
+            _append(inner / "notes.md")
+
+    code = watch_loop([alpha], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=4)
+
+    assert code == 0
+    # notes.md now belongs to inner, so alpha's own files are unchanged and alpha
+    # waits for inner to settle, then reruns once as its enclosing skill.
+    assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 2 + ["inner"] * len(CHECKS)
+
+
+def test_an_edit_during_the_initial_run_is_checked_on_the_first_quiet_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    calls: list[tuple[str, str]] = []
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        calls.append((check, root.name))
+        if len(calls) == 1:
+            _append(alpha / "SKILL.md", "\nduring\n")
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+
+    code = watch_loop([alpha], interval=0.5, min_score=70, console=_Capture(), sleep=lambda _s: None, max_cycles=1)
+
+    assert code == 0
+    assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 2
+
+
+def test_a_folder_with_no_skills_prints_no_skills_found(tmp_path: Path) -> None:
+    console = _Capture()
+    code = watch_loop([tmp_path], interval=0.5, min_score=70, console=console, max_cycles=0)
+
+    assert code == 0
+    assert console.lines[1:] == ["no skills found"]

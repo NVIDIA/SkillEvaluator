@@ -769,9 +769,7 @@ class LLMClient:
         except ProviderConfigurationError as exc:
             raise LLMClientError(str(exc)) from exc
         if self._model:
-            reasoning_model = (
-                reasoning_model_override(self._model) if config.provider == "openai-compatible" else None
-            )
+            reasoning_model = reasoning_model_override(self._model) if config.provider == "openai-compatible" else None
             config = replace(
                 config,
                 model=self._model,
@@ -1081,9 +1079,8 @@ class LLMClient:
         raw = self.completions(system_prompt, user_prompt, response_schema=response_schema, schema_name=schema_name)
 
         cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.partition("\n")[2]
-            cleaned = cleaned.rsplit("```", 1)[0].strip()
+        if cleaned.endswith("```") and re.match(r"^`{3,}[ \t]*[\w+.-]*[ \t]*\r?\n", cleaned):
+            cleaned = cleaned.partition("\n")[2].rsplit("```", 1)[0].strip()
 
         try:
             if not json_nesting_within_limit(cleaned):

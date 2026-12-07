@@ -809,28 +809,21 @@ No other fields."""
             prompt,
         )
         expected_count = 4 if full else 1
-        required_fields = {
-            "id",
-            "question",
-            "expected_skill",
-            "expected_script",
-            "ground_truth",
-            "expected_behavior",
-        }
-        cases = _parse_reply_json(
-            text, lambda value: len(value) == expected_count and all(required_fields.issubset(case) for case in value)
-        )
-        if isinstance(cases, list):
-            for case in cases:
-                if isinstance(case, dict):
-                    if "expected_script" in case:
-                        case["expected_script"] = normalize_optional_reference(case["expected_script"])
-                    if isinstance(case.get("expected_behavior"), list):
-                        case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
-        if (
-            not isinstance(cases, list)
-            or len(cases) != expected_count
-            or any(
+        required_fields = {"id", "question", "expected_skill", "expected_script", "ground_truth", "expected_behavior"}
+
+        def is_valid_dataset(value: Any) -> bool:
+            if not isinstance(value, list) or len(value) != expected_count:
+                return False
+            try:
+                for case in value:
+                    if isinstance(case, dict):
+                        if "expected_script" in case:
+                            case["expected_script"] = normalize_optional_reference(case["expected_script"])
+                        if isinstance(case.get("expected_behavior"), list):
+                            case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
+            except TypeError:  # a non-string expected_script; reported like any other invalid dataset
+                return False
+            return not any(
                 not isinstance(case, dict)
                 or not required_fields.issubset(case)
                 or not isinstance(case["id"], str)
@@ -841,9 +834,11 @@ No other fields."""
                 or not case["ground_truth"].strip()
                 or not isinstance(case["expected_behavior"], list)
                 or any(not isinstance(behavior, str) or not behavior.strip() for behavior in case["expected_behavior"])
-                for case in cases
+                for case in value
             )
-        ):
+
+        cases = _parse_reply_json(text, is_valid_dataset)
+        if not is_valid_dataset(cases):
             raise ValueError(
                 "provider returned an invalid one-case dataset"
                 if not full
@@ -1395,9 +1390,13 @@ Return ONLY the refined JSON array. No other text."""
             prompt,
         )
         input_ids = {case.get("id") for case in cases}
-        refined = _parse_reply_json(
-            text, lambda value: any(isinstance(case.get("id"), str) and case["id"] in input_ids for case in value)
-        )
+
+        def has_requested_case(value: list[dict[str, Any]]) -> bool:
+            # Duplicate ids are dropped below, so a list helps only if it holds a requested id exactly once.
+            ids = [case.get("id") for case in value if isinstance(case.get("id"), str)]
+            return any(ids.count(case_id) == 1 for case_id in ids if case_id in input_ids)
+
+        refined = _parse_reply_json(text, has_requested_case)
         if not isinstance(refined, list) or any(not isinstance(case, dict) for case in refined):
             raise ValueError("refinement output must be a list of case objects")
 

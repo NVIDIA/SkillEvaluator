@@ -820,8 +820,11 @@ _REPLY_CASE = {
 _REPLY = json.dumps([_REPLY_CASE])
 _REPLY_WITH_FENCE = json.dumps([{**_REPLY_CASE, "expected_behavior": ["The agent shows:\n```bash\nls -la\n```"]}])
 _OTHER_REPLY = json.dumps([{**_REPLY_CASE, "id": "case-2", "question": "Do other work."}])
-_METADATA_THEN_REPLY = f'```text\n[{{"item": "bolt"}}]\n```\n```json\n{_REPLY}\n```'
+_METADATA_THEN_REPLY = f'```text\n[{{"id": "bolt"}}]\n```\n```json\n{_REPLY}\n```'
 _TWO_CASE_REPLY = json.dumps([_REPLY_CASE, {**_REPLY_CASE, "id": "case-2"}])
+_BLANK_REPLY = json.dumps([{**_REPLY_CASE, "question": " "}])
+_INT_SCRIPT_REPLY = json.dumps([{**_REPLY_CASE, "expected_script": 5}])
+_DUP_REPLY = json.dumps([_REPLY_CASE, _REPLY_CASE])
 _EXAMPLE_THEN_REPLY = f"Shape:\n```json\n{{}}\n```\nCases:\n```json\n{_REPLY}\n```"
 
 
@@ -863,6 +866,11 @@ def _fake_llm_reply(monkeypatch, reply: str) -> None:
         pytest.param(f"See note [1].\n```json\n{_REPLY_WITH_FENCE}\n```", True, id="backticks-inside-json-string"),
         pytest.param(f"```json\n[]\n```\n```json\n[1]\n```\n```json\n{_REPLY}\n```", True, id="non-case-lists-skipped"),
         pytest.param(f"{_METADATA_THEN_REPLY}\n```json\n{_TWO_CASE_REPLY}\n```", True, id="non-matching-lists-skipped"),
+        pytest.param(
+            f"```json\n{_REPLY}\n```\n```json\n{_BLANK_REPLY}\n```\n```json\n{_INT_SCRIPT_REPLY}\n```",
+            True,
+            id="invalid-case-lists-skipped",
+        ),
         pytest.param(f"{_REPLY}\n{_REPLY}", False, id="two-arrays-ambiguous"),
         pytest.param(f"```json\n{_REPLY}\n```\n```json\n{_OTHER_REPLY}\n```", False, id="two-fenced-arrays-ambiguous"),
         pytest.param(f"```json\n{_REPLY}\n```\n```json\n{_REPLY}\n```", False, id="repeated-fenced-array-ambiguous"),
@@ -897,6 +905,10 @@ def test_llm_generation_reads_cases_from_reply_shapes(tmp_path, monkeypatch, rep
         pytest.param(f"```JSON\n{_REPLY}\n```", id="uppercase-fence"),
         pytest.param(_EXAMPLE_THEN_REPLY, id="object-example-then-fenced-array"),
         pytest.param(_METADATA_THEN_REPLY, id="metadata-list-then-array"),
+        pytest.param(
+            f'```json\n{_REPLY}\n```\n```json\n{_DUP_REPLY}\n```\n```json\n[{{"id": ["x"]}}]\n```',
+            id="duplicate-or-unhashable-id-lists-skipped",
+        ),
     ],
 )
 def test_llm_refinement_reads_cases_from_fenced_reply(monkeypatch, reply):

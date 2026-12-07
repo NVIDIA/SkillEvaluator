@@ -435,6 +435,8 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
         ("## Notes & **Behaviors**", "behaviors"),
         ("## Notes and **Negative Cases**", "negatives"),
         ("## _Notes_ and `questions`", "questions"),
+        ("## Notes: counter_example formatting", "notes"),
+        ("## Notes: `counter_example` formatting", "notes"),
         ("## Behaviors", "behaviors"),
         ("## Behaviours", "behaviors"),
         ("## Negative Cases", "negatives"),
@@ -464,6 +466,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         ("## Notes / **Questions**", "How many words are in the first line?", "prompt"),
         ("## Notes & **Behaviors**", "The response names the first word.", "assertions"),
         ("## Notes and **Negative Cases**", "What is the capital of Peru?", "negative"),
+        ("## Notes: counter_example formatting", "Use the house style.", "notes"),
     ],
 )
 def test_main_saves_the_prompt_and_assertions_from_eval_sections(tmp_path, extra_args, heading, line, field):
@@ -491,6 +494,7 @@ def test_main_saves_the_prompt_and_assertions_from_eval_sections(tmp_path, extra
         assert [case["prompt"] for case in cases if case["id"].endswith("-neg-001")] == ([line] if extra_args else [])
     else:
         assert cases[0]["prompt"] == "Use demo to count the words in supplied text"
+        assert line not in [case["prompt"] for case in cases]
 
 
 def test_force_write_failure_preserves_existing_dataset(tmp_path, monkeypatch):

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.reporting.run_status import Status, resolve_run_status
 
@@ -81,6 +83,43 @@ def test_report_surfaces_share_failure_precedence():
     assert html_data["results"][0]["status"] == "failed"
     sarif = json.loads(SARIFReporter().render_all([result]))
     assert sarif["runs"][0]["properties"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("name", "metadata", "heading", "failed", "incomplete"),
+    [
+        ("AGENT_EVAL", {"agent_eval": {"verdict": "fail", "summary": {"verdict": "fail"}}}, "### ❌ AGENT_EVAL", 1, 0),
+        (
+            "AGENT_EVAL",
+            {"agent_eval": {"verdict": "inconclusive", "summary": {"verdict": "inconclusive"}}},
+            "### ⚠️ INCOMPLETE AGENT_EVAL",
+            0,
+            1,
+        ),
+        ("QUALITY", {"quality_scores": {"grade": "B"}, "confirmed_failure": True}, "### ❌ B QUALITY", 1, 0),
+    ],
+    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure"],
+)
+def test_markdown_counts_a_result_stored_as_passed_by_its_status(name, metadata, heading, failed, incomplete):
+    from skillevaluator.reporting.html import HTMLReporter
+    from skillevaluator.reporting.markdown import MarkdownReporter
+
+    schema = ValidationResult(validator_name="SCHEMA")
+    schema.add_success("schema", "Schema passed")
+    # Stored as passed: a completed Tier 3 run whatever its verdict, and a graded result with a confirmed failure.
+    result = ValidationResult(validator_name=name)
+    result.add_success(name.lower(), f"{name} complete")
+    result.metadata.update(metadata)
+
+    markdown = MarkdownReporter().render_all([schema, result])
+    html = HTMLReporter().render_all([schema, result])
+    embedded = re.search(r'<script id="report-data" type="application/json">(.*?)</script>', html, re.DOTALL)
+    assert embedded is not None
+    assert json.loads(embedded.group(1))["summary"]["passed_count"] == 1
+    assert "| ✅ Passed | 1 |" in markdown
+    assert f"| ❌ Failed | {failed} |" in markdown
+    assert f"| ⚠️ Incomplete | {incomplete} |" in markdown
+    assert heading in markdown.splitlines()
 
 
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():

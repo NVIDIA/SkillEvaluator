@@ -44,6 +44,9 @@ All notable changes to SkillEvaluator are documented in this file.
   prose. Generation no longer falls back to template cases for these replies,
   and `--refine` no longer template-refines every case while reporting an
   LLM refinement. A reply with no single clear JSON value still fails as before.
+- Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
+  answer instead of silently accepting the first object. A single fenced answer
+  followed by explanatory prose remains accepted.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -214,6 +217,14 @@ All notable changes to SkillEvaluator are documented in this file.
   property, or a property with a null `description`. It stopped with a
   traceback instead, so no operations were listed. A boolean schema is listed
   as `"schema": true` or `"schema": false`, as for parameters.
+- The Markdown report's Passed count and result headings follow each result's
+  status. A completed Tier 3 run with a FAIL verdict, or a graded result with a
+  confirmed failure, is no longer counted as both passed and failed or headed
+  with ✅, and an INCONCLUSIVE Tier 3 run counts as incomplete instead of
+  passed.
+
+- Preserve literal backslashes in POSIX file names in SARIF and JUnit report
+  locations, matching GitHub annotations while retaining Windows-style input support.
 
 ## 1.4.0 - 2026-12-02
 

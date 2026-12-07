@@ -231,7 +231,7 @@ class MarkdownReporter(ReporterBase):
         skip_count = sum(1 for r in results if is_cleanly_skipped(r))
         advisory_skip_count = sum(1 for r in results if is_advisory_agent_eval_skip(r))
         executed_count = len(results) - skip_count
-        passed_count = sum(1 for r in results if r.passed and not r.is_incomplete and not is_cleanly_skipped(r))
+        passed_count = sum(1 for r in results if run_status.of(r) == Status.PASSED)
         status = "⚠️ INCOMPLETE" if has_incomplete else "✅ PASSED" if all_passed else "❌ FAILED"
         lines.append(f"**Status:** {status}")
         publication = assess_publication(results, expected_skill_name=self.expected_skill_name)
@@ -284,9 +284,11 @@ class MarkdownReporter(ReporterBase):
         lines.append(f"| Validators Run | {executed_count} |")
         lines.append(f"| ✅ Passed | {passed_count} |")
         lines.append(
-            f"| ❌ Failed | {sum(1 for r in results if result_status(r) == Status.FAILED and not is_advisory_agent_eval_skip(r))} |"
+            f"| ❌ Failed | {sum(1 for r in results if run_status.of(r) == Status.FAILED and not is_advisory_agent_eval_skip(r))} |"
         )
-        lines.append(f"| ⚠️ Incomplete | {sum(1 for r in results if r.is_incomplete)} |")
+        # A scan that did not finish is listed here even when a blocking finding fails its result.
+        incomplete_count = sum(1 for r in results if r.is_incomplete or run_status.of(r) == Status.INCOMPLETE)
+        lines.append(f"| ⚠️ Incomplete | {incomplete_count} |")
         if skip_count:
             lines.append(f"| ⏭️ Skipped | {skip_count} |")
         if advisory_skip_count:
@@ -562,17 +564,18 @@ class MarkdownReporter(ReporterBase):
         qs = result.metadata.get("quality_scores")
 
         clean_skip = is_cleanly_skipped(result)
-        if result_status(result) == Status.INCOMPLETE:
+        status = result_status(result)
+        if status == Status.INCOMPLETE:
             status_emoji = "⚠️ INCOMPLETE"
             lines.append(f"### {status_emoji} {result.validator_name}")
         elif clean_skip:
             lines.append(f"### ⏭️ SKIPPED {result.validator_name}")
         elif qs and qs.get("grade"):
             grade = qs["grade"]
-            status_emoji = "✅" if result.passed else "❌"
+            status_emoji = "✅" if status == Status.PASSED else "❌"
             lines.append(f"### {status_emoji} {grade} {result.validator_name}")
         else:
-            status_emoji = "✅" if result.passed else "❌"
+            status_emoji = "✅" if status == Status.PASSED else "❌"
             lines.append(f"### {status_emoji} {result.validator_name}")
 
         if result.validator_description:

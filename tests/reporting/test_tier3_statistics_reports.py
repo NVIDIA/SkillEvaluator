@@ -171,7 +171,7 @@ def test_old_runs_without_statistics_render_unchanged(tmp_path: Path) -> None:
             agent.pop(field, None)
     (run / AGENT / "statistics.json").unlink()
     old = _result(run)
-    markdown, html = MarkdownReporter(), HTMLReporter(include_timestamp=False)
+    markdown, html = MarkdownReporter(include_timestamp=False), HTMLReporter(include_timestamp=False)
 
     assert old.metadata["agent_eval"] == stripped.metadata["agent_eval"]
     old_markdown, old_html = markdown.render_all([old]), html.render_all([old])

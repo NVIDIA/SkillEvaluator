@@ -165,9 +165,16 @@ def test_a_busy_skill_does_not_hold_back_a_stable_edit_in_another(
     beta = _write_skill(parent, "beta")
     log = beta / "notes.txt"
     log.write_text("start\n", encoding="utf-8")
-    calls: list[tuple[str, str]] = []
-    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    runs: list[tuple[int, str]] = []
     phase = {"n": 0}
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        runs.append((phase["n"], root.name))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
 
     def fake_sleep(_seconds: float) -> None:
         phase["n"] += 1
@@ -180,10 +187,14 @@ def test_a_busy_skill_does_not_hold_back_a_stable_edit_in_another(
     code = watch_loop([parent], interval=0.2, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=6)
 
     assert code == 0
-    rerun = [name for _check, name in calls[len(CHECKS) * 2 :]]
-    # Alpha reruns after its own quiet poll while beta is still changing;
-    # beta reruns once it pauses.
-    assert rerun == ["alpha"] * len(CHECKS) + ["beta"] * len(CHECKS)
+    rerun = runs[len(CHECKS) * 2 :]
+    # Alpha reruns after its own quiet poll while beta is still changing
+    # (polls 2-4); beta reruns on poll 5 once it pauses.
+    alpha_polls = {poll for poll, name in rerun if name == "alpha"}
+    beta_polls = {poll for poll, name in rerun if name == "beta"}
+    assert alpha_polls and alpha_polls <= {2, 3, 4}
+    assert beta_polls == {5}
+    assert [name for _poll, name in rerun] == ["alpha"] * len(CHECKS) + ["beta"] * len(CHECKS)
 
 
 def test_watch_ignores_excluded_dirs_symlinks_and_files_outside_skills(

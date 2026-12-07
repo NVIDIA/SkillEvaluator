@@ -19,13 +19,14 @@ from rich.text import Text
 from skillevaluator.harness.evaluation import artifact_identity, evaluate_target
 from skillevaluator.harness.overlay import load_profiles
 from skillevaluator.reporting.console_ui import AMBER, BRIGHT, FAINT, GREEN, MUTED, RED, SPIN, TEXT, WIDTH
+from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.validators.harness import HARNESS_METADATA_KEY
 
 if TYPE_CHECKING:
     from skillevaluator.models.result import ValidationResult
 
 FOOTER = "Advisory by default; policy can change finding severities."
-VERBOSE_HINT = "  Details and fixes: -v"
+VERBOSE_HINT = "  Details and fixes: "
 _STATUS = {
     "loads": ("✓", GREEN, "loads", TEXT),
     "degraded": ("!", AMBER, "degraded", f"bold {AMBER}"),
@@ -79,6 +80,15 @@ def harness_note(block: Block) -> str | None:
                 verb = "need further assessment in"
             parts.append(f"{subject} {verb} {', '.join(names)}")
     return " · ".join(parts) or None
+
+
+def _printable(value: Any) -> Any:
+    """Copy block rows with terminal escape sequences and control characters removed from every string."""
+    if isinstance(value, str):
+        return strip_terminal_controls(value)
+    if isinstance(value, dict):
+        return {key: _printable(item) for key, item in value.items()}
+    return [_printable(item) for item in value] if isinstance(value, list) else value
 
 
 def _glyph(row: dict[str, Any]) -> tuple[str, str]:
@@ -202,7 +212,10 @@ def _listing_grid(rows: list[dict[str, Any]]) -> Table | None:
             continue
         text = listed.get("text", "")
         shown = f"“{text[:57]}…”" if len(text) > 57 else f"“{text}”" if text else "-"
-        grid.add_row(row["harness"], _LISTING[listed["mode"]].format(limit=listed.get("limit", "")), shown)
+        # Rich parses a plain string cell as markup: "[/bold]" in a description would raise
+        # MarkupError and "[link=...]" would become a terminal hyperlink. A Text cell prints as it is.
+        mode = _LISTING[listed["mode"]].format(limit=listed.get("limit", ""))
+        grid.add_row(Text(row["harness"]), Text(mode), Text(shown))
     return grid if grid.row_count else None
 
 
@@ -226,10 +239,18 @@ def harness_panel(
     footer: str | None = FOOTER,
     verbose: bool = False,
     width: int = WIDTH,
+    verbose_flag: str = "--verbose",
 ) -> Panel:
-    """One panel: a ✓/!/✗ line per skill, then its worst finding per harness (every finding with ``verbose``)."""
+    """One panel: a ✓/!/✗ line per skill, then its worst finding per harness (every finding with ``verbose``).
+
+    Names, descriptions, paths and messages come from the target and its profiles, so they are printed
+    as literal text without terminal control characters. ``verbose_flag`` is how the running command
+    spells its verbose option.
+    """
     parts: list[Any] = []
     many = len(block) > 1
+    # Keys stay as they are, so two folders that differ only in control characters keep separate rows.
+    block = {skill: _printable(rows) for skill, rows in block.items()}
     all_rows = [row for rows in block.values() for row in rows]
     for skill, rows in block.items():
         if parts:
@@ -237,7 +258,7 @@ def harness_panel(
         catalog = _catalog_line(rows)
         if catalog is not None:
             parts.extend([catalog, Text()])
-        parts.append(_summary_line(rows, f"{Path(skill).name}   " if many else ""))
+        parts.append(_summary_line(rows, f"{strip_terminal_controls(Path(skill).name)}   " if many else ""))
         if rows and rows[0].get("parent_plugin"):
             parts.append(Text("Skill content; delivery requires the parent plugin to load.", MUTED))
         coverage = sorted({row["coverage"] for row in rows if row.get("coverage", "assessed") != "assessed"})
@@ -251,7 +272,7 @@ def harness_panel(
             parts.extend([Text(), Text("Description in the model's skill list (from the profile):", MUTED), listing])
     flagged = any(row.get("findings") for row in all_rows)
     if footer and (flagged or verbose):
-        parts.extend([Text(), Text(footer + ("" if verbose else VERBOSE_HINT), MUTED)])
+        parts.extend([Text(), Text(footer + ("" if verbose else VERBOSE_HINT + verbose_flag), MUTED)])
     subtitle, border = _subtitle(all_rows)
     return Panel(
         Group(*parts),
@@ -259,7 +280,7 @@ def harness_panel(
         border_style=border,
         width=width,
         padding=(0, 2),
-        title=Text(title, f"bold {TEXT}"),
+        title=Text(strip_terminal_controls(title), f"bold {TEXT}"),
         title_align="left",
         subtitle=subtitle,
         subtitle_align="right",
@@ -280,7 +301,17 @@ def plugin_key(root: Path) -> str:
 
 
 def schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Iterable[str]:
-    """Report Tier 1 schema issues for the skills in a harness compatibility block."""
+    """Report Tier 1 schema issues for the skills in a harness compatibility block.
+
+    The lines name folders and quote schema errors, and the caller prints them as they are. Terminal
+    escape sequences and control characters are removed. So is a carriage return, which Rich drops
+    from the panels and which would let the rest of a name overwrite the start of the line.
+    """
+    for hint in _schema_hints(block, target, skill_manifest):
+        yield strip_terminal_controls(hint).replace("\r", "")
+
+
+def _schema_hints(block: Block, target: Path, skill_manifest: Path | None) -> Iterable[str]:
     from skillevaluator.validators.schema import SchemaValidator
 
     for skill, rows in block.items():
@@ -330,6 +361,6 @@ def run_harness_check(
             if plugin
             else f"Harness compatibility · {Path(source).name}"
         )
-        console.print(harness_panel({source: rows}, title=title, verbose=verbose, width=width))
+        console.print(harness_panel({source: rows}, title=title, verbose=verbose, width=width, verbose_flag="-v"))
         console.print()
     return block

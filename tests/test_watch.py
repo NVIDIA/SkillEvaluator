@@ -430,14 +430,33 @@ def test_file_target_skips_an_eval_fixture_manifest(tmp_path: Path, monkeypatch:
     assert initial == ["alpha"] * len(CHECKS)
 
 
-def test_file_target_reruns_the_nested_skill_that_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_file_target_reruns_the_nested_skill_and_its_enclosing_skill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     outer = _write_skill(tmp_path, "outer")
     inner = _write_skill(outer, "inner")
 
     initial, rerun = _rerun_after(outer / "SKILL.md", lambda: _append(inner / "SKILL.md"), monkeypatch)
 
     assert sorted(initial) == sorted(["outer", "inner"] * len(CHECKS))
-    assert rerun == ["inner"] * len(CHECKS)
+    assert rerun == ["outer"] * len(CHECKS) + ["inner"] * len(CHECKS)
+
+
+def test_new_file_in_a_nested_skill_rechecks_the_enclosing_skill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The quality validator of ``outer`` reads files under ``outer/helpers`` too,
+    # so a file added there can change the verdict of both skills.
+    outer = _write_skill(tmp_path, "outer")
+    helpers = _write_skill(outer, "helpers")
+    _write_skill(tmp_path, "sibling")
+
+    initial, rerun = _rerun_after(
+        tmp_path, lambda: (helpers / "__init__.py").write_text("", encoding="utf-8"), monkeypatch
+    )
+
+    assert sorted(initial) == sorted(["outer", "helpers", "sibling"] * len(CHECKS))
+    assert rerun == ["outer"] * len(CHECKS) + ["helpers"] * len(CHECKS)
 
 
 def test_watch_output_matches_precommit_unwrapped_on_narrow_console(

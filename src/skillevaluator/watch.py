@@ -100,7 +100,9 @@ def watch_loop(
     *interval* is the poll period and the debounce window: a changed skill is
     checked after a later poll sees the same mtimes and sizes for its files, so
     a burst of saves becomes one run. Each skill settles on its own, so a skill
-    that keeps changing does not hold back a stable edit in another one. With
+    that keeps changing does not hold back a stable edit in another one. A
+    rerun of a nested skill also reruns the skills that enclose it, whose
+    checks read the nested files. With
     no *paths*, the current directory is watched. ``KeyboardInterrupt``
     (Ctrl-C) returns 0. A missing path returns 1 before any check runs. A
     failing check is printed and does not change the exit code.
@@ -145,6 +147,7 @@ def watch_loop(
                     pending[root] = files
                 else:
                     ready.append(root)
+            ready = _with_enclosing(ready, roots, pending)
             # Files outside every root, including those of a skill that
             # disappeared, are never checked; keep the baseline current.
             baseline[None] = current_groups.get(None, {})
@@ -161,6 +164,29 @@ def watch_loop(
     except KeyboardInterrupt:
         return 0
     return 0
+
+
+def _with_enclosing(
+    ready: Sequence[Path],
+    roots: Sequence[Path],
+    pending: dict[Path, dict[Path, FileStamp]],
+) -> list[Path]:
+    """Add every skill that encloses a ready skill, in *roots* order.
+
+    An edit belongs to the deepest skill, but an enclosing skill's checks
+    read the nested files too (the quality validator walks its whole tree),
+    so its verdict can change as well. An enclosing skill whose own files
+    are still settling waits for its own quiet poll.
+    """
+    if not ready:
+        return []
+    ready_set = set(ready)
+    for root in roots:
+        if root in ready_set or root in pending:
+            continue
+        if any(root in inner.parents for inner in ready):
+            ready_set.add(root)
+    return [root for root in roots if root in ready_set]
 
 
 def _group(stamps: dict[Path, FileStamp], roots: Sequence[Path]) -> dict[Path | None, dict[Path, FileStamp]]:

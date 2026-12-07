@@ -469,11 +469,11 @@ def _checkout_rewrite(
     """
     base_root = _text(base_report.get("target_path")).replace("\\", "/")
     new_root = _text(new_report.get("target_path")).replace("\\", "/")
-    if _is_absolute(base_root) and _is_absolute(new_root):
-        old_root, current_root = PurePosixPath(base_root).parts, PurePosixPath(new_root).parts
-        return None if old_root == current_root else (old_root, current_root)
     base_paths = {path for path in (_split_label(item.file_path)[1] for item in base) if _is_absolute(path)}
     new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
+    if _is_absolute(base_root) and _is_absolute(new_root):
+        old_root, current_root = _scan_root_parts(base_root, base_paths), _scan_root_parts(new_root, new_paths)
+        return None if old_root == current_root else (old_root, current_root)
     if not base_paths or not new_paths or base_paths & new_paths:
         return None
     if base_root and base_root == new_root and not _is_absolute(base_root):
@@ -517,6 +517,22 @@ def _checkout_rewrite(
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return None
     return ranked[0][0]
+
+
+def _scan_root_parts(target: str, paths: set[str]) -> tuple[str, ...]:
+    """The directory a scan's absolute ``target_path`` roots its findings in.
+
+    A standalone scan can target one file. Its parent directory is then the
+    root, so the filename stays part of each finding path and a finding that
+    moved to another file is not paired back. A target is a file when a
+    finding path equals it, or when it has a suffix and no finding sits under it.
+    """
+    parts = PurePosixPath(target).parts
+    prefix = target.rstrip("/") + "/"
+    under = any(path.startswith(prefix) for path in paths)
+    if len(parts) > 1 and (target in paths or (PurePosixPath(target).suffix and not under)):
+        return parts[:-1]
+    return parts
 
 
 class _SuffixNode:

@@ -835,6 +835,23 @@ def test_target_path_sets_the_checkout_prefix() -> None:
     assert (len(same_root.new), len(same_root.fixed), same_root.unchanged_count) == (1, 1, 1)
 
 
+def test_file_target_path_keeps_the_filename() -> None:
+    """A standalone scan of one file maps its parent directory, not the filename."""
+
+    def scan(target: str) -> dict:
+        document = _document([_stable_at(target, 2)])
+        document["target_path"] = target
+        return document
+
+    moved = diff_reports(scan("/repo/a.md"), scan("/repo/b.md"))
+    assert [item.file_path for item in moved.new] == ["/repo/b.md"]
+    assert [item.file_path for item in moved.fixed] == ["/repo/a.md"]
+    assert moved.unchanged_count == 0
+
+    checkout = diff_reports(scan("/work/base/a.md"), scan("/work/new/a.md"))
+    assert (len(checkout.new), len(checkout.fixed), checkout.unchanged_count) == (0, 0, 1)
+
+
 @pytest.mark.parametrize("target", ["skills/my-skill", "https://github.com/org/repo/tree/main/skills/my-skill"])
 def test_shared_relative_target_path_locates_the_checkout_prefix(target: str) -> None:
     def scan(root: str) -> dict:

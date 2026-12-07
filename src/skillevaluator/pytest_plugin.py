@@ -25,6 +25,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption(
         "--skillevaluator",
         nargs="*",
+        action="extend",
         default=None,
         metavar="PATH",
         help="Run offline skill checks on PATH (default: the skillevaluator_paths ini value).",

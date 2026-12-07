@@ -105,6 +105,23 @@ def test_failure_summary_names_the_failing_checks(pytester: pytest.Pytester) -> 
     result.stdout.fnmatch_lines(["FAILED *skill::broken-skill - skill checks failed: *schema*"])
 
 
+def test_repeated_flag_checks_every_path(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+    _write_skill(pytester.path / "skills", "good-skill")
+
+    result = _run(
+        pytester,
+        "--skillevaluator",
+        "skills/broken-skill",
+        "--skillevaluator",
+        "skills/good-skill",
+        "-v",
+    )
+
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*skill::broken-skill FAILED*", "*skill::good-skill PASSED*"])
+
+
 def test_missing_path_is_a_usage_error(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_plain():\n    assert True\n")
 

@@ -351,6 +351,68 @@ def test_non_inline_parameter_lists_keep_operation_output(
     assert len(parameters) == len(operation_parameters)
 
 
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ({"summary": None}, {"summary": "", "request_body": None}),
+        ({"summary": 42}, {"summary": "", "request_body": None}),
+        ({"requestBody": {"content": None}}, {"summary": "", "request_body": {"type": "object"}}),
+        (
+            {"requestBody": {"content": {"application/json": None}}},
+            {"summary": "", "request_body": {"type": "object"}},
+        ),
+        (
+            {
+                "summary": "Create",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {"properties": {"name": {"type": "string"}}, "required": None},
+                        },
+                    },
+                },
+            },
+            {
+                "summary": "Create",
+                "request_body": {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
+            },
+        ),
+        (
+            {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {"properties": {"name": {"type": "string"}}, "required": True},
+                        },
+                    },
+                },
+            },
+            {
+                "summary": "",
+                "request_body": {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
+            },
+        ),
+    ],
+    ids=["null-summary", "non-string-summary", "null-content", "null-media-type", "null-required", "non-list-required"],
+)
+def test_operations_with_null_summary_content_or_required_are_listed(operation: dict, expected: dict) -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}},
+                "post": {"operationId": "createItem", **operation, "responses": {"200": {"description": "OK"}}},
+            },
+        },
+    }
+
+    operations = parser.parse_spec(spec)["operations"]
+
+    assert [op["operation_id"] for op in operations] == ["listItems", "createItem"]
+    assert {key: operations[1].get(key) for key in expected} == expected
+
+
 @pytest.mark.parametrize("script", ["call_api", "parse_openapi"])
 def test_scripts_share_one_url_scheme_check(script: str) -> None:
     module = _load_script(script)

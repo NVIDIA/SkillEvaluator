@@ -445,7 +445,11 @@ def test_behavior_bundle_reports_sections_cut_by_their_own_per_entry_caps() -> N
 
 @pytest.mark.parametrize(("name", "deletion_line"), [("Edit", 'new_string: ""'), ("MultiEdit", "edit 1 new_string:")])
 def test_snake_case_deletion_is_distinguished_from_a_missing_replacement(name: str, deletion_line: str) -> None:
-    for replacement, deleted in [({"new_string": ""}, True), ({}, False)]:
+    for replacement, deleted in [
+        ({"new_string": ""}, True),
+        ({"newString": None, "new_string": ""}, True),
+        ({}, False),
+    ]:
         edit = {"old_string": "original", **replacement}
         arguments = {"file_path": "/workspace/output/result.txt", **(edit if name == "Edit" else {"edits": [edit]})}
         traj = {"steps": [{"source": "agent", "tool_calls": [{"function_name": name, "arguments": arguments}]}]}

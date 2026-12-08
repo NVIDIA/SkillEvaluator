@@ -158,12 +158,69 @@ def test_require_llm_writes_llm_cases_when_the_reply_is_usable(tmp_path, monkeyp
     assert omitted == [["refinement output did not return this case"]] * authored
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"id": _CASE["id"]},
+        {**_CASE, "question": " "},
+        {**_CASE, "expected_behavior": "The agent lists each mismatch."},
+    ],
+    ids=["id-only", "blank-question", "invalid-behaviors"],
+)
+@pytest.mark.parametrize("args", [["--grounding", "trace"], ["--refine"]], ids=["explicit-trace", "auto-trace"])
+def test_require_llm_rejects_unusable_matching_cases(tmp_path, monkeypatch, reply, args):
+    skill, _output = _skill(tmp_path, monkeypatch, authored=1)
+    before = _paths(skill)
+    _llm(monkeypatch, json.dumps([reply]))
+
+    result = _run(skill, *args, "--require-llm")
+
+    assert result.exit_code == 1
+    assert _ERROR.format("refinement", _INVALID) in result.output
+    assert _paths(skill) == before
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["agentskills", "legacy"])
+def test_require_llm_keeps_authored_prompt_for_an_unusable_row_in_a_partial_reply(tmp_path, monkeypatch, legacy):
+    skill, output = _skill(tmp_path, monkeypatch, authored=2)
+    if legacy:
+        authored = json.loads(output.read_text(encoding="utf-8"))["evals"]
+        cases = [
+            {"id": case["id"], "question": case["prompt"], "ground_truth": case["expected_output"]} for case in authored
+        ]
+        output.write_text(json.dumps({"cases": cases}), encoding="utf-8")
+    _llm(monkeypatch, json.dumps([_CASE, {"id": "sample-skill-002"}]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == 0, result.output
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    assert dataset["generation"]["mode"] == "llm"
+    assert dataset["evals"][1]["prompt"] == "Reconcile"
+    assert dataset["evals"][1]["review"]["status"] == "needs_review"
+
+
+def test_non_strict_refinement_retains_fallback_for_malformed_reply(tmp_path, monkeypatch):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1)
+    _llm(monkeypatch, json.dumps([_CASE, {"id": "unknown-case", "expected_behavior": [{}]}]))
+
+    result = _run(skill, "--refine")
+
+    assert result.exit_code == 0, result.output
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    assert dataset["generation"]["mode"] == "template_fallback"
+
+
 @pytest.mark.parametrize("authored", [0, 1], ids=["new-dataset", "existing-dataset"])
-def test_require_llm_refinement_failure_after_collection_restores_the_dataset(tmp_path, monkeypatch, authored):
+@pytest.mark.parametrize("valid_trajectory", [True, False], ids=["invalid-llm-reply", "invalid-collected-trace"])
+def test_require_llm_refinement_failure_after_collection_restores_the_dataset(
+    tmp_path, monkeypatch, authored, valid_trajectory
+):
     skill, output = _skill(tmp_path, monkeypatch, authored)
     monkeypatch.undo()  # No retained trace here: this run collects one.
     before = _paths(skill, mtime=False).get("evals/evals.json")
-    discoveries = iter([({}, {}), ({_CASE["id"]: _TRAJECTORY}, {})])
+    trajectory = _TRAJECTORY if valid_trajectory else {"steps": ["not a trajectory step"]}
+    discoveries = iter([({}, {}), ({_CASE["id"]: trajectory}, {})])
     monkeypatch.setattr(generate_dataset, "_discover_trajectories", lambda *_args, **_kwargs: next(discoveries))
     monkeypatch.setattr("skillevaluator.utils.tool_runner.resolve_tool_path", lambda *_args: "/usr/bin/harbor")
     monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: "/usr/bin/docker")
@@ -177,7 +234,10 @@ def test_require_llm_refinement_failure_after_collection_restores_the_dataset(tm
     result = _run(skill, "--grounding", "skill", "--refine", "--require-llm")
 
     assert result.exit_code == 1
-    assert _ERROR.format("refinement", _INVALID) in result.output
+    if valid_trajectory:
+        assert _ERROR.format("refinement", _INVALID) in result.output
+    else:
+        assert "Cannot refine case sample-skill-001: its trajectory has no usable agent steps." in result.output
     assert _CASE["question"].encode() in staged[0]  # Collection replaced the dataset before refinement failed.
     assert _paths(skill, mtime=False).get("evals/evals.json") == before
 

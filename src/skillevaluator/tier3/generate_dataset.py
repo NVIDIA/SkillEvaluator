@@ -1328,10 +1328,15 @@ async def _refine_with_llm(
     if not trajectories:
         return cases
 
+    require_llm = skill.get("_generation_require_llm", False)
     traj_sections: list[str] = []
     for case in cases:
         traj = trajectories.get(case["id"])
         if traj:
+            if require_llm and not _usable_auto_trajectory(traj):
+                raise DatasetGenerationError(
+                    f"Cannot refine case {case['id']}: its trajectory has no usable agent steps."
+                )
             summary = _summarize_trajectory(traj)
             traj_sections.append(f'--- Case "{case["id"]}": "{case["question"][:100]}" ---\n{summary}')
         else:
@@ -1345,7 +1350,7 @@ async def _refine_with_llm(
 
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
-        if skill.get("_generation_require_llm"):
+        if require_llm:
             raise _llm_required_error("refinement", "public LLM provider is not configured") from exc
         if skill.get("_generation_auto_trace"):
             skill["_generation_mode"] = "template_fallback"
@@ -1421,26 +1426,41 @@ Return ONLY the refined JSON array. No other text."""
         )
         input_ids = {case.get("id") for case in cases}
 
-        def is_usable_refinement(value: list[dict[str, Any]]) -> bool:
-            # Below, behaviors are read as a list of strings and repeated ids are dropped, so a list must survive both.
-            behaviors = [case.get("expected_behavior", []) for case in value]
-            if not all(isinstance(steps, list) and all(isinstance(step, str) for step in steps) for steps in behaviors):
+        def has_usable_case_fields(case: dict[str, Any]) -> bool:
+            question = case.get("question")
+            behaviors = case.get("expected_behavior", [])
+            if not isinstance(question, str) or not question.strip():
                 return False
+            if not isinstance(behaviors, list) or any(
+                not isinstance(step, str) or not step.strip() for step in behaviors
+            ):
+                return False
+            outcome = case.get("ground_truth")
+            if outcome is not None and not isinstance(outcome, str):
+                return False
+            return bool(outcome and outcome.strip()) or any(
+                step not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR} for step in behaviors
+            )
+
+        def is_usable_refinement(value: list[dict[str, Any]]) -> bool:
+            if not require_llm:
+                behaviors = [case.get("expected_behavior", []) for case in value]
+                if not all(
+                    isinstance(steps, list) and all(isinstance(step, str) for step in steps) for steps in behaviors
+                ):
+                    return False
             ids = [case.get("id") for case in value if isinstance(case.get("id"), str)]
-            return any(ids.count(case_id) == 1 for case_id in ids if case_id in input_ids)
+            return any(
+                isinstance(case_id := case.get("id"), str)
+                and case_id in input_ids
+                and ids.count(case_id) == 1
+                and (not require_llm or has_usable_case_fields(case))
+                for case in value
+            )
 
         refined = _parse_reply_json(text, is_usable_refinement)
         if not isinstance(refined, list) or any(not isinstance(case, dict) for case in refined):
             raise ValueError("refinement output must be a list of case objects")
-
-        for case in refined:
-            case.pop("should_trigger", None)
-            case.pop("bucket", None)
-            behaviors = case.get("expected_behavior")
-            behaviors = behaviors if isinstance(behaviors, list) else []
-            case["expected_behavior"] = [
-                behavior for behavior in behaviors if behavior not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
-            ]
 
         refined_by_id: dict[str, dict[str, Any]] = {}
         duplicate_ids: set[str] = set()
@@ -1454,9 +1474,19 @@ Return ONLY the refined JSON array. No other text."""
                 refined_by_id[case_id] = case
         for case_id in duplicate_ids:
             refined_by_id.pop(case_id, None)
-        if skill.get("_generation_require_llm") and not refined_by_id:
-            # Without this, every case below gets template-based refinement in a dataset recorded as an LLM run.
-            raise ValueError("refinement output returned none of the dataset's cases")
+        if require_llm:
+            refined_by_id = {case_id: case for case_id, case in refined_by_id.items() if has_usable_case_fields(case)}
+            if not refined_by_id:
+                raise ValueError("refinement output returned no usable matching cases")
+        for case in refined_by_id.values() if require_llm else refined:
+            case.pop("should_trigger", None)
+            case.pop("bucket", None)
+            behaviors = case.get("expected_behavior")
+            behaviors = behaviors if isinstance(behaviors, list) else []
+            case["expected_behavior"] = [
+                behavior for behavior in behaviors if behavior not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
+            ]
+
         refined_cases: list[dict[str, Any]] = []
         for authored in cases:
             case = refined_by_id.get(authored.get("id"))
@@ -1495,7 +1525,7 @@ Return ONLY the refined JSON array. No other text."""
         return refined_cases
 
     except Exception as e:
-        if skill.get("_generation_require_llm"):
+        if require_llm:
             from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
             raise _llm_required_error("refinement", llm_failure_diagnostic(e)) from e
@@ -2027,8 +2057,9 @@ Agent-refined mode (--refine):
         if original_dataset is None:
             output_path.unlink(missing_ok=True)
             return
-        output_path.write_bytes(original_dataset)
-        if original_mode is not None:
+        if not output_path.is_file() or output_path.read_bytes() != original_dataset:
+            output_path.write_bytes(original_dataset)
+        if original_mode is not None and stat.S_IMODE(output_path.stat().st_mode) != original_mode:
             output_path.chmod(original_mode)
 
     skill["grounding"] = grounding
@@ -2095,13 +2126,11 @@ Agent-refined mode (--refine):
         trajectories, trajectory_paths = discovered if isinstance(discovered, tuple) else (discovered, {})
 
         collection_error = ""
-        collection_ran = False
         if not trajectories:
             print("  No existing trajectory found.")
             if args.dry_run:
                 collection_error = "--dry-run prevented collecting a trajectory"
             else:
-                collection_ran = True
                 try:
                     collected = _run_agent_collect_trajectories(
                         skill_path,
@@ -2113,10 +2142,16 @@ Agent-refined mode (--refine):
                 except DatasetGenerationError as exc:
                     collection_error = str(exc)
                     if trace_requested:
-                        restore_original_dataset()
+                        if not args.require_llm:
+                            restore_original_dataset()
                         _abort(f"--grounding trace collection failed: {collection_error}")
                 else:
                     trajectories, trajectory_paths = collected if isinstance(collected, tuple) else (collected, {})
+                finally:
+                    if args.require_llm:
+                        # Harbor staged initial cases at the output path. Restore the original before processing any
+                        # collected traces, even if collection failed. A successful run writes its final dataset below.
+                        restore_original_dataset()
 
         if trajectories:
             matched_case_ids = {case["id"] for case in cases if case["id"] in trajectories}
@@ -2137,20 +2172,14 @@ Agent-refined mode (--refine):
                 )
                 print("  Applied template-based refinement from trajectory")
             else:
-                try:
-                    cases = asyncio.run(
-                        _refine_with_llm(
-                            skill,
-                            cases,
-                            trajectories,
-                            authored_case_ids=authored_case_ids,
-                        )
+                cases = asyncio.run(
+                    _refine_with_llm(
+                        skill,
+                        cases,
+                        trajectories,
+                        authored_case_ids=authored_case_ids,
                     )
-                except DatasetGenerationError:
-                    # Raised only with --require-llm. The dataset changed on disk only if collection ran.
-                    if collection_ran:
-                        restore_original_dataset()
-                    raise
+                )
                 print(f"  Refined {len(cases)} case(s) with LLM + trajectory")
             if auto_evidence is not None:
                 for case in cases:

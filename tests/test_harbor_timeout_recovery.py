@@ -408,16 +408,24 @@ def test_other_agent_failures_are_not_recovered_by_a_later_scored_attempt(tmp_pa
     [([None], False, False), ([0.0, 0.0], True, False), ([0.0, 1.0], True, True)],
     ids=["unscored", "never-passes", "passes-later"],
 )
+@pytest.mark.parametrize("arm", ["with", "without"])
 @pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
-def test_unscored_retry_cannot_recover_timeout(tmp_path, error_type, retries, timeout_recovered, transient_recovered):
-    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
+def test_unscored_retry_cannot_recover_timeout(
+    tmp_path, error_type, retries, timeout_recovered, transient_recovered, arm
+):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type, arm=arm)
     later = [
-        native_attempt(tmp_path / "attempts", number, error_type=error_type if reward is None else None, reward=reward)
+        native_attempt(
+            tmp_path / "attempts", number, error_type=error_type if reward is None else None, reward=reward, arm=arm
+        )
         for number, reward in enumerate(retries, start=2)
     ]
     recovered = timeout_recovered if error_type == "AgentTimeoutError" else transient_recovered
     assert harbor_timeout_job_recovered(failed, later[-1], passed=retries[-1] == 1.0) is recovered
-    assert (collect(tmp_path, failed, *later)["execution_status"] == "succeeded") is recovered
+    # Both arms apply the later-pass rule: a baseline that lost its first attempt to a rate limit and
+    # then failed twice stays failed, as without recovery.
+    condition = collect(tmp_path, failed, *later, arm=arm)["agents"]["opencode"]["conditions"][f"{arm}_skill"]
+    assert (condition["execution_status"] == "succeeded") is recovered
 
 
 @pytest.mark.parametrize("security", [None, 0.0, 1.0], ids=["no-security-reward", "security-0", "security-1"])

@@ -14,8 +14,8 @@ from skillevaluator.tier3.plugin_trace_artifacts import TrialTraceArtifacts
 from test_harbor_timeout_recovery import collect, native_attempt
 
 
-def _attempt(root, ordinal, *, timeout):
-    job = native_attempt(root, ordinal, timeout=timeout)
+def _attempt(root, ordinal, *, timeout=False, error_type=None, reward=1.0):
+    job = native_attempt(root, ordinal, timeout=timeout, error_type=error_type, reward=reward)
     trial = next(path for path in job.iterdir() if path.is_dir())
     payload = json.loads((trial / "result.json").read_text())
     payload["agent_result"] = {"n_input_tokens": 10, "n_cache_tokens": 2, "n_output_tokens": 3, "cost_usd": 0.25}
@@ -89,3 +89,19 @@ def test_unverified_recovery_stays_failed(tmp_path, mutation):
     stats, _records = _runtime(tmp_path, result)
     assert stats["conditions"]["with_skill"]["execution_status"] == "failed"
     assert "with_skill" not in stats["reliability"]
+
+
+@pytest.mark.parametrize(
+    ("later_rewards", "recovered"),
+    [((1.0,), True), ((0.0, 0.0), False), ((0.0, 1.0), True)],
+    ids=["passes-on-attempt-2", "never-passes", "passes-on-attempt-3"],
+)
+def test_private_statistics_recover_a_transient_failure_only_when_the_case_passes(tmp_path, later_rewards, recovered):
+    attempts = tmp_path / "attempts"
+    failed = _attempt(attempts, 1, error_type="ApiRateLimitError")
+    later = [_attempt(attempts, ordinal, reward=reward) for ordinal, reward in enumerate(later_rewards, start=2)]
+    result = collect(tmp_path, failed, *later)
+    stats, _records = _runtime(tmp_path, result)
+    # The collector and the private statistics agree: a lost attempt of a case that never passes is not recovered.
+    assert (result["agents"]["opencode"]["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered
+    assert (stats["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered

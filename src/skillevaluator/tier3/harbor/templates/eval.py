@@ -3463,15 +3463,12 @@ def _judge_attempt_model(provenance=None, calls_before=None):
 
 
 def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge", salvage=None, **call_kwargs):
-    """Invoke a JSON judge; on an invalid reply, retry once and name the problem.
+    """Validate a JSON judge, retrying an invalid reply once with its problem.
 
-    *validate* returns ``None`` for a usable reply or a short description of the
-    problem, which the retry sends back to the judge. Provider errors are not
-    retried here: the transport already retried them within its own budget.
-    *salvage* may rebuild a usable reply from text that never parsed, such as a
-    reply cut off by the output-token cap; it is tried only after both attempts.
-    Under LLM_JUDGE_RETRY_POLICY=strict the first completed reply is final, so
-    an invalid one fails the judge without a retry or a salvage.
+    validate returns None or a short problem sent back on retry. Provider errors
+    are not retried here. After both format attempts, salvage may recover an
+    unparsed reply with its answering-model metadata.
+    Under strict policy, the first reply is final without retry or salvage.
     """
     call_kwargs.setdefault("max_tokens", STRUCTURED_JUDGE_MAX_TOKENS)
     unparsed_replies = []
@@ -3483,11 +3480,12 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
         provenance = metadata[0] if metadata and isinstance(metadata[0], dict) else {}
         parsed = extract(content) if content else None
         model = _judge_attempt_model(provenance, calls_before)
+        call_info = calls[-1] if calls is not None and len(calls) > calls_before else None
         problem = None
         if not error:
             problem = "the reply was empty" if not content else validate(parsed)
             if content and parsed is None:
-                unparsed_replies.append((attempt, content, model))
+                unparsed_replies.append((attempt, content, model, provenance, call_info))
         _record_judge_attempt(
             metric,
             attempt,
@@ -3515,13 +3513,12 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
         return parsed, None, provenance
     if salvage is not None:
         # Newest first: only text that never parsed can be a reply cut off mid-object.
-        for attempt, text, model in reversed(unparsed_replies):
+        for attempt, text, model, reply_provenance, call_info in reversed(unparsed_replies):
             candidate = salvage(text)
             if candidate is not None:
-                # The LLM attempts were saved with their own status (rejected,
-                # or error if the retry failed in transport); this entry shows
-                # that the score comes from the part of *attempt*'s reply that
-                # was rebuilt.
+                # Record the rebuilt score separately from its rejected LLM attempt.
+                if call_info is not None:
+                    call_info["used_for_score"] = True
                 _record_judge_attempt(
                     metric,
                     attempt,
@@ -3532,7 +3529,7 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
                     model=model,
                     status="accepted",
                 )
-                return candidate, None, provenance
+                return candidate, None, reply_provenance
     if error:
         return None, f"LLM judge retry error: {error}", provenance
     return None, f"Judge response was unparseable or invalid after retry: {problem}", provenance
@@ -4341,8 +4338,9 @@ def _call_required_judge(metric, judge, *args, allow_not_applicable=False, **kwa
         _ACTIVE_JUDGE_CALLS.reset(calls_token)
     normalized = _normalize_required_judge_result(metric, result, allow_not_applicable=allow_not_applicable)
     if calls:
-        normalized["judge_model_used"] = calls[-1]["model"]
-        normalized["judge_reasoning_effort"] = calls[-1]["reasoning_effort"]
+        score_call = next((call for call in reversed(calls) if call.get("used_for_score")), calls[-1])
+        normalized["judge_model_used"] = score_call["model"]
+        normalized["judge_reasoning_effort"] = score_call["reasoning_effort"]
         normalized["judge_fallback_used"] = any(call["fallback_used"] for call in calls)
     return normalized
 

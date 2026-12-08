@@ -18,7 +18,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from skillevaluator.constants import PII_DELIMITED_MAX_RECORD_CHARS
 from skillevaluator.validators import base
 from skillevaluator.validators.security import SecurityValidator
 
@@ -32,7 +31,7 @@ _LONG_WHEEL = "pkg-1.2.3.4-cp312-cp312-" + ".".join(f"manylinux_2_{minor}_x86_64
 _TS = "1699999912345003"
 _CARD = "4532015112830366"
 # The padding that makes the record "1,<_TS>,<padding>" exactly as long as a record may be and still have columns.
-_PAD_TO_CAP = PII_DELIMITED_MAX_RECORD_CHARS - len(f"1,{_TS},")
+_PAD_TO_CAP = 65_536 - len(f"1,{_TS},")
 
 
 @pytest.fixture
@@ -134,6 +133,7 @@ class TestPiiGroupingByValue:
             # Delimited data files are read, and a row that starts with # or // is data, not a comment.
             ("a.csv", "name,email\nJane,j1@acme-corp.io\n", {"j1@acme-corp.io": 2}),
             ("a.tsv", "name\temail\nJane\tj2@acme-corp.io\n", {"j2@acme-corp.io": 2}),
+            ("a.csv", "name,version\nx,1.5.0.5\n", {"1.5.0.5": 2}),
             (
                 "a.csv",
                 "id,email\n#1,h1@acme-corp.io\n// 2,s1@acme-corp.io\n",
@@ -182,6 +182,28 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id;timestamp\n1;{_TS}\n", {_TS: 2}),
             ("a.csv", "id,timestamp\n1,2024-01-15T10:00:00+0530\n", {}),
             ("a.csv", "id,created\n1,2024-01-15T10:00:00+0530\n", {"+0530": 2}),
+            ("a.csv", f"id,timestamp_ms\n1,{_TS}\n", {}),
+            ("a.csv", f"id,timestamp_utc\n1,{_TS}\n", {}),
+            ("a.csv", f"id,epoch_s\n1,{_TS}\n", {}),
+            ("a.csv", f"id,creditcard_hash\n1,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"id,cardnumber_digest\n1,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"id,ccnum_hash\n1,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f'id,"\ttimestamp\t"\n1,{_TS}\n', {}),
+            ("a.csv", "name,email,url\nJane,j1@acme-corp.io,https://acme.io/jane\n", {"j1@acme-corp.io": 2}),
+            ("a.csv", "name,phone,url\nJane,415-867-5309,https://acme.io/jane\n", {"415-867-5309": 2}),
+            ("a.csv", f"note,card\nexample order,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f'note,card\n"example order",{_CARD}\n', {_CARD: 2}),
+            ("a.csv", "name,email\nJane,https://j1@acme-corp.io\n", {}),
+            (
+                "a.csv",
+                "email,notes\nj1@acme-corp.io,https://j1@acme-corp.io\n",
+                {"j1@acme-corp.io": 2},
+            ),
+            ("a.csv", f"name account unix time\nJane {_CARD} 1700000000\n", {_CARD: 2}),
+            ("a.csv", f"id,timestamp\n1,{_TS}\n\nname,card_number\nJane,{_CARD}\n", {_CARD: 5}),
+            ("a.csv", "metric,measurement\nreading,+0.3741\n", {}),
+            ("a.csv", "metric,measurement\nreading,+3477\n", {"+3477": 2}),
+            ("a.csv", "name,phone\nJane,+14158675309\n", {"+14158675309": 2}),
             # Quoting, a byte order mark and a CRLF line end do not change the column.
             ("a.csv", f'"id","timestamp_us"\n"1","{_TS}"\n', {}),
             ("a.csv", f'name,timestamp\n"Doe, John",{_TS}\n', {}),
@@ -189,10 +211,15 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,timestamp\r\n1,{_TS}\r\n2,{_TS}\r\n", {}),
             ("a.tsv", f"id\ttimestamp\n1\t{_TS}\n", {}),
             ("a.tsv", f"id,timestamp\n1,{_TS}\n", {_TS: 2}),
-            ("a.tsv", "timestamp\tx\ty\tz\n1699\t9999\t1234\t5003\n", {"1699\t9999\t1234\t5003": 2}),
+            ("a.tsv", "timestamp\tx\ty\tz\n1699\t9999\t1234\t5003\n", {}),
+            ("a.tsv", 'name\tcard\nJane\t"1699\t9999\t1234\t5003"\n', {"1699\t9999\t1234\t5003": 2}),
+            ("a.tsv", "name\tleft\tmiddle\tright\nJane\t+1\t415\t8675309\n", {}),
+            ("a.csv", f"a,b,timestamp\n1699999,912345003,{_TS}\n", {}),
             # A row is judged only when its columns are certain: width, header position and spanning records.
             ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),
             ("a.csv", f"id,timestamp\n{_TS}\n", {_TS: 2}),
+            ("a.csv", f"timestamp,id,note\n{_TS},1\n", {_TS: 2}),
+            ("a.csv", f'id,timestamp\n1,"{_TS}\nmore"\n', {_TS: 2}),
             ("a.csv", f"exported on 2024-01-15\nid,timestamp\n1,{_TS}\n", {_TS: 3}),
             ("a.csv", f'id,note,timestamp\n1,"a\nb",{_TS}\n', {_TS: 3}),
             ("a.csv", f'timestamp,note\n5,"p\n{_TS},r"\n', {_TS: 3}),
@@ -260,11 +287,42 @@ class TestPiiGroupingByValue:
             ("j1@acme-corp.io", 2)
         }
 
-        # The tree walk skips A.CSV, as it skips A.TXT, but a direct read finds the extension in any case.
-        capitals = tmp_path / "A.CSV"
-        capitals.write_text(f"id,timestamp\n1,{_TS}\n", encoding="utf-8")
-        candidates = SecurityValidator()._scan_file_for_pii(capitals)
-        assert [c for c in candidates if c["category"] == "credit_cards"] == []
+        capitals = tmp_path / "contacts.CsV"
+        capitals.write_text("name,email\nJane,j2@acme-corp.io\n", encoding="utf-8")
+        assert {
+            (f.file_path, f.line_number) for f in _email_findings(SecurityValidator().validate_pii_only(tmp_path))
+        } == {
+            ("data/contacts.csv", 2),
+            ("contacts.CsV", 2),
+        }
+        assert {
+            (f.metadata["matched_value"], f.line_number)
+            for f in _email_findings(SecurityValidator().validate_pii_only(capitals))
+        } == {("j2@acme-corp.io", 2)}
+
+    def test_wide_numeric_csv_skips_pair_context_checks_on_uncued_rows(self, tmp_path, monkeypatch):
+        row = ",".join(f"37.{value:06d},-122.{value:06d}" for value in range(192))
+        (tmp_path / "numbers.csv").write_text(f"{row}\n", encoding="utf-8")
+        calls = 0
+        original = SecurityValidator._lacks_geospatial_context
+
+        def track_context(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(SecurityValidator, "_lacks_geospatial_context", staticmethod(track_context))
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        assert "gps_coordinates" not in {finding.check_name for finding in result.findings}
+        assert calls == 0
+        # The cheap check still recognizes a strong cue in the file name.
+        (tmp_path / "gps.csv").write_text("37.774929,-122.419416\n", encoding="utf-8")
+        result = SecurityValidator().validate_pii_only(tmp_path)
+        assert [
+            (finding.file_path, finding.line_number)
+            for finding in result.findings
+            if finding.check_name == "gps_coordinates"
+        ] == [("gps.csv", 1)]
 
     def test_minified_bundle_with_version_like_numbers_finishes(self, tmp_path):
         bundle = tmp_path / "bundle.js"

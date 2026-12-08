@@ -6892,6 +6892,10 @@ class SecurityValidator(ValidatorBase):
 
         return False
 
+    _COMPACT_PAYMENT_HEADER_WORD = re.compile(r"(?:(?:credit|debit)?cards?(?:number|num|no)?|cc(?:number|num|no))")
+    _TIMESTAMP_HEADER_WORDS = frozenset({"timestamp", "timestamps", "epoch"})
+    _SIGNED_DECIMAL_FIELD = re.compile(r"\+\d+\.\d+(?:[eE][+-]?\d+)?")
+
     @classmethod
     def _is_non_payment_header(cls, header: str) -> bool:
         """Return whether a column header is a timestamp or digest label (``event_timestamp_us``) with no payment word."""
@@ -6899,9 +6903,33 @@ class SecurityValidator(ValidatorBase):
         words = re.split(r"[_ -]+", label.lower())
         return (
             re.fullmatch(r"[\w -]+", label) is not None
-            and not any(word in cls._PAYMENT_LABEL_WORDS for word in words)
-            and cls._NON_PAYMENT_NUMBER_CONTEXT_PATTERN.search(f"{label}: ") is not None
+            and not any(
+                word in cls._PAYMENT_LABEL_WORDS or cls._COMPACT_PAYMENT_HEADER_WORD.fullmatch(word) for word in words
+            )
+            and (
+                not cls._TIMESTAMP_HEADER_WORDS.isdisjoint(words)
+                or cls._NON_PAYMENT_NUMBER_CONTEXT_PATTERN.search(f"{label}: ") is not None
+            )
         )
+
+    def _is_delimited_number_exempt(
+        self, columns: DelimitedColumns, line_number: int, category: str, value: str
+    ) -> bool:
+        if columns.only_in_columns(line_number, value):
+            return True
+        if "\t" in value and columns.matching_fields(line_number, value) == []:
+            return True  # Tabs separate values outside quotes in TSV.
+        if category == "phone_numbers" and value.startswith("+") and "." in value:
+            fields = columns.matching_fields(line_number, value)
+            return bool(fields) and all(self._SIGNED_DECIMAL_FIELD.fullmatch(field.strip()) for field in fields)
+        return False
+
+    @staticmethod
+    def _has_unexcepted_field(columns: DelimitedColumns, line_number: int, value: str, exceptions: list[str]) -> bool:
+        # The caller already checked the full line. Use that verdict when the
+        # row cannot be parsed or the match is not contained in a parsed field.
+        fields = columns.matching_fields(line_number, value)
+        return bool(fields) and any(not any(exc in field for exc in exceptions) for field in fields)
 
     @classmethod
     def _cue_text_variants(cls, text: str) -> tuple[str, ...]:
@@ -7291,7 +7319,13 @@ class SecurityValidator(ValidatorBase):
                 matches = [
                     match for match in matches if re.sub(r"[\s-]", "", match.group()) not in excepted_card_digits
                 ]
-            if not matches or any(exc in line for exc in line_exceptions):
+            if matches and any(exc in line for exc in line_exceptions):
+                matches = (
+                    [m for m in matches if self._has_unexcepted_field(columns, line_num, m.group(), line_exceptions)]
+                    if columns is not None
+                    else []
+                )
+            if not matches:
                 continue
             if category in ("credit_cards", "phone_numbers"):
                 matches = [match for match in matches if not self._is_numeric_pii_false_positive(category, match, line)]
@@ -7304,6 +7338,15 @@ class SecurityValidator(ValidatorBase):
                     geojson_lines = self._geojson_coordinate_lines(lines)
                 if line_num not in geojson_lines:
                     context = "\n".join((file_path.name, *lines[max(0, line_num - 3) : line_num]))
+                    if columns is not None:
+                        # No pair can survive without a cue. Check a numeric
+                        # table row once before the more precise per-pair checks.
+                        nearby = self._cue_text_variants(context)
+                        if not (
+                            self._search_cue(self._GPS_STRONG_CONTEXT_PATTERN, nearby)
+                            or self._search_cue(self._GPS_SOFT_CONTEXT_PATTERN, nearby)
+                        ):
+                            continue
                     previous_end = 0
                     kept_matches = []
                     for pair in matches:
@@ -7326,7 +7369,9 @@ class SecurityValidator(ValidatorBase):
                 previous_line = lines[line_num - 2] if line_num > 1 else ""
                 matches = [match for match in matches if self._is_card_number_candidate(match, line, previous_line)]
             if columns is not None and category in ("credit_cards", "phone_numbers"):
-                matches = [m for m in matches if not columns.only_in_columns(line_num, m.group())]
+                matches = [
+                    m for m in matches if not self._is_delimited_number_exempt(columns, line_num, category, m.group())
+                ]
             # A waiver is consulted only for a value that would be reported, so
             # it never counts as applied for a value the scan already dropped.
             if waive is not None:
@@ -7499,4 +7544,9 @@ class SecurityValidator(ValidatorBase):
         Evaluation-artifact directories (``evals/``, ``results/``, ``versions/`` and the dot-prefixed variants) are
         skipped at any depth: their agent transcripts and score files hold digit sequences that match PII patterns.
         """
-        return iter_scannable_files(skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True)
+        return iter_scannable_files(
+            skill_path,
+            PII_SCANNABLE_EXTENSIONS,
+            include_shebang_scripts=True,
+            case_insensitive_extensions=PII_DELIMITED_EXTENSIONS,
+        )

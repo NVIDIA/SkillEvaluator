@@ -131,6 +131,7 @@ def iter_scannable_files(
     excluded_files: Iterable[str] | None = None,
     *,
     include_shebang_scripts: bool = False,
+    case_insensitive_extensions: Iterable[str] = (),
 ) -> list[Path]:
     """Walk ``root`` and return files matching any of ``extensions``.
 
@@ -165,6 +166,7 @@ def iter_scannable_files(
             case-sensitive filesystems (Linux), preserving the prior
             ``rglob("*.md")`` behavior of every Tier 1 call site this
             helper replaced.
+        case_insensitive_extensions: File extensions that should also match in other letter cases.
         excluded_dirs: Directory names to skip at any depth. Pass an empty
             iterable to disable exclusion entirely (e.g. for diagnostic
             scans). ``None`` uses :data:`SCAN_EXCLUDED_DIRS`.
@@ -179,11 +181,13 @@ def iter_scannable_files(
     excluded = SCAN_EXCLUDED_DIRS if excluded_dirs is None else frozenset(excluded_dirs)
     excluded_basenames = SCAN_EXCLUDED_FILES if excluded_files is None else frozenset(excluded_files)
     ext_set = set(extensions)
+    insensitive_suffixes = tuple(ext.lower() for ext in case_insensitive_extensions)
 
     if root.is_file():
         if matches_filesystem_name(root, excluded_basenames):
             return []
-        return [root] if root.suffix in ext_set or (include_shebang_scripts and _is_shebang_script(root)) else []
+        by_extension = root.suffix in ext_set or root.suffix.lower() in insensitive_suffixes
+        return [root] if by_extension or (include_shebang_scripts and _is_shebang_script(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
     # output: a skill that has been through Tier 3 can hold tens of
@@ -198,7 +202,9 @@ def iter_scannable_files(
             d for d in dirnames if not matches_filesystem_name(base / d, excluded) and not os.path.isjunction(base / d)
         ]
         for name in filenames:
-            by_extension = name.endswith(suffixes)
+            by_extension = name.endswith(suffixes) or (
+                bool(insensitive_suffixes) and name.lower().endswith(insensitive_suffixes)
+            )
             if not by_extension and not (include_shebang_scripts and not Path(name).suffix):
                 continue
             candidate = base / name
@@ -290,12 +296,12 @@ def is_package_path_value(match: re.Match[str], line: str) -> bool:
 class DelimitedColumns:
     """The header of a delimited data file, to find which columns of a row hold a value.
 
-    The first record is the header, and *accept* says which column headers are approved. A value is attributed to
-    columns only on a record that fills one physical line, has as many fields as the header and is at most
-    :data:`~skillevaluator.constants.PII_DELIMITED_MAX_RECORD_CHARS` characters long, and only when the header fills one line too. There is no
-    attribution on a record that spans lines (a quoted field with a line break), on a record of another width or a
-    longer one, or anywhere in a file that the ``csv`` module rejects, such as one with a field over its size limit.
-    A line is parsed once, however many values on it are asked about.
+    The first record is the header, and *accept* says which column headers are approved. A record is used for field
+    matching only when it fills one physical line, has as many fields as the single-line header and is at most
+    :data:`~skillevaluator.constants.PII_DELIMITED_MAX_RECORD_CHARS` characters long. Field matching is disabled for a
+    file that the ``csv`` module rejects, such as one with a field over its size limit. A header can exempt a number only
+    if it has at least two columns and no blank record separates it from the number's row. The most recently
+    parsed line is reused for consecutive queries.
     """
 
     def __init__(self, lines: list[str], delimiter: str, accept: Callable[[str], bool]) -> None:
@@ -306,7 +312,9 @@ class DelimitedColumns:
         self._approved: list[bool] = []
         self._spanning_starts: list[int] = []
         self._spanning_ends: list[int] = []
+        self._first_blank_line: int | None = None
         self._line_number = 0
+        self._record: list[str] | None = None
         self._line_fields: tuple[str, str] | None = None
 
     def _read_structure(self) -> list[str]:
@@ -322,20 +330,18 @@ class DelimitedColumns:
                     self._spanning_ends.append(previous_end)
                 elif record_number == 0:
                     self._header = record
+                elif not record and self._first_blank_line is None:
+                    self._first_blank_line = first
         except csv.Error:
             self._header = []
         self._approved = [self._accept(name) for name in self._header]
         return self._header
 
-    def _fields_of(self, line_number: int) -> tuple[str, str] | None:
-        """Return the fields of line *line_number* under approved headers and under the others, or None.
-
-        Each part joins its fields with a line break, which no field holds because a line has none. None means the
-        line has no attribution. The last line asked about is kept, so its record is parsed once.
-        """
+    def _record_at(self, line_number: int) -> list[str] | None:
+        """Return the bounded single-line record at *line_number*, using the last parsed record when possible."""
         if line_number == self._line_number:
-            return self._line_fields
-        self._line_number, self._line_fields = line_number, None
+            return self._record
+        self._line_number, self._record, self._line_fields = line_number, None, None
         header = self._header if self._header is not None else self._read_structure()
         spanning = bisect_right(self._spanning_starts, line_number) - 1
         line = self._lines[line_number - 1]
@@ -349,12 +355,13 @@ class DelimitedColumns:
             return None
         if len(record) != len(header):
             return None
-        pairs = list(zip(self._approved, record, strict=True))
-        self._line_fields = (
-            "\n".join(field for approved, field in pairs if approved),
-            "\n".join(field for approved, field in pairs if not approved),
-        )
-        return self._line_fields
+        self._record = record
+        return record
+
+    def matching_fields(self, line_number: int, value: str) -> list[str] | None:
+        """Return fields that hold *value*, or None when the line cannot be attributed to fields."""
+        record = self._record_at(line_number)
+        return None if record is None else [field for field in record if value in field]
 
     def only_in_columns(self, line_number: int, value: str) -> bool:
         """Return whether *value* on line *line_number* sits only in columns whose header is approved.
@@ -362,8 +369,21 @@ class DelimitedColumns:
         Every field of the record that contains *value* counts, so a value repeated in another column is judged by
         that column too. A value that no field contains, or a line without attribution, gives False.
         """
-        fields = self._fields_of(line_number)
-        return fields is not None and value in fields[0] and value not in fields[1]
+        record = self._record_at(line_number)
+        if (
+            record is None
+            or len(record) < 2
+            or (self._first_blank_line is not None and line_number >= self._first_blank_line)
+        ):
+            return False
+        if self._line_fields is None:
+            pairs = list(zip(self._approved, record, strict=True))
+            self._line_fields = (
+                "\n".join(field for approved, field in pairs if approved),
+                "\n".join(field for approved, field in pairs if not approved),
+            )
+        approved, other = self._line_fields
+        return value in approved and value not in other
 
 
 def find_layout_folder(path: Path, general: str, team: str) -> int | None:

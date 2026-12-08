@@ -435,6 +435,28 @@ def test_waiver_for_a_value_the_scan_does_not_report_is_stale(
 
 
 @pytest.mark.parametrize(
+    ("header", "disposition"),
+    [
+        ("timestamp", "stale-pii-waiver"),
+        ("created_at", "applied-pii-waiver"),
+    ],
+)
+def test_delimited_card_waiver_follows_column_filter(skill, tmp_path, header, disposition):
+    (skill / "contact.md").unlink()
+    value = "1699999912345003"
+    (skill / "data.csv").write_text(f"id,{header}\n1,{value}\n", encoding="utf-8")
+    waiver = _waiver(
+        file="skill/data.csv", category="credit_cards", evidence_sha256=pii_evidence_sha256("credit_cards", value)
+    )
+
+    result = _scan(skill, _write_waivers(tmp_path, waiver))
+
+    assert result.passed
+    assert _pii(result) == []
+    assert _waiver_checks(result) == [disposition]
+
+
+@pytest.mark.parametrize(
     ("content", "check"),
     [
         pytest.param(

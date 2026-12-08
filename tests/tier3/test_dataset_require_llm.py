@@ -35,12 +35,12 @@ _FAILURES = {
     "unusable-cases": (json.dumps([{**_CASE, "id": "another-case", "question": " "}]), _INVALID),
 }
 _ERROR = "Error: LLM dataset {} failed and --require-llm does not allow a template fallback: {}\n"
-# Each run is its arguments, whether it starts from an authored dataset, and the LLM step it reaches first.
+# Each run is its arguments, the number of authored cases it starts from, and the LLM step it reaches first.
 _RUNS = {
-    "generation": (["--grounding", "skill"], False, "generation"),
-    "forced-generation": (["--grounding", "skill", "--full", "--force"], True, "generation"),
-    "auto-trace": (["--refine"], True, "refinement"),
-    "explicit-trace": (["--grounding", "trace"], True, "refinement"),
+    "generation": (["--grounding", "skill"], 0, "generation"),
+    "forced-generation": (["--grounding", "skill", "--full", "--force"], 1, "generation"),
+    "auto-trace": (["--refine"], 1, "refinement"),
+    "explicit-trace": (["--grounding", "trace"], 1, "refinement"),
 }
 
 
@@ -158,9 +158,9 @@ def test_require_llm_writes_llm_cases_when_the_reply_is_usable(tmp_path, monkeyp
     assert omitted == [["refinement output did not return this case"]] * authored
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["new-dataset", "existing-dataset"])
-def test_require_llm_refinement_failure_after_collection_restores_the_dataset(tmp_path, monkeypatch, existing):
-    skill, output = _skill(tmp_path, monkeypatch, existing)
+@pytest.mark.parametrize("authored", [0, 1], ids=["new-dataset", "existing-dataset"])
+def test_require_llm_refinement_failure_after_collection_restores_the_dataset(tmp_path, monkeypatch, authored):
+    skill, output = _skill(tmp_path, monkeypatch, authored)
     monkeypatch.undo()  # No retained trace here: this run collects one.
     before = _paths(skill, mtime=False).get("evals/evals.json")
     discoveries = iter([({}, {}), ({_CASE["id"]: _TRAJECTORY}, {})])

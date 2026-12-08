@@ -98,9 +98,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - The Tier 1 PII check reads a row of many decimal columns, such as an embedding
   matrix, in time proportional to its length, in any scanned file type, also
   when the row, the two lines before it or the file name hold a soft cue such as
-  `location` or `address`. The cues alone decide which rows are reported as GPS
-  coordinates, so an embedding table whose text column says `office` or
-  `address` has findings in those rows.
+  `location` or `address`. The cue rules decide which rows are reported as GPS
+  coordinates, however long they take to scan, so an embedding table whose text
+  column says `office` or `address` has GPS findings in rows with those words.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

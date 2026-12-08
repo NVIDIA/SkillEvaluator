@@ -611,9 +611,9 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Scanning time grows with the size of the file. A row of many decimal columns, such as an embedding matrix, takes
     time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file, also when the row has a soft GPS cue
     (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file name, and
-    no strong cue (`lat`, `lon`, `gps`). The cues alone decide which rows are reported as GPS coordinates, so an
-    embedding table whose text column says `office` or `address` has a finding in each of those rows, and each finding
-    is also written to the reports.
+    no strong cue (`lat`, `lon`, `gps`). The cue rules above decide which rows are reported as GPS coordinates, however
+    long they take to scan, so an embedding table whose text column says `office` or `address` has GPS findings in rows
+    with those words, and each finding is also written to the reports.
     Measured on one machine, in CPU seconds, for a scan that writes a JSON report only
     (`tier1 --checks pii --no-llm -r json`), a row of 6,400 decimal columns took about 1 s in a file named `emb.csv` and
     in a file named `office_embeddings.csv`, and a file of 10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and

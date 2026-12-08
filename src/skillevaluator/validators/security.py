@@ -6771,6 +6771,12 @@ class SecurityValidator(ValidatorBase):
     _PAYMENT_LABEL_WORDS = frozenset(
         {"card", "cards", "cc", "ccn", "pan", "credit", "debit", "payment", "visa", "mastercard", "amex"}
     )
+    # A column header holds these anywhere in a word (``creditcard``); ``cc`` and ``pan`` must be whole words.
+    _PAYMENT_HEADER_PARTS = _PAYMENT_LABEL_WORDS - {"cc", "pan"}
+    # A column header with one of these anywhere (``timestamp_utc``, ``sha256sum``) names a timestamp or digest.
+    _HEADER_NUMBER_LABEL_PATTERN = re.compile(
+        r"(?i)time[ _-]?stamp|epoch|unix|(?:micro|nano)seconds?|md5|sha[ _-]?\d|hash|digest|checksum"
+    )
     # A timestamp or digest label that directly precedes a value
     # (``timestamp_microseconds: ``, ``"sha256": "``, ``checksum=``). An
     # underscore separates words, so snake_case prefixes such as
@@ -6894,13 +6900,10 @@ class SecurityValidator(ValidatorBase):
 
     @classmethod
     def _is_non_payment_header(cls, header: str) -> bool:
-        """Return whether a column header is a timestamp or digest label (``event_timestamp_us``) with no payment word."""
-        label = cls._CAMEL_CASE_BOUNDARY.sub("_", header.strip())
-        words = re.split(r"[_ -]+", label.lower())
-        return (
-            re.fullmatch(r"[\w -]+", label) is not None
-            and not any(word in cls._PAYMENT_LABEL_WORDS for word in words)
-            and cls._NON_PAYMENT_NUMBER_CONTEXT_PATTERN.search(f"{label}: ") is not None
+        """Return whether a column header names a timestamp or digest (``timestamp_utc``) and has no payment word."""
+        words = re.split(r"[\W_]+", cls._CAMEL_CASE_BOUNDARY.sub("_", header).lower())
+        return cls._HEADER_NUMBER_LABEL_PATTERN.search(header) is not None and not any(
+            word in ("cc", "pan") or any(part in word for part in cls._PAYMENT_HEADER_PARTS) for word in words
         )
 
     @classmethod
@@ -6921,6 +6924,23 @@ class SecurityValidator(ValidatorBase):
         return any(pattern.search(text) for text in variants)
 
     @classmethod
+    @functools.lru_cache(maxsize=2)
+    def _geospatial_verdicts(cls, line: str, context: str) -> tuple[bool, bool]:
+        """Return whether a pair lacks a cue when a technical label comes before it, and when none does.
+
+        Both answers hold for every pair on *line*, so a wide row decides them once. *context* holds *line*, so a
+        line without a cue in its context has none of its own, and most rows are decided by the first two searches.
+        """
+        nearby = cls._cue_text_variants(context)
+        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby):
+            return False, False
+        if not cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, nearby):
+            return True, True
+        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, cls._cue_text_variants(line)):
+            return True, False
+        return True, cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby)
+
+    @classmethod
     def _lacks_geospatial_context(
         cls, line: str, context: str, pair_start: int | None = None, label_start: int = 0
     ) -> bool:
@@ -6933,42 +6953,32 @@ class SecurityValidator(ValidatorBase):
         Vector labels such as ``waypoint`` count only before the pair at
         *pair_start*; a GPS cue after a separator can limit that label segment.
         """
-        local = cls._cue_text_variants(line)
+        labelled, plain = cls._geospatial_verdicts(line, context)
+        if labelled == plain:
+            return plain
         # A technical label labels the pair only when it comes before it, so
         # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
         label_end = len(line) if pair_start is None else pair_start
-        label_segment = line[label_start:label_end]
-        last_separator = max(label_segment.rfind(";"), label_segment.rfind("|"))
-        tail = label_segment[last_separator + 1 :]
+        between = line[label_start:label_end]
+        label_segment = between
+        last_separator = max(between.rfind(";"), between.rfind("|"))
+        tail = between[last_separator + 1 :]
         tail_variants = cls._cue_text_variants(tail)
         if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
             cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
         ):
             label_segment = tail
         label = cls._cue_text_variants(label_segment)
-        nearby = cls._cue_text_variants(context)
-        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, local):
-            return False
-        inherits_technical_label = False
-        if label_start and ";" not in line[label_start:label_end] and "|" not in line[label_start:label_end]:
+        technical = cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, label) or cls._search_cue(
+            cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, label
+        )
+        if not technical and label_start and ";" not in between and "|" not in between:
             previous_separator = max(line.rfind(";", 0, label_start), line.rfind("|", 0, label_start))
             previous_label = cls._cue_text_variants(line[previous_separator + 1 : label_start])
-            inherits_technical_label = cls._search_cue(
-                cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, previous_label
-            ) or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, previous_label)
-        if (
-            cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, label)
-            or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, label)
-            or inherits_technical_label
-        ):
-            return not cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby)
-        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, local):
-            return False
-        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby):
-            return False
-        if cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby):
-            return True
-        return not cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, nearby)
+            technical = cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, previous_label) or cls._search_cue(
+                cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, previous_label
+            )
+        return labelled if technical else plain
 
     @classmethod
     def _geojson_coordinate_lines(cls, lines: list[str]) -> frozenset[int]:
@@ -7258,8 +7268,9 @@ class SecurityValidator(ValidatorBase):
         filtered before that choice, so a value that is not reported (a version
         literal, the Proton profile, an unrelated home directory, a number that
         is not a card number, or a waived value) does not hide another value on
-        the same line. ``columns`` is the header of a delimited data file: a card or phone candidate that sits only
-        in columns headed by a timestamp or digest label is not reported.
+        the same line. ``columns`` is the header of a delimited data file: in an attributed row a card or phone
+        candidate is read cell by cell, one in columns headed by a timestamp or digest word is not reported, and an
+        exception phrase hides only a value in its own cell.
         """
         protected_usernames = protected_usernames or set()
         author_emails = author_emails or {}
@@ -7287,11 +7298,17 @@ class SecurityValidator(ValidatorBase):
                 )
 
             matches = list(regex.finditer(scan_line))
+            if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
+                matches = columns.cell_matches(regex, line_num, line, matches)
             if excepted_card_digits:
                 matches = [
                     match for match in matches if re.sub(r"[\s-]", "", match.group()) not in excepted_card_digits
                 ]
-            if not matches or any(exc in line for exc in line_exceptions):
+            if matches and any(exc in line for exc in line_exceptions):
+                # In an attributed row of a delimited file, a phrase hides only a value in its own field.
+                clean = columns.fields_without(line_num, line_exceptions) if columns is not None else None
+                matches = [match for match in matches if clean is not None and match.group() in clean]
+            if not matches:
                 continue
             if category in ("credit_cards", "phone_numbers"):
                 matches = [match for match in matches if not self._is_numeric_pii_false_positive(category, match, line)]
@@ -7325,8 +7342,6 @@ class SecurityValidator(ValidatorBase):
                 # Check every candidate: a GUID or non-Luhn number must not hide a later card.
                 previous_line = lines[line_num - 2] if line_num > 1 else ""
                 matches = [match for match in matches if self._is_card_number_candidate(match, line, previous_line)]
-            if columns is not None and category in ("credit_cards", "phone_numbers"):
-                matches = [m for m in matches if not columns.only_in_columns(line_num, m.group())]
             # A waiver is consulted only for a value that would be reported, so
             # it never counts as applied for a value the scan already dropped.
             if waive is not None:

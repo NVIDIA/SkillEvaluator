@@ -184,14 +184,8 @@ SCANNABLE_EXTENSIONS = {".py", ".sh", ".yaml", ".yml", ".json", ".md", ".mdc", "
 # Source languages whose line comments start with "//" and not "#".
 SLASH_COMMENT_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx"})
 
-# Delimited data files the PII scan reads, with each file's field delimiter. A column header can show that a number
-# is a timestamp.
+# Delimited data files the PII scan reads, with each file's field delimiter.
 PII_DELIMITED_EXTENSIONS = {".csv": ",", ".tsv": "\t"}
-
-# The longest record, in characters, whose values the PII scan attributes to columns. Each question about a record is
-# a substring search of it, so the cap keeps the cost of a row with many values from growing with the square of its
-# width.
-PII_DELIMITED_MAX_RECORD_CHARS = 65_536
 
 # File extensions the PII scan reads: the ones above, those source languages, Ruby and the delimited data files.
 PII_SCANNABLE_EXTENSIONS = frozenset(

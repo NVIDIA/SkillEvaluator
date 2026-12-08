@@ -18,7 +18,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from skillevaluator.constants import PII_DELIMITED_MAX_RECORD_CHARS
 from skillevaluator.validators import base
 from skillevaluator.validators.security import SecurityValidator
 
@@ -31,8 +30,6 @@ _LONG_WHEEL = "pkg-1.2.3.4-cp312-cp312-" + ".".join(f"manylinux_2_{minor}_x86_64
 # A Luhn-valid epoch-microsecond timestamp, and a card number.
 _TS = "1699999912345003"
 _CARD = "4532015112830366"
-# The padding that makes the record "1,<_TS>,<padding>" exactly as long as a record may be and still have columns.
-_PAD_TO_CAP = PII_DELIMITED_MAX_RECORD_CHARS - len(f"1,{_TS},")
 
 
 @pytest.fixture
@@ -160,15 +157,23 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,timestamp,card_number\n1,{_TS},{_CARD}\n", {_CARD: 2}),
             ("a.csv", f"card_number,timestamp\n{_CARD},{_TS}\n", {_CARD: 2}),
             ("a.csv", f"timestamp,card_number\n{_CARD},{_CARD}\n", {_CARD: 2}),
+            # The digits of two other columns put together are not the number in the timestamp column.
+            ("a.csv", f"a,b,timestamp\n1699999,912345003,{_TS}\n", {}),
             ("a.csv", f"id,card_timestamp\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id,Card Timestamp\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id,credit-card-timestamp\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id,my_card_timestamp\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id,customerCardTimestamp\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id,payment:timestamp\n1,{_TS}\n", {_TS: 2}),
+            # A payment word counts inside a longer word, but cc and pan only as whole words.
+            ("a.csv", f"id,creditcard_hash\n1,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"id,cardnumber_digest\n1,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"id,ccnumber_checksum\n1,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"id,account_timestamp\n1,{_CARD}\n", {}),
+            ("a.csv", f"id,company_checksum\n1,{_CARD}\n", {}),
             ("a.csv", "id,timestamp\n1,bob.k@acme-corp.io\n", {"bob.k@acme-corp.io": 2}),
             ("a.csv", "id,timestamp\n1,123-45-6789\n", {"123-45-6789": 2}),
-            # Header labels follow the label rule of the other file types, in any case and style.
+            # A timestamp or digest word in a header counts in any case and style.
             ("a.csv", f"file,sha256\nx.bin,{_TS}\n", {}),
             ("a.csv", f"id,eventTimestamp\n1,{_TS}\n", {}),
             ("a.csv", f"id,Event_Timestamp_US\n1,{_TS}\n", {}),
@@ -176,8 +181,35 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,Unix Time\n1,{_TS}\n", {}),
             ("a.csv", f"id,checksum\n1,{_TS}\n", {}),
             ("a.csv", f"id,\u00e9 timestamp\n1,{_TS}\n", {}),
-            ("a.csv", f"id,timestamp (us)\n1,{_TS}\n", {_TS: 2}),
+            # It counts anywhere in the header, whatever else the header says, and a padded header counts too.
+            *(
+                ("a.csv", f"id,{header}\n1,{_TS}\n", {})
+                for header in (
+                    "timestamp_utc",
+                    "Timestamp (UTC)",
+                    "timestamp (us)",
+                    "timestamp_ms",
+                    "timestamps",
+                    "time_stamp",
+                    "epoch_ms",
+                    "event.timestamp",
+                    "sha-256",
+                    "sha256sum",
+                    "hash_value",
+                    "md5",
+                    "digest",
+                    "unix",
+                    "epoch",
+                    "microseconds",
+                    "nanoseconds",
+                    "\ttimestamp\t",
+                )
+            ),
+            # A payment word anywhere in the header, even run together, keeps the number reported.
+            ("a.csv", f"id,creditcard_timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,ccnum_hash\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id,card.timestamp\n1,{_TS}\n", {_TS: 2}),
+            ("a.csv", f"id,cc.timestamp\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id,created_at\n1,{_TS}\n", {_TS: 2}),
             ("a.csv", f"id;timestamp\n1;{_TS}\n", {_TS: 2}),
             ("a.csv", "id,timestamp\n1,2024-01-15T10:00:00+0530\n", {}),
@@ -189,11 +221,55 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,timestamp\r\n1,{_TS}\r\n2,{_TS}\r\n", {}),
             ("a.tsv", f"id\ttimestamp\n1\t{_TS}\n", {}),
             ("a.tsv", f"id,timestamp\n1,{_TS}\n", {_TS: 2}),
-            ("a.tsv", "timestamp\tx\ty\tz\n1699\t9999\t1234\t5003\n", {"1699\t9999\t1234\t5003": 2}),
+            # A tab can join four digit groups into a card-shaped candidate, but cells are separate values: in a row
+            # with a column for each cell, a candidate that holds the delimiter and sits in no single cell is read
+            # cell by cell, as in a .csv.
+            ("a.tsv", "timestamp\tx\ty\tz\n1699\t9999\t1234\t5003\n", {}),
+            ("a.tsv", "item\tbin\tqty\tprice\n1001\t1024\t1200\t1100\n", {}),
+            ("a.tsv", "y1\ty2\ty3\ty4\n2019\t2020\t2020\t2021\n", {}),
+            ("a.tsv", "a\tb\tc\n+1\t415\t8675309\n", {}),
+            ("a.csv", "a,b,c,d\n1001,1024,1200,1100\n", {}),
+            # A card or phone number in its own cell is still reported when the pattern joins it to a digit cell
+            # before or after it.
+            ("a.tsv", "name\tphone\tage\nJane\t+14155550123\t42\n", {"+14155550123": 2}),
+            ("a.tsv", "year\tcard\n2020\t4532-0151-1283-0366\n", {"4532-0151-1283-0366": 2}),
+            ("a.tsv", "card\tqty\n4532-0151-1283-0366\t4242\n", {"4532-0151-1283-0366": 2}),
+            ("a.tsv", "name\ttimestamp\tage\nJane\t+14155550123\t42\n", {}),
+            # What the cells hold is read, not the number the pattern made of the end of one cell and the next, and a
+            # card in the cell after two joined ones is found.
+            ("a.tsv", "n\tcard\n2020\t4111-1111-1111-1111 4111 1111 1111 1111\n", {}),
+            ("a.tsv", "a\tb\tc\n1283 0366\t4111-1111-1111-1111\t4532 0151 1283 0366\n", {"4532 0151 1283 0366": 2}),
+            # A card in one cell is reported, also with tabs in a quoted cell.
+            ("a.tsv", f"id\tcard\n1\t{_CARD}\n", {_CARD: 2}),
+            ("a.tsv", 'id\tnote\n1\t"4532\t0151\t1283\t0366"\n', {"4532\t0151\t1283\t0366": 2}),
+            # A row that is not attributed to columns (another width, a row after a blank record) and a text file are
+            # read as one line, so a match that spans cells is reported.
+            ("a.tsv", "a\tb\n1001\t1024\t1200\t1100\n", {"1001\t1024\t1200\t1100": 2}),
+            ("a.tsv", 'id\tnote\tx\n1\t"4532\t0151\t1283\t0366"\n', {"4532\t0151\t1283\t0366": 2}),
+            ("a.tsv", 'id\tnote\n1\tx\n\n2\t"4532\t0151\t1283\t0366"\n', {"4532\t0151\t1283\t0366": 4}),
+            ("a.txt", "item\tbin\tqty\tprice\n1001\t1024\t1200\t1100\n", {"1001\t1024\t1200\t1100": 2}),
+            # A file that reads as one column may be a table in another delimiter: its header counts only as one word.
+            ("a.csv", f"name account unix time\nJane {_CARD} 1700000000\n", {_CARD: 2}),
+            ("a.csv", "name phone timestamp\nJane 415-867-5309 1700000000\n", {"415-867-5309": 2}),
+            ("a.csv", f"timestamp\n{_TS}\n", {}),
+            ("a.csv", f"\ttimestamp\t\n{_TS}\n", {}),
+            # A blank record ends the table, so a later table is not judged by the first header.
+            ("a.csv", f"id,timestamp\n1,{_TS}\n\nname,card_number\nJane,{_CARD}\n", {_CARD: 5}),
+            ("a.csv", f"id,timestamp\r\n1,{_TS}\r\n\r\nname,card_number\r\nJane,{_CARD}\r\n", {_CARD: 5}),
+            ("a.csv", f"id,timestamp\n1,{_TS}\n,\nname,card_number\nJane,{_CARD}\n", {_CARD: 5}),
+            ("a.csv", f"id,timestamp\n1,{_TS}\n   \nname,card_number\nJane,{_CARD}\n", {_CARD: 5}),
+            # A signed fraction is not a number with a country calling code, but a signed integer can be one.
+            ("a.csv", "metric,delta\nm1,+0.3741\n", {}),
+            ("a.csv", "metric,delta\nm1,+3477\n", {"+3477": 2}),
+            ("a.csv", "name,phone\nJane,+14155550123\n", {"+14155550123": 2}),
+            ("a.csv", "name,phone\nJane,+44.2079460958\n", {"+44.2079460958": 2}),
+            ("a.txt", "metric,delta\nm1,+0.3741\n", {"+0.3741": 2}),
             # A row is judged only when its columns are certain: width, header position and spanning records.
             ("a.csv", f"id,timestamp\n1,{_TS},x\n", {_TS: 2}),
             ("a.csv", f"id,timestamp\n{_TS}\n", {_TS: 2}),
+            ("a.csv", f"timestamp,id\n{_TS}\n", {_TS: 2}),
             ("a.csv", f"exported on 2024-01-15\nid,timestamp\n1,{_TS}\n", {_TS: 3}),
+            ("a.csv", f'id,timestamp\n1,"{_TS}\nmore"\n', {_TS: 2}),
             ("a.csv", f'id,note,timestamp\n1,"a\nb",{_TS}\n', {_TS: 3}),
             ("a.csv", f'timestamp,note\n5,"p\n{_TS},r"\n', {_TS: 3}),
             ("a.csv", f'"timestamp\n",id\n{_TS},5\n', {_TS: 3}),
@@ -205,13 +281,27 @@ class TestPiiGroupingByValue:
                 {_TS: 3},
                 id="quote-runs-past-the-csv-field-limit",
             ),
-            # A record is attributed to columns only up to a length cap, which bounds the work on a very wide row.
+            # A phrase that excepts a value in text (a URL, a copyright notice, "example") excepts it in a row only
+            # when it is in the field that holds the value; a row that is not attributed keeps the whole-line check.
+            ("a.csv", "name,email,url\nJane,j1@acme-corp.io,https://acme.io/jane\n", {"j1@acme-corp.io": 2}),
+            ("a.csv", "name,email,notes\nJane,j1@acme-corp.io,Copyright 2024 Acme\n", {"j1@acme-corp.io": 2}),
+            ("a.csv", "name,phone,url\nJane,415-867-5309,https://acme.io/jane\n", {"415-867-5309": 2}),
+            ("a.csv", f"id,card,note\n1,{_CARD},example order\n", {_CARD: 2}),
+            ("a.csv", "a,b\nj1@acme-corp.io,https://j1@acme-corp.io\n", {"j1@acme-corp.io": 2}),
+            ("a.csv", "name,url\nJane,https://j1@acme-corp.io/x\n", {}),
+            ("a.csv", f"id,note\n1,example {_CARD}\n", {}),
+            ("a.csv", "name,email\nJane,j1@acme-corp.io,https://acme.io/jane\n", {}),
+            ("a.txt", "Jane j1@acme-corp.io https://acme.io/jane\n", {}),
+            # A record is attributed to columns only up to 65,536 characters, which bounds the work on a very wide row.
             pytest.param(
-                "a.csv", f"id,timestamp,pad\n1,{_TS},{'x' * _PAD_TO_CAP}\n", {}, id="record-at-the-length-cap"
+                "a.csv",
+                f"id,timestamp,pad\n1,{_TS},{'x' * (65_536 - len(f'1,{_TS},'))}\n",
+                {},
+                id="record-at-the-length-cap",
             ),
             pytest.param(
                 "a.csv",
-                f"id,timestamp,pad\n1,{_TS},{'x' * (_PAD_TO_CAP + 1)}\n",
+                f"id,timestamp,pad\n1,{_TS},{'x' * (65_537 - len(f'1,{_TS},'))}\n",
                 {_TS: 2},
                 id="record-over-the-length-cap",
             ),
@@ -223,34 +313,47 @@ class TestPiiGroupingByValue:
         findings = [f for f in result.findings if f.check_name in {"credit_cards", "phone_numbers", "emails", "ssn"}]
         assert {f.metadata["matched_value"]: f.line_number for f in findings} == reported
 
-    def test_a_row_is_parsed_once_however_many_numbers_it_holds(self, tmp_path, monkeypatch):
-        """Each number of a row asks which column holds it; the row must not be parsed again for each."""
+    def test_the_reads_of_a_row_do_not_grow_with_the_numbers_on_it(self, tmp_path, monkeypatch):
+        """A row must not be parsed again for each number that asks which column holds it, nor read again for each
+        coordinate pair that asks whether its line has a geospatial cue."""
         parsed: list[int] = []
+        cue_texts: list[int] = []
+        cue_variants = SecurityValidator._cue_text_variants
 
         def counting_reader(lines, **kwargs):
             parsed.append(len(lines))
             return csv.reader(lines, **kwargs)
 
-        monkeypatch.setattr(base, "csv", SimpleNamespace(reader=counting_reader, Error=csv.Error))
+        def counting_variants(cls, text):
+            cue_texts.append(len(text))
+            return cue_variants(text)
 
-        def parses_for(columns: int) -> int:
+        monkeypatch.setattr(base, "csv", SimpleNamespace(reader=counting_reader, Error=csv.Error))
+        monkeypatch.setattr(SecurityValidator, "_cue_text_variants", classmethod(counting_variants))
+
+        def reads_for(columns: int) -> tuple[int, int]:
             folder = tmp_path / f"wide-{columns}"
             folder.mkdir()
-            text = f"{','.join(['timestamp'] * columns)}\n{','.join([_TS] * columns)}\n"
+            numbers = ",".join(f"{n}.123456" for n in range(1, columns + 1))
+            text = f"{','.join(['timestamp'] * columns)}\n{','.join([_TS] * columns)}\n{numbers}\n"
             (folder / "a.csv").write_text(text, encoding="utf-8")
+            SecurityValidator._geospatial_verdicts.cache_clear()
             parsed.clear()
+            cue_texts.clear()
             result = SecurityValidator().validate_pii_only(folder)
             assert [f for f in result.findings if f.check_name == "credit_cards"] == []
-            return len(parsed)
+            return len(parsed), len(cue_texts)
 
-        narrow = parses_for(2)
-        assert narrow > 0
-        assert parses_for(60) == narrow
+        narrow = reads_for(2)
+        assert min(narrow) > 0
+        assert reads_for(60) == narrow
 
     def test_delimited_data_is_scanned_outside_evals_and_as_a_file_target(self, tmp_path):
         for folder in ("data", "evals"):
             (tmp_path / folder).mkdir()
             (tmp_path / folder / "contacts.csv").write_text("name,email\nJane,j1@acme-corp.io\n", encoding="utf-8")
+        capitals = tmp_path / "A.CSV"
+        capitals.write_text(f"id,timestamp,email\n1,{_TS},j9@acme-corp.io\n", encoding="utf-8")
 
         folder_run = SecurityValidator().validate_pii_only(tmp_path)
         file_run = SecurityValidator().validate_pii_only(tmp_path / "data" / "contacts.csv")
@@ -260,11 +363,14 @@ class TestPiiGroupingByValue:
             ("j1@acme-corp.io", 2)
         }
 
-        # The tree walk skips A.CSV, as it skips A.TXT, but a direct read finds the extension in any case.
-        capitals = tmp_path / "A.CSV"
-        capitals.write_text(f"id,timestamp\n1,{_TS}\n", encoding="utf-8")
+        # The extension match is case-sensitive, as for A.TXT: neither a folder run nor a file target reads A.CSV
+        # (the folder run above reported only data/contacts.csv). A direct read of the file finds the extension in any
+        # case, so its timestamp column is judged by its header.
+        assert _email_findings(SecurityValidator().validate_pii_only(capitals)) == []
         candidates = SecurityValidator()._scan_file_for_pii(capitals)
-        assert [c for c in candidates if c["category"] == "credit_cards"] == []
+        assert [c["matched_value"] for c in candidates if c["category"] in ("credit_cards", "emails")] == [
+            "j9@acme-corp.io"
+        ]
 
     def test_minified_bundle_with_version_like_numbers_finishes(self, tmp_path):
         bundle = tmp_path / "bundle.js"

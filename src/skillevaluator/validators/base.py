@@ -23,17 +23,11 @@ import posixpath
 import re
 import stat
 from abc import ABC, abstractmethod
-from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from skillevaluator.constants import (
-    PII_DELIMITED_MAX_RECORD_CHARS,
-    SCAN_EXCLUDED_DIRS,
-    SCAN_EXCLUDED_FILES,
-    SKILL_MANIFEST_VARIANTS,
-)
+from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SCAN_EXCLUDED_FILES, SKILL_MANIFEST_VARIANTS
 
 # Import from the canonical location in models
 from skillevaluator.models.result import (
@@ -291,12 +285,15 @@ class DelimitedColumns:
     """The header of a delimited data file, to find which columns of a row hold a value.
 
     The first record is the header, and *accept* says which column headers are approved. A value is attributed to
-    columns only on a record that fills one physical line, has as many fields as the header and is at most
-    :data:`~skillevaluator.constants.PII_DELIMITED_MAX_RECORD_CHARS` characters long, and only when the header fills one line too. There is no
-    attribution on a record that spans lines (a quoted field with a line break), on a record of another width or a
-    longer one, or anywhere in a file that the ``csv`` module rejects, such as one with a field over its size limit.
-    A line is parsed once, however many values on it are asked about.
+    columns only on a record that fills one line, has as many fields as the header and is at most
+    :attr:`MAX_RECORD_CHARS` characters long, and only when the header fills one line too and the ``csv`` module
+    reads the file (it rejects a field over its size limit). A file that reads as one column may be a table in another
+    delimiter, so its header is approved only as a single word. The first blank record ends the table: a later one
+    has its own header.
     """
+
+    # Each question about a record searches it, so the cap keeps a row with many values from costing its width squared.
+    MAX_RECORD_CHARS = 65_536
 
     def __init__(self, lines: list[str], delimiter: str, accept: Callable[[str], bool]) -> None:
         self._lines = lines
@@ -304,44 +301,43 @@ class DelimitedColumns:
         self._accept = accept
         self._header: list[str] | None = None
         self._approved: list[bool] = []
-        self._spanning_starts: list[int] = []
-        self._spanning_ends: list[int] = []
-        self._line_number = 0
-        self._line_fields: tuple[str, str] | None = None
+        self._spanning: set[int] = set()
+        self._blank_from = 0
 
     def _read_structure(self) -> list[str]:
-        """Find the header and the records that span lines, once."""
+        """Find the header and the lines without attribution: records that span lines, and all after a blank one."""
         self._header = []
         reader = csv.reader(self._lines, delimiter=self._delimiter)
         previous_end = 0
         try:
             for record_number, record in enumerate(reader):
                 first, previous_end = previous_end + 1, reader.line_num
+                if not "".join(record).strip():
+                    self._blank_from = first
+                    break
                 if previous_end > first:
-                    self._spanning_starts.append(first)
-                    self._spanning_ends.append(previous_end)
+                    self._spanning.update(range(first, previous_end + 1))
                 elif record_number == 0:
                     self._header = record
         except csv.Error:
             self._header = []
-        self._approved = [self._accept(name) for name in self._header]
+        self._approved = [
+            self._accept(name) and (len(self._header) > 1 or re.fullmatch(r"\w+", name.strip()) is not None)
+            for name in self._header
+        ]
         return self._header
 
     def _fields_of(self, line_number: int) -> tuple[str, str] | None:
         """Return the fields of line *line_number* under approved headers and under the others, or None.
 
         Each part joins its fields with a line break, which no field holds because a line has none. None means the
-        line has no attribution. The last line asked about is kept, so its record is parsed once.
+        line has no attribution.
         """
-        if line_number == self._line_number:
-            return self._line_fields
-        self._line_number, self._line_fields = line_number, None
         header = self._header if self._header is not None else self._read_structure()
-        spanning = bisect_right(self._spanning_starts, line_number) - 1
         line = self._lines[line_number - 1]
-        if not header or len(line) > PII_DELIMITED_MAX_RECORD_CHARS:
+        if not header or len(line) > self.MAX_RECORD_CHARS or line_number in self._spanning:
             return None
-        if spanning >= 0 and line_number <= self._spanning_ends[spanning]:
+        if self._blank_from and line_number >= self._blank_from:
             return None
         try:
             record = next(csv.reader([line], delimiter=self._delimiter))
@@ -350,20 +346,42 @@ class DelimitedColumns:
         if len(record) != len(header):
             return None
         pairs = list(zip(self._approved, record, strict=True))
-        self._line_fields = (
-            "\n".join(field for approved, field in pairs if approved),
-            "\n".join(field for approved, field in pairs if not approved),
-        )
-        return self._line_fields
+        return "\n".join(f for ok, f in pairs if ok), "\n".join(f for ok, f in pairs if not ok)
 
-    def only_in_columns(self, line_number: int, value: str) -> bool:
-        """Return whether *value* on line *line_number* sits only in columns whose header is approved.
+    def fields_without(self, line_number: int, phrases: list[str]) -> str | None:
+        """Return the fields of line *line_number* with none of *phrases*, one per line, or None without attribution."""
+        fields = self._fields_of(line_number)
+        return fields and "\n".join(f for part in fields for f in part.split("\n") if not any(p in f for p in phrases))
 
-        Every field of the record that contains *value* counts, so a value repeated in another column is judged by
-        that column too. A value that no field contains, or a line without attribution, gives False.
+    def cell_matches(
+        self, regex: re.Pattern[str], line_number: int, line: str, matches: list[re.Match[str]]
+    ) -> list[re.Match[str]]:
+        """Return the card or phone *matches* on line *line_number* that are not left out of the report.
+
+        A match is left out when every field that contains it has an approved header, and when it is a signed
+        fraction such as ``+0.3741`` (no country calling code starts with 0). In an attributed row a match that spans
+        cells is replaced by what the pattern finds in each cell up to the end of its last one, as the phone pattern
+        reads ``+14155550123``, a tab and ``42`` as one number. A row without attribution keeps its matches whole.
         """
         fields = self._fields_of(line_number)
-        return fields is not None and value in fields[0] and value not in fields[1]
+        approved, other = fields or ("", "")
+        found, resume = [], 0
+        for match in matches:
+            value, start = match.group(), max(match.start(), resume)
+            if match.end() <= resume:
+                continue
+            if fields and self._delimiter in value and not any(value in part for part in fields):
+                resume = (line + self._delimiter).find(self._delimiter, match.end())
+                for cell in line[start:resume].split(self._delimiter):
+                    found.extend(regex.finditer(line, start, start + len(cell)))
+                    start += len(cell) + len(self._delimiter)
+            else:
+                found.append(match)
+        return [
+            m
+            for m in found
+            if not (re.fullmatch(r"\+0\.\d+", m.group()) or (m.group() in approved and m.group() not in other))
+        ]
 
 
 def find_layout_folder(path: Path, general: str, team: str) -> int | None:

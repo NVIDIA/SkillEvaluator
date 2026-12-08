@@ -56,15 +56,31 @@ All notable changes to SkillEvaluator are documented in this file.
   skill that bundles a contact list of emails or phone numbers could pass. A row
   that starts with `#` or `//` is scanned. Only the card and phone checks read
   the header (the first record): a card-shaped or phone-shaped number is not
-  reported when every column that holds it has a timestamp or digest header
-  (`timestamp_us`, `epoch`, `sha256`), so epoch-microsecond timestamps under
-  such a header are not reported as card numbers. Other headers, such as `id`,
-  `ts` or `time_us`, are not recognized. A header is not used for a quoted field
-  that spans lines, a row of another width or over 65,536 characters, or a
-  header with a payment word such as `card`. A skill that ships such a file can
-  now fail Tier 1; accept a reviewed value with `--pii-waivers`, which covers one
-  value at one place. A row of thousands of decimal columns is slow to scan, as
-  it is in a `.txt` or `.json` file.
+  reported when every column that holds it has a header with a timestamp or
+  digest word and no payment word (`timestamp_utc`, `epoch`, `sha256sum`), so
+  epoch-microsecond timestamps under such a header are not reported as card
+  numbers. Other headers, such as `id`, `ts` or `time_us`, are not recognized. A
+  header is not used for a quoted field that spans lines, a row of another width
+  or over 65,536 characters, a file with one column unless its header is a single
+  word, or the rows after the first blank row; a payment word such as `card`
+  counts also inside a longer word (`creditcard_hash`). In a row whose columns
+  are known, a phrase such as `https://`, `Copyright` or `example` hides a value
+  only when it is in the same cell, and a match that joins tab-separated cells
+  is read cell by cell: four adjacent four-digit cells of a `.tsv` are not read
+  as a card number, and a card or phone number in its own cell is reported also
+  next to a cell of digits, but one written across cells is not found (a `.txt`
+  file reports it). A row whose columns are not known is read as one line. A
+  signed fraction such as `+0.3741` is not a phone number. A skill that ships a
+  table of numbers under an unrecognized header can now fail Tier 1; accept a
+  reviewed value with `--pii-waivers`, which covers one value at one place.
+- The Tier 1 PII check no longer reads a whole line again for each GPS-shaped
+  pair on it, so a row of many decimal columns, such as an embedding matrix, is
+  scanned in time proportional to its length, in any scanned file type. When the
+  row, the two lines before it or the file name hold a soft cue such as
+  `location` or `address` and no strong one, the time still grows with the
+  square of the row width, for every row of such a file: measured on one
+  machine, a row of 3,200 decimal columns in `office_embeddings.csv` took 4 to
+  5 s longer than in `emb.csv`.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

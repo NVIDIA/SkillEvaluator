@@ -528,28 +528,65 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Proton (Steam Play) game prefixes are not personal paths: `pfx/drive_c/users/steamuser/` is the same fixed Windows profile for every player. Other user names, the same profile outside a `pfx/drive_c` prefix (for example `~/.wine/drive_c/users/steamuser/` or `/Users/steamuser/`), and a profile path followed by a `..` segment anywhere later on its line are still reported, as is any other personal path on the same line.
 
-    A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. Its first record is
-    the header, so a title or comment line above the real header is read as the header and the columns below it are not
-    recognized. A column header can stand in for the label of a value. A card-shaped or phone-shaped number is not
-    reported when every column of its row that contains it has a timestamp or digest header: one that the labels above
-    accept, such as `timestamp_us`, `event-timestamp`, `eventTimestamp`, `unix time`, `epoch`, `sha256`, or `checksum`,
-    with a space, hyphen, or underscore between its words and in any letter case. A column of epoch-microsecond
-    timestamps under such a header is therefore not reported as card numbers, and a UTC offset such as `+0530` in a
-    `timestamp` column is not reported as a phone number. Other headers are not recognized, so a card-shaped or
-    phone-shaped number in a column headed `id`, `created_at`, `ts`, `time_us`, or `unix_ts` is reported, and a
-    [PII waiver](#pii-waivers) covers one value at one place. Only these two checks read headers: an email address or
-    SSN in a `timestamp` column is reported.
+    A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. The delimiter is a
+    comma in a `.csv` and a tab in a `.tsv`, so `id;timestamp;email` in a `.csv` is one column and its numbers and email
+    address are reported in full. The extension match is case-sensitive, as for the other file types: `A.CSV`, like
+    `A.TXT`, is not read, in a folder or as a direct target. Findings are one per distinct value, so a 2,000-row
+    `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output, a 10 MB JSON report, and a
+    25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a version label, so a value
+    such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS check only for the two rows
+    after it, so only the first two rows of such a file are reported.
 
-    A number is attributed to a column only on a row that fits on one line, has as many fields as the header, and is at
-    most 65,536 characters long. Numbers stay reported on a row that spans lines (a quoted field with a line break), on a
-    row with another number of fields, on a longer row, and in every row of a file whose first record spans lines or that
-    has a field longer than 131,072 characters. A column whose header has a payment word (`card`, `credit`, `payment`,
-    `pan`, and similar) or a character other than letters, digits, `_`, `-`, and spaces (as in `timestamp (us)`) is
-    never treated as a timestamp or digest column.
+    The first record is the header, so a title or comment line above the real header is read as the header and the
+    columns below it are not recognized. A card-shaped or phone-shaped number is not reported when every column of its
+    row that contains it has a timestamp or digest header: one that holds `timestamp`, `time stamp`, `epoch`, `unix`,
+    `microseconds`, `nanoseconds`, `md5`, `sha256` (or `sha-256`), `hash`, `digest`, or `checksum`, in any letter case
+    and anywhere in the header, as in `timestamp_utc`, `Timestamp (UTC)`, `eventTimestamp`, `unix time`, or
+    `sha256sum`. A column of epoch-microsecond timestamps under such a header is therefore not reported as card numbers,
+    and a UTC offset such as `+0530` in a `timestamp` column is not reported as a phone number. Other headers are not
+    recognized, so a card-shaped or phone-shaped number in a column headed `id`, `created_at`, `ts`, or `time_us` is
+    reported, and a [PII waiver](#pii-waivers) covers one value at one place. Only these two checks read headers: an
+    email address or SSN in a `timestamp` column is reported.
 
-    Scanning time grows with the size of the file. A row of thousands of decimal columns, such as an embedding matrix, is
-    slow, because the GPS check takes time that grows with the square of the row width, as it does in a `.txt` or
-    `.json` file.
+    A column whose header has a payment word is never treated as a timestamp or digest column: `card`, `credit`,
+    `debit`, `payment`, `visa`, `mastercard`, `amex`, or `ccn` anywhere in a word (as in `creditcard_hash`,
+    `ccnum_hash`, or `discard_timestamp`), or `cc` or `pan` as a whole word (`cc.timestamp`, but not
+    `account_timestamp`). A number is attributed to a column only on a row that fits on one line, has as many fields as
+    the header, and is at most 65,536 characters long. Numbers stay reported on a row that spans lines (a quoted field
+    with a line break), on a row with another number of fields, on a longer row, and in every row of a file whose first
+    record spans lines or that has a field longer than 131,072 characters. The first blank record, a line or a row whose
+    fields are all empty or blank, ends the table: a second table below it has its own header, which is not read, so
+    the numbers in it and in any later row are reported. A file that reads as one column, such as a table whose words
+    are separated by spaces, is read for headers only when its header is a single word such as `timestamp`; under
+    `name account unix time`, the numbers are reported.
+
+    A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
+    delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is
+    reported. The card pattern accepts a tab between groups of four digits, and the international phone pattern accepts
+    one between groups of digits, so in a `.tsv` four adjacent cells of four digits, such as `1001`, `1024`, `1200`, and
+    `1100` in an inventory table or `2019`, `2020`, `2020`, and `2021` in a table of years, are four values and are not
+    reported, as they are not in a `.csv`. A card number or a phone number in its own cell is reported, also when a cell
+    of digits comes before or after it (`+14155550123` followed by an age of `42`), and also in a quoted cell that holds
+    tabs. A card number written across four tab-separated cells, and a phone number such as `+1`, `415`, `8675309`
+    written across three, are not found in a `.tsv`; a `.txt` file reports both. A row that is not attributed to
+    columns, as described above, is read as one line, as in a text file, so a match that spans cells is reported there.
+    A signed fraction such as `+0.3741` is not a phone number, because no country calling code starts with 0, and is
+    not reported. A signed integer such as `+3477` is still reported as a phone number, as is `+14155550123`, which has
+    the same form.
+
+    The phrases that except a value in a text file (`://`, `https://`, `Copyright`, `example`, and the others set for a
+    check) except a value in a `.csv` or `.tsv` only when they are in the same cell as the value. An email address next
+    to a website cell, a phone number next to a URL cell, and a card number next to an `example order` cell are
+    therefore reported. On a row that is not attributed to columns, as described above, and for a value that spans
+    cells, such as a coordinate pair, a phrase anywhere on the line still excepts it.
+
+    Scanning time grows with the size of the file. A row of many decimal columns, such as an embedding matrix, takes
+    time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file. The exception is a row that has a
+    soft GPS cue (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file
+    name, and no strong cue (`lat`, `lon`, `gps`): the time then grows with the square of the row width, for every row
+    of such a file. Measured on one machine, a file named `office_embeddings.csv` took about 1 s longer than the same
+    file named `emb.csv` for a row of 1,600 decimal columns, 4 to 5 s longer for 3,200 columns, 16 to 20 s longer for
+    6,400 columns, and about 2 s longer for 10,000 rows of 10 columns.
 
     A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
 

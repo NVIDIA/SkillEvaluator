@@ -870,6 +870,7 @@ def run_nemo_gym_eval(
         _VERIFIER_JUDGE_CONTROL_ENV_VARS,
         _VERIFIER_JUDGE_MODEL_ENV_VARS,
         _apply_retention_outcome,
+        _collector_secret_values,
         _decoy_workspace_skills,
         _judge_model_config,
         _limit_staged_cases,
@@ -1210,8 +1211,9 @@ def run_nemo_gym_eval(
         # Set once a Gym group cannot be confirmed stopped. Nothing else is launched beside it, but the
         # arms that finished are still collected, so the failed run keeps their scores.
         cleanup_error: GymCleanupError | None = None
-        # What each arm masked in its own output: the credentials and every runtime_env value. The collector masks
-        # the same values in the copies it persists, as it does for the values a Harbor run passes it.
+        # What the collector masks in the copies it persists, over every arm (the policy credential can differ per
+        # launch). It is the rule a Harbor run uses, not the broader per-arm ``secrets`` that gym.log, the job text and
+        # the progress display use, so an ordinary runtime_env value cannot rewrite an identifier in reward.json.
         collected_secret_values: set[str] = set()
         for agent in agents:
             reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail="NeMo Gym"))
@@ -1222,6 +1224,7 @@ def run_nemo_gym_eval(
                 if planned_agent != agent:
                     continue
                 arm_errors: list[str] = []
+                launch_env: dict[str, str] = {}
                 secrets = secret_values_from_environment(judge_process_env) | runtime_secret_values
                 rollouts_path = gym_root / f"{agent}-{arm}" / "rollouts.jsonl"
                 log_path = rollouts_path.with_name("gym.log")
@@ -1279,7 +1282,7 @@ def run_nemo_gym_eval(
                                     arm_errors.append(f"gym eval run timed out after {arm_timeout:.0f}s")
                                 elif returncode != 0:
                                     arm_errors.append(f"gym eval run exited {returncode}; see {log_path}")
-                collected_secret_values |= secrets
+                collected_secret_values |= _collector_secret_values(runtime_values, judge_process_env, launch_env)
                 rows = read_rollouts(rollouts_path, arm_errors)
                 failures = {
                     task: [redact_progress_detail(reason, secret_values=secrets) for reason in reasons]

@@ -2980,6 +2980,24 @@ def _resolve_runtime_env(
     return resolved, errors
 
 
+def _collector_secret_values(configured_runtime_env: Mapping[str, str], *environments: Mapping[str, str]) -> set[str]:
+    """Return the run values that the collector masks in the copies it persists.
+
+    These are the values of the variables that the operator approved by name in
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` (as set in the host, so the bare credential counts when a runtime_env
+    entry wraps it in a template, and as a runtime_env entry), and what each of ``environments`` holds under a
+    credential name or as a URL with credentials. The allow-list variable holds those names, not a credential.
+    """
+    approved_names = McpSecurityPolicy.from_environ().allowed_secrets
+    values = {os.environ[name] for name in approved_names if os.environ.get(name)}
+    values |= {value for name, value in configured_runtime_env.items() if name in approved_names}
+    for environment in environments:
+        values |= secret_values_from_environment(
+            {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
+        )
+    return values
+
+
 def _selected_host_environment(names: set[str] | frozenset[str], source: Mapping[str, str]) -> dict[str, str]:
     return {name: source[name] for name in names if source.get(name)}
 
@@ -6090,16 +6108,9 @@ def _run_harbor_eval_impl(
     except (EnvironmentBackendError, ValueError) as exc:
         reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail=str(exc)))
         return {"error": [str(exc)]}
-    # The collector masks these values in the persisted copies: what the operator approved by name as MCP
-    # credentials (so a SERVICE_KEY counts, as set in the host or in runtime_env), and what each agent's
-    # environment holds under a credential name. The allow-list variable holds those names, not a credential.
-    approved_names = McpSecurityPolicy.from_environ().allowed_secrets
-    runtime_secret_values = {os.environ[name] for name in approved_names if os.environ.get(name)}
-    runtime_secret_values |= {value for name, value in configured_runtime_env.items() if name in approved_names}
-    for plan in runtime_plans.values():
-        runtime_secret_values |= secret_values_from_environment(
-            {name: value for name, value in plan.subprocess_env.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
-        )
+    runtime_secret_values = _collector_secret_values(
+        configured_runtime_env, *(plan.subprocess_env for plan in runtime_plans.values())
+    )
 
     # Probe each exact agent route before reserving output space, building images,
     # or staging tasks. The runtime-preflight module imports runner helpers, so

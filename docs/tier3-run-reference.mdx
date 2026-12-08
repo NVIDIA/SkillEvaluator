@@ -253,22 +253,23 @@ no recovery: a timed-out attempt leaves the arm's attempt coverage incomplete.
 The same recovery covers four transient provider and network failures that
 Harbor records while the agent runs: `ApiRateLimitError`,
 `ApiOverloadedError`, `ApiConnectionClosedError` and `NetworkConnectionError`.
-The failed attempt is never scored, and neither is any verifier or security
-result it recorded. It stays under `recovered_trial_failures` with its own
-type. **Attempt Details** shows it as
+A failing verifier security result keeps the attempt failed. A recovered
+attempt contributes no score and stays under `recovered_trial_failures`
+with its original type. **Attempt Details** shows it as
 `A1: transient failure, recovered` (or `1 transient failure, recovered`), and
 `tier3 evaluate` prints it as an attempt typed by Harbor as a transient
 provider or network failure, not as a timeout. An error in the failed
 attempt's agent log, such as `API Error: 429`, does not keep it failing,
-because a later attempt scored; this covers any error the collector reads from
-that log. A recovered timeout whose agent log shows a provider error still
-fails the arm.
+because a later attempt scored. A recognized authentication, missing-key or
+model error in that log still fails the arm. A recovered timeout whose agent
+log shows a provider error also fails the arm.
 
 Harbor picks one of these four types by matching the output of the failed agent
 command against patterns such as `rate limit`, `Connection refused` and
-`curl: (6)`, so the type does not prove the cause. A skill whose own script
-crashes with output that matches one is recovered like a provider failure. So
-is a trial that uses up the evaluator's own cap on model requests: the loopback
+`curl: (6)`, so the type does not prove the cause. An agent command that exits
+non-zero with matching output may be classified as transient, regardless of
+where the output came from. The evaluator's model request cap can also lead
+to that classification. The loopback
 bridge that Codex and Claude Code use for NVIDIA Build answers each request
 past a trial's cap with an HTTP 429 `rate_limit` response, and Harbor types a
 failed agent command that prints it as `ApiRateLimitError`. Every other failure
@@ -277,6 +278,11 @@ agent exit (`NonZeroAgentExitCodeError`), an authentication or model error, a
 provider usage limit, and a failure outside the agent run such as a
 setup or verifier error. For both kinds of recovery the later attempt must be a
 fresh run of the same task with the same checksum and configuration.
+
+A recovered failure uses one of the case's planned attempts. It contributes no
+score and does not get an extra launch, so two arms can get different numbers
+of scored tries at the same pass@k. Compare each arm's scored and recovered
+counts in **Attempt Details** when interpreting lift.
 
 ### Cost and local mode
 

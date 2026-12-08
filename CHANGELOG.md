@@ -60,15 +60,16 @@ All notable changes to SkillEvaluator are documented in this file.
   (such as `API Error: 429`). An agent timeout was already recovered this way,
   but a recovered timeout whose agent log shows a provider error still fails.
   Before, the agent's with-skill score was withheld and the run failed even
-  though the retry had run and scored. The failed attempt is never scored, nor is any
-  verifier or security result it recorded, and stays in
-  `recovered_trial_failures` under its own type. The HTML **Attempt Details**
+  though the retry had run and scored. A verifier's failing security result
+  or a recognized authentication or model error in the agent log keeps the
+  attempt failed. A recovered attempt stays in `recovered_trial_failures`
+  with its original type and contributes no score. The HTML **Attempt Details**
   row reads `A1: transient failure, recovered`, and the reports count it as a
   failed attempt, not a timeout. `tier3 evaluate` and the Attempt Details hint
   and tooltips say that Harbor typed it as a transient provider or network
   failure. Harbor picks these types by matching the failed command's output, so
-  a skill whose own script crashes with matching output (for example
-  `Connection refused`) is recovered too, and so is a trial that uses up the
+  an agent command that exits non-zero with matching output may be
+  classified as transient, and so may a trial that uses up the
   evaluator's own cap on model requests, which the loopback bridge of Codex and
   Claude Code answers with a 429 rate limit.
   Every other failure (non-zero agent exit, authentication, model, usage-limit,

@@ -5118,7 +5118,7 @@ def _run_budgeted_variants(
                             key[0] == task_index
                             and error.endswith(": Harbor job did not complete successfully: 1 errored")
                             and failed_dir is not None
-                            and harbor_timeout_job_recovered(failed_dir, job_dir)
+                            and harbor_timeout_job_recovered(failed_dir, job_dir, allow_transient=stop_on_pass)
                         ):
                             errors[variant].pop(key)
                 else:

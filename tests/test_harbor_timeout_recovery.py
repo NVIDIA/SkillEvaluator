@@ -248,9 +248,10 @@ MUTATIONS = [
 def test_recovery_rejects_ambiguous_or_different_execution(tmp_path, error_type, mutation):
     failed_job = native_attempt(tmp_path, 1, error_type=error_type)
     passed_job = native_attempt(tmp_path, 2)
-    failed = json.loads(next(failed_job.glob("*/result.json")).read_text())
-    passed = json.loads(next(passed_job.glob("*/result.json")).read_text())
-    assert _recovery_kind(failed, passed)
+    failed_path = next(failed_job.glob("*/result.json"))
+    failed = json.loads(failed_path.read_text(encoding="utf-8"))
+    passed = json.loads(next(passed_job.glob("*/result.json")).read_text(encoding="utf-8"))
+    assert _recovery_kind(failed, passed, failed_path.parent)
     if mutation == "type":
         failed["exception_info"]["exception_type"] = "VerifierTimeoutError"
     elif mutation == "origin":
@@ -273,7 +274,7 @@ def test_recovery_rejects_ambiguous_or_different_execution(tmp_path, error_type,
         passed["exception_info"] = copy.deepcopy(failed["exception_info"])
     elif mutation == "multistep":
         failed["step_results"] = [{"step_name": "step"}]
-    assert not _recovery_kind(failed, passed)
+    assert not _recovery_kind(failed, passed, failed_path.parent)
 
 
 @pytest.mark.parametrize("arm", ["with", "without"])
@@ -376,27 +377,37 @@ def test_unscored_retry_cannot_recover_timeout(tmp_path, error_type):
 
 
 @pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
-def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path, error_type):
+@pytest.mark.parametrize("security_reward", [None, 0.0, 1.0])
+def test_post_failure_verifier_reward_does_not_become_a_score(tmp_path, error_type, security_reward):
     failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
     passed = native_attempt(tmp_path / "attempts", 2)
     # Harbor may run the verifier after the deadline. Its reward is not a completed attempt.
     path = next(failed.glob("*/result.json"))
-    payload = json.loads(path.read_text())
-    payload["verifier_result"] = {"rewards": {"reward": 0.0, "security": 0.0}}
-    path.write_text(json.dumps(payload))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    rewards = {"reward": 0.0}
+    if security_reward is not None:
+        rewards["security"] = security_reward
+    payload["verifier_result"] = {"rewards": rewards}
+    path.write_text(json.dumps(payload), encoding="utf-8")
     # Build canonical job statistics from the unchanged exception-bearing trial.
     result = TrialResult.model_validate(payload)
     job_path = failed / "result.json"
-    job = JobResult.model_validate_json(job_path.read_text())
+    job = JobResult.model_validate_json(job_path.read_text(encoding="utf-8"))
     job.stats = JobStats.from_trial_results([result], n_total_trials=1)
-    job_path.write_text(job.model_dump_json())
+    job_path.write_text(job.model_dump_json(), encoding="utf-8")
     data = collect(tmp_path, failed, passed)
-    assert data["execution_status"] == "succeeded"
-    assert data["agents"]["opencode"]["overall_with_skill"] == 1.0
-    assert data["scored_attempts"] == 1
+    if error_type != "AgentTimeoutError" and security_reward == 0.0:
+        assert not harbor_timeout_job_recovered(failed, passed)
+        assert data["execution_status"] == "failed"
+        assert data["agents"]["opencode"]["overall_with_skill"] is None
+    else:
+        assert harbor_timeout_job_recovered(failed, passed)
+        assert data["execution_status"] == "succeeded"
+        assert data["agents"]["opencode"]["overall_with_skill"] == 1.0
+        assert data["scored_attempts"] == 1
 
 
-def launch_after_failed_attempt(tmp_path, monkeypatch, error_type, detail, *, budgeted=False):
+def launch_after_failed_attempt(tmp_path, monkeypatch, error_type, detail, *, budgeted=False, stop_on_pass=True):
     """Run the stop-on-pass runner over a failed attempt 1 and a passing attempt 2; return its launches and errors."""
     from skillevaluator.tier3.harbor import runner
     from skillevaluator.tier3.harbor.run_budget import BudgetController
@@ -419,7 +430,7 @@ def launch_after_failed_attempt(tmp_path, monkeypatch, error_type, detail, *, bu
         "model": "test-model",
         "jobs_dir": jobs,
         "run_env": {},
-        "n_attempts": 3,
+        "n_attempts": 3 if stop_on_pass else 2,
         "pass_threshold": 0.5,
         "timeout_multiplier": 1,
         "override_cpus": None,
@@ -429,7 +440,7 @@ def launch_after_failed_attempt(tmp_path, monkeypatch, error_type, detail, *, bu
     if budgeted:
         budget = BudgetController(max_attempts_total=100, planned=3)
         errors = runner._run_budgeted_variants(
-            **common, jobs=[("with", tmp_path, None)], stop_on_pass=True, budget=budget, n_concurrent=1
+            **common, jobs=[("with", tmp_path, None)], stop_on_pass=stop_on_pass, budget=budget, n_concurrent=1
         )["with"]
     else:
         errors = runner._run_stop_on_pass_variant(**common, variant="with", dataset=tmp_path)
@@ -455,6 +466,32 @@ def test_runner_does_not_retain_recovered_deadline_as_launch_failure(tmp_path, m
     calls, errors = launch_after_failed_attempt(tmp_path, monkeypatch, error_type, ERRORED, budgeted=budgeted)
     assert len(calls) == 2
     assert errors == []
+
+
+@pytest.mark.parametrize("error_type", ["AgentTimeoutError", "ApiRateLimitError"])
+def test_budgeted_runner_retains_transient_launch_errors_without_stop_on_pass(tmp_path, monkeypatch, error_type):
+    calls, errors = launch_after_failed_attempt(
+        tmp_path, monkeypatch, error_type, ERRORED, budgeted=True, stop_on_pass=False
+    )
+    assert len(calls) == 2
+    assert len(errors) == (error_type != "AgentTimeoutError")
+    if errors:
+        assert ERRORED in errors[0]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["AuthenticationError: invalid credential", "model_not_found: unavailable model", "API Error: 401 Unauthorized"],
+)
+def test_transient_classification_does_not_override_a_permanent_agent_error(tmp_path, reason):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError")
+    passed = native_attempt(tmp_path / "attempts", 2)
+    write_agent_log(failed, "opencode.txt", reason)
+
+    assert not harbor_timeout_job_recovered(failed, passed)
+    result = collect(tmp_path, failed, passed)
+    assert result["execution_status"] == "failed"
+    assert any(reason in error for error in result["execution_errors"])
 
 
 def test_recovery_ignores_harbor_job_metrics(tmp_path):
@@ -729,8 +766,17 @@ def test_attempt_details_hint_does_not_promise_an_attempt_number_for_a_recovered
     ("attempts_used", "notice"),
     [(1, "scored attempt details omitted"), (0, "no attempts recorded")],
 )
-def test_attempt_details_say_when_a_recovered_case_has_no_attempt_rows(tmp_path, attempts_used, notice):
-    result, agent = recovered_run_report(tmp_path)
+@pytest.mark.parametrize(
+    ("failure", "chip", "title"),
+    [
+        ("AgentTimeoutError", "timed out", TIMEOUT_CHIP_TITLE),
+        ("ApiRateLimitError", "transient failure", TRANSIENT_CHIP_TITLE),
+    ],
+)
+def test_attempt_details_say_when_a_recovered_case_has_no_attempt_rows(
+    tmp_path, attempts_used, notice, failure, chip, title
+):
+    result, agent = recovered_run_report(tmp_path, failure)
     # The collector publishes a bounded number of attempt rows per run, so a later case keeps
     # its counts and recovery but can arrive without rows.
     agent["pass_at_k"]["with_skill"]["cases"]["case-a"].update(attempts=[], attempts_used=attempts_used)
@@ -738,9 +784,10 @@ def test_attempt_details_say_when_a_recovered_case_has_no_attempt_rows(tmp_path,
     html = HTMLReporter(report_scope="tier3").render(result)
 
     assert attempt_details_rows(html) == [
-        f"opencode With skill case-a A1: timed out, recovered {notice} "
+        f"opencode With skill case-a A1: {chip}, recovered {notice} "
         f"{attempts_used} of {attempts_used + 2} scored 1.00 passed on attempt 2"
     ]
+    assert f'title="Attempt 1: {title}"' in html
 
 
 @pytest.mark.parametrize(
@@ -839,7 +886,7 @@ def test_tier3_evaluate_prints_one_recovery_line_per_agent_with_recovered_timeou
             # arm's recoveries is capped, and a boolean or text one reads as none.
             "mixed": {
                 "conditions": {
-                    "with_skill": {"recovered_attempts_total": 2, "recovered_transient_total": 1},
+                    "with_skill": {"recovered_attempts_total": 3, "recovered_transient_total": 1},
                     "without_skill": {"recovered_attempts_total": 1, "recovered_transient_total": 1},
                 }
             },
@@ -859,8 +906,8 @@ def test_tier3_evaluate_prints_one_recovery_line_per_agent_with_recovered_timeou
         "timed-out attempts are not scored and stay in the run history.",
         "baseline-only: 1 agent timeout recovered by a later scored attempt (1 baseline); "
         "the timed-out attempt is not scored and stays in the run history.",
-        "mixed: 3 failed attempts recovered by a later scored attempt (2 with skill, 1 baseline; "
-        "1 agent timeout and 2 attempts typed by Harbor as a transient provider or network failure); "
+        "mixed: 4 failed attempts recovered by a later scored attempt (3 with skill, 1 baseline; "
+        "2 agent timeouts and 2 attempts typed by Harbor as a transient provider or network failure); "
         "the failed attempts are not scored and stay in the run history.",
         "capped: 1 failed attempt recovered by a later scored attempt (1 with skill; "
         "1 attempt typed by Harbor as a transient provider or network failure); "

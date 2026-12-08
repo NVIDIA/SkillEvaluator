@@ -6907,7 +6907,14 @@ def _summarize_trajectory(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _recovery_kind(failed: dict[str, Any], successful: dict[str, Any]) -> str | None:
+_PERMANENT_AGENT_FAILURE_RE = re.compile(
+    r"\b(?:AuthenticationError|Unauthorized|invalid[ _-]api[ _-]key|missing[ _-]api[ _-]key|"
+    r"model[ _-]not[ _-]found|ModelNotFoundError)\b|API Error:\s*(?:401|403|404)\b",
+    re.IGNORECASE,
+)
+
+
+def _recovery_kind(failed: dict[str, Any], successful: dict[str, Any], failed_dir: Path) -> str | None:
     """Return the exception type of a failed attempt that a fresh completion recovers, else None.
 
     Recognizes Harbor's agent-phase deadline and the transient provider and transport
@@ -6971,7 +6978,15 @@ def _recovery_kind(failed: dict[str, Any], successful: dict[str, Any]) -> str | 
         )
     except TypeError:  # Mixed timezone/invalid timestamps cannot prove ordering.
         return None
-    return kind if ordered else None
+    if not ordered:
+        return None
+    if kind in _TRANSIENT_RECOVERY_TYPES:
+        rewards = before.verifier_result.rewards if before.verifier_result is not None else None
+        if rewards and rewards.get("security", 1.0) < 1.0:
+            return None
+        if _PERMANENT_AGENT_FAILURE_RE.search(_agent_runtime_failure_reason(failed_dir)):
+            return None
+    return kind
 
 
 def _trial_derived_job_stats(stats: Any) -> dict[str, Any]:
@@ -7040,7 +7055,9 @@ def _job_stats_match_trials(job_dir: Path) -> bool:
         return False
 
 
-def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path) -> bool:
+def harbor_timeout_job_recovered(
+    failed_job: Path, completed_job: Path, *, allow_transient: bool = True
+) -> bool:
     """Check one failed single-trial launch against its successful fresh attempt."""
     failures = _extract_trial_failures(failed_job)
     if (
@@ -7058,7 +7075,10 @@ def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path) -> bool:
         return False
     failed = _read_json(failed_trials[0] / "result.json")
     successful = _read_json(successful_trials[0] / "result.json")
-    return isinstance(failed, dict) and isinstance(successful, dict) and bool(_recovery_kind(failed, successful))
+    if not isinstance(failed, dict) or not isinstance(successful, dict):
+        return False
+    kind = _recovery_kind(failed, successful, failed_trials[0])
+    return kind is not None and (kind == "AgentTimeoutError" or allow_transient)
 
 
 def _recovered_timeout_attempts(
@@ -7089,7 +7109,7 @@ def _recovered_timeout_attempts(
             later = _attempt_ordinal(reward)
             if ordinal is None or later is None or not 0 < ordinal < later <= n_attempts:
                 continue
-            if kind := _recovery_kind(failed, successful):
+            if kind := _recovery_kind(failed, successful, directory):
                 recovered.append(
                     {
                         "trial": _published_trial_label(directory.name),
@@ -7169,8 +7189,8 @@ def _condition_execution_summary(
     recovered_attempts = recovered_attempts or []
     recovered_names = {item["trial"]: item.get("exception_type", "AgentTimeoutError") for item in recovered_attempts}
     # A recovered timeout dismisses only its own reason, so a provider error in its agent log still
-    # fails. A transient failure is that provider error, which agents log as "API Error: 429", so
-    # the log reason of a recovered transient trial is dismissed with it.
+    # fails. For a recovered transient failure, dismiss its log reason as well. The recovery
+    # predicate already excludes trials with recognized authentication and model errors.
     runtime_failures = [
         item
         for item in (runtime_failures or [])

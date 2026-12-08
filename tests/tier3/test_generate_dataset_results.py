@@ -825,6 +825,8 @@ _TWO_CASE_REPLY = json.dumps([_REPLY_CASE, {**_REPLY_CASE, "id": "case-2"}])
 _BLANK_REPLY = json.dumps([{**_REPLY_CASE, "question": " "}])
 _INT_SCRIPT_REPLY = json.dumps([{**_REPLY_CASE, "expected_script": 5}])
 _DUP_REPLY = json.dumps([_REPLY_CASE, _REPLY_CASE])
+_OBJECT_STEP_REPLY = json.dumps([{**_REPLY_CASE, "expected_behavior": [{"step": "ls"}]}])
+_STRING_STEPS_REPLY = json.dumps([{**_REPLY_CASE, "expected_behavior": "ls"}])
 _EXAMPLE_THEN_REPLY = f"Shape:\n```json\n{{}}\n```\nCases:\n```json\n{_REPLY}\n```"
 
 
@@ -909,6 +911,10 @@ def test_llm_generation_reads_cases_from_reply_shapes(tmp_path, monkeypatch, rep
             f'```json\n{_REPLY}\n```\n```json\n{_DUP_REPLY}\n```\n```json\n[{{"id": ["x"]}}]\n```',
             id="duplicate-or-unhashable-id-lists-skipped",
         ),
+        pytest.param(
+            f"```json\n{_REPLY}\n```\n```json\n{_OBJECT_STEP_REPLY}\n```\n```json\n{_STRING_STEPS_REPLY}\n```",
+            id="non-string-behavior-lists-skipped",
+        ),
     ],
 )
 def test_llm_refinement_reads_cases_from_fenced_reply(monkeypatch, reply):
@@ -921,3 +927,20 @@ def test_llm_refinement_reads_cases_from_fenced_reply(monkeypatch, reply):
 
     assert "review" not in refined[0], refined[0].get("review")
     assert refined[0]["expected_behavior"][0] == "The agent reports the completed work."
+
+
+def test_llm_full_generation_skips_fenced_dataset_with_colliding_ids(tmp_path, monkeypatch):
+    cases = [{**_REPLY_CASE, "id": f"case-{number}"} for number in range(4)]
+    colliding = [{**case, "id": "CASE-0"} if case["id"] == "case-1" else case for case in cases]
+    _fake_llm_reply(monkeypatch, f"```json\n{json.dumps(cases)}\n```\n```json\n{json.dumps(colliding)}\n```")
+    skill_path = tmp_path / "my-skill"
+    skill_path.mkdir()
+    (skill_path / "SKILL.md").write_text("---\nname: my-skill\ndescription: Does useful work\n---\n", encoding="utf-8")
+
+    generated = asyncio.run(
+        generate_dataset._generate_with_llm(
+            generate_dataset._parse_skill(skill_path), full=True, fallback_to_template=False, announce_provider=False
+        )
+    )
+
+    assert [case["id"] for case in generated] == ["case-0", "case-1", "case-2", "case-3"]

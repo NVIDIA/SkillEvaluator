@@ -120,7 +120,8 @@ def test_openapi_parser_rejects_non_http_urls_without_opening_them() -> None:
     assert result == {"error": "Failed to fetch spec: Only absolute HTTP or HTTPS URLs are supported"}
 
 
-def test_inline_path_parameters_are_inherited_and_overridden() -> None:
+@pytest.mark.parametrize("extra_entries", [[], ["limit"]], ids=["all-inline", "non-object-operation-parameter"])
+def test_inline_path_parameters_are_inherited_and_overridden(extra_entries: list[str]) -> None:
     parser = _load_script("parse_openapi")
     spec = {
         "openapi": "3.0.3",
@@ -137,10 +138,12 @@ def test_inline_path_parameters_are_inherited_and_overridden() -> None:
                     },
                     {"name": "limit", "in": "query", "required": True, "schema": {"type": "integer"}},
                     {"name": "id", "in": "header", "schema": {"type": "string"}},
+                    {"name": "locale", "in": "query"},
                 ],
                 "get": {
                     "operationId": "getItem",
                     "parameters": [
+                        *extra_entries,
                         {
                             "name": "limit",
                             "in": "query",
@@ -164,6 +167,7 @@ def test_inline_path_parameters_are_inherited_and_overridden() -> None:
         ("id", "path"),
         ("limit", "query"),
         ("id", "header"),
+        ("locale", "query"),
         ("filter", "query"),
     ]
     assert get["parameters"][0] == {
@@ -184,6 +188,7 @@ def test_inline_path_parameters_are_inherited_and_overridden() -> None:
         ("id", "path"),
         ("limit", "query"),
         ("id", "header"),
+        ("locale", "query"),
     ]
     assert post["parameters"][1]["type"] == "integer"
     assert post["parameters"][1]["required"] is True

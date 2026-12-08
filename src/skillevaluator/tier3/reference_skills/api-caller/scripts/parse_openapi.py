@@ -113,7 +113,9 @@ def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None 
         for method, details in methods.items():
             if method in ["get", "post", "put", "delete", "patch"] and isinstance(details, dict):
                 parameters = details.get("parameters")
-                if not isinstance(parameters, list):
+                if isinstance(parameters, list):
+                    parameters = [parameter for parameter in parameters if isinstance(parameter, dict)]
+                else:
                     parameters = []
                 path_parameters = methods.get("parameters", [])
                 if (

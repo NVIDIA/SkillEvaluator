@@ -31,6 +31,8 @@ def parse_parameters(params: list) -> list:
     """Parse parameter definitions."""
     result = []
     for p in params:
+        if not isinstance(p, dict):
+            continue
         schema = p.get("schema")
         if schema is None:
             schema = {}
@@ -115,7 +117,6 @@ def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None 
                 if (
                     isinstance(path_parameters, list)
                     and path_parameters
-                    and isinstance(parameters, list)
                     and all(
                         isinstance(parameter, dict)
                         and "$ref" not in parameter

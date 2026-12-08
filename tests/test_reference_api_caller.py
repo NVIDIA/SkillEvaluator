@@ -294,6 +294,7 @@ def test_specs_with_null_info_or_paths_are_parsed(fields: dict, expected: dict) 
             {"requestBody": {"content": {"application/json": {"schema": {"properties": ["name"]}}}}},
             {"type": "object"},
         ),
+        ({"parameters": ["limit", {"name": "filter", "in": "query", "schema": {"type": "string"}}]}, None),
     ],
     ids=[
         "null-parameters",
@@ -302,6 +303,7 @@ def test_specs_with_null_info_or_paths_are_parsed(fields: dict, expected: dict) 
         "list-request-body",
         "string-properties",
         "list-properties",
+        "non-object-parameter-item",
     ],
 )
 def test_operations_with_non_dict_parameters_body_or_properties_are_listed(

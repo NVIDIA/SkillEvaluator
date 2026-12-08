@@ -2681,7 +2681,11 @@ def _build_agent(
             baseline_only=baseline_only,
         ),
         "cases": _cases(info),
-        **{field: info[field] for field in RUN_STATISTICS_FIELDS if isinstance(info.get(field), dict)},
+        **{
+            field: info[field]
+            for field in RUN_STATISTICS_FIELDS
+            if isinstance(info.get(field), dict) or (field in info and info[field] is None)
+        },
     }
 
 

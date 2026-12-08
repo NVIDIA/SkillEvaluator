@@ -17,6 +17,7 @@ from skillevaluator.evaluation.results import DatasetGenerationError
 from skillevaluator.tier3 import generate_dataset
 from skillevaluator.tier3.generate_dataset import (
     _discover_trajectories,
+    _extract_eval_hints,
     _generate_full,
     _run_agent_collect_trajectories,
     _to_agentskills_dataset,
@@ -392,6 +393,110 @@ def test_main_full_with_author_negative_writes_four_cases(tmp_path):
 
     assert result.cases_count == 4
     assert any(case["id"].endswith("-neg-001") for case in result.dataset["evals"])
+
+
+@pytest.mark.parametrize(
+    ("heading", "section"),
+    [
+        ("## Questions", "questions"),
+        ("## Prompts", "questions"),
+        ("## Prompt notes", "notes"),
+        ("## Notes on prompts", "notes"),
+        ("## Questions about release notes", "questions"),
+        ("## Prompt notes:", "notes"),
+        ("## Prompt notes ##", "notes"),
+        ("## Sign-in prompt notes", "notes"),
+        ("## Notes on behaviours", "notes"),
+        ("## Notes on negative cases", "notes"),
+        ("## Questions from the release notes", "questions"),
+        ("## Questions: release notes", "questions"),
+        ("## Prompts to summarize meeting notes", "questions"),
+        ("## Scenarios - release notes", "questions"),
+        ("## Prompt keynote", "questions"),
+        ("## Scenario footnotes", "questions"),
+        ("## Questions and notes", "questions"),
+        ("## Questions & notes", "questions"),
+        ("## Notes and questions", "questions"),
+        ("## Scenario notes", "notes"),
+        ("## Questions about prompt notes", "questions"),
+        ("## Behaviors for scenario notes", "questions"),
+        ("## Scenario notes and questions", "questions"),
+        ("## Notes: questions to ask", "questions"),
+        ("## Prompt notes: tone and length", "notes"),
+        ("## Scenario notes: read first", "notes"),
+        ("## Prompt notes and caveats", "notes"),
+        ("## Prompt notes / questions", "questions"),
+        ("## Notes \u2013 questions to ask", "questions"),
+        ("## Notes + questions", "questions"),
+        ("## Prompt notes: questionnaire design", "notes"),
+        ("## Prompt notes: avoid negative wording", "notes"),
+        ("## Notes: sample prompts", "notes"),
+        ("## Notes and example scenarios", "notes"),
+        ("## Notes / **Questions**", "questions"),
+        ("## Notes & **Behaviors**", "behaviors"),
+        ("## Notes and **Negative Cases**", "negatives"),
+        ("## _Notes_ and `questions`", "questions"),
+        ("## Notes: counter_example formatting", "notes"),
+        ("## Notes: `counter_example` formatting", "notes"),
+        ("## Behaviors", "behaviors"),
+        ("## Behaviours", "behaviors"),
+        ("## Negative Cases", "negatives"),
+        ("## Edge Cases", "notes"),
+    ],
+)
+def test_eval_heading_selects_section(heading, section):
+    hints = _extract_eval_hints(f"{heading}\n- A line.\n")
+
+    assert hints[section] == ["A line."]
+
+
+def test_notes_heading_after_questions_starts_a_notes_section():
+    hints = _extract_eval_hints("## Questions\n- What changed?\n\n## Prompt notes\n- Keep answers short.\n")
+
+    assert hints["questions"] == ["What changed?"]
+    assert hints["notes"] == ["Keep answers short."]
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--full"]])
+@pytest.mark.parametrize(
+    ("heading", "line", "field"),
+    [
+        ("## Prompt notes", "Keep answers short.", "notes"),
+        ("## Notes \u2013 questions to ask", "How many words are in the first line?", "prompt"),
+        ("## Notes; questions to ask", "How many words are in the first line?", "prompt"),
+        ("## Notes + questions", "How many words are in the first line?", "prompt"),
+        ("## Notes / **Questions**", "How many words are in the first line?", "prompt"),
+        ("## Notes & **Behaviors**", "The response names the first word.", "assertions"),
+        ("## Notes and **Negative Cases**", "What is the capital of Peru?", "negative"),
+        ("## Notes: counter_example formatting", "Use the house style.", "notes"),
+    ],
+)
+def test_main_saves_the_prompt_and_assertions_from_eval_sections(tmp_path, extra_args, heading, line, field):
+    skill = tmp_path / "demo"
+    evals = skill / "evals"
+    evals.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Count the words in supplied text.\n---\n# Demo\nCount words.\n",
+        encoding="utf-8",
+    )
+    (evals / "EVAL.md").write_text(
+        f"{heading}\n- {line}\n\n## Behaviours\n- The response reports the word count.\n",
+        encoding="utf-8",
+    )
+
+    generate_dataset.main([str(skill), "--no-llm", *extra_args])
+
+    cases = json.loads((evals / "evals.json").read_text(encoding="utf-8"))["evals"]
+    assert "The response reports the word count." in cases[0]["assertions"]
+    if field == "prompt":
+        assert cases[0]["prompt"] == line
+    elif field == "assertions":
+        assert line in cases[0]["assertions"]
+    elif field == "negative":
+        assert [case["prompt"] for case in cases if case["id"].endswith("-neg-001")] == ([line] if extra_args else [])
+    else:
+        assert cases[0]["prompt"] == "Use demo to count the words in supplied text"
+        assert line not in [case["prompt"] for case in cases]
 
 
 def test_force_write_failure_preserves_existing_dataset(tmp_path, monkeypatch):

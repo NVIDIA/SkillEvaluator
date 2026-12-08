@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import click
@@ -100,7 +101,10 @@ def test_quality_check_writes_badge_endpoint(tmp_path: Path) -> None:
     assert payload["cacheSeconds"] == 3600
 
 
-@pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None, reason="needs bash and jq")
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="The documentation recipe requires POSIX Bash and jq.",
+)
 def test_ci_quality_gate_recipe_reads_only_full_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The documented jq gate passes a mixed json,badge,sarif run and still reads the full report."""
     monkeypatch.delenv("SKILLEVALUATOR_PROFILE", raising=False)

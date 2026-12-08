@@ -1210,6 +1210,9 @@ def run_nemo_gym_eval(
         # Set once a Gym group cannot be confirmed stopped. Nothing else is launched beside it, but the
         # arms that finished are still collected, so the failed run keeps their scores.
         cleanup_error: GymCleanupError | None = None
+        # What each arm masked in its own output: the credentials and every runtime_env value. The collector masks
+        # the same values in the copies it persists, as it does for the values a Harbor run passes it.
+        collected_secret_values: set[str] = set()
         for agent in agents:
             reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail="NeMo Gym"))
             agent_model, model_url, api_key = endpoints[agent]
@@ -1276,6 +1279,7 @@ def run_nemo_gym_eval(
                                     arm_errors.append(f"gym eval run timed out after {arm_timeout:.0f}s")
                                 elif returncode != 0:
                                     arm_errors.append(f"gym eval run exited {returncode}; see {log_path}")
+                collected_secret_values |= secrets
                 rows = read_rollouts(rollouts_path, arm_errors)
                 failures = {
                     task: [redact_progress_detail(reason, secret_values=secrets) for reason in reasons]
@@ -1326,6 +1330,7 @@ def run_nemo_gym_eval(
             agent_models=resolved_models,
             launch_errors=launch_errors,
             grading_mode=effective_grading,
+            secret_values=collected_secret_values,
         )
         if launch_errors:
             _merge_launch_execution_errors(results, launch_errors)

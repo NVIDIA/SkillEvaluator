@@ -2106,6 +2106,86 @@ def test_rollout_row_failures_are_redacted(tmp_path: Path, monkeypatch: pytest.M
     assert all(secret not in path.read_text() for path in run_dir.rglob("*.json"))
 
 
+def test_gym_run_masks_the_values_it_passes_in_the_judge_text_of_every_arm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.tier3.nemo_gym import runner
+
+    config = (
+        "schema_version: 1\nharbor:\n  runtime_env:\n"
+        "    SERVICE_API_TOKEN: ${SERVICE_API_TOKEN}\n    PLAIN_SETTING: ${PLAIN_SETTING}\n"
+    )
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    # No value has a known key shape, so only its exact text identifies it. The shell holds one more credential
+    # (GITHUB_TOKEN="host-only-token", set by the fixture) that is passed neither to Gym nor to the agent.
+    passed = {
+        "service": "svc-live-aaaabbbbcccc-1111",
+        "setting": "plain-setting-aaaa",
+        "policy": "gw-policy-aaaabbbb-5555",
+        "judge": "judge-key",  # the judge's key, which the fixture sets
+    }
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN")  # a credential name needs approval
+    monkeypatch.setenv("SERVICE_API_TOKEN", passed["service"])
+    monkeypatch.setenv("PLAIN_SETTING", passed["setting"])
+    monkeypatch.setenv(MODEL_API_KEY_ENV, passed["policy"])
+    shell_only = "host-only-token"
+    quoted = ", ".join([*passed.values(), shell_only])
+
+    rollouts: dict[Path, str] = {}
+
+    def replay(command, *, cwd, **kwargs):
+        # A verifier that quotes every value in its judge text, as the fake Gym in this file writes rollouts.
+        output = Path(command[command.index("--output") + 1])
+        rows = []
+        for task in sorted(path for path in Path(command[3]).iterdir() if (path / "task.toml").is_file()):
+            logs = cwd / "verifier" / task.name
+            logs.mkdir(parents=True)
+            reward = {
+                "overall": 0.5,
+                "details": {"goal_accuracy": {"score": 0.5, "reason": f"the agent printed {quoted}"}},
+            }
+            for name in ("reward.json", "skill_evaluator_reward.json"):
+                (logs / name).write_text(json.dumps(reward), encoding="utf-8")
+            rows.append(
+                {
+                    "_ng_task_id": {"taskset": Path(command[3]).name, "task_id": task.name},
+                    "verifier_return_code": 0,
+                    "verifier_logs_dir": str(logs),
+                    "episode_id": {"rollout_id": "r0", "attempt": 0},
+                }
+            )
+        rollouts[output] = "".join(json.dumps(row) + "\n" for row in rows)
+        output.write_text(rollouts[output], encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "_run_gym", replay)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    assert "error" not in result, result
+    run_dir = Path(result["run_dir"])
+
+    for arm in ("with-skill", "without-skill"):
+        (trial,) = (run_dir / "codex" / arm / "trials").iterdir()
+        reward = json.loads((trial / "reward.json").read_text(encoding="utf-8"))
+        reason = reward["details"]["goal_accuracy"]["reason"]
+        assert reason.startswith("the agent printed ") and reason.count("<redact") == len(passed), (arm, reason)
+        assert reason.endswith(f", {shell_only}")  # the one credential that nothing passed stays as written
+    # Every file the run publishes outside Gym's own folder, and the returned result, hold none of the values.
+    suffixes = {".json", ".txt", ".log", ".html", ".md"}
+    published = [
+        path
+        for path in run_dir.rglob("*")
+        if path.is_file() and path.suffix in suffixes and "_nemo-gym" not in path.relative_to(run_dir).parts
+    ]
+    published_texts = {str(path.relative_to(run_dir)): path.read_text(encoding="utf-8") for path in published}
+    published_texts["returned result"] = json.dumps(result, default=str)
+    assert any(name.endswith("report.html") for name in published_texts)
+    leaked = [name for name, text in published_texts.items() if any(value in text for value in passed.values())]
+    assert leaked == []
+    # Gym's own rollouts stay as Gym wrote them, in both arms.
+    assert len(rollouts) == 2
+    assert all(path.read_text(encoding="utf-8") == text for path, text in rollouts.items())
+
+
 @pytest.mark.parametrize("multiline", [False, True])
 def test_published_turn_diagnostics_mask_configured_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multiline: bool

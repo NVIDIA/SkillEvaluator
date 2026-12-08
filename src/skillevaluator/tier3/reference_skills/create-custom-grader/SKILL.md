@@ -126,13 +126,16 @@ grader to replace the default evaluator metrics.
    only when a run stages the tasks, so check that every `files` path exists.
    It compares each native case directory name with the entry IDs in
    `evals/evals.json` and warns when none matches, but a run resolves the final
-   case ID from `entry_id` in `task.toml`, else the directory name, and in
+   case ID from `entry_id` in the `[metadata]` table of `task.toml`, else the
+   directory name, and in
    `default` and `default_plus_custom` staging fails when no entry has that ID,
    also after the check passed. Check that ID yourself. It does not require
    `tests/test.sh` while the task has a `tests/grader.py` or `tests/grader.sh`,
-   because staging writes that entry point; a task that supplies its own
-   verifier script in place of a grader needs `tests/test.sh`, and the check
-   warns when `tests/` has neither.
+   because staging writes that entry point. In `custom_only` mode, a task that
+   supplies its own verifier script in place of a grader needs `tests/test.sh`;
+   in `default` and `default_plus_custom`, staging replaces `tests/test.sh`
+   with its own entry point, so a script kept there does not run. The check
+   warns when `tests/` has neither a grader nor `tests/test.sh`.
 
 6. Run the deepest practical proof.
    Prefer a real with-skill/baseline run. If services, credentials, GPU, or

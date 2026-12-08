@@ -54,9 +54,11 @@ matter most:
   the tasks. Git does not keep empty directories, so give each fixture directory
   at least one file. It does not require `tests/test.sh`: with a
   `tests/grader.py` or `tests/grader.sh` in the task, staging writes that entry
-  point, so a task without it still prints `all checks passed`. A task that
-  supplies its own verifier script in place of a grader needs `tests/test.sh`, and
-  the check warns when `tests/` has neither.
+  point, so a task without it still prints `all checks passed`. In `custom_only`
+  mode, a task that supplies its own verifier script in place of a grader needs
+  `tests/test.sh`. In `default` and `default_plus_custom`, staging replaces
+  `tests/test.sh` with its own entry point, so a script kept there does not run.
+  The check warns when `tests/` has neither a grader nor `tests/test.sh`.
 - For native tasks, the check compares each case directory name with the entry
   IDs in `evals/evals.json` and warns about a directory that has none, unless
   `dataset.toml` lists a task named `nvidia/<directory>`. It is a warning, so

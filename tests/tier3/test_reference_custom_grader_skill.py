@@ -39,6 +39,11 @@ def test_every_command_that_names_the_contract_flag_is_a_tier3_validate_command(
         assert (staged / "tests" / "test.sh").is_file(), mode
     (tests / "grader.py").unlink()
     assert [result.status for result in validate_harbor_contract(skill) if result.status != "ok"] == ["warning"]
+    # A script the author keeps in test.sh runs only in custom_only; the other modes stage their own entry point.
+    (tests / "test.sh").write_text("#!/bin/sh\necho OWN-VERIFIER\n", encoding="utf-8")
+    for mode, kept in (("default", False), ("custom_only", True), ("default_plus_custom", False)):
+        [staged] = stage_native_harbor_tasks(skill, tmp_path / f"own-{mode}", grading_mode=mode)
+        assert ("OWN-VERIFIER" in (staged / "tests" / "test.sh").read_text(encoding="utf-8")) is kept, mode
     repo = Path(__file__).parents[2]
     for path, marker in (
         (SKILL / "SKILL.md", "Keep `--strict`"),
@@ -47,6 +52,7 @@ def test_every_command_that_names_the_contract_flag_is_a_tier3_validate_command(
     ):
         passage = " ".join(_passage(path, marker).split())
         assert "does not require `tests/test.sh`" in passage, path
+        assert "staging replaces `tests/test.sh` with its own entry point" in passage, path
 
 
 def _passage(path: Path, marker: str) -> str:

@@ -6,6 +6,21 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Tier 1 plugin validation reports a quality score for the plugin's own parts,
+  on the scale of the skill quality score: the same four categories and weights,
+  100 points per category, and A to F grades. Its 19 rules cover the manifest
+  and marketplace entry, command and agent descriptions, Claude Code hook
+  wiring (`${CLAUDE_PLUGIN_ROOT}` paths, timeouts, matchers, the `"hooks"`
+  wrapper), the README and the always-on context cost. The score runs with the
+  `quality` check and is report-only: it adds no finding and does not change
+  whether a plugin passes. Bundled skills keep their own scores. The JSON report
+  has a new `plugin_quality` object, the CLI, Markdown and HTML reports a
+  **Plugin quality score (report-only)** section, and the Tier 1 panel a
+  `plugin` row. `validate --plugin-quality-config FILE` overlays the packaged
+  `plugin-quality-default.yaml`; `points: 0` turns a rule off and an unknown key
+  is a usage error. Skill quality scores do not change.
+  See [Tier 1 reference](docs/tier1-reference.mdx#the-checks).
+
 - Add `discoverability.name_too_short` to the `--quality-config` file. It sets
   `points`, `message`, `suggestion` and `min_chars` for the check that a skill's
   folder name has at least five characters, and `points: 0` turns it off.

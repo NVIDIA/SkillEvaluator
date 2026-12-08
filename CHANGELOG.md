@@ -45,6 +45,16 @@ All notable changes to SkillEvaluator are documented in this file.
   `statistics.json` under `power_planning` and shown as the "Power Analysis
   (advisory)" table. Scores, verdicts and gates are unchanged.
 
+- `create-eval-dataset --require-llm`, and `require_llm` on `DatasetOptions`,
+  make dataset generation fail instead of falling back to template cases. If
+  the LLM provider is not configured, the request fails, or the reply cannot be
+  used, during generation or refinement, the command exits `1` with the
+  fallback reason. It writes no dataset and leaves an existing
+  `evals/evals.json` as it was. Combining it with `--no-llm` is a usage error
+  (exit `2`). Without the flag nothing changes: the command still falls back
+  and records `generation.mode: template_fallback`.
+  See [Generate a dataset](docs/eval-datasets.mdx#generate-a-dataset).
+
 ### Changed
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding

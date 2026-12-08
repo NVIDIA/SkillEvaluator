@@ -696,6 +696,16 @@ def _generate_full(skill: dict[str, Any]) -> list[dict[str, Any]]:
     return _normalize_generated_cases(cases)
 
 
+def _llm_required_error(step: str, reason: str) -> DatasetGenerationError:
+    """Report the reason a template fallback would have recorded when --require-llm forbids the fallback.
+
+    ``main`` records the flag as ``skill["_generation_require_llm"]``, so the LLM helpers keep their signatures.
+    """
+    return DatasetGenerationError(
+        f"LLM dataset {step} failed and --require-llm does not allow a template fallback: {reason}"
+    )
+
+
 async def _generate_with_llm(
     skill: dict[str, Any],
     full: bool = False,
@@ -709,6 +719,8 @@ async def _generate_with_llm(
 
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
+        if skill.get("_generation_require_llm"):
+            raise _llm_required_error("generation", "public LLM provider is not configured") from exc
         if not fallback_to_template:
             raise RuntimeError("LLM dataset generation requires a configured provider") from exc
         skill["_generation_mode"] = "template_fallback"
@@ -874,6 +886,8 @@ No other fields."""
         from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
         diagnostic = llm_failure_diagnostic(exc)
+        if skill.get("_generation_require_llm"):
+            raise _llm_required_error("generation", diagnostic) from exc
         if not fallback_to_template:
             raise DatasetGenerationError(f"LLM dataset generation failed: {diagnostic}") from exc
         skill["_generation_mode"] = "template_fallback"
@@ -1331,6 +1345,8 @@ async def _refine_with_llm(
 
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
+        if skill.get("_generation_require_llm"):
+            raise _llm_required_error("refinement", "public LLM provider is not configured") from exc
         if skill.get("_generation_auto_trace"):
             skill["_generation_mode"] = "template_fallback"
             skill["_generation_fallback_reason"] = "public LLM provider is not configured"
@@ -1438,6 +1454,9 @@ Return ONLY the refined JSON array. No other text."""
                 refined_by_id[case_id] = case
         for case_id in duplicate_ids:
             refined_by_id.pop(case_id, None)
+        if skill.get("_generation_require_llm") and not refined_by_id:
+            # Without this, every case below gets template-based refinement in a dataset recorded as an LLM run.
+            raise ValueError("refinement output returned none of the dataset's cases")
         refined_cases: list[dict[str, Any]] = []
         for authored in cases:
             case = refined_by_id.get(authored.get("id"))
@@ -1476,6 +1495,10 @@ Return ONLY the refined JSON array. No other text."""
         return refined_cases
 
     except Exception as e:
+        if skill.get("_generation_require_llm"):
+            from skillevaluator.inference.diagnostics import llm_failure_diagnostic
+
+            raise _llm_required_error("refinement", llm_failure_diagnostic(e)) from e
         if skill.get("_generation_auto_trace"):
             from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
@@ -1886,6 +1909,11 @@ Agent-refined mode (--refine):
     )
     parser.add_argument("--no-llm", action="store_true", help="Use template generation (no API key needed)")
     parser.add_argument(
+        "--require-llm",
+        action="store_true",
+        help="Fail without writing a dataset when LLM generation or refinement would fall back to templates",
+    )
+    parser.add_argument(
         "--grounding",
         choices=("auto", "skill", "intent", "trace"),
         default="auto",
@@ -1921,6 +1949,8 @@ Agent-refined mode (--refine):
     )
 
     args = parser.parse_args(argv)
+    if args.require_llm and args.no_llm:
+        _abort("--require-llm and --no-llm are mutually exclusive")
     skill_path = args.path.resolve()
     grounding = args.grounding
     refine_requested = args.refine or grounding == "trace"
@@ -1982,14 +2012,17 @@ Agent-refined mode (--refine):
 
     trace_requested = grounding == "trace"
     trace_existing = trace_requested and output_path.is_file()
-    original_dataset = output_path.read_bytes() if trace_existing else None
+    # Collecting a trajectory writes the initial cases to the dataset, so a later --require-llm
+    # failure has to put back what was there, as a trace failure does.
+    restorable = trace_requested or (args.require_llm and refine_requested)
+    original_dataset = output_path.read_bytes() if restorable and output_path.is_file() else None
     original_mode = stat.S_IMODE(output_path.stat().st_mode) if original_dataset is not None else None
     auto_authored_dataset = (
         json.loads(original_dataset) if auto_evidence is not None and original_dataset is not None else None
     )
 
     def restore_original_dataset() -> None:
-        if not trace_requested:
+        if not restorable:
             return
         if original_dataset is None:
             output_path.unlink(missing_ok=True)
@@ -2001,6 +2034,7 @@ Agent-refined mode (--refine):
     skill["grounding"] = grounding
     skill["_generation_auto_trace"] = auto_evidence is not None
     skill["_generation_mode"] = "template_requested" if args.no_llm else "llm"
+    skill["_generation_require_llm"] = args.require_llm
     print(f"Skill: {skill['name']}")
     print(f"  Description: {skill['description'][:80]}")
     print(f"  Scripts: {skill['scripts'] or ['none']}")
@@ -2061,11 +2095,13 @@ Agent-refined mode (--refine):
         trajectories, trajectory_paths = discovered if isinstance(discovered, tuple) else (discovered, {})
 
         collection_error = ""
+        collection_ran = False
         if not trajectories:
             print("  No existing trajectory found.")
             if args.dry_run:
                 collection_error = "--dry-run prevented collecting a trajectory"
             else:
+                collection_ran = True
                 try:
                     collected = _run_agent_collect_trajectories(
                         skill_path,
@@ -2101,14 +2137,20 @@ Agent-refined mode (--refine):
                 )
                 print("  Applied template-based refinement from trajectory")
             else:
-                cases = asyncio.run(
-                    _refine_with_llm(
-                        skill,
-                        cases,
-                        trajectories,
-                        authored_case_ids=authored_case_ids,
+                try:
+                    cases = asyncio.run(
+                        _refine_with_llm(
+                            skill,
+                            cases,
+                            trajectories,
+                            authored_case_ids=authored_case_ids,
+                        )
                     )
-                )
+                except DatasetGenerationError:
+                    # Raised only with --require-llm. The dataset changed on disk only if collection ran.
+                    if collection_ran:
+                        restore_original_dataset()
+                    raise
                 print(f"  Refined {len(cases)} case(s) with LLM + trajectory")
             if auto_evidence is not None:
                 for case in cases:

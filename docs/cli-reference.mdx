@@ -766,7 +766,9 @@ retained traces from a completed run scoped to the skill. If neither exists,
 generation fails before provider access, collection, or writes. Write task
 requests and observable outcomes in `evals/EVAL.md` or a `--prompt` file, or
 explicitly choose `--grounding skill` for the previous skill-only workflow.
-Uses the configured LLM provider unless you pass `--no-llm`. See
+Uses the configured LLM provider unless you pass `--no-llm`. When the provider
+is unavailable or its reply cannot be used, the command falls back to local
+templates and still exits `0`; pass `--require-llm` to exit `1` instead. See
 [Eval Datasets](/skills/skillevaluator/eval-datasets#choose-a-grounding-source)
 for source selection and migration details.
 
@@ -787,6 +789,7 @@ continues to opt into in-place refinement without either flag. Preview with
 | --- | --- | --- |
 | `--full` | off | Generate the full four-bucket dataset (LLM). With `--no-llm`, template mode omits the negative bucket without an authored off-skill prompt in `EVAL.md`. |
 | `--no-llm` | off | Use local templates only (no API key needed). |
+| `--require-llm` | off | Fail instead of falling back to templates. If the provider is not configured, the request fails, or the reply cannot be used, during generation or refinement, the command exits `1` with the reason and leaves `evals/evals.json` as it was. Combining it with `--no-llm` is a usage error (exit `2`). |
 | `--dry-run` | off | Preview without writing. |
 | `--force` | off | Overwrite existing `evals/evals.json`. |
 | `--prompt PATH` | none | Developer eval-guidance file for generation (default: auto-detects `evals/EVAL.md`). |

@@ -440,6 +440,7 @@ def create_dataset(
     refine: bool = False,
     from_results: Path | None = None,
     results_dir: Path | None = None,
+    require_llm: bool = False,
 ) -> DatasetGenerationResult:
     """Generate a synthetic evaluation dataset using the migrated generator."""
     from skillevaluator.tier3 import generate_dataset
@@ -463,6 +464,8 @@ def create_dataset(
         argv.extend(["--from-results", str(from_results.resolve())])
     if results_dir:
         argv.extend(["--results-dir", str(results_dir.expanduser().resolve())])
+    if require_llm:
+        argv.append("--require-llm")
 
     try:
         return generate_dataset.main(argv)

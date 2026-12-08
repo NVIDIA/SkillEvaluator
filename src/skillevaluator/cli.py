@@ -4635,6 +4635,11 @@ def evaluate(
     help="Generate the full bucket set (up to four cases; template mode omits negative without eval guidance).",
 )
 @click.option("--no-llm", is_flag=True, help="Use local templates only.")
+@click.option(
+    "--require-llm",
+    is_flag=True,
+    help="Exit 1 without writing a dataset when LLM generation or refinement would fall back to templates.",
+)
 @click.option("--dry-run", is_flag=True, help="Preview without writing.")
 @click.option("--force", is_flag=True, help="Overwrite existing evals/evals.json.")
 @click.option(
@@ -4663,6 +4668,7 @@ def create_dataset(
     skill_path: Path,
     full: bool,
     no_llm: bool,
+    require_llm: bool,
     dry_run: bool,
     force: bool,
     prompt: Path | None,
@@ -4674,6 +4680,8 @@ def create_dataset(
     """Create eval datasets from author guidance, retained traces, or explicit skill grounding."""
     from skillevaluator.evaluation import DatasetGenerationError, DatasetOptions, EvaluationService
 
+    if require_llm and no_llm:
+        raise click.UsageError("--require-llm and --no-llm are mutually exclusive")
     try:
         EvaluationService().create_dataset(
             DatasetOptions(
@@ -4687,6 +4695,7 @@ def create_dataset(
                 refine=refine,
                 from_results=from_results,
                 results_dir=results_dir,
+                require_llm=require_llm,
             )
         )
     except DatasetGenerationError as exc:

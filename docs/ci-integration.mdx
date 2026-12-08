@@ -419,7 +419,8 @@ A downstream job can apply a stricter score to the saved JSON reports.
 ```bash title="Gate on quality score with jq"
 report_list=$(mktemp) || exit 1
 trap 'rm -f "$report_list"' EXIT
-if ! find reports -name 'skillevaluator-output-*.json' -type f -print0 > "$report_list"; then
+if ! find reports -name 'skillevaluator-output-*.json' ! -name '*.badge.json' \
+    ! -name '*.sarif.json' -type f -print0 > "$report_list"; then
   echo "Could not enumerate SkillEvaluator reports under reports/" >&2
   exit 1
 fi
@@ -444,8 +445,10 @@ fi
 
 Write reports to an empty `reports/` directory for each run. A single-skill
 target writes its report at the top of the directory. A folder target writes
-one per skill under `reports/<skill>/`. The step requires successful report
-discovery and at least one report. Empty reports and reports that lack a numeric
+one per skill under `reports/<skill>/`. The `find` skips the `.badge.json` and
+`.sarif.json` files that `-r badge` and `-r sarif` write next to the full report,
+since they also match the glob and carry no `quality_summary`. The step requires
+successful report discovery and at least one report. Empty reports and reports that lack a numeric
 quality score fail the gate. For Tier 3 payloads and the full results-on-disk layout, see
 [Reports & Results](/skills/skillevaluator/reports).
 

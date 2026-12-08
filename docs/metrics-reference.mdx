@@ -461,7 +461,12 @@ report (`validate --verbose`, or the detailed view of `tier3 evaluate`:
 `--verbose`, or when no per-case summary is shown). The collector
 withholds it when an arm fails, the recorded activation evidence shows the skill
 never activated in any with-skill trial, or an arm's cases make different
-numbers of attempts, as after `--stop-on-pass`. The **precision** label is `insufficient` below 5
+numbers of attempts, as after `--stop-on-pass`. Only scored attempts are
+counted, so an attempt that a later one recovered (a timeout, or a failure that
+Harbor typed as transient) does not make the counts differ: a case that lost
+its first attempt that way and passed on the second counts one attempt, like a
+first-try pass, and the interval is still published. A case whose first
+attempt scored and failed counts two. The **precision** label is `insufficient` below 5
 paired cases, `low` below 10 paired cases or when the interval is wider than
 0.20, and `adequate` otherwise. `partial` is true when fewer cases were paired
 than expected. When the interval includes zero, the Lift Uncertainty table marks

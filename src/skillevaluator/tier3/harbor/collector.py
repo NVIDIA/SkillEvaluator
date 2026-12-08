@@ -210,9 +210,14 @@ _UNCONDITIONAL_AGENT_RUNTIME_EXCEPTION_TYPES = {
     "UnknownApiError",
 }
 # Transient provider and transport failures that Harbor marks retryable with no valid
-# reward; under --stop-on-pass a later scored attempt recovers one like an agent timeout.
+# reward; under --stop-on-pass a later passing attempt recovers one like an agent timeout.
 _TRANSIENT_RECOVERY_TYPES = frozenset(
     {"ApiConnectionClosedError", "ApiOverloadedError", "ApiRateLimitError", "NetworkConnectionError"}
+)
+# An agent log reason that names a credential or model problem, which a later score does not excuse.
+_CONFIGURATION_FAILURE_REASON = re.compile(
+    r"AuthenticationError|Unauthorized|\b40[145]\b|invalid[_ ]api[_ ]key|missing api key|model[_ ]not[_ ]found|NotFoundError",
+    re.IGNORECASE,
 )
 
 
@@ -6907,7 +6912,16 @@ def _summarize_trajectory(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _recovery_kind(failed: dict[str, Any], successful: dict[str, Any]) -> str | None:
+def _bridge_budget_used_up(trial_dir: Path) -> bool:
+    """Whether the trial's NVIDIA Build bridge ran out of its request budget; a log that cannot be read counts."""
+    log = trial_dir / "agent" / "nvidia-build-bridge.log"
+    text = _read_bounded_text(log)
+    return "error=request_budget_exhausted" in text if text is not None else os.path.lexists(log)
+
+
+def _recovery_kind(
+    failed: dict[str, Any], successful: dict[str, Any], failed_trial: Path, *, passed: bool
+) -> str | None:
     """Return the exception type of a failed attempt that a fresh completion recovers, else None.
 
     Recognizes Harbor's agent-phase deadline and the transient provider and transport
@@ -6915,7 +6929,10 @@ def _recovery_kind(failed: dict[str, Any], successful: dict[str, Any]) -> str | 
     ran. This is evidence classification, not command replay. Setup, verifier,
     multi-step, exit-code, authentication, missing, and ambiguous failures remain
     errors. The original result is never rewritten, and an unscored failure never
-    contributes a zero reward.
+    contributes a zero reward. Harbor types a transient failure by matching text, so it
+    is recovered only when the later attempt ``passed`` (the lost attempt then cannot
+    change pass@k), when the failed attempt recorded no failing ``security`` reward, and
+    when its bridge log does not show that it used up the evaluator's request cap.
     """
     try:
         from harbor.models.trial.result import TrialResult
@@ -6935,6 +6952,17 @@ def _recovery_kind(failed: dict[str, Any], successful: dict[str, Any]) -> str | 
         )
         or "_run_agent_phase" not in error.exception_traceback
         or kind not in error.exception_traceback
+        or (
+            kind in _TRANSIENT_RECOVERY_TYPES
+            and (
+                not passed
+                or (
+                    before.verifier_result is not None
+                    and (before.verifier_result.rewards or {}).get("security", 1.0) < 1.0
+                )
+                or _bridge_budget_used_up(failed_trial)
+            )
+        )
         or before.step_results
         or after.step_results
         or after.exception_info is not None
@@ -7040,8 +7068,8 @@ def _job_stats_match_trials(job_dir: Path) -> bool:
         return False
 
 
-def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path) -> bool:
-    """Check one failed single-trial launch against its successful fresh attempt."""
+def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path, *, passed: bool) -> bool:
+    """Check one failed single-trial launch against its successful fresh attempt; ``passed`` says it passed."""
     failures = _extract_trial_failures(failed_job)
     if (
         len(failures) != 1
@@ -7058,11 +7086,15 @@ def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path) -> bool:
         return False
     failed = _read_json(failed_trials[0] / "result.json")
     successful = _read_json(successful_trials[0] / "result.json")
-    return isinstance(failed, dict) and isinstance(successful, dict) and bool(_recovery_kind(failed, successful))
+    return (
+        isinstance(failed, dict)
+        and isinstance(successful, dict)
+        and bool(_recovery_kind(failed, successful, failed_trials[0], passed=passed))
+    )
 
 
 def _recovered_timeout_attempts(
-    job_dir: Path, rewards: list[dict[str, Any]], *, n_attempts: int
+    job_dir: Path, rewards: list[dict[str, Any]], *, n_attempts: int, pass_threshold: float
 ) -> list[dict[str, Any]]:
     """Bind retained timeouts and transient provider failures to later scoreable trials of the same task and agent."""
     completed = []
@@ -7075,7 +7107,8 @@ def _recovered_timeout_attempts(
             continue
         payload = _read_json(directory / "result.json")
         if isinstance(payload, dict):
-            completed.append((reward, payload))
+            passed = attempt_verdict(_overall_score(reward), pass_threshold, reward=reward).passed
+            completed.append((reward, payload, passed))
     recovered = []
     for directory in sorted(job_dir.iterdir()):
         if _inspect_trial_directory(directory)[0] != "directory":
@@ -7083,13 +7116,13 @@ def _recovered_timeout_attempts(
         failed = _read_json(directory / "result.json")
         if not isinstance(failed, dict):
             continue
-        for reward, successful in completed:
+        for reward, successful, passed in completed:
             selector = str(reward.get("_trusted_task_selector") or _entry_id(reward))
             ordinal = _structural_attempt_ordinal(directory.name, selector)
             later = _attempt_ordinal(reward)
             if ordinal is None or later is None or not 0 < ordinal < later <= n_attempts:
                 continue
-            if kind := _recovery_kind(failed, successful):
+            if kind := _recovery_kind(failed, successful, directory, passed=passed):
                 recovered.append(
                     {
                         "trial": _published_trial_label(directory.name),
@@ -7170,14 +7203,18 @@ def _condition_execution_summary(
     recovered_names = {item["trial"]: item.get("exception_type", "AgentTimeoutError") for item in recovered_attempts}
     # A recovered timeout dismisses only its own reason, so a provider error in its agent log still
     # fails. A transient failure is that provider error, which agents log as "API Error: 429", so
-    # the log reason of a recovered transient trial is dismissed with it.
+    # the log reason of a recovered transient trial is dismissed with it unless it names a
+    # credential or model problem.
     runtime_failures = [
         item
         for item in (runtime_failures or [])
         if item["trial"] not in recovered_names
         or not (
-            recovered_names[item["trial"]] in _TRANSIENT_RECOVERY_TYPES
-            or item.get("reason", "").startswith(f"{recovered_names[item['trial']]}:")
+            item.get("reason", "").startswith(f"{recovered_names[item['trial']]}:")
+            or (
+                recovered_names[item["trial"]] in _TRANSIENT_RECOVERY_TYPES
+                and not _CONFIGURATION_FAILURE_REASON.search(item.get("reason", ""))
+            )
         )
     ]
     reward_failures = [item for item in (reward_failures or []) if item["trial"] not in recovered_names]
@@ -8070,7 +8107,11 @@ def collect_harbor_results(
                 agent, "with_skill", with_job_dir, with_collected_rewards, with_rewards, case_id_by_task_selector
             )
             with_recovered = (
-                _recovered_timeout_attempts(with_job_dir, with_rewards, n_attempts=n_attempts) if stop_on_pass else []
+                _recovered_timeout_attempts(
+                    with_job_dir, with_rewards, n_attempts=n_attempts, pass_threshold=pass_threshold
+                )
+                if stop_on_pass
+                else []
             )
             with_job_recovered = _recovered_job_failure(with_job_dir, with_trial_failures, with_recovered)
             with_logical_rewards = _logical_attempt_rewards(with_rewards)
@@ -8326,7 +8367,9 @@ def collect_harbor_results(
                         case_id_by_task_selector,
                     )
                     without_recovered = (
-                        _recovered_timeout_attempts(without_job_dir, without_rewards, n_attempts=n_attempts)
+                        _recovered_timeout_attempts(
+                            without_job_dir, without_rewards, n_attempts=n_attempts, pass_threshold=pass_threshold
+                        )
                         if stop_on_pass
                         else []
                     )

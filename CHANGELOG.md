@@ -56,25 +56,35 @@ All notable changes to SkillEvaluator are documented in this file.
   provider overload, a closed provider connection or a network failure
   (`ApiRateLimitError`, `ApiOverloadedError`, `ApiConnectionClosedError` or
   `NetworkConnectionError`) no longer fails its agent when a later attempt of
-  the same case scores, even when its agent log shows the provider error
-  (such as `API Error: 429`). An agent timeout was already recovered this way,
-  but a recovered timeout whose agent log shows a provider error still fails.
-  Before, the agent's with-skill score was withheld and the run failed even
-  though the retry had run and scored. The failed attempt is never scored, nor is any
-  verifier or security result it recorded, and stays in
-  `recovered_trial_failures` under its own type. The HTML **Attempt Details**
-  row reads `A1: transient failure, recovered`, and the reports count it as a
-  failed attempt, not a timeout. `tier3 evaluate` and the Attempt Details hint
-  and tooltips say that Harbor typed it as a transient provider or network
-  failure. Harbor picks these types by matching the failed command's output, so
-  a skill whose own script crashes with matching output (for example
-  `Connection refused`) is recovered too, and so is a trial that uses up the
-  evaluator's own cap on model requests, which the loopback bridge of Codex and
-  Claude Code answers with a 429 rate limit.
-  Every other failure (non-zero agent exit, authentication, model, usage-limit,
-  setup or verifier errors) and every run without `--stop-on-pass` still fails
-  as before. A baseline with such a recovered failure beside agent timeouts is
-  still not tolerated by `--tolerate-baseline-timeouts`.
+  the same case passes, even when its agent log shows the provider error
+  (such as `API Error: 429`). An agent timeout was already recovered this way
+  by any later scored attempt, and a recovered timeout whose agent log shows a
+  provider error still fails. Before, the agent's with-skill score was
+  withheld and the run failed even though the retry had run and scored. The
+  failed attempt is never scored and stays in `recovered_trial_failures` under
+  its own type. A transient failure is not recovered, and the agent fails with
+  its own errors as before, when the case never passes, when the attempt
+  recorded a failing `security` reward or when its
+  `agent/nvidia-build-bridge.log` shows `request_budget_exhausted` (the
+  evaluator's own cap on model requests, which Harbor also types as a rate
+  limit). A recovered attempt whose agent log reason names an authentication,
+  missing-key or model problem still fails the agent, with that reason as its
+  error. The HTML **Attempt Details** row reads
+  `A1: transient failure, recovered`, and the reports count it as a failed
+  attempt, not a timeout. `tier3 evaluate` and the Attempt Details hint and
+  tooltips say that Harbor typed it as a transient provider or network
+  failure. Harbor picks these types by matching the failed command's output
+  (the whole event stream for OpenCode, only the error events plus stderr and
+  non-JSON lines for Codex and Claude Code), so an agent command that exits
+  non-zero after output that matches one of the patterns, such as
+  `Connection refused` in a tool result, is recovered like a provider failure.
+  Every other failure (non-zero agent exit, authentication, model,
+  usage-limit, setup or verifier errors) and every run without `--stop-on-pass`
+  still fails as before. A baseline with such a recovered failure beside agent
+  timeouts is still not tolerated by `--tolerate-baseline-timeouts`. With a run
+  budget and without `--stop-on-pass`, the launch error of an earlier failed
+  attempt is now kept, as the run fails anyway; it was dropped for an agent
+  timeout.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

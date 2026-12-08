@@ -449,8 +449,9 @@ OPENAI_MODEL_NOT_FOUND = (
             None,
         ),
         (404, b'{"type":"error","error":{"type":"not_found_error","message":"model: family/primary"}}', None),
-        # A 400 with a response_schema is read first to see whether the schema was rejected; its text must survive.
+        # A 400 or 422 with a response_schema is read to see whether the schema was rejected; its text must survive.
         (400, b'{"error":{"message":"Invalid model name"}}', {"type": "object"}),
+        (422, b'{"error":{"message":"Invalid model name"}}', {"type": "object"}),
     ],
 )
 def test_strict_missing_model_moves_to_the_explicit_list_without_a_retry(verifier, monkeypatch, code, body, schema):

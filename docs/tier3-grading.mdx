@@ -348,9 +348,9 @@ agent environment or `custom_only` runs.
   the judge model, then the first two `LLM_JUDGE_FALLBACK_MODELS` entries. It
   sends at most two requests to each, and all of them share the judge's time
   budget.
-  - A request that fails with a retryable HTTP status, a connection error, a
-    reply that is cut off, or Bedrock throttling is retried at most once, then
-    the next model is tried.
+  - A request that fails with a retryable HTTP status, a connection error, an
+    unreadable HTTP status line, a reply identified as cut off, or Bedrock
+    throttling is retried at most once, then the next model is tried.
     A model the provider reports as not found, invalid, or not accessible to
     the key moves on without a retry. That covers the errors
     `LLM_JUDGE_FALLBACK_MODELS` already falls back on, OpenAI's

@@ -277,7 +277,7 @@ CUT_OFF_REPLIES = {
         _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 8),
         _short(len(JUDGE_REPLY), 8),
     ),
-    "complete-json-one-byte-short-of-content-length": (
+    "one-byte-short-of-content-length": (
         _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 1),
         _short(len(JUDGE_REPLY), 1),
     ),
@@ -304,7 +304,7 @@ CUT_OFF_REPLIES = {
     "json-cut-after-an-exponent-sign": _close_delimited(b'{"choices": [], "cost": 1e-'),
     "json-cut-after-a-backslash-u": _close_delimited(b'{"choices": "\\u'),
     "json-cut-in-a-unicode-escape": _close_delimited(b'{"choices": "\\u0aF'),
-    "json-cut-after-a-whole-unicode-escape": _close_delimited(b'{"choices": "\\u00e9'),
+    "json-cut-after-a-unicode-escape": _close_delimited(b'{"choices": "\\u00e9'),
     "empty-body": _close_delimited(b""),
     "unreadable-status-line": (b"not http\r\n\r\n", "not http"),
 }
@@ -342,6 +342,7 @@ FRAMINGS = {
 MALFORMED = {
     "malformed": b'{"choices": }',
     "extra-data": b'{"a": 1} extra',
+    "invalid-unicode-escape": rb'{"a": "\u12X4"}',
     "not-json": b"<html>Bad Gateway</html>",
     "invalid-utf8": b'{"a": "\xff"}',
     "control-character": b'{"a": "x\ny"}',
@@ -381,7 +382,7 @@ def test_verifier_sends_one_request_for_a_reply_a_retry_cannot_fix(monkeypatch, 
         if isinstance(outcome, bytes):
             assert module._urlopen_with_retry(request, timeout=10) == outcome
         else:
-            with pytest.raises(outcome, match="longer than" if outcome is ValueError else None):
+            with pytest.raises(outcome, match=f"longer than {cap} bytes" if outcome is ValueError else None):
                 module._urlopen_with_retry(request, timeout=10)
     assert len(seen) == 1
 

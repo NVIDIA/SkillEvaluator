@@ -276,6 +276,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
+- JUnit reports preserve leading and trailing whitespace in filenames. JUnit
+  and GitHub annotations now point to the correct file and line when a name
+  consists only of whitespace.
 
 ## 1.4.0 - 2026-12-02
 

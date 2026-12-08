@@ -14,7 +14,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from skillevaluator.cli import _ensure_autopilot_dataset
+from skillevaluator.cli import _ensure_autopilot_dataset, cli
 from skillevaluator.evaluation.results import DatasetGenerationError
 from skillevaluator.inference.client import LLMClient
 from skillevaluator.tier3 import generate_dataset
@@ -188,7 +188,7 @@ def test_short_skill_prompt_is_the_same_for_every_budget(tmp_path, monkeypatch, 
 
 def test_budget_counts_characters_not_bytes(tmp_path, monkeypatch, llm_prompts, capsys):
     # One character each: an astral emoji is four UTF-8 bytes and two UTF-16 units; the accented letter is two bytes.
-    skill, content = _write_skill(tmp_path, 400, filler="\U0001f600é")
+    skill, content = _write_skill(tmp_path, 400, filler="\U0001f600\u00e9")
     assert len(content.encode("utf-8")) > 1000
     monkeypatch.setenv(BUDGET_ENV, "100")
 
@@ -198,7 +198,7 @@ def test_budget_counts_characters_not_bytes(tmp_path, monkeypatch, llm_prompts, 
     assert section == content[:100]
     assert len(section) == 100
     assert section.encode("utf-8").decode("utf-8") == section  # no half of a surrogate pair
-    assert section[-1] in "\U0001f600é"
+    assert section[-1] in "\U0001f600\u00e9"
     assert _notice_lines(capsys.readouterr().out) == [
         f"  Note: Generation uses the first 100 of 400 characters of SKILL.md; set {BUDGET_ENV} to change the limit."
     ]
@@ -206,7 +206,21 @@ def test_budget_counts_characters_not_bytes(tmp_path, monkeypatch, llm_prompts, 
 
 @pytest.mark.parametrize(
     "value",
-    ["abc", "4k", "1.5", "4e3", "0x10", "0", "-1", "+4000", "1_000", "4000 chars", "1000001", "9" * 5000, "٤٠٠٠"],
+    [
+        "abc",
+        "4k",
+        "1.5",
+        "4e3",
+        "0x10",
+        "0",
+        "-1",
+        "+4000",
+        "1_000",
+        "4000 chars",
+        "1000001",
+        pytest.param("9" * 5000, id="5000-digits"),
+        pytest.param("\u0664\u0660\u0660\u0660", id="non-ascii-digits"),
+    ],
 )
 def test_unusable_budget_is_rejected_before_any_request(tmp_path, monkeypatch, llm_prompts, value):
     skill, _content = _write_skill(tmp_path, 900)
@@ -232,6 +246,27 @@ def test_usable_budget_spellings(tmp_path, monkeypatch, llm_prompts, value, limi
     asyncio.run(generate_dataset._generate_with_llm(generate_dataset._parse_skill(skill)))
 
     assert _skill_md_section(llm_prompts[-1]) == content[:limit]
+
+
+def test_command_prints_the_notice_and_reports_an_unusable_budget(tmp_path, monkeypatch, llm_prompts):
+    skill, _content = _write_skill(tmp_path, 18_240)
+    args = ["create-eval-dataset", str(skill), "--grounding", "skill", "--dry-run"]
+
+    shown = CliRunner().invoke(cli, args)
+
+    assert shown.exit_code == 0, shown.output
+    assert len(_notice_lines(shown.stdout)) == 1
+
+    monkeypatch.setenv(BUDGET_ENV, "20k")
+    rejected = CliRunner().invoke(cli, args)
+
+    assert rejected.exit_code == 1
+    assert f"Error: {BUDGET_ENV} must be a whole number of characters from 1 to 1000000" in rejected.stderr
+    assert len(llm_prompts) == 1
+
+
+def test_notice_helper_leaves_an_unreadable_skill_md_to_generation(tmp_path):
+    assert generate_dataset.skill_md_truncation_notice(tmp_path / "missing") is None
 
 
 @pytest.mark.parametrize("mode", ["no-llm", "provider-not-configured"])

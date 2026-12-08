@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -276,3 +277,44 @@ def test_call_api_keeps_caller_content_type_for_json_bodies(
     assert len(requests) == 1
     assert requests[0].get_header("Content-type") == content_type
     assert requests[0].data == b'{"name": "test"}'
+
+
+@pytest.mark.parametrize(
+    ("params", "query"),
+    [
+        ({"q": "red blue", "limit": 2}, "q=red+blue&limit=2"),
+        ({"active": True, "archived": False}, "active=true&archived=false"),
+        ({"tags": ["a", "b"], "ids": [1, 2]}, "tags=a&tags=b&ids=1&ids=2"),
+        ({"cursor": None, "empty": [], "flags": [None, True]}, "flags=true"),
+        ({"empty": []}, ""),
+    ],
+    ids=["scalars", "booleans", "lists", "nulls-dropped", "nothing-to-encode"],
+)
+@pytest.mark.parametrize("existing_query", ["", "page=1"], ids=["bare-url", "url-with-query"])
+def test_call_api_encodes_json_query_values(
+    params: dict[str, object],
+    query: str,
+    existing_query: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_script("call_api")
+    spec = {"servers": [{"url": "https://example.invalid/v1"}]}
+    requests: list[object] = []
+
+    def fake_urlopen(request: object, *, timeout: int):
+        requests.append(request)
+        return _SuccessfulResponse()
+
+    base = "https://example.invalid/v1/items"
+    url = base + (f"?{existing_query}" if existing_query else "")
+    full_query = "&".join(part for part in (existing_query, query) if part)
+
+    monkeypatch.setattr(module, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sys, "argv", ["call_api.py", "--url", url, "--params", json.dumps(params)])
+
+    with pytest.raises(SystemExit, match="0"):
+        module.main()
+
+    assert module.build_url_from_spec(spec, "/items", params) == base + (f"?{query}" if query else "")
+    assert len(requests) == 1
+    assert requests[0].full_url == base + (f"?{full_query}" if full_query else "")

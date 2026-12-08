@@ -47,6 +47,9 @@ from skillevaluator.constants import (
     LIFT_BOOTSTRAP_SEED,
     LIFT_CI_LOW_PRECISION_WIDTH,
     LIFT_CI_MIN_PAIRED_CASES,
+    POWER_ANALYSIS_ALPHA,
+    POWER_ANALYSIS_POWER,
+    POWER_PLANNING_TARGET_LIFT,
     QUALITY_CHARS_PER_TOKEN,
     QUALITY_DEFAULT_MIN_SCORE,
     QUALITY_GRADE_THRESHOLDS,
@@ -57,7 +60,7 @@ from skillevaluator.constants import (
 )
 from skillevaluator.evaluation.tier3_report import LIFT_INTERVAL_WARNING_TITLE
 from skillevaluator.quality_config import load_quality_config, load_quality_config_with_provenance
-from skillevaluator.reporting.tier3_statistics import LIFT_TITLE, RELIABILITY_TITLE
+from skillevaluator.reporting.tier3_statistics import LIFT_TITLE, POWER_TITLE, RELIABILITY_TITLE
 from skillevaluator.tier3 import dataset_sufficiency
 from skillevaluator.tier3.eval_core.llm_judge import _ACCURACY_CRITERIA
 from skillevaluator.tier3.harbor.collector import (
@@ -334,12 +337,26 @@ def test_lift_precision_thresholds_match_the_code() -> None:
     assert float(widest) == LIFT_CI_LOW_PRECISION_WIDTH
 
 
+def test_power_plan_parameters_match_constants() -> None:
+    alpha, power = _one(r"two-sided `alpha = ([\d.]+)` and (\d+)% power").groups()
+    target = float(_one(r"`([\d.]+)` target lift").group(1))
+    withheld = int(_one(r"withheld below `(\d+)` paired cases").group(1))
+    two = int(_one(r"cannot size a rerun for fewer than (\d+) paired cases").group(1))
+
+    assert float(alpha) == pytest.approx(POWER_ANALYSIS_ALPHA)
+    assert int(power) / 100 == pytest.approx(POWER_ANALYSIS_POWER)
+    assert target == pytest.approx(POWER_PLANNING_TARGET_LIFT)
+    assert withheld == LIFT_CI_MIN_PAIRED_CASES
+    assert two == 2
+
+
 def test_run_statistics_are_documented_where_the_reports_show_them() -> None:
     assert "<run>/<agent>/statistics.json" in FLAT
     for field in RUN_STATISTICS_FIELDS:
         assert f"`{field}" in FLAT, f"the page no longer names the {field} block"
     # The page quotes the table titles and the warning the reports print.
     assert f'"{LIFT_TITLE}"' in FLAT
+    assert f'"{POWER_TITLE}"' in FLAT
     assert f'"{RELIABILITY_TITLE}"' in FLAT
     assert f'"{LIFT_INTERVAL_WARNING_TITLE}"' in FLAT
 

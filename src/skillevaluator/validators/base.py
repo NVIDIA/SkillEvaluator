@@ -125,7 +125,7 @@ def iter_scannable_files(
     excluded_files: Iterable[str] | None = None,
     *,
     include_shebang_scripts: bool = False,
-    case_insensitive_extensions: Iterable[str] = (),
+    ignore_case_for: Iterable[str] = (),
 ) -> list[Path]:
     """Walk ``root`` and return files matching any of ``extensions``.
 
@@ -160,7 +160,7 @@ def iter_scannable_files(
             case-sensitive filesystems (Linux), preserving the prior
             ``rglob("*.md")`` behavior of every Tier 1 call site this
             helper replaced.
-        case_insensitive_extensions: File extensions that should also match in other letter cases.
+        ignore_case_for: Extensions that match in any letter case (``.CSV`` for ``.csv``), unlike the others.
         excluded_dirs: Directory names to skip at any depth. Pass an empty
             iterable to disable exclusion entirely (e.g. for diagnostic
             scans). ``None`` uses :data:`SCAN_EXCLUDED_DIRS`.
@@ -175,12 +175,12 @@ def iter_scannable_files(
     excluded = SCAN_EXCLUDED_DIRS if excluded_dirs is None else frozenset(excluded_dirs)
     excluded_basenames = SCAN_EXCLUDED_FILES if excluded_files is None else frozenset(excluded_files)
     ext_set = set(extensions)
-    insensitive_suffixes = tuple(ext.lower() for ext in case_insensitive_extensions)
+    any_case = tuple(ext.lower() for ext in ignore_case_for)
 
     if root.is_file():
         if matches_filesystem_name(root, excluded_basenames):
             return []
-        by_extension = root.suffix in ext_set or root.suffix.lower() in insensitive_suffixes
+        by_extension = root.suffix in ext_set or root.suffix.lower() in any_case
         return [root] if by_extension or (include_shebang_scripts and _is_shebang_script(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
@@ -196,9 +196,7 @@ def iter_scannable_files(
             d for d in dirnames if not matches_filesystem_name(base / d, excluded) and not os.path.isjunction(base / d)
         ]
         for name in filenames:
-            by_extension = name.endswith(suffixes) or (
-                bool(insensitive_suffixes) and name.lower().endswith(insensitive_suffixes)
-            )
+            by_extension = name.endswith(suffixes) or name.lower().endswith(any_case)
             if not by_extension and not (include_shebang_scripts and not Path(name).suffix):
                 continue
             candidate = base / name
@@ -364,10 +362,10 @@ class DelimitedColumns:
     ) -> list[re.Match[str]]:
         """Return the card or phone *matches* on line *line_number* that are not left out of the report.
 
-        A match is left out when every field that contains it has an approved header, and when it is a signed
-        fraction such as ``+0.3741`` (no country calling code starts with 0). In an attributed row a match that spans
-        cells is replaced by what the pattern finds in each cell up to the end of its last one, as the phone pattern
-        reads ``+14155550123``, a tab and ``42`` as one number. A row without attribution keeps its matches whole.
+        Left out: a match whose fields all have approved headers, and a signed fraction such as ``+0.3741`` (no
+        country calling code starts with 0). In an attributed row a match that spans cells (the phone pattern reads
+        ``+14155550123``, a tab and ``42`` as one number) is replaced by what the pattern finds in each cell up to its
+        last one. A row without attribution keeps its matches whole.
         """
         fields = self._fields_of(line_number)
         approved, other = fields or ("", "")

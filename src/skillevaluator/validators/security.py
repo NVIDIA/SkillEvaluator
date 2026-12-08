@@ -6960,15 +6960,13 @@ class SecurityValidator(ValidatorBase):
         # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
         label_end = len(line) if pair_start is None else pair_start
         between = line[label_start:label_end]
-        label_segment = between
         last_separator = max(between.rfind(";"), between.rfind("|"))
         tail = between[last_separator + 1 :]
         tail_variants = cls._cue_text_variants(tail)
-        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
+        cued = cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
             cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
-        ):
-            label_segment = tail
-        label = cls._cue_text_variants(label_segment)
+        )
+        label = cls._cue_text_variants(tail if cued else between)
         technical = cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, label) or cls._search_cue(
             cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, label
         )
@@ -7269,8 +7267,7 @@ class SecurityValidator(ValidatorBase):
         literal, the Proton profile, an unrelated home directory, a number that
         is not a card number, or a waived value) does not hide another value on
         the same line. ``columns`` is the header of a delimited data file: in an attributed row a card or phone
-        candidate is read cell by cell, one in columns headed by a timestamp or digest word is not reported, and an
-        exception phrase hides only a value in its own cell.
+        candidate is read cell by cell, not reported in a timestamp or digest column, and excepted only by its own cell.
         """
         protected_usernames = protected_usernames or set()
         author_emails = author_emails or {}
@@ -7515,8 +7512,5 @@ class SecurityValidator(ValidatorBase):
         skipped at any depth: their agent transcripts and score files hold digit sequences that match PII patterns.
         """
         return iter_scannable_files(
-            skill_path,
-            PII_SCANNABLE_EXTENSIONS,
-            include_shebang_scripts=True,
-            case_insensitive_extensions=PII_DELIMITED_EXTENSIONS,
+            skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True, ignore_case_for=PII_DELIMITED_EXTENSIONS
         )

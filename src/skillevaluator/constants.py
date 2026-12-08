@@ -194,11 +194,9 @@ PII_SCANNABLE_EXTENSIONS = frozenset(
 
 # Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment, and
 # a delimited data file has no comments: a row can start with "#".
-LINE_COMMENT_PREFIXES = {
-    ".rb": ("#",),
-    **dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",)),
-    **dict.fromkeys(PII_DELIMITED_EXTENSIONS, ()),
-}
+LINE_COMMENT_PREFIXES = (
+    {".rb": ("#",)} | dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",)) | dict.fromkeys(PII_DELIMITED_EXTENSIONS, ())
+)
 
 # Directories to skip at any depth during Tier 1 file-tree walks (scan artifact roots, version snapshots, build caches).
 SCAN_EXCLUDED_DIRS = frozenset(

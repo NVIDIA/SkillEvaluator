@@ -492,6 +492,35 @@ def test_latest_skips_a_run_that_failed_before_execution(tmp_path: Path) -> None
     assert case_selection.resolve_retained_run(tmp_path, "20260101_130000") == failed_setup
 
 
+def test_latest_skips_a_run_whose_every_with_skill_arm_was_budget_denied(tmp_path: Path) -> None:
+    good = _write_run(
+        tmp_path,
+        "20260101_120000",
+        {"opencode": _agent({"case-001": {"passed": False, "attempts": [{"passed": False}]}})},
+    )
+    denied = _agent({}, status="skipped")
+    denied["conditions"]["with_skill"]["skip_reason"] = "budget_exhausted"
+    _write_run(tmp_path, "20260101_130000", {"opencode": denied})
+
+    assert case_selection.resolve_retained_run(tmp_path, "latest") == good
+    # An explicit run id still names the denied run, so its budget error stays visible.
+    with pytest.raises(ValueError, match="budget exhausted"):
+        case_selection.failed_case_ids(case_selection.resolve_retained_run(tmp_path, "20260101_130000"), None)
+
+
+def test_latest_keeps_a_run_where_one_agent_executed(tmp_path: Path) -> None:
+    _write_run(tmp_path, "20260101_120000", {"opencode": _agent({})})
+    denied = _agent({}, status="skipped")
+    denied["conditions"]["with_skill"]["skip_reason"] = "budget_exhausted"
+    mixed = _write_run(
+        tmp_path,
+        "20260101_130000",
+        {"opencode": _agent({"case-001": {"passed": False, "attempts": [{"passed": False}]}}), "codex": denied},
+    )
+
+    assert case_selection.resolve_retained_run(tmp_path, "latest") == mixed
+
+
 def test_rerun_failed_keeps_a_case_one_selected_agent_left_unscored(tmp_path: Path) -> None:
     _write_run(
         tmp_path,

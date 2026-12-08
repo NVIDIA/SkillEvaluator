@@ -679,8 +679,18 @@ def _same_directory(left: Path, right: Path) -> bool:
         return left.resolve() == right.resolve()
 
 
+def _with_skill_arm_skipped(payload: Any) -> bool:
+    conditions = payload.get("conditions") if isinstance(payload, Mapping) else None
+    with_condition = conditions.get("with_skill") if isinstance(conditions, Mapping) else None
+    return isinstance(with_condition, Mapping) and with_condition.get("execution_status") == "skipped"
+
+
 def _failed_before_execution(run_dir: Path) -> bool:
-    """Return whether *run_dir* failed before any agent ran (no case outcomes to rerun)."""
+    """Return whether no agent in *run_dir* executed a with-skill arm (no case outcomes to rerun).
+
+    Covers a run that failed before any agent ran and a run whose every
+    with-skill arm was skipped, for example one the budget denied entirely.
+    """
     from skillevaluator.tier3.history import _read
     from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 
@@ -689,7 +699,14 @@ def _failed_before_execution(run_dir: Path) -> bool:
             result, error = _read(root, "result.json")
     except (OSError, ValueError, SecurePathError):
         return False  # let the explicit read report the unreadable run
-    return error is None and result.get("execution_status") == "failed" and not result.get("agents")
+    if error is not None:
+        return False
+    agents = result.get("agents")
+    if not agents:
+        return result.get("execution_status") == "failed"
+    if not isinstance(agents, Mapping):
+        return False
+    return all(_with_skill_arm_skipped(payload) for payload in agents.values())
 
 
 def _resolve_latest_retained_run(results_root: Path, *, exclude: Path | None = None) -> Path:
@@ -711,7 +728,8 @@ def resolve_retained_run(results_root: Path, requested: str, *, exclude: Path | 
 
     ``latest`` is the newest completed retained run with a root ``result.json``
     that ran at least one agent, skipping ``exclude`` (the run being started),
-    legacy pre-result runs, and runs that failed before execution. The path of
+    legacy pre-result runs, runs that failed before execution, and runs whose
+    every with-skill arm was skipped (such as a run the budget denied entirely). The path of
     the ``latest`` link itself is accepted as meaning ``latest`` under its
     parent directory. Other symlinked run directories are rejected.
     """

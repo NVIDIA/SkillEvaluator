@@ -64,6 +64,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `doctor --tier 1` and `health-check --tier 1` name the command to install
+  SkillSpector or Gitleaks yourself when SkillEvaluator could not download the
+  pinned release, as `validate` already does. Before, the row showed only the
+  download error. Other rows, statuses and exit codes are unchanged. The
+  readiness documentation now states that the probe downloads a missing
+  SkillSpector or Gitleaks as the first Tier 1 run does, and the Tier 1
+  reference records that SkillSpector intentionally stays outside the
+  package's dependencies.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

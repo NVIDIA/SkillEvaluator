@@ -983,13 +983,20 @@ access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
 See the [installation guide](/skills/skillevaluator/installation-options#system-tools)
 for scanner setup, offline preparation, and the optional dependency-audit extra.
 
+SkillSpector is intentionally not a dependency of the SkillEvaluator package.
+It runs as a separate executable in its own uv environment on Python 3.12 or
+3.13, so its dependencies and Python requirement do not constrain a
+SkillEvaluator install, which also supports Python 3.14.
+
 The current GitHub source accepts automatically discovered SkillSpector
 versions that report a plain `X.Y.Z` at 2.13.7 or newer. It falls back to the
 managed 2.13.7 runtime for an older, suffixed, or unreadable version. The
 released 1.2.1 CI image pins SkillSpector 2.13.6. Use
 `skillevaluator doctor --tier 1 --checks security,code-integrity,dependency`
 to check all scanner versions including pip-audit. The readiness command
-reports missing Semgrep as a failure even when validation would skip it.
+reports missing Semgrep as a failure even when validation would skip it. It
+provisions a missing SkillSpector or Gitleaks as the first run does, and names
+the command to install the scanner yourself when that download fails.
 
 Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime. The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
 

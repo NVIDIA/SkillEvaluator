@@ -245,7 +245,10 @@ Missing required scanner evidence is reported as `INCOMPLETE`.
   This checks scanner paths and versions, including pip-audit. Omit
   `,dependency` when you are leaving dependency auditing out of your run.
   Readiness reports missing Semgrep as a failed probe even when validation
-  would skip it under your current policy.
+  would skip it under your current policy. Like the first scanner run, the
+  check downloads a missing SkillSpector or Gitleaks, so it needs network
+  access the first time. If the download fails, the row names the command to
+  install that scanner yourself.
 </Accordion>
 
 <Accordion title="Prepare scanners for offline runs">

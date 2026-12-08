@@ -137,23 +137,31 @@ def test_tier1_reports_an_explicit_executable_override(scanners, monkeypatch, tm
     assert rows["Bandit"] == ("pass", f"1.9.4 at {executable.resolve()} (from SKILLEVALUATOR_BANDIT_PATH)")
 
 
-def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners, monkeypatch, tmp_path) -> None:
+def _managed_scanners(scanners, monkeypatch, tmp_path, *, download_errors=None) -> dict[str, ExternalTool]:
     """No scanner is installed, so SkillSpector runs through uv and Gitleaks is the managed binary."""
+    errors = download_errors or {}
     monkeypatch.setenv("SKILLEVALUATOR_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(
         tool_runner, "resolve_tool_path", lambda command, **_kwargs: "/env/bin/uv" if command == "uv" else None
     )
     monkeypatch.setattr(tool_runner, "gitleaks_platform", lambda: ("linux", "x64"))
-    skillspector = ExternalTool(
-        "skillspector", "skillspector", override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH", managed=True
-    )
-    gitleaks = ExternalTool("Gitleaks", "gitleaks", managed=True)
-    # The wheel and the binary are already in place, so the probes download nothing.
-    monkeypatch.setattr(skillspector, "_ensure", None)
-    monkeypatch.setattr(gitleaks, "_ensure", None)
-    monkeypatch.setattr(Tools, "skillspector", skillspector)
-    monkeypatch.setattr(Tools, "gitleaks", gitleaks)
+    # Without an error, the wheel and the binary are already in place and the probes download nothing.
+    monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda: errors.get("SkillSpector"))
+    monkeypatch.setattr(tool_runner, "ensure_gitleaks", lambda: errors.get("Gitleaks"))
     scanners.output["uv"] = "SkillSpector v2.13.7\n"
+    tools = {
+        "SkillSpector": ExternalTool(
+            "skillspector", "skillspector", override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH", managed=True
+        ),
+        "Gitleaks": ExternalTool("Gitleaks", "gitleaks", managed=True),
+    }
+    monkeypatch.setattr(Tools, "skillspector", tools["SkillSpector"])
+    monkeypatch.setattr(Tools, "gitleaks", tools["Gitleaks"])
+    return tools
+
+
+def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners, monkeypatch, tmp_path) -> None:
+    gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
 
     rows = _rows(tier="1", checks="security,code")
 
@@ -177,6 +185,44 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
         "pass",
         "2.13.7 at /doctor-tools/uv (uv tool run)",
     )
+
+
+@pytest.mark.parametrize(
+    ("label", "error"),
+    [
+        ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
+        ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
+    ],
+)
+def test_tier1_failed_scanner_download_names_the_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
+    """A scanner that could not be downloaded keeps its install command, as in validate."""
+    tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
+
+    rows = _rows(tier="1", checks="security,code")
+
+    hint = tools[label].get_install_hint()
+    assert hint.startswith("Install with: ")
+    assert rows[label] == ("fail", f"{error}. {hint}")
+    # The download never completed, so nothing was launched for this scanner.
+    assert all(call[0][0] != tools[label].path for call in scanners.calls)
+    other = "Gitleaks" if label == "SkillSpector" else "SkillSpector"
+    assert rows[other][0] == "pass"
+    assert readiness.doctor(tier="1", checks="security,code") == 1
+
+
+def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:
+    """Reinstalling does not fix a slow probe, so only a failed download names the install."""
+    gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
+    answer = tool_runner.subprocess.run
+
+    def slow_gitleaks(command, **kwargs):
+        if command[0] == gitleaks.path:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return answer(command, **kwargs)
+
+    monkeypatch.setattr(tool_runner.subprocess, "run", slow_gitleaks)
+
+    assert _rows(tier="1", checks="code", timeout=4)["Gitleaks"] == ("fail", "Gitleaks timed out after 4 seconds")
 
 
 @pytest.mark.parametrize("failure", ["missing", "malformed override", "timeout", "exit status"])

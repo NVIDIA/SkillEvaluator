@@ -28,7 +28,9 @@ from skillevaluator.inference.types import EmptyLLMResponseError, LLMClientTrunc
 from skillevaluator.provider_config import (
     MAX_COMPLETION_TOKENS,
     ProviderConfig,
+    capability_model,
     effective_reasoning_effort,
+    reasoning_model_override,
 )
 from skillevaluator.tier3.eval_core.atif_helpers import (
     _BEHAVIOR_EVIDENCE_GAP_HINT,
@@ -286,15 +288,17 @@ def _chat_completion_payload(
         api_key=None,
         base_url=resolved_request_url.rstrip("/").removesuffix("/chat/completions"),
         litellm_model=f"openai/{model}",
+        reasoning_model=reasoning_model_override(model) if resolved_provider == "openai-compatible" else None,
     )
+    model_for_capability_checks = capability_model(config)
     payload: dict[str, Any] = {
         "model": model,
         **_token_limit_kwargs(config, max_tokens),
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
-        **_temperature_kwargs(model, temperature),
+        **_temperature_kwargs(model_for_capability_checks, temperature),
     }
-    if effort := effective_reasoning_effort(resolved_provider, model, JUDGE_REASONING_EFFORT):
+    if effort := effective_reasoning_effort(resolved_provider, model_for_capability_checks, JUDGE_REASONING_EFFORT):
         payload["reasoning_effort"] = effort
     if response_schema is not None:
         payload["response_format"] = _build_openai_response_format(response_schema, schema_name)
@@ -644,7 +648,7 @@ def _call_validated_json_judge(
     reply cut off by the output-token cap; it is tried only after both attempts.
     """
     call_kwargs.setdefault("max_tokens", STRUCTURED_JUDGE_MAX_TOKENS)
-    unparsed_replies: list[str] = []
+    unparsed_replies: list[tuple[str, dict[str, Any]]] = []
 
     def invoke(call_prompt: str) -> tuple[Any, str | None, dict[str, Any], str | None]:
         content, error, *metadata = call(call_prompt, **call_kwargs)
@@ -654,7 +658,7 @@ def _call_validated_json_judge(
         if not error:
             problem = "the reply was empty" if not content else validate(parsed)
             if content and parsed is None:
-                unparsed_replies.append(content)
+                unparsed_replies.append((content, provenance))
         return parsed, error, provenance, problem
 
     parsed, error, provenance, problem = invoke(prompt)
@@ -668,10 +672,10 @@ def _call_validated_json_judge(
         return parsed, None, provenance
     if salvage is not None:
         # Newest first: only text that never parsed can be a reply cut off mid-object.
-        for text in reversed(unparsed_replies):
+        for text, reply_provenance in reversed(unparsed_replies):
             candidate = salvage(text)
             if candidate is not None:
-                return candidate, None, provenance
+                return candidate, None, reply_provenance
     if error:
         return None, f"LLM judge retry error: {error}", provenance
     return None, f"Judge response was unparseable or invalid after retry: {problem}", provenance

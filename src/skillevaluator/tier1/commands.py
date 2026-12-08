@@ -54,6 +54,7 @@ from skillevaluator.reporting.junit_reporter import junit_target_identity
 from skillevaluator.reporting.naming import DEFAULT_REPORT_BASENAME
 from skillevaluator.reporting.presentation import FinalRenderContext, build_final_render_context
 from skillevaluator.reporting.run_status import result_tier
+from skillevaluator.tier1.member_scope import SkillMemberScope, member_validator
 from skillevaluator.utils.rich_markup import escape_markup
 from skillevaluator.validators.base import continue_on_failure_scope
 from skillevaluator.validators.code_risk import CodeRiskValidator
@@ -340,6 +341,8 @@ def run_validation(
     on_check: Callable[[str], None] | None = None,
     harness: str | None = None,
     harness_profiles: Path | None = None,
+    harness_target: Path | None = None,
+    skill_member_scope: SkillMemberScope | None = None,
     skillspector_baseline: Path | None = None,
     skillspector_baselines: Mapping[str, Path] | None = None,
     hook_waivers: Path | None = None,
@@ -356,6 +359,11 @@ def run_validation(
     *on_check* is invoked with each canonical check name just before it runs;
     when provided it replaces the stderr ``[n/total]`` progress lines (the
     caller owns presentation, e.g. the quiet pipeline view).
+
+    *skill_member_scope* restricts folder-style schema, version, quality and
+    lint checks to an independently discovered inventory. Refused member
+    paths remain blocking discovery evidence even when harness coverage is
+    unavailable. Other callers retain the validators' ordinary discovery.
 
     *content_type* (``skill`` | ``rules`` | ``workflows`` | ``plugin`` |
     ``unknown`` | ``None``) selects the schema validator and gates skill-only
@@ -409,6 +417,9 @@ def run_validation(
             fail_fast=fail_fast,
             continue_on_failure=continue_on_failure,
             on_check=on_check,
+            harness=harness,
+            harness_profiles=harness_profiles,
+            harness_target=harness_target,
             skillspector_baseline=skillspector_baseline,
             skillspector_baselines=skillspector_baselines,
             hook_waivers=hook_waivers,
@@ -423,8 +434,11 @@ def run_validation(
     skipped = skipped_checks(skip)
     results: list[ValidationResult] = []
     initial_target = publication_target_from_path(target_path)
-    skill_like = content_type in (None, CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
-    manifest_not_applicable = content_type == CONTENT_TYPE_UNKNOWN and not _has_manifest_entry(target_path)
+    has_members = bool(skill_member_scope and skill_member_scope.members)
+    skill_like = content_type in (None, CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN) or has_members
+    manifest_not_applicable = (
+        content_type == CONTENT_TYPE_UNKNOWN and not has_members and not _has_manifest_entry(target_path)
+    )
 
     def _run_result(
         check_id: str,
@@ -465,8 +479,17 @@ def run_validation(
         return result
 
     def _schema_results() -> list[ValidationResult]:
-        v = _schema_validator_for(content_type, policy)
-        return [_run_result("schema", v.name, v.description, v.validate)]
+        if skill_member_scope is None:
+            v = _schema_validator_for(content_type, policy)
+            return [_run_result("schema", v.name, v.description, v.validate)]
+        checks = []
+        if content_type in (CONTENT_TYPE_RULES, CONTENT_TYPE_WORKFLOWS):
+            v = _schema_validator_for(content_type, policy)
+            checks.append(_run_result("schema", v.name, v.description, v.validate))
+            if not has_members:
+                return checks
+        v = member_validator(SchemaValidator, skill_member_scope, policy=policy)
+        return [*checks, _run_result("schema", v.name, v.description, v.validate)]
 
     def _security_results() -> list[ValidationResult]:
         # Agent-security findings are scoped to agent control paths only for a
@@ -499,15 +522,17 @@ def run_validation(
         return [_run_result("unicode", v.name, v.description, v.validate)]
 
     def _quality_results() -> list[ValidationResult]:
-        v = QualityScoreValidator(min_score=min_score, quality_config=quality_config)
+        v = member_validator(
+            QualityScoreValidator, skill_member_scope, min_score=min_score, quality_config=quality_config
+        )
         return [_run_result("quality", v.name, v.description, v.validate)]
 
     def _lint_results() -> list[ValidationResult]:
-        v = ScriptLintValidator()
+        v = member_validator(ScriptLintValidator, skill_member_scope)
         return [_run_result("lint", v.name, v.description, v.validate)]
 
     def _version_results() -> list[ValidationResult]:
-        v = VersionValidator(previous_version=previous_version)
+        v = member_validator(VersionValidator, skill_member_scope, previous_version=previous_version)
         return [_run_result("version", v.name, v.description, v.validate)]
 
     def _license_results() -> list[ValidationResult]:
@@ -516,7 +541,7 @@ def run_validation(
 
     def _harness_results() -> list[ValidationResult]:
         v = HarnessValidator(harness, harness_profiles)
-        return [_run_result("harness", v.name, v.description, v.validate)]
+        return [_run_result("harness", v.name, v.description, lambda path: v.validate(harness_target or path))]
 
     def _dependency_results() -> list[ValidationResult]:
         v = DependencySecurityValidator()
@@ -538,8 +563,12 @@ def run_validation(
         ("unicode", _unicode_results, True),
         ("quality", _quality_results, skill_like),
         ("lint", _lint_results, skill_like),
-        ("harness", _harness_results, skill_like),
+        ("harness", _harness_results, skill_like or harness_target is not None),
     )
+    if skill_member_scope is not None and (discovery := skill_member_scope.discovery_result()) is not None:
+        results.append(
+            _run_result("schema", discovery.validator_name, discovery.validator_description, lambda _: discovery)
+        )
     active = [
         (check_name, builder) for check_name, builder, applicable in steps if check_name in enabled and applicable
     ]
@@ -555,6 +584,8 @@ def run_validation(
             results.append(_not_applicable_result(check_name))
     with continue_on_failure_scope(continue_on_failure):
         for step_number, (check_name, builder) in enumerate(active, 1):
+            if fail_fast and not continue_on_failure and any(not r.passed for r in results):
+                break
             if on_check is not None:
                 on_check(check_name)
             else:
@@ -578,13 +609,6 @@ def run_validation(
                     markup=False,
                     highlight=False,
                 )
-
-            if fail_fast and not continue_on_failure and any(not r.passed for r in results):
-                if manifest_not_applicable:
-                    _stamp_tier1_applicability(results)
-                _stamp_tier1_scan_scope(results, target_path)
-                finalize_publication_target(results, target_path, initial_target)
-                return results
 
     unknown = (enabled - RECOGNIZED_CHECKS) | (skipped - SKIPPABLE_CHECKS)
     if unknown:

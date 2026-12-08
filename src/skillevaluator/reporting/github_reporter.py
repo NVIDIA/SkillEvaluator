@@ -30,6 +30,7 @@ from skillevaluator.reporting.sarif_reporter import (
     _finding_severity_value,
     _locating_path,
     _names_skill_root,
+    _native_posix_path,
     _positive_start_line,
     _resolve_artifact_path,
     _resolve_for_reporting,
@@ -86,34 +87,11 @@ def _is_valid_utf8(text: str) -> bool:
     return True
 
 
-def _native_posix_path(file_path: str, scan_root: Path | None) -> Path | None:
-    """Return *file_path* as given when its backslash is part of an existing POSIX file name.
-
-    On POSIX a backslash is an ordinary file name character, so a tracked
-    ``design\\notes.md`` must not be rewritten to ``design/notes.md``.
-    """
-    if os.sep != "/" or "\\" not in file_path:
-        return None
-    path = Path(file_path)
-    if not path.is_absolute():
-        if scan_root is None:
-            return None
-        candidate = scan_root / path
-    else:
-        candidate = path
-    try:
-        exists = os.path.lexists(candidate)
-    except (OSError, ValueError):
-        return None
-    return path if exists else None
-
-
 def _native_workspace_relative_path(native: Path, workspace_root: Path, scan_root: Path | None) -> Path | None:
     """Return a native POSIX path relative to the workspace root, or ``None``.
 
-    Like ``_workspace_relative_path``, but the unresolved fallback for a
-    symlink whose target is outside the workspace keeps backslashes in the
-    file name instead of reading them as separators.
+    The unresolved fallback for a symlink whose target is outside the
+    workspace keeps the native file name, including literal backslashes.
     """
     root = _resolve_for_reporting(workspace_root)
     if native.is_absolute():

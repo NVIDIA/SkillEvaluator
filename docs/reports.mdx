@@ -561,7 +561,7 @@ blocking results keep `::error`; the required gate itself is unchanged.
 folder when the target is outside a Git repository. GitHub resolves it against
 the checkout. On POSIX, GitHub preserves a backslash in an existing file name.
 For a tracked `alpha/design\notes.md`, GitHub emits
-`file=alpha/design\notes.md` and SARIF and JUnit use `alpha/design/notes.md`.
+`file=alpha/design\notes.md` and SARIF and JUnit use `alpha/design%5Cnotes.md`.
 `line=` (and `endLine=` when recorded) is included when the finding has a location.
 `file` is omitted when the path is outside the repository. In a report on a folder of skills, a non-blocking finding of a skill that passed is annotated at that skill's own file and line, such as `file=skills/my-skill/SKILL.md,line=6`, so skills that share a name stay apart. In a catalog run,
 member skill annotations resolve paths against the catalog's repository root
@@ -973,7 +973,7 @@ completed run directly:
   deltas between the two arms; written only when both arms produced scores
   (a `--skip-baseline` or `--skip-with-skill` run has neither).
 - **`<agent>/statistics.json`** — advisory paired-case lift estimate and
-  interval, plus pass^k, when available.
+  interval, advisory power plan, plus pass^k, when available.
 - **`<agent>/findings.json`** — bounded per-metric findings and improvement
   suggestions; written by `tier3 evaluate` only when the detailed view is
   shown (`--verbose` or when no per-case summary is shown), never by
@@ -1882,14 +1882,14 @@ small p-value into proof that a skill generalizes. Keep the dataset, attempt
 policy, agent, model, and environment fixed when interpreting them.
 
 An ordinary skill run can report a paired-case lift estimate with a bootstrap
-interval and, with repeated attempts that did not stop early, pass^k beside
-pass@k. The paired-case
+interval, an advisory power plan, and, with repeated attempts that did not stop
+early, pass^k beside pass@k. The paired-case
 estimate can differ from the scored Skill Lift when different cases contribute
 to different metrics. The Markdown (`-r markdown`) and HTML
 reports, the full terminal report (`validate --verbose` or `-r cli`) and the
 detailed view of `tier3 evaluate` (`--verbose`, or when no per-case summary is
-shown) show them in the **Lift Uncertainty (advisory)** and
-**Reliability (advisory)** tables. `tier3-benchmark.md` and `BENCHMARK.md` carry
+shown) show them in the **Lift Uncertainty (advisory)**, **Power Analysis
+(advisory)** and **Reliability (advisory)** tables. `tier3-benchmark.md` and `BENCHMARK.md` carry
 scored evidence only. See the definitions of the
 [paired-case lift interval](/skills/skillevaluator/metrics-reference#skill-lift)
 and [pass^k](/skills/skillevaluator/metrics-reference#reliability-across-attempts).

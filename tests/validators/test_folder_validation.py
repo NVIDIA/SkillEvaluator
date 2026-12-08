@@ -184,7 +184,7 @@ Contact: john.doe@personal.com
             2,
         )
         findings = folder["results"][0]["findings"]
-        assert [f["file_path"] for f in findings] == [f"[{rel.split('/')[-1]}] SKILL.md" for rel in rels]
+        assert [f["file_path"] for f in findings] == [f"[{rel}] SKILL.md" for rel in rels]
 
         # SARIF, JUnit and GitHub name each skill's file under the Git root, not the "[skill]" label: skills of one name
         # stay apart.
@@ -202,6 +202,8 @@ Contact: john.doe@personal.com
         card = r'<div class="skill-card" data-skill-status="(\w+)"'
         html = (tmp_path / "folder" / "skillevaluator-pii.html").read_text(encoding="utf-8")
         assert set(re.findall(card, html)) == {"pass"} and {s["passed"] for s in folder["skills"]} == {True}
+        assert len(re.findall(card, html)) == len(rels)
+        assert [s["name"] for s in folder["skills"]] == list(rels)
         assert sum(s["issue_count"] for s in folder["skills"]) == 2
 
         # A policy that raises the advisories fails the run. Each skill's row then states only its pre-policy outcome.

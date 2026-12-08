@@ -364,9 +364,15 @@ the exit code of `validate` does not show: whether the run requested the tier,
 and whether a result in it was skipped or incomplete.
 
 ```bash title="Fail unless the tier is in every report and no result was skipped or incomplete"
+shopt -s extglob
 jq -e -s --arg tier 2 'length > 0 and all(.[]; .gating.tiers[$tier] != null and all(.results[]; .status != "incomplete" and (.skipped != true or .optional_skip == true)))' \
-  reports/*/skillevaluator-output-*.json
+  reports/*/skillevaluator-output-!(*.badge|*.sarif).json
 ```
+
+The `!(*.badge|*.sarif)` part of the pattern needs bash with `shopt -s extglob`.
+It leaves out the `.sarif.json` and `.badge.json` files that `-r sarif` and
+`-r badge` write next to a report. They match `skillevaluator-output-*.json` and
+have no `gating` field, so a plain `*` in their place makes the check fail.
 
 The check shows that the run requested the tier and that no result in the
 report was skipped or incomplete. It does not show that the tier executed. Set
@@ -409,12 +415,12 @@ on the report of a skill.
 The pattern depends on the target. A folder target such as `./skills` writes one
 report per skill (`reports/<skill>/skillevaluator-output-*.json`), so the
 pattern above fits it. A single skill or a bundle writes its report at the top
-of the directory (`reports/skillevaluator-output-*.json`). A repository-root target
+of the directory (`reports/skillevaluator-output-!(*.badge|*.sarif).json`). A repository-root target
 (`.`) must write its reports outside the checkout. Run from the checkout,
 `-o reports` and `-o ../reports` exit `1` with "Report output must be outside
 the publication target", so pass an absolute directory such as
 `-o "$RUNNER_TEMP/reports"`. With the skills in `skills/`, the reports then sit
-one level deeper (`"$RUNNER_TEMP"/reports/*/*/skillevaluator-output-*.json`). A
+one level deeper (`"$RUNNER_TEMP"/reports/*/*/skillevaluator-output-!(*.badge|*.sarif).json`). A
 pattern that matches no report makes `jq` exit `2`, so a wrong path fails the
 job.
 

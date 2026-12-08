@@ -7,6 +7,7 @@ import json
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,8 @@ from skillevaluator import cli as cli_module
 from skillevaluator.models.result import ValidationResult
 
 REQUIRED_TIER_RECIPE = "Fail unless the tier is in every report and no result was skipped or incomplete"
+# The recipe's collection glob leaves out the files that `-r sarif` and `-r badge` write beside a report.
+RECIPE_GLOB_NAME = "skillevaluator-output-!(*.badge|*.sarif).json"
 REQUIRED_TIER_FILTER = (
     "length > 0 and all(.[]; .gating.tiers[$tier] != null and all(.results[];"
     ' .status != "incomplete" and (.skipped != true or .optional_skip == true)))'
@@ -50,9 +53,10 @@ def _jq_exit_code(report_path: Path, tier: str) -> int | None:
     jq = shutil.which("jq")
     if jq is None:
         return None
-    command = shlex.split(_fenced_block("ci-integration", REQUIRED_TIER_RECIPE).replace("\\\n", " "))
+    recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE).replace("\\\n", " ")
+    command = shlex.split(" ".join(line for line in recipe.splitlines() if not line.startswith("shopt ")))
     # Keep the page's flags and filter; swap in this tier and this report for its collection glob.
-    assert command[:2] == ["jq", "-e"] and command[-1].endswith("skillevaluator-output-*.json"), command
+    assert command[:2] == ["jq", "-e"] and command[-1].endswith(RECIPE_GLOB_NAME), command
     command[command.index("--arg") + 2] = tier
     run = subprocess.run([jq, *command[1:-1], str(report_path)], capture_output=True, text=True, check=False)
     return run.returncode
@@ -310,6 +314,33 @@ def test_default_tier3_runs_after_tier1_failure(monkeypatch, tmp_path):
     assert result.exit_code == 1
     assert calls == ["dataset", "tier3"]
     assert list((tmp_path / "reports").glob("*.json"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the page's recipe is a bash command")
+def test_recipe_collects_only_full_reports_beside_sarif_and_badge_files(tmp_path):
+    # docs/ci-integration.mdx, "Require that a tier ran": `-r sarif` and `-r badge` write files next to the report
+    # that match `skillevaluator-output-*.json` and carry no `gating` field.
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    if bash is None or jq is None:
+        pytest.skip("the recipe needs bash and jq")
+    reports = tmp_path / "reports"
+    args = ["validate", str(_target("skill", tmp_path)), "--checks", "schema", "--tiers", "1", "-r", "json,sarif,badge"]
+    result = CliRunner().invoke(cli_module.cli, [*args, "-o", str(reports)])
+    assert result.exit_code == 0, result.output
+    names = sorted(path.name for path in reports.glob("skillevaluator-output-*.json"))
+    assert len(names) == 3
+    assert sum(name.endswith((".badge.json", ".sarif.json")) for name in names) == 2
+
+    recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
+    assert recipe.splitlines()[0] == "shopt -s extglob"
+    # The page's own command, with its collection glob pointed at this directory and the tier this run requested.
+    script = recipe.replace("--arg tier 2", "--arg tier 1").replace("reports/*/", f"{shlex.quote(str(reports))}/")
+
+    def run(text: str) -> int:
+        return subprocess.run([bash, "-c", text], stdin=subprocess.DEVNULL, capture_output=True, check=False).returncode
+
+    assert run(script) == 0
+    assert run(script.replace("!(*.badge|*.sarif)", "*")) == 1
 
 
 @pytest.mark.parametrize("target", ["skill", "bundle"])

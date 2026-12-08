@@ -271,7 +271,7 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,timestamp\n1,{_TS}\n\n2,{_TS}\n", {_TS: 4}),
             # A signed fraction is not a number with a country calling code, but a signed integer can be one.
             ("a.csv", "metric,delta\nm1,+0.3741\n", {}),
-            ("a.csv", "metric,delta\nm1,+3477\n", {"+3477": 2}),
+            ("a.csv", "metric,delta\nm1,+3477\nm2,+1.2345\n", {"+3477": 2, "+1.2345": 3}),
             ("a.csv", "name,phone\nJane,+14155550123\n", {"+14155550123": 2}),
             ("a.csv", "name,phone\nJane,+44.2079460958\n", {"+44.2079460958": 2}),
             ("a.txt", "metric,delta\nm1,+0.3741\n", {"+0.3741": 2}),

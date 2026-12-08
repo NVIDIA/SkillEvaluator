@@ -26,6 +26,7 @@ from skillevaluator.tier3.harbor.collector import (
     _copy_trial_artifacts,
     _extract_rewards,
     _mask_exact_text,
+    _mask_exact_values,
     _redacted_artifact_text,
     _write_redacted_text_copy,
     collect_harbor_results,
@@ -4415,6 +4416,110 @@ def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path
     for arm in ("with-skill", "without-skill"):
         assert marker in arm_summary("launch", arm)["job_failure"]
     assert leaked("launch", launched) == []
+
+
+@pytest.mark.parametrize("name", ("config.json", "result.json"))
+def test_json_copy_masks_a_run_value_that_is_an_object_key(name: str) -> None:
+    first, second = "svc-live-aaaabbbbcccc-1111", "ovl-aaaabbbbcccc-2222"  # no known key shape
+    values = {first, second}
+    marker = _mask_exact_text(first, values)
+    document = {
+        "task_name": "case-001",
+        first: "top level",
+        f"header {second} tail": ["x", {"deeper": {second: 2, "other": {first: [1, {f"x{first}": None}]}}}],
+        "agent": {"env": {first: "on"}, "version": "1.2"},
+        "note": f"text holding {first}",
+    }
+
+    copy = _redacted_artifact_text(Path(name), json.dumps(document), values)
+
+    assert copy is not None
+    assert not any(value in copy for value in values)
+    # The copy is valid JSON that keeps every entry in its place, with the key masked wherever it holds a value;
+    # the keys that hold none, and every other value, are as written.
+    expected = {
+        "task_name": "case-001",
+        marker: "top level",
+        f"header {marker} tail": ["x", {"deeper": {marker: 2, "other": {marker: [1, {f"x{marker}": None}]}}}],
+        "agent": {"env": {marker: "on"}, "version": "1.2"},
+        "note": f"text holding {marker}",
+    }
+    assert json.loads(copy) == expected
+    assert list(json.loads(copy)) == list(expected)
+    # A value that is a key survives only where nothing masks keys, so a caller that does not ask keeps them.
+    assert _mask_exact_values({first: [first, {first: first}]}, values) == {first: [marker, {first: marker}]}
+    assert _mask_exact_values({first: [first, {first: first}]}, values, keys=True) == {
+        marker: [marker, {marker: marker}]
+    }
+
+
+def test_json_copy_keeps_every_entry_when_masked_keys_collide() -> None:
+    first, second = "svc-live-aaaabbbbcccc-1111", "ovl-aaaabbbbcccc-2222"  # no known key shape
+    values = {first, second}
+    marker = _mask_exact_text(first, values)
+    # Two values, and the same prefix before each, mask to one key. Keys that already read as the marker, or as
+    # the marker with a number after it, are not values and keep their names.
+    document = {first: 1, second: 2, marker: 3, f"{marker}#2": 4, f"a {first}": 5, f"a {second}": 6, "plain": 7}
+
+    copy = _redacted_artifact_text(Path("result.json"), json.dumps(document), values)
+
+    assert copy is not None
+    expected = {
+        f"{marker}#3": 1,
+        f"{marker}#4": 2,
+        marker: 3,
+        f"{marker}#2": 4,
+        f"a {marker}": 5,
+        f"a {marker}#2": 6,
+        "plain": 7,
+    }
+    assert json.loads(copy) == expected and list(json.loads(copy)) == list(expected)
+    assert _redacted_artifact_text(Path("result.json"), json.dumps(document), values) == copy  # the same every time
+    assert sorted(json.loads(copy).values()) == list(range(1, 8))  # no entry is lost
+
+
+def test_collection_masks_a_run_value_that_is_a_key_in_the_trial_json_copies(tmp_path: Path) -> None:
+    secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    marker = _mask_exact_text(secret, {secret})
+    for variant in ("with", "without"):
+        job_dir = tmp_path / "jobs" / f"demo-opencode-{variant}"
+        trial = job_dir / "case-001__attempt"
+        (trial / "agent").mkdir(parents=True)
+        result = {"task_name": "case-001", "trial_name": trial.name, "env": {secret: "set"}, "retries": {"n": 1}}
+        (trial / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        config = {"agent": {"name": "opencode", "env": {secret: "x", "MODE": "fast"}}}
+        (trial / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        trajectory = {"schema_version": "ATIF-v1.4", "session_id": "session-1"}
+        trajectory["agent"] = {"name": "opencode", "version": "1", "extra": {secret: "dropped", "kept": "stays"}}
+        trajectory["steps"] = [{"step_id": 1, "source": "agent", "message": "done"}]
+        (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory), encoding="utf-8")
+        _write_reward(job_dir, trial.name, _default_reward("case-001", 0.5))
+        _write_complete_job_result(job_dir, [trial.name])
+
+    collect_harbor_results(
+        "demo",
+        ["opencode"],
+        tmp_path / "results",
+        tmp_path / "jobs",
+        expected_case_ids=["case-001"],
+        expected_trials=1,
+        secret_values={secret},
+    )
+
+    for arm in ("with-skill", "without-skill"):
+        trial_out = tmp_path / "results" / "opencode" / arm / "trials" / "case-001__attempt"
+        copied = {
+            name: json.loads((trial_out / name).read_text(encoding="utf-8"))
+            for name in ("result.json", "config.json", "trajectory.json", "reward.json")
+        }
+        assert copied["result.json"]["env"] == {marker: "set"} and copied["result.json"]["retries"] == {"n": 1}
+        assert copied["config.json"] == {"agent": {"name": "opencode", "env": {marker: "x", "MODE": "fast"}}}
+        # A trajectory drops an entry whose key is a value instead of renaming it, and keeps the others.
+        assert copied["trajectory.json"]["agent"]["extra"] == {"kept": "stays"}
+        assert "details" in copied["reward.json"] and "overall" in copied["reward.json"]
+    assert not [
+        path.name for path in (tmp_path / "results").rglob("*.json") if secret in path.read_text(encoding="utf-8")
+    ]
 
 
 def test_diagnostic_copy_preserves_bounded_redacted_regular_file(tmp_path: Path) -> None:

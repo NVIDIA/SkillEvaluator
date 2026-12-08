@@ -1374,16 +1374,43 @@ def _mask_exact_text(text: str, values: Collection[str]) -> str:
     return _exact_matcher(frozenset(values)).fresh().feed(text, final=True)
 
 
-def _mask_exact_values(data: Any, values: Collection[str] | None) -> Any:
-    """Return ``data`` with the exact ``values`` masked in every string value it holds, not in dict keys."""
+def _mask_exact_keys(entries: dict[Any, Any], values: Collection[str]) -> dict[Any, Any]:
+    """Return ``entries`` with the exact ``values`` masked in each string key, keeping every entry.
+
+    A key that holds no value keeps its name. Entries whose masked keys would be the same as another key
+    (two different values, or a key that already reads as the marker) are told apart in order of appearance
+    by a ``#2``, ``#3`` and so on after the masked key, so that masking drops no entry.
+    """
+    masked = {key: _mask_exact_text(key, values) if isinstance(key, str) else key for key in entries}
+    taken = {key for key, new_key in masked.items() if new_key == key}
+    result: dict[Any, Any] = {}
+    for key, item in entries.items():
+        new_key = masked[key]
+        if new_key != key:
+            candidate, ordinal = new_key, 1
+            while candidate in taken:
+                ordinal += 1
+                candidate = f"{new_key}#{ordinal}"
+            taken.add(candidate)
+            new_key = candidate
+        result[new_key] = item
+    return result
+
+
+def _mask_exact_values(data: Any, values: Collection[str] | None, *, keys: bool = False) -> Any:
+    """Return ``data`` with the exact ``values`` masked in every string value it holds.
+
+    Dict keys are left as written unless ``keys`` is set: then each string key is masked too, at any depth.
+    """
     if not values:
         return data
     if isinstance(data, str):
         return _mask_exact_text(data, values)
     if isinstance(data, dict):
-        return {key: _mask_exact_values(item, values) for key, item in data.items()}
+        masked = {key: _mask_exact_values(item, values, keys=keys) for key, item in data.items()}
+        return _mask_exact_keys(masked, values) if keys else masked
     if isinstance(data, list | tuple):
-        return type(data)(_mask_exact_values(item, values) for item in data)
+        return type(data)(_mask_exact_values(item, values, keys=keys) for item in data)
     return data
 
 
@@ -1413,14 +1440,15 @@ def _redacted_artifact_text(src: Path, text: str, secret_values: Collection[str]
     if src.suffix.lower() == ".json":
         try:
             # A JSON copy is masked after it is parsed, so a value matches whatever escapes the file wrote it with
-            # and cannot split a number or a key.
+            # and cannot split a number. An object key that holds a value is masked as well; a trajectory drops
+            # such an entry instead.
             data = json.loads(text)
             if src.name.startswith("trajectory"):
                 safe_data = _redacted_trajectory_data(data, secret_values=secret_values)
                 if safe_data is None:
                     return None
             else:
-                safe_data = redact_sensitive_data(_mask_exact_values(data, secret_values))
+                safe_data = redact_sensitive_data(_mask_exact_values(data, secret_values, keys=True))
             # Compact encoding avoids indentation-driven amplification for
             # deeply nested but otherwise valid diagnostic JSON.
             return json.dumps(safe_data, separators=(",", ":"), ensure_ascii=True, allow_nan=False)

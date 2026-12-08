@@ -529,16 +529,16 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Proton (Steam Play) game prefixes are not personal paths: `pfx/drive_c/users/steamuser/` is the same fixed Windows profile for every player. Other user names, the same profile outside a `pfx/drive_c` prefix (for example `~/.wine/drive_c/users/steamuser/` or `/Users/steamuser/`), and a profile path followed by a `..` segment anywhere later on its line are still reported, as is any other personal path on the same line.
 
     A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. The delimiter is a
-    comma in a `.csv` and a tab in a `.tsv`, so `id;timestamp;email` in a `.csv` is one column and its numbers and email
-    address are reported in full. The extension of a `.csv` or `.tsv` file matches in any letter case (`A.CSV`,
-    `Contacts.Tsv`), which the other file types do not: `A.TXT` is not read. Findings are one per distinct value, so a
-    2,000-row `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output, a 10 MB JSON report,
-    and a 25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a version label, so a
-    value such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS check only for the two
-    rows after it, so only the first two rows of such a file are reported; a cue word in the file name, as in
-    `gps_points.csv`, cues every row. With `--llm-verify`, and in `tier1` when a model provider is configured, the first
-    100 lines of a file that has a finding go to the provider with the line of each finding, so rows of a data file
-    leave the machine.
+    comma in a `.csv` and a tab in a `.tsv`, so `id;timestamp;email` in a `.csv` is one column, and a card number, a
+    phone number, or an email address in it is reported in full. The extension of a `.csv` or `.tsv` file matches in any
+    letter case (`A.CSV`, `Contacts.Tsv`), which the other file types do not: `A.TXT` is not read. Findings are one per
+    distinct value, so a 2,000-row `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output,
+    a 10 MB JSON report, and a 25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a
+    version label, so a value such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS
+    check only for the two rows after it, so only the first two rows of such a file are reported; a cue word in the file
+    name, as in `gps_points.csv`, cues every row. With `--llm-verify`, and in `tier1` when a model provider is
+    configured, the first 100 lines of a file that has a finding go to the provider with the line of each finding, so
+    rows of a data file leave the machine.
 
     The first record is the header, so a title or comment line above the real header is read as the header and the
     columns below it are not recognized. A card-shaped or phone-shaped number is not reported when every column of its
@@ -549,7 +549,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     are timestamp or digest headers, and a card-shaped or phone-shaped number in such a column is not reported unless
     the header has a payment word. A column of epoch-microsecond timestamps under such a header is therefore not
     reported as card numbers, and a UTC offset such as `+0530` in a `timestamp` column is not reported as a phone
-    number. Other headers are not recognized, so a card-shaped or phone-shaped number in a column headed `id`,
+    number. Other headers are not recognized, so a card number or phone number in a column headed `id`,
     `created_at`, `ts`, or `time_us` is reported, and a [PII waiver](#pii-waivers) covers one value at one place. Only
     these two checks read headers: an email address or SSN in a `timestamp` column is reported.
 
@@ -564,7 +564,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     table below it has its own header, which is not read, so a number in any later row is reported even in a `timestamp`
     column. Those rows are still read cell by cell, as described below. A file that reads as one column, such as a table
     whose words are separated by spaces, is read for headers only when its header is a single word such as `timestamp`;
-    under `name account unix time`, the numbers are reported.
+    under `name account unix time`, a card number or phone number is reported.
 
     A table in another delimiter can also read as several columns, when a name holds the file's own delimiter. So a
     header cell that holds `;`, `|`, or a tab, after its blanks are trimmed, is never a timestamp or digest header in a
@@ -572,18 +572,20 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     `Last, First;Timestamp;Account` over `Roe, Jane;1700000000;4532015112830366` is two columns, and the card number is
     reported, as in a `.txt` file. `Timestamp (UTC)` is still a timestamp header, and so is a quoted `"Timestamp, UTC"`
     in a `.csv`, where the comma is the file's own delimiter. A comma in a `.tsv` header cell is a trade-off: a header
-    such as `Timestamp (UTC, microseconds)` is not a timestamp header in a `.tsv`, so the epoch-microsecond values under
-    it are reported as card numbers, rather than risk hiding a card number under a table in another delimiter. Write
-    the header without the comma (`Timestamp (UTC microseconds)`), or accept each reported value with a
-    [PII waiver](#pii-waivers), which needs one entry for each value and line.
+    such as `Timestamp (UTC, microseconds)` is not a timestamp header in a `.tsv`, so an epoch-microsecond value under
+    it that passes the Luhn checksum is reported as a card number, rather than risk hiding a card number under a table
+    in another delimiter. Write the header without the comma (`Timestamp (UTC microseconds)`), or accept each reported
+    value with a [PII waiver](#pii-waivers), which needs one entry for each value and line.
 
     Only those characters are recognized. A table in any other delimiter, such as a colon or spaces, reads as one
-    column, and the header of a one-column file counts only as a single word, so the numbers under
-    `Last First:Timestamp:Account` are reported. When a name in the header of such a table holds a comma, the header
-    reads as two columns, and a number under the cell that holds the timestamp or digest word is not reported:
-    `Last, First:Timestamp:Account` and `Last, First Timestamp Account` are examples. Only a cell that holds one of the
-    recognized characters is refused, so when the comma in a name of a `;` table leaves the label in a cell of its own,
-    as in `Account;Name, Timestamp` in a `.csv`, that cell is a timestamp header and a number under it is not reported.
+    column, and the header of a one-column file counts only as a single word, so a card number or phone number under
+    `Last First:Timestamp:Account` is reported. In a `.csv`, when a name in the header of such a table holds a comma,
+    the header reads as two columns, and a card number or phone number under the cell that holds the timestamp or digest
+    word is not reported: `Last, First:Timestamp:Account` and `Last, First Timestamp Account` are examples. In a `.tsv`
+    those two headers read as one column, which counts only as a single word, so a card number or phone number under
+    them is reported. Only a cell that holds a refused character is refused, so in a `.csv`, when the comma in a name of
+    a table split on `;`, `|`, or a tab leaves the label in a cell of its own, as in `Account;Name, Timestamp`, that
+    cell is a timestamp header and a card number or phone number under it is not reported.
 
     A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
     delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is
@@ -612,14 +614,15 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file, also when the row has a soft GPS cue
     (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file name, and
     no strong cue (`lat`, `lon`, `gps`). The cue rules above decide which rows are reported as GPS coordinates, however
-    long they take to scan, so an embedding table whose text column says `office` or `address` has GPS findings in rows
-    with those words, and each finding is also written to the reports.
-    Measured on one machine, in CPU seconds, for a scan that writes a JSON report only
-    (`tier1 --checks pii --no-llm -r json`), a row of 6,400 decimal columns took about 1 s in a file named `emb.csv` and
-    in a file named `office_embeddings.csv`, and a file of 10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and
-    4.0 s as `office_embeddings.csv`, whose 10,000 rows are 10,000 findings. With the default reports (`cli`, `json`,
-    `html`) the 10,000-row file took 2.6 s as `emb.csv` and 18.6 s as `office_embeddings.csv`, because its findings are
-    also written to the terminal and the HTML report (60,032 lines and 58 MB).
+    long they take to scan, so an embedding table whose text column says `office` or `address` can have GPS findings in
+    the rows with those words and in the two rows after them, unless the row holds one of the exception phrases of the
+    GPS check, such as `version` or `Timestamp`; each finding is also written to the reports. Measured on one machine,
+    in CPU seconds, for a scan that writes a JSON report only (`tier1 --checks pii --no-llm -r json`), a row of 6,400
+    decimal columns took about 1 s in a file named `emb.csv` and in a file named `office_embeddings.csv`, and a file of
+    10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and 3.7 s as `office_embeddings.csv`, whose 10,000 rows
+    are 10,000 findings. With the default reports (`cli`, `json`, `html`) the 10,000-row file took 2.6 s as `emb.csv`
+    and 18.6 s as `office_embeddings.csv`, because its findings are also written to the terminal and the HTML report
+    (60,032 lines and 59 MB).
 
     A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
 

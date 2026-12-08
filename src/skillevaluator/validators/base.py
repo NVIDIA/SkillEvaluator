@@ -295,10 +295,11 @@ class DelimitedColumns:
     as several when a cell holds the file's own delimiter (``Last, First;Timestamp;Account`` in a ``.csv``). So a file
     of one column approves a header only as a single word, and no file approves a header cell that holds ``;``, ``|``
     or a tab, or a comma in a ``.tsv``, once its blanks are trimmed, even when it is quoted. Only those characters are
-    recognized. A table split on another one (a colon, spaces) reads as one column, unless a name in its header holds
-    a comma: the header then reads as several columns, and the cell that holds a timestamp or digest word is approved
-    (``Last, First:Timestamp:Account``). So is a label that the comma of a ``;`` table leaves in a cell of its own
-    (``Account;Name, Timestamp``), because only a cell that holds a refused character is refused. The first blank
+    recognized. A table split on another one (a colon, spaces) reads as one column, unless a name in its header
+    holds a comma in a ``.csv``: the header then reads as several columns, and the cell that holds a timestamp or
+    digest word is approved (``Last, First:Timestamp:Account``). So is a label that the comma of a table split on
+    ``;``, ``|`` or a tab leaves in a cell of its own (``Account;Name, Timestamp``), because only a cell that holds a
+    refused character is refused. In a ``.tsv`` these headers are one column, so they approve nothing. The first blank
     record ends the table: a later one has its own header, so no column approves a value after it, but its rows are
     still read cell by cell.
     """

@@ -75,32 +75,34 @@ All notable changes to SkillEvaluator are documented in this file.
   or a `.tsv`, and neither is a cell that holds a comma in a `.tsv`, because the
   cell shows a table in another delimiter. A comma in a `.tsv` header is a
   trade-off: `Timestamp (UTC, microseconds)` is not a timestamp header there, so
-  the values under it are reported; write it without the comma or accept the
-  values with `--pii-waivers`. A table in any other delimiter, such as a colon
-  or spaces, reads as one column, whose header counts only as a single word;
-  when a name in its header holds a comma (`Last, First:Timestamp:Account`), it
-  reads as two columns, and a number under the timestamp or digest word is not
-  reported; so is one under a label that the comma in a name of a `;` table
-  leaves in a cell of its own (`Account;Name, Timestamp`). A payment word such
-  as `card` counts also inside a longer word (`creditcard_hash`), and `cc` and
-  `pan` count as whole words (`panHash`). In a row whose columns are known, a
-  phrase such as
-  `https://`, `Copyright` or `example` hides a value only when it is in the same
-  cell, and a match that joins tab-separated cells is read cell by cell: four
-  adjacent four-digit cells of a `.tsv` are not read as a card number, and a
-  card or phone number in its own cell is reported also next to a cell of
-  digits, but one written across cells is not found (a `.txt` file reports it).
-  A row whose columns are not known is read as one line. A signed fraction such
-  as `+0.3741` is not a phone number; `+3477` and `+1.2345` are still reported.
-  A skill that ships a table of numbers under an unrecognized header can now
-  fail Tier 1; accept a reviewed value with `--pii-waivers`, which covers one
-  value at one place.
-- The Tier 1 PII check reads a row of many decimal columns, such as an embedding
+  a card number or phone number under it is reported; write it without the comma
+  or accept the values with `--pii-waivers`. A table in any other delimiter,
+  such as a colon or spaces, reads as one column, whose header counts only as a
+  single word. In a `.csv`, when a name in its header holds a comma
+  (`Last, First:Timestamp:Account`), it reads as two columns, and a number under
+  the timestamp or digest word is not reported; so is one under a label that the
+  comma in a name of a table split on `;`, `|` or a tab leaves in a cell of its
+  own (`Account;Name, Timestamp`). In a `.tsv` those headers read as one column,
+  so such a number is reported. A payment word such as `card` counts also inside
+  a longer word (`creditcard_hash`), and `cc` and `pan` count as whole words
+  (`panHash`). In a row whose columns are known, a phrase such as `https://`,
+  `Copyright` or `example` hides a value only when it is in the same cell, and a
+  match that joins tab-separated cells is read cell by cell: four adjacent
+  four-digit cells of a `.tsv` are not read as a card number, and a card or
+  phone number in its own cell is reported also next to a cell of digits, but
+  one written across cells is not found (a `.txt` file reports it). A row whose
+  columns are not known is read as one line. A signed fraction such as `+0.3741`
+  is not a phone number; `+3477` and `+1.2345` are still reported. A skill that
+  ships a table of numbers under an unrecognized header can fail Tier 1; accept
+  a reviewed value with `--pii-waivers`, which covers one value at one place. -
+  The Tier 1 PII check reads a row of many decimal columns, such as an embedding
   matrix, in time proportional to its length, in any scanned file type, also
   when the row, the two lines before it or the file name hold a soft cue such as
   `location` or `address`. The cue rules decide which rows are reported as GPS
   coordinates, however long they take to scan, so an embedding table whose text
-  column says `office` or `address` has GPS findings in rows with those words.
+  column says `office` or `address` can have GPS findings in the rows with those
+  words and in the two rows after them, unless the row holds one of the
+  exception phrases of the GPS check, such as `version` or `Timestamp`.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

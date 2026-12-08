@@ -376,14 +376,21 @@ class TestPiiGroupingByValue:
             ("a.tsv", f"id\tTimestamp (UTC, microseconds)\n1\t{_TS}\n", {_TS: 2}),
             ("a.tsv", f"id\tTimestamp (UTC microseconds)\n1\t{_TS}\n", {}),
             # Only those characters are recognized. A table split on another one reads as one column, whose header
-            # counts only as a single word, and as two when a name in the header holds a comma: the number under the
-            # cell with the word is then not reported.
+            # counts only as a single word, and in a .csv as two when a name in the header holds a comma: the number
+            # under the cell with the word is then not reported. In a .tsv the header is one column, so it is reported.
             ("a.csv", f"Last First:Timestamp:Account\nRoe Jane:1700000000:{_CARD}\n", {_CARD: 2}),
             ("a.csv", f"Last, First:Timestamp:Account\nRoe, Jane:1700000000:{_CARD}\n", {}),
             ("a.csv", f"Last, First Timestamp Account\nRoe, Jane 1700000000 {_CARD}\n", {}),
-            # Only a cell that holds a refused character is refused: a comma in a name of a ";" table can leave the label
-            # in a cell of its own.
-            ("a.csv", f"Account;Name, Timestamp\nAcct;Roe, {_CARD}\n", {}),
+            ("a.tsv", f"Last, First:Timestamp:Account\nRoe, Jane:1700000000:{_CARD}\n", {_CARD: 2}),
+            ("a.tsv", f"Last, First Timestamp Account\nRoe, Jane 1700000000 {_CARD}\n", {_CARD: 2}),
+            # Only a cell that holds a refused character is refused: in a .csv a comma in a name of a table split on ";",
+            # "|" or a tab can leave the label in a cell of its own.
+            *(
+                pytest.param(
+                    "a.csv", f"Account{d}Name, Timestamp\nAcct{d}Roe, {_CARD}\n", {}, id=f"csv-comma-label-alone-{word}"
+                )
+                for d, word in ((";", "semicolon"), ("|", "pipe"), ("\t", "tab"))
+            ),
             # Quoting, a byte order mark and a CRLF line end do not change the column.
             ("a.csv", f'"id","timestamp_us"\n"1","{_TS}"\n', {}),
             ("a.csv", f'name,timestamp\n"Doe, John",{_TS}\n', {}),

@@ -293,7 +293,7 @@ class DelimitedColumns:
     :attr:`MAX_RECORD_CHARS` characters long, and only when the header fills one line too and the ``csv`` module
     reads the file (it rejects a field over its size limit). A file that reads as one column may be a table in another
     delimiter, so its header is approved only as a single word. The first blank record ends the table: a later one
-    has its own header.
+    has its own header, so no column approves a value after it, but its rows are still read cell by cell.
     """
 
     # Each question about a record searches it, so the cap keeps a row with many values from costing its width squared.
@@ -309,7 +309,7 @@ class DelimitedColumns:
         self._blank_from = 0
 
     def _read_structure(self) -> list[str]:
-        """Find the header and the lines without attribution: records that span lines, and all after a blank one."""
+        """Find the header, the first blank record and the records that span lines."""
         self._header = []
         reader = csv.reader(self._lines, delimiter=self._delimiter)
         previous_end = 0
@@ -317,9 +317,8 @@ class DelimitedColumns:
             for record_number, record in enumerate(reader):
                 first, previous_end = previous_end + 1, reader.line_num
                 if not "".join(record).strip():
-                    self._blank_from = first
-                    break
-                if previous_end > first:
+                    self._blank_from = self._blank_from or first
+                elif previous_end > first:
                     self._spanning.update(range(first, previous_end + 1))
                 elif record_number == 0:
                     self._header = record
@@ -341,15 +340,14 @@ class DelimitedColumns:
         line = self._lines[line_number - 1]
         if not header or len(line) > self.MAX_RECORD_CHARS or line_number in self._spanning:
             return None
-        if self._blank_from and line_number >= self._blank_from:
-            return None
         try:
             record = next(csv.reader([line], delimiter=self._delimiter))
         except csv.Error:
             return None
         if len(record) != len(header):
             return None
-        pairs = list(zip(self._approved, record, strict=True))
+        after_blank = self._blank_from and line_number >= self._blank_from
+        pairs = [(ok and not after_blank, f) for ok, f in zip(self._approved, record, strict=True)]
         return "\n".join(f for ok, f in pairs if ok), "\n".join(f for ok, f in pairs if not ok)
 
     def fields_without(self, line_number: int, phrases: list[str]) -> str | None:

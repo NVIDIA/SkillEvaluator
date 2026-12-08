@@ -260,6 +260,15 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id,timestamp\r\n1,{_TS}\r\n\r\nname,card_number\r\nJane,{_CARD}\r\n", {_CARD: 5}),
             ("a.csv", f"id,timestamp\n1,{_TS}\n,\nname,card_number\nJane,{_CARD}\n", {_CARD: 5}),
             ("a.csv", f"id,timestamp\n1,{_TS}\n   \nname,card_number\nJane,{_CARD}\n", {_CARD: 5}),
+            # After the blank record no column approves a value, but a row of the header's width is still read cell by
+            # cell: a phrase excepts only its own cell, and four digit cells are four values.
+            (
+                "a.csv",
+                "name,email,url\nJane,j1@acme-corp.io,https://acme.io/jane\n\nSam,s1@acme-corp.io,https://acme.io/sam\n",
+                {"j1@acme-corp.io": 2, "s1@acme-corp.io": 4},
+            ),
+            ("a.tsv", "item\tbin\tqty\tprice\n1\t2\t3\t4\n\n1001\t1024\t1200\t1100\n", {}),
+            ("a.csv", f"id,timestamp\n1,{_TS}\n\n2,{_TS}\n", {_TS: 4}),
             # A signed fraction is not a number with a country calling code, but a signed integer can be one.
             ("a.csv", "metric,delta\nm1,+0.3741\n", {}),
             ("a.csv", "metric,delta\nm1,+3477\n", {"+3477": 2}),

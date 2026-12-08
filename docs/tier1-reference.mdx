@@ -494,11 +494,12 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
       provider. `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
       When `SKILLSPECTOR_PROVIDER` selects a
       [local CLI provider](/skills/skillevaluator/environment-variables#local-cli-providers),
-      the field records it (`claude_cli`, `gemini_cli`, or `opencode_cli`):
-      the analysis ran on that CLI's local login and no API key was forwarded.
-      It is recorded even when the stage was refused in CI or the CLI was missing.
+      the field records the requested adapter (`claude_cli`, `gemini_cli`, or
+      `opencode_cli`), including when CI refuses the stage or the CLI is missing.
+      A valid provenance record shows which adapter SkillSpector reported.
+      The local CLI adapter uses its own login without a forwarded API key.
 
-    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab, and marks a CLI provider as `(local CLI login, no API key)`. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
+    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab, and labels the requested CLI provider as configured. With matching provenance it shows `(local CLI login, no API key)`. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
 
     SkillSpector 2.11.1 and later tags an exact read-only `/etc/passwd` bind mount, such as `docker run -v /etc/passwd:/etc/passwd:ro` or the Podman, `--volume`, and quoted forms, as likely benign but still reports it as a HIGH Credential Access (PE3) finding. SkillEvaluator ignores that finding only when SkillSpector tagged it benign and every `/etc/passwd` on the reported source line is the source or target of such a mount. Writable or implicit-mode mounts, other source or target paths, and reads such as `cat /etc/passwd` still block.
 

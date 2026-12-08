@@ -7869,7 +7869,7 @@ class TestSkillspectorCliProviders:
         assert exported["skillspector_provider_id"] == "claude_cli"
         assert exported["skillspector_llm_provenance"] == provenance
         assert skillspector_provenance_records(result.metadata) == [
-            {"provider_id": "claude_cli", "provenance": provenance, "local_cli_login": True}
+            {"provider_id": "claude_cli", "provenance": provenance, "local_cli_provider": True}
         ]
         tier1 = HTMLReporter(include_timestamp=False).render_all([result])
         assert "<td>claude_cli (local CLI login, no API key)</td>" in tier1
@@ -7984,6 +7984,9 @@ class TestSkillspectorCliProviders:
             "not found on PATH. Install it and log in with `opencode auth login`, or use an API-key provider."
         ]
         assert result.metadata["skillspector_provider_id"] == "opencode_cli"
+        tier1 = HTMLReporter(include_timestamp=False).render_all([result])
+        assert "<td>opencode_cli (configured local CLI provider)</td>" in tier1
+        assert "local CLI login, no API key" not in tier1
 
     def test_cli_binary_is_looked_up_on_the_path_skillspector_receives(self, monkeypatch) -> None:
         lookups: list[tuple[str, str | None]] = []

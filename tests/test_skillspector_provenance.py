@@ -282,7 +282,7 @@ def test_cli_provider_record_round_trips_and_is_marked_as_a_local_login() -> Non
     assert not any(control["adapter_support"] for control in record["sampling"].values())
     assert sanitize_skillspector_provenance_metadata(metadata) == metadata
     assert skillspector_provenance_records(metadata) == [
-        {"provider_id": "claude_cli", "provenance": record, "local_cli_login": True}
+        {"provider_id": "claude_cli", "provenance": record, "local_cli_provider": True}
     ]
 
 
@@ -291,7 +291,7 @@ def test_cli_provider_is_reported_without_a_valid_skillspector_record(provider_i
     metadata = {"skillspector_provider_id": provider_id}
 
     assert skillspector_provenance_records(metadata) == [
-        {"provider_id": provider_id, "provenance": None, "local_cli_login": True}
+        {"provider_id": provider_id, "provenance": None, "local_cli_provider": True}
     ]
 
 

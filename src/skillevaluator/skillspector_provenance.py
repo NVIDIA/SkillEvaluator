@@ -77,8 +77,8 @@ SKILLSPECTOR_LLM_PROVENANCE_CONTROL_ADAPTERS = {
         }
     ),
 }
-# SkillSpector providers that run on the user's own logged-in agent CLI. A scan
-# recorded with one of them used that local login and no API key.
+# SkillSpector provider IDs that select a local agent CLI. The selection
+# is also recorded when the analysis did not start.
 SKILLSPECTOR_CLI_PROVIDER_IDS = frozenset({"claude_cli", "gemini_cli", "opencode_cli"})
 # Providers the SkillSpector bridge resolves (``--llm``): the SkillEvaluator
 # providers and the local CLI providers. The SkillEvaluator ones name its
@@ -456,6 +456,6 @@ def skillspector_provenance_records(metadata: object) -> list[dict[str, object]]
         "provenance": projected.get("skillspector_llm_provenance"),
     }
     if record["provider_id"] in SKILLSPECTOR_CLI_PROVIDER_IDS:
-        # Shown beside the provider, so a reader sees no API key was involved.
-        record["local_cli_login"] = True
+        # The report uses this to distinguish the requested provider type.
+        record["local_cli_provider"] = True
     return [record]

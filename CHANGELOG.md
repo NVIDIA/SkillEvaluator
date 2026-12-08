@@ -65,28 +65,33 @@ All notable changes to SkillEvaluator are documented in this file.
   `summary.json` and in the run's `result.json`, and so in the reports built
   from them. A run credential has at least eight characters and is the selected
   provider's API key; the value of a variable named in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` (the names are not masked); or, from a
-  variable passed to Harbor, the value of one whose name contains `api_key`,
-  `access_key`, `auth`, `credential`, `password` or `secret` (`-` or nothing
-  may replace `_`; any case) or `token` not followed by `s`, or the user, the
-  password, the `user:password` pair or all of a URL with credentials that a
-  value holds. A credential that the shell exports without passing it to Harbor
-  is not masked unless `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` names it. A NeMo
-  Gym run masks the same files with the values that its runner protects, when
-  they have at least eight characters: the judge's and the policy's credentials
-  and every `harbor.runtime_env` value, whatever its name; its `rollouts.jsonl`
-  under `_nemo-gym/` is kept as Gym wrote it. An object key that holds such a
-  value is masked in a trial's `result.json` and `config.json`; keys that then
-  read alike are numbered (`#2`, `#3`) so that no entry is dropped, and a
-  trajectory drops such an entry. Shorter values, placeholder keys such as
-  `anything`, JSON numbers, object keys in other files (a failed judge's metric
-  names excepted), and URL-encoded, base64 or line-wrapped values are not
-  matched. Failure and exception text is masked before it is cut to its size
-  limit, and the recorded results path is left as written. The marker is
-  `<redacted>` between two `␟` characters, with a third inside the label for a
-  shortest value of 8 to 10 characters. The `_harbor-jobs/` directory kept by
-  `--harbor-keep-jobs` is not masked, and a reused baseline arm keeps the files
-  of the earlier run as they were.
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as the shell exports it or as a
+  `harbor.runtime_env` entry of that name holds it (the names are not masked);
+  or, from a variable passed to Harbor, the value of one whose name contains
+  `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
+  nothing may replace `_`; any case) or `token` not followed by `s`, or the
+  user, the password, the `user:password` pair or all of a URL with credentials
+  that a value holds. A credential that the shell exports without passing it to
+  Harbor is not masked unless `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` names it. A
+  NeMo Gym run masks the same files by the same rule, with the variables that
+  Gym receives (the judge's and the policy's credentials, the
+  `harbor.runtime_env` entries and the host variables Gym takes) in place of
+  those passed to Harbor. Its runner also masks every other
+  `harbor.runtime_env` value of four or more characters, but only where it
+  writes text itself (`gym.log`, the failure text of a trial, the trajectories
+  and a step's `test-stdout.txt`), not in the judge text of `reward.json`; its
+  `rollouts.jsonl` under `_nemo-gym/` is kept as Gym wrote it. An object key
+  that holds such a value is masked in a trial's `result.json` and
+  `config.json`; keys that then read alike are numbered (`#2`, `#3`) so that no
+  entry is dropped, and a trajectory drops such an entry. Shorter values,
+  placeholder keys such as `anything`, JSON numbers, object keys in other files
+  (a failed judge's metric names excepted), and URL-encoded, base64 or
+  line-wrapped values are not matched. Failure and exception text is masked
+  before it is cut to its size limit, and the recorded results path is left as
+  written. The marker is `<redacted>` between two `␟` characters, with a third
+  inside the label for a shortest value of 8 to 10 characters. The
+  `_harbor-jobs/` directory kept by `--harbor-keep-jobs` is not masked, and a
+  reused baseline arm keeps the files of the earlier run as they were.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

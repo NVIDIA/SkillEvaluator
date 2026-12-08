@@ -960,22 +960,33 @@ completed run directly:
   `summary.json` and in the run's `result.json`, and so in the reports built
   from them. A run credential has eight or more characters and is the
   provider's API key; the value of a variable named in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` (the names stay readable); or, from a
-  variable passed to Harbor, the value of one whose name contains `api_key`,
-  `access_key`, `auth`, `credential`, `password` or `secret` (`-` or nothing
-  may replace `_`; any case) or `token` not followed by `s`, or the user, the
-  password, the `user:password` pair or all of a URL with credentials that a
-  value holds.
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as your shell exports it or as a
+  `harbor.runtime_env` entry of that name holds it (the names stay readable);
+  or, from a variable passed to Harbor, the value of one whose name contains
+  `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
+  nothing may replace `_`; any case) or `token` not followed by `s`, or the
+  user, the password, the `user:password` pair or all of a URL with credentials
+  that a value holds.
 
   A variable is passed to Harbor when it is a `harbor.runtime_env` entry,
   carries the provider's credentials, or is a host variable that Harbor's
   environment mode takes, such as the proxy variables and, in Docker mode,
   `DOCKER_AUTH_CONFIG`. A credential that your shell exports without passing it
   to Harbor, such as `GITHUB_TOKEN`, is not masked unless it is named in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`. A NeMo Gym run masks the same files
-  with the values that its runner protects, when they have eight or more
-  characters: the judge's and the policy's credentials and every
-  `harbor.runtime_env` value, whatever its name. Its `rollouts.jsonl` under
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
+
+  A NeMo Gym run masks the same files by the same rule, with the variables
+  that Gym receives in place of those passed to Harbor: the judge's and the
+  policy's credentials, the `harbor.runtime_env` entries and the host variables
+  Gym takes (listed under Credentials and environment in
+  [NeMo Gym integration](/skills/skillevaluator/nemo-gym)).
+  A credential that your shell exports without passing it to Gym is not masked
+  unless it is named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`. The Gym runner
+  also masks every other `harbor.runtime_env` value of four or more characters,
+  whatever its name, but only where it writes text itself: in `gym.log`, in the
+  failure text of a trial, in the trajectories and in a step's
+  `test-stdout.txt`. The judge text in `reward.json`, and the reports built
+  from it, keep such a value as written. Gym's `rollouts.jsonl` under
   `_nemo-gym/` is kept as Gym wrote it.
 
   A value is also found in the forms JSON writes it in, with or without `\u`

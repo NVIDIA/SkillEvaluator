@@ -291,13 +291,16 @@ the case is judged and scored normally.
 - **Transient failures.** HTTP 408, 429, and every 5xx response except 501 and
   505 are retried, including 520–524 proxy errors and 529 overload responses.
   Connection errors, timeouts, and Bedrock throttling or service-unavailable
-  errors are also retried with jittered exponential backoff, and so is a
-  reply that is cut off: the connection closes before the declared length or
-  the chunked body is complete, or a reply that declares no length stops
-  before its JSON does. Any other malformed reply, including one that arrives
-  in full with a JSON syntax error, is not retried. The verifier reads at most
-  2 MiB (2,097,152 bytes) of a reply: a longer one fails the judge without a
-  retry. TLS certificate verification failures are terminal, including when
+  errors are also retried with jittered exponential backoff. For the
+  OpenAI-compatible, `nv_build`, and Anthropic HTTP clients, retries also
+  cover unreadable HTTP status lines, bodies that end before their declared
+  length or final chunk, and recognizable JSON cutoffs in close-delimited
+  replies, such as a cut inside a string, literal, Unicode escape, or
+  encoded character. Other malformed replies fail at the transport or parsing
+  step without a transport retry. The same HTTP clients accept replies up to
+  2 MiB (2,097,152 bytes). A longer reply fails the judge without a retry.
+  Bedrock and RAGAS use their own clients. TLS certificate verification
+  failures are terminal, including when
   an SDK wraps them as a generic connection or service-unavailable error. A
   `Retry-After` header, in seconds or as an HTTP date, sets the wait; a value
   above the maximum retry delay fails immediately instead of stalling.
@@ -332,9 +335,9 @@ agent environment or `custom_only` runs.
   the judge model, then the first two `LLM_JUDGE_FALLBACK_MODELS` entries. It
   sends at most two requests to each, and all of them share the judge's time
   budget.
-  - A request that fails with a retryable HTTP status, a connection error, a
-    reply that is cut off, or Bedrock throttling is retried at most once, then
-    the next model is tried.
+  - A request that fails with a retryable HTTP status, a connection error, an
+    unreadable HTTP status line, a reply identified as cut off, or Bedrock
+    throttling is retried at most once, then the next model is tried.
     A model the provider reports as not found, invalid, or not accessible to
     the key moves on without a retry. That covers the errors
     `LLM_JUDGE_FALLBACK_MODELS` already falls back on, OpenAI's

@@ -243,7 +243,7 @@ def _raw_loopback(replies: list[bytes]):
 
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         server.daemon_threads = True
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         worker.start()
         try:
             yield urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/", data=b"{}"), seen
@@ -255,20 +255,34 @@ def _raw_loopback(replies: list[bytes]):
 CUT_OFF_REPLIES = {
     "short-of-content-length": _length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY)),
     "complete-json-short-of-content-length": _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 8),
+    "one-byte-short-of-content-length": _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 1),
     "chunk-short-of-its-size": _chunked(JUDGE_REPLY[:20], len(JUDGE_REPLY)),
     "chunked-without-the-last-chunk": _chunked(JUDGE_REPLY[:20], finish=False),
     "reset-mid-body": _Reset(_length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY))),
     "json-cut-in-a-string": CLOSE_DELIMITED + JUDGE_REPLY[:20],
     "json-cut-between-tokens": CLOSE_DELIMITED + b'{"choices": [',
     "json-cut-in-a-character": CLOSE_DELIMITED + '{"choices": "\u00e9'.encode()[:-1],
+    "json-cut-in-a-literal": CLOSE_DELIMITED + b'{"value": nul',
+    "json-cut-in-a-unicode-escape": CLOSE_DELIMITED + rb'{"value": "\u6c',
+    "json-cut-after-a-unicode-escape": CLOSE_DELIMITED + rb'{"value": "\u6c34',
     "empty-body": CLOSE_DELIMITED,
     "unreadable-status-line": b"not http\r\n\r\n",
 }
 
 
+CUT_OFF_DETAILS = {
+    "one-byte-short-of-content-length": rf"{len(JUDGE_REPLY)} bytes read, 1 more expected",
+    "json-cut-in-a-string": r"\d+ bytes read.*Unterminated string",
+    "json-cut-in-a-literal": r"\d+ bytes read.*Expecting value",
+    "json-cut-in-a-unicode-escape": r"\d+ bytes read.*Invalid \\uXXXX escape",
+    "json-cut-after-a-unicode-escape": r"\d+ bytes read.*Invalid \\uXXXX escape",
+}
+
+
 @pytest.mark.parametrize("persistent", [False, True], ids=["recovers", "persists"])
-@pytest.mark.parametrize("cut_off", CUT_OFF_REPLIES.values(), ids=list(CUT_OFF_REPLIES))
-def test_verifier_retries_a_judge_reply_that_is_cut_off(monkeypatch, cut_off, persistent) -> None:
+@pytest.mark.parametrize("case", CUT_OFF_REPLIES)
+def test_verifier_retries_a_judge_reply_that_is_cut_off(monkeypatch, case, persistent) -> None:
+    cut_off = CUT_OFF_REPLIES[case]
     monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_BASE_DELAY", "0")
     monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_MAX_DELAY", "0")
     monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "2")
@@ -277,7 +291,10 @@ def test_verifier_retries_a_judge_reply_that_is_cut_off(monkeypatch, cut_off, pe
     module = _template()
     with _raw_loopback([cut_off] if persistent else [cut_off, _length_framed(JUDGE_REPLY)]) as (request, seen):
         if persistent:
-            with pytest.raises((http.client.IncompleteRead, http.client.BadStatusLine, ConnectionResetError)):
+            with pytest.raises(
+                (http.client.IncompleteRead, http.client.BadStatusLine, ConnectionResetError),
+                match=CUT_OFF_DETAILS.get(case),
+            ):
                 module._urlopen_with_retry(request, timeout=10)
         else:
             assert module._urlopen_with_retry(request, timeout=10) == JUDGE_REPLY
@@ -297,6 +314,10 @@ FRAMINGS = {
 MALFORMED = {
     "malformed": b'{"choices": }',
     "extra-data": b'{"a": 1} extra',
+    "trailing-nonbreaking-space": b'{"a": 1}\xc2\xa0',
+    "trailing-form-feed": b'{"a": 1}\x0c',
+    "incomplete-literal-followed-by-delimiter": b'{"a": tru}',
+    "invalid-unicode-escape": rb'{"a": "\u12X4"}',
     "not-json": b"<html>Bad Gateway</html>",
     "invalid-utf8": b'{"a": "\xff"}',
     "control-character": b'{"a": "x\ny"}',
@@ -328,7 +349,7 @@ def test_verifier_sends_one_request_for_a_reply_a_retry_cannot_fix(monkeypatch, 
         if isinstance(outcome, bytes):
             assert module._urlopen_with_retry(request, timeout=10) == outcome
         else:
-            with pytest.raises(outcome):
+            with pytest.raises(outcome, match=f"longer than {cap} bytes" if outcome is ValueError else None):
                 module._urlopen_with_retry(request, timeout=10)
     assert len(seen) == 1
 
@@ -374,4 +395,5 @@ def test_verifier_cuts_an_error_body_at_the_cap_even_after_the_judge_deadline(mo
     error, stream = failed(b"y" * 300)
     module._is_schema_unsupported_http_error(error)
     assert stream.tell() == 101
-    assert error.fp.getvalue() == b"y" * 100
+    assert module._http_error_body(error) == "y" * 100
+    assert stream.tell() == 101

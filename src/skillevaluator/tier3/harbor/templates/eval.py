@@ -28,7 +28,6 @@ import contextlib
 import hashlib
 import http.client
 import importlib.util
-import io
 import ipaddress
 import json
 import logging
@@ -1947,21 +1946,37 @@ def _read_capped_body(response, *, stop_at_deadline=False):
     return bytes(body)
 
 
-def _reject_cut_off_json(body):
-    """Raise IncompleteRead when *body* is JSON that stops before its document ends.
+class _IncompleteJSONRead(http.client.IncompleteRead):
+    """Keep the JSON parser's position when an unframed reply looks cut off."""
 
-    This is for a reply whose framing cannot show it was cut. A body with a syntax error
-    before its end is the caller's to parse and report.
-    """
+    def __init__(self, body, parse_error):
+        super().__init__(body)
+        self.parse_error = parse_error
+
+    def __repr__(self):
+        return f"IncompleteRead({len(self.partial)} bytes read): {self.parse_error}"
+
+
+def _reject_cut_off_json(body):
+    """Raise IncompleteRead for recognizable cutoffs in a reply with no length framing."""
     try:
         json.loads(body)
-    except ValueError as error:
-        if isinstance(error, json.JSONDecodeError):
-            cut_off = error.pos >= len(error.doc.rstrip()) or error.msg.startswith("Unterminated string")
-        else:
-            cut_off = isinstance(error, UnicodeDecodeError) and error.reason == "unexpected end of data"
+    except json.JSONDecodeError as error:
+        tail = error.doc[error.pos :]
+        cut_off = (
+            not tail.rstrip(" \t\n\r")
+            or error.msg.startswith("Unterminated string")
+            or (error.msg == "Expecting value" and any(word.startswith(tail) for word in ("true", "false", "null")))
+            or (error.msg == r"Invalid \uXXXX escape" and re.fullmatch(r"u[0-9a-fA-F]{0,4}", tail))
+        )
         if cut_off:
+            raise _IncompleteJSONRead(body, str(error)) from error
+    except UnicodeDecodeError as error:
+        if error.reason == "unexpected end of data":
             raise http.client.IncompleteRead(body) from error
+    except ValueError:
+        # Let the caller report other parser limits, such as Python's integer digit cap.
+        pass
 
 
 def _urlopen_with_retry(request, timeout=90):
@@ -2078,13 +2093,7 @@ def _is_schema_unsupported_http_error(error):
     """Determine whether an HTTP error indicates structured output schema is unsupported."""
     if getattr(error, "code", None) not in {400, 422}:
         return False
-    body_text = ""
-    try:
-        body_bytes = _read_capped_body(error)[:_JUDGE_BODY_MAX_BYTES]
-        error.fp = io.BytesIO(body_bytes)
-        body_text = body_bytes.decode("utf-8", "replace")
-    except Exception:
-        pass
+    body_text = _http_error_body(error)
     error_param = None
     try:
         body = json.loads(body_text)

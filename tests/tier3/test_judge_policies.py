@@ -709,6 +709,16 @@ def test_strict_retry_after_above_the_maximum_delay_moves_on_without_waiting(ver
     assert clock.sleeps == []
 
 
+@pytest.mark.parametrize("status", [400, 422])
+def test_schema_probe_preserves_invalid_model_error_for_fallback(verifier, monkeypatch, status):
+    strict(monkeypatch)
+    invalid_model = http_error(status, b'{"error":{"message":"Invalid model name"}}')
+    requested = replay(verifier, monkeypatch, [invalid_model, completion("judged")])
+
+    assert verifier.call_public_llm("prompt", response_schema={"type": "object"}) == ("judged", None)
+    assert requested == [PRIMARY, "family/backup"]
+
+
 def test_strict_schema_downgrade_counts_toward_the_request_limit(verifier, monkeypatch):
     strict(monkeypatch)
     schema_rejected = http_error(400, b'{"error":{"message":"response_format is not supported"}}')

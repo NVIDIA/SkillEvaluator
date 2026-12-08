@@ -726,3 +726,68 @@ def test_a_folder_with_no_skills_prints_no_skills_found(tmp_path: Path) -> None:
 
     assert code == 0
     assert console.lines[1:] == ["no skills found"]
+
+
+def test_a_manifest_renamed_away_and_back_unchanged_is_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    manifest = alpha / "SKILL.md"
+    away = alpha / "SKILL.md.away"
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            manifest.rename(away)
+        if phase["n"] == 2:
+            # A rename keeps the mtime and size the initial run recorded.
+            away.rename(manifest)
+
+    console = _Capture()
+    code = watch_loop([alpha], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=4)
+
+    assert code == 0
+    assert console.lines.count(_gone(alpha)) == 1
+    # The skill came back after a gone line, so it is checked again even
+    # though its files match what the initial run saw.
+    assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 2
+
+
+def test_a_skill_restored_with_its_pending_edit_still_waits_a_quiet_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    manifest = alpha / "SKILL.md"
+    away = alpha / "SKILL.md.away"
+    notes = alpha / "notes.md"
+    notes.write_text("notes\n", encoding="utf-8")
+    runs: list[tuple[int, str]] = []
+    phase = {"n": 0}
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        runs.append((phase["n"], root.name))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            _append(notes)
+        if phase["n"] == 2:
+            manifest.rename(away)
+        if phase["n"] == 3:
+            away.rename(manifest)
+
+    code = watch_loop([alpha], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=4)
+
+    assert code == 0
+    # The edit from poll 1 was still pending when the skill went away. On
+    # poll 3 the skill is back with the same files, which is a new change to
+    # debounce, not the old pending edit settling: it reruns on poll 4.
+    assert runs == [(0, "alpha")] * len(CHECKS) + [(4, "alpha")] * len(CHECKS)

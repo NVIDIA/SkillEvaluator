@@ -31,6 +31,8 @@ def parse_parameters(params: list) -> list:
     """Parse parameter definitions."""
     result = []
     for p in params:
+        if not isinstance(p, dict):
+            continue
         schema = p.get("schema")
         if schema is None:
             schema = {}
@@ -53,7 +55,7 @@ def parse_parameters(params: list) -> list:
 
 def parse_request_body(body: dict) -> dict:
     """Parse request body schema."""
-    if not body:
+    if not body or not isinstance(body, dict):
         return None
 
     content = body.get("content")
@@ -71,7 +73,7 @@ def parse_request_body(body: dict) -> dict:
     if not isinstance(required, list):
         required = []
 
-    if properties:
+    if properties and isinstance(properties, dict):
         fields = []
         for name, prop in properties.items():
             if isinstance(prop, bool):
@@ -92,10 +94,16 @@ def parse_request_body(body: dict) -> dict:
 
 def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None = None) -> dict:
     """Parse OpenAPI spec and extract operations."""
-    info = spec.get("info", {})
+    if not isinstance(spec, dict):
+        raise ValueError("OpenAPI spec must be a JSON object")
+    info = spec.get("info")
+    if not isinstance(info, dict):
+        info = {}
     base_url = resolve_openapi_server_url(spec, spec_url)
 
-    paths = spec.get("paths", {})
+    paths = spec.get("paths")
+    if not isinstance(paths, dict):
+        paths = {}
     operations = []
 
     for path, methods in paths.items():
@@ -107,12 +115,15 @@ def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None 
 
         for method, details in methods.items():
             if method in ["get", "post", "put", "delete", "patch"] and isinstance(details, dict):
-                parameters = details.get("parameters", [])
+                parameters = details.get("parameters")
+                if isinstance(parameters, list):
+                    parameters = [parameter for parameter in parameters if isinstance(parameter, dict)]
+                else:
+                    parameters = []
                 path_parameters = methods.get("parameters", [])
                 if (
                     isinstance(path_parameters, list)
                     and path_parameters
-                    and isinstance(parameters, list)
                     and all(
                         isinstance(parameter, dict)
                         and "$ref" not in parameter
@@ -182,7 +193,7 @@ def main():
 
     # Fetch the spec
     spec, final_url = fetch_spec(spec_url)
-    if "error" in spec:
+    if isinstance(spec, dict) and "error" in spec:
         print(json.dumps(spec, indent=2), file=sys.stderr)
         sys.exit(1)
 

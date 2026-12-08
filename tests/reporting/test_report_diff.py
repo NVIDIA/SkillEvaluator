@@ -1672,6 +1672,21 @@ def test_non_string_result_validator_is_a_malformed_report(tmp_path: Path, valid
     assert "Traceback" not in result.output
 
 
+@pytest.mark.parametrize("file_path", [[], {}])
+def test_non_string_occurrence_file_path_is_a_malformed_report(tmp_path: Path, file_path: object) -> None:
+    good = tmp_path / "good.json"
+    _write(good, _document([_stable()]))
+    report = _document([_stable()])
+    report["finding_groups"][0]["occurrences"][0]["file_path"] = file_path
+    bad = tmp_path / "bad.json"
+    _write(bad, report)
+    for args in ((good, bad), (bad, good)):
+        result = CliRunner().invoke(cli, ["report-diff", *map(str, args), "--fail-on-new"])
+        assert result.exit_code == 2, result.output
+        assert "file_path must be a string or null" in result.output
+        assert "Traceback" not in result.output
+
+
 def test_incomplete_status_makes_the_report_incomplete(tmp_path: Path) -> None:
     """An inconclusive Tier 3 verdict writes status incomplete and names no scan in incomplete_scans."""
     good = tmp_path / "good.json"

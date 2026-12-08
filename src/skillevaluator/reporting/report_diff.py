@@ -913,6 +913,11 @@ def _index_occurrences(
                 raise ReportDiffError(
                     f"not a SkillEvaluator JSON report: {label}: finding occurrence is missing occurrence_id"
                 )
+            raw_path = raw.get("file_path")
+            if raw_path is not None and not isinstance(raw_path, str):
+                raise ReportDiffError(
+                    f"not a SkillEvaluator JSON report: {label}: finding occurrence file_path must be a string or null"
+                )
             severity = _resolve_occurrence_severity(
                 group,
                 raw,

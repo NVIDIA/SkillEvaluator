@@ -267,9 +267,9 @@ with its own type. **Attempt Details** shows it as
 provider or network failure, not as a timeout. An error in the failed
 attempt's agent log, such as `API Error: 429`, does not keep it failing,
 because a later attempt passed. A log reason that names an authentication,
-missing-key or model problem (`AuthenticationError`, `401`, `invalid_api_key`,
-`model_not_found`) still fails the arm, as does a recovered timeout whose agent
-log shows a provider error.
+missing-key or model problem (`AuthenticationError`, `401`, `403`,
+`invalid_api_key`, `model_not_found`) still fails the arm, as does a recovered
+timeout whose agent log shows a provider error.
 
 Harbor picks one of these four types by matching the output of the failed agent
 command against patterns such as `rate limit`, `Connection refused` and

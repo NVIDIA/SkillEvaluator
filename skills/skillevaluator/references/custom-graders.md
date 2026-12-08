@@ -7,7 +7,7 @@ Bring your own grader (BYOG) or Harbor task (BYOT).
 - Scaffold with `skillevaluator init-custom-grader <skill-dir> --language python`
   or `skillevaluator init-harbor-task <skill-dir> --case-id case-001 --with-config`,
   replace the placeholder logic, then run
-  `skillevaluator tier3 validate <skill-dir> --harbor-contract`.
+  `skillevaluator tier3 validate <skill-dir> --harbor-contract --strict`.
   `init-harbor-task --with-config` writes `grading.mode: custom_only` unless you
   also pass `--mode default_plus_custom`.
 - A grader reads `/logs/agent/trajectory.json`, `/tests/entry.json`, and
@@ -47,8 +47,17 @@ matter most:
   `/workspace/input/`. Keep reference answers and answer keys out of every staged
   path; hold them in the grader or in the eval entry, which the grader reads as
   `/tests/entry.json`.
-- `tier3 validate --harbor-contract` does not open `files` paths or compare
-  native case IDs with `evals/evals.json`. A missing `files` path, or a native
-  case ID with no entry `id` in `default` or `default_plus_custom`, fails when a
-  run stages the tasks, so check both yourself. Git does not keep empty
-  directories, so give each fixture directory at least one file.
+- `tier3 validate --harbor-contract` is a static check. It never runs a grader:
+  for a grader file it only looks for the text `reward.json` or `reward.txt` and
+  compiles Python, so run the grader on a sample to see the reward it writes. It
+  does not open `files` paths, and a missing `files` path fails when a run stages
+  the tasks. Git does not keep empty directories, so give each fixture directory
+  at least one file.
+- For native tasks, the check compares each case directory name with the entry
+  IDs in `evals/evals.json` and warns about a directory that has none, unless
+  `dataset.toml` lists a task named `nvidia/<directory>`. It is a warning, so
+  `--strict` is what turns it into exit status `1`, and it applies in every
+  grading mode. A run resolves the final case ID only when it stages the tasks:
+  the `entry_id` in the task's `[metadata]` table, else the directory name. In
+  `default` and `default_plus_custom` mode, staging fails when no entry has that
+  ID, also when validation passed because an entry matches the directory name.

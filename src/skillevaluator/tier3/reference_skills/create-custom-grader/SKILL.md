@@ -40,7 +40,7 @@ grading logic is needed. Use the normal dataset authoring workflow for that.
 
 ```bash
 skillevaluator init-custom-grader <skill-dir> --language python --mode default_plus_custom
-skillevaluator tier3 validate <skill-dir> --harbor-contract
+skillevaluator tier3 validate <skill-dir> --harbor-contract --strict
 ```
 
 ## Prerequisites
@@ -114,14 +114,21 @@ grader to replace the default evaluator metrics.
 
 5. Validate before running.
    ```bash
-   skillevaluator tier3 validate <skill-dir> --harbor-contract
+   skillevaluator tier3 validate <skill-dir> --harbor-contract --strict
    ```
-   It reports invalid Python, a grader that never writes a reward, and missing
-   native task files. It does not open the paths listed in `files` or compare
-   native case IDs with `evals/evals.json`; both fail only when a run stages
-   the tasks, so check them yourself. Every `files` path must exist, and in
-   `default` and `default_plus_custom` each native case ID (`entry_id` in
-   `task.toml`, else the case directory name) must equal an entry `id`.
+   Keep `--strict` and read every warning. Without it, a grader that never
+   writes a reward and a native task with no `instruction.md` print a warning
+   and exit `0`. Errors exit `1`: invalid Python, invalid TOML, a missing
+   `task.toml` or `dataset.toml`, or no case directory. The check is static:
+   for a grader it only looks for the text `reward.json` or `reward.txt` and
+   compiles Python, so run the grader once on a sample and check the reward it
+   writes. It does not open the paths listed in `files`; a missing one fails
+   only when a run stages the tasks, so check that every `files` path exists.
+   It compares each native case directory name with the entry IDs in
+   `evals/evals.json` and warns when none matches, but a run resolves the final
+   case ID from `entry_id` in `task.toml`, else the directory name, and in
+   `default` and `default_plus_custom` staging fails when no entry has that ID,
+   also after the check passed. Check that ID yourself.
 
 6. Run the deepest practical proof.
    Prefer a real with-skill/baseline run. If services, credentials, GPU, or

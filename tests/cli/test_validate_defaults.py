@@ -4,20 +4,63 @@
 """The ordinary validation path prepares and runs all three skill tiers."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from tests.test_docs_guides import _fenced_block
+from tests.test_docs_guides import _fenced_block, _page_text
 
 from skillevaluator import cli as cli_module
 from skillevaluator.models.result import ValidationResult
 
-REQUIRED_TIER_RECIPE = "Fail unless the tier is in every report and nothing was skipped or incomplete"
+REQUIRED_TIER_RECIPE = "Fail unless the tier is in every report and no result was skipped or incomplete"
 REQUIRED_TIER_FILTER = (
-    "length > 0 and all(.[]; .gating.tiers[$tier] != null and .total_skipped == 0"
-    ' and all(.results[]; .status != "incomplete"))'
+    "length > 0 and all(.[]; .gating.tiers[$tier] != null and all(.results[];"
+    ' .status != "incomplete" and (.skipped != true or .optional_skip == true)))'
 )
+FIXTURE_SKILL = Path(__file__).parent.parent / "fixtures" / "skills" / "simple"
+# What `validate` finds in a skill's evals/evals.json: nothing it can use, or one case.
+TASK_SOURCES = {
+    "empty-evals": "",
+    "evals": json.dumps(
+        {
+            "skill_name": "simple",
+            "evals": [{"id": "simple-001", "prompt": "Summarize my notes.", "expected_output": "Action items."}],
+        }
+    ),
+}
+CATALOG_SKIP = (True, "No local catalog supplied")
+TIER3_CANNOT_START = "Docker Compose v2 is required for Tier 3 Docker mode"
+
+
+def _recipe_passes(report: dict, tier: str) -> bool:
+    """The page's ``jq`` filter, clause by clause, for one report."""
+    return (report.get("gating", {}).get("tiers", {}).get(tier) is not None) and all(
+        result["status"] != "incomplete" and (result.get("skipped") is not True or result.get("optional_skip") is True)
+        for result in report["results"]
+    )
+
+
+def _target(kind: str, root: Path) -> Path:
+    """A skill, a skill with a Tier 3 task source, or a bundle that holds the same skill."""
+    if kind == "skill":
+        return FIXTURE_SKILL
+    if kind in TASK_SOURCES:
+        shutil.copytree(FIXTURE_SKILL, root / "skills" / "simple")
+        (root / "skills" / "simple" / "evals").mkdir()
+        (root / "skills" / "simple" / "evals" / "evals.json").write_text(TASK_SOURCES[kind], encoding="utf-8")
+        return root / "skills" / "simple"
+    manifest = {
+        "name": "demo-bundle",
+        "version": "1.0.0",
+        "description": "A demo bundle that explains project workflows.",
+    }
+    manifest |= {"author": {"name": "Demo Author", "email": "dev@example.com"}, "license": "Apache-2.0"}
+    (root / "bundle" / ".claude-plugin").mkdir(parents=True)
+    (root / "bundle" / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+    shutil.copytree(FIXTURE_SKILL, root / "bundle" / "skills" / "simple")
+    return root / "bundle"
 
 
 @pytest.mark.parametrize(
@@ -246,8 +289,9 @@ def test_default_tier3_runs_after_tier1_failure(monkeypatch, tmp_path):
     assert list((tmp_path / "reports").glob("*.json"))
 
 
+@pytest.mark.parametrize("target", ["skill", "bundle"])
 @pytest.mark.parametrize("flags", [[], ["--block-on-dedup"]])
-def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_path, flags):
+def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_path, flags, target):
     # docs/ci-integration.mdx, "Require that a tier ran": an unconfigured
     # embedding provider skips Tier 2 without failing the run, even with
     # --block-on-dedup, and the report is where the skip shows.
@@ -257,7 +301,7 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
         raise provider_config.ProviderConfigurationError("No provider is configured.")
 
     monkeypatch.setattr(provider_config, "resolve_embedding_provider", unconfigured)
-    skill = Path(__file__).parent.parent / "fixtures" / "skills" / "simple"
+    skill = _target(target, tmp_path)
 
     def run(tiers, output_dir):
         args = ["validate", str(skill), "--checks", "schema", *flags, "-r", "json", "--tiers", tiers]
@@ -267,7 +311,9 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
 
     # A run that never asked for Tier 2 has no gating entry for it, which is what
     # the recipe's `.gating.tiers[$tier] != null` relies on to fail that report.
-    assert "2" not in run("1", tmp_path / "tier1-only")["gating"]["tiers"]
+    tier1_only = run("1", tmp_path / "tier1-only")
+    assert "2" not in tier1_only["gating"]["tiers"]
+    assert not _recipe_passes(tier1_only, "2")
     report = run("1,2", tmp_path / "reports")
     assert report["overall_status"] == "passed"
     assert (report["total_skipped"], report["total_advisory_skipped"]) == (1, 0)
@@ -277,8 +323,9 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
     # A skipped tier keeps its gating entry, so a key shows that a tier was requested, not that it ran.
     assert report["gating"]["tiers"]["2"]["blocking"] is True
     assert report["publication_status"] == "incomplete"
+    assert not _recipe_passes(report, "2")
 
-    # The predicates must sit in the recipe block: the prose also says `.total_skipped == 0`.
+    # The filter must sit in the recipe block: the page's prose also names `total_skipped`.
     recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
     assert f"jq -e -s --arg tier 2 '{REQUIRED_TIER_FILTER}'" in recipe
     docs = (Path(__file__).parents[2] / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
@@ -286,40 +333,92 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("flags", "exit_code", "status"), [([], 1, "incomplete"), (["--no-block-on-dedup"], 0, "passed")]
+    ("target", "tiers", "rejects", "flags", "exit_code", "status", "skips", "incomplete"),
+    [
+        ("skill", "1,2", True, [], 1, "incomplete", [], 1),
+        ("skill", "1,2", True, ["--no-block-on-dedup"], 0, "passed", [], 1),
+        ("skill", "1,2", False, [], 0, "passed", [], 0),
+        ("bundle", "1,2", False, [], 0, "passed", [CATALOG_SKIP] * 2, 0),
+        ("bundle", "1,2", True, [], 0, "passed", [CATALOG_SKIP] * 2, 1),
+        ("bundle", "1,2", True, ["--block-on-dedup"], 0, "passed", [CATALOG_SKIP] * 2, 1),
+        # Tier 3 with a task source `validate` cannot use: neither skipped nor incomplete, so the
+        # check passes it, and only --block-on-agent-eval fails the run.
+        ("empty-evals", "1,3", False, [], 0, "passed", [], 0),
+        ("empty-evals", "1,3", False, ["--block-on-agent-eval"], 1, "failed", [], 0),
+        # A Tier 3 that cannot start is a skipped result, which the check fails; the blocking run fails instead.
+        ("evals", "1,3", False, [], 0, "passed", [(None, f"Tier 3 live evaluation skipped: {TIER3_CANNOT_START}")], 0),
+        ("evals", "1,3", False, ["--block-on-agent-eval"], 1, "failed", [], 0),
+    ],
 )
-def test_rejected_embedding_key_is_incomplete_not_skipped(monkeypatch, tmp_path, flags, exit_code, status):
-    # docs/ci-integration.mdx, "Require that a tier ran": a configured provider
-    # that rejects the key makes Tier 2 incomplete, which gates only while
-    # dedup gates, and `total_skipped` stays 0, so the jq check also reads `status`.
+def test_configured_embedding_provider_outcomes_for_the_required_tier_check(
+    monkeypatch, tmp_path, target, tiers, rejects, flags, exit_code, status, skips, incomplete
+):
+    # docs/ci-integration.mdx, "Require that a tier ran". A provider that rejects
+    # the key makes Tier 2 incomplete, which gates a skill while dedup gates and
+    # never gates a bundle, and leaves `total_skipped` alone, so the jq check reads
+    # `status` too. A bundle whose Tier 2 ran in full still reports the two catalog
+    # comparisons as skipped, so the check must let those through and nothing else.
+    # The check cannot show that Tier 3 executed: an unusable task source records
+    # no skip, and only a Tier 3 that could not start is skipped.
     from skillevaluator.deduplication.intra_skill import intra_skill_validator
     from skillevaluator.embedding.client import SimilarityConfigError
+    from skillevaluator.evaluation import EvaluationService
 
     monkeypatch.setenv("SKILL_EVAL_EMBEDDING_PROVIDER", "openai-compatible")
     monkeypatch.setenv("SKILL_EVAL_EMBEDDING_API_KEY", "test-not-a-key")
     monkeypatch.setenv("SKILL_EVAL_EMBEDDING_BASE_URL", "http://127.0.0.1:9/v1")
 
-    class RejectingClient:
+    class FakeClient:
         def __init__(self, *args, **kwargs):
             pass
 
-        def embed(self, _texts):
-            raise SimilarityConfigError("Embedding request failed (HTTP 401).")
+        def embed(self, texts):
+            if rejects:
+                raise SimilarityConfigError("Embedding request failed (HTTP 401).")
+            # One distinct unit vector per text, so no two chunks cluster as repeats.
+            return [[1.0 if column == row % 64 else 0.0 for column in range(64)] for row in range(len(texts))]
 
-    monkeypatch.setattr(intra_skill_validator, "EmbeddingClient", RejectingClient)
-    skill = Path(__file__).parent.parent / "fixtures" / "skills" / "simple"
+    def cannot_start(self, *args, **kwargs):
+        raise RuntimeError(TIER3_CANNOT_START)
+
+    monkeypatch.setattr(intra_skill_validator, "EmbeddingClient", FakeClient)
+    monkeypatch.setattr(EvaluationService, "evaluate", cannot_start)
     output_dir = tmp_path / "reports"
     result = CliRunner().invoke(
         cli_module.cli,
-        ["validate", str(skill), "--tiers", "1,2", "--checks", "schema", *flags, "-r", "json", "-o", str(output_dir)],
+        [
+            "validate",
+            str(_target(target, tmp_path)),
+            "--tiers",
+            tiers,
+            "--checks",
+            "schema",
+            *flags,
+            "-r",
+            "json",
+            "-o",
+            str(output_dir),
+        ],
     )
 
     assert result.exit_code == exit_code, result.output
     report = json.loads(next(output_dir.glob("*.json")).read_text(encoding="utf-8"))
     assert report["overall_status"] == status
-    assert report["total_skipped"] == 0
-    [tier2] = [entry for entry in report["results"] if entry["status"] == "incomplete"]
-    assert tier2["skipped"] is False
-    # An incomplete Tier 2 keeps its gating entry too, as the page says.
-    assert "2" in report["gating"]["tiers"]
-    assert REQUIRED_TIER_FILTER in _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
+    assert report["total_skipped"] == len(skips)
+    unfinished = [entry for entry in report["results"] if entry["status"] == "incomplete"]
+    assert len(unfinished) == incomplete
+    assert all(entry["skipped"] is False for entry in unfinished)
+    # A requested tier keeps its gating entry, finished or not, as the page says.
+    assert tiers[-1] in report["gating"]["tiers"]
+    # A Tier 2 that ran skips only a bundle's two catalog comparisons; a Tier 3 that could not start is skipped.
+    assert [
+        (entry.get("optional_skip"), entry["skip_reason"]) for entry in report["results"] if entry["skipped"]
+    ] == skips
+    assert _recipe_passes(report, tiers[-1]) is (not incomplete and all(optional is True for optional, _ in skips))
+    recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
+    assert REQUIRED_TIER_FILTER in recipe
+    if target == "empty-evals":
+        # The report names why no trial ran, and the page names the same code.
+        section = _page_text("ci-integration").split("## Require that a tier ran", 1)[1].split("\n## ", 1)[0]
+        assert report["tier3_applicability"]["reason_code"] == "eval_dataset_required"
+        assert "`eval_dataset_required`" in section

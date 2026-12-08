@@ -522,18 +522,27 @@ verifier clock; see
 [Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
 before you lower the multiplier. Claude Code also stops each shell command at a
 limit of its own, which `BASH_DEFAULT_TIMEOUT_MS` raises; see
-[Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#supported-agents).
+[Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#pinned-cli-installs-and-runtime-defaults).
 
 Every generated case gets the same budgets: a `timeout_sec` key on an
 `evals.json` entry has no effect on them, and `evals/config.yml` has no per-case
 timeout. A native Harbor task keeps the timeouts in its own `task.toml`, and the
-multiplier scales them in the same way. A native task that sets no
-`[agent] timeout_sec` has no agent limit at all, so no multiplier changes it,
-and one that sets no `[verifier] timeout_sec` is graded under Harbor's default of
-600 seconds. A `tier3 evaluate` run you start yourself has no limit on the whole
-run beyond these clocks, except the one that
+multiplier scales them in the same way. A multi-step native task can also set
+`timeout_sec` under a step's `[steps.agent]` or `[steps.verifier]`. That value
+replaces the top-level one for the step, and the multiplier scales it too: 40 and
+90 seconds become 80 and 180 at `--timeout-multiplier 2`. Where no step value
+applies, a native task that sets no `[agent] timeout_sec` has no agent limit at
+all, so no multiplier changes it, and one that sets no `[verifier] timeout_sec`
+is graded under Harbor's default of 600 seconds. A `tier3 evaluate` run you
+start yourself has no limit on the whole run beyond these clocks. One setting
+caps a single Harbor subprocess instead: with short-lived Google Application
+Default Credentials for a Vertex AI OpenAPI endpoint, outside GKE,
 [`SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC`](/skills/skillevaluator/environment-variables#live-evaluation-tier-3)
-sets for short-lived Google credentials. The CI workflows from
+stops each Harbor job (normally one for each agent and arm, and one for each
+attempt with `--stop-on-pass` or a run budget) after that many seconds, and in
+any case before the access token has less than a safety margin of its lifetime
+left. The runner computes the cap as it starts each job, so it limits one job,
+not all the arms and attempts together. The CI workflows from
 `skillevaluator ci init --tiers 1,2,3` also stop the evaluator at their
 `--timeout-minutes` limit, less a reserve; see
 [ci init](/skills/skillevaluator/cli-reference#ci-init).

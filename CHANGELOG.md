@@ -253,14 +253,16 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - The CI guide says how to require that a tier ran: `validate --tiers 1,2`
   without an embedding provider exits `0` with Tier 2 skipped, even with
-  `--block-on-dedup`. The Tier 2 pages list which checks `validate` runs for a
-  skill, a folder of skills and a bundle. The Tier 3 pages explain the four
-  Harbor timeouts, the judge time budget and where Harbor stages its tasks and
-  jobs. The Metrics Reference says where `token_efficiency` is written, and the
-  agent pages name the default agent for every provider. The Tier 1 reference
-  describes the code-integrity rules and the bundle static checks, and the
-  custom-grader pages list all 22 reserved metric names and point benchmark
-  conversion at the bundled `create-custom-grader` skill.
+  `--block-on-dedup`, and that a check of the saved reports cannot show that
+  Tier 3 executed, which takes `--block-on-agent-eval`. The Tier 2 pages list
+  which checks `validate` runs for a skill, a folder of skills and a bundle.
+  The Tier 3 pages explain the four Harbor timeouts, the judge time budget and
+  where Harbor stages its tasks and jobs. The Metrics Reference says where
+  `token_efficiency` is written, and the agent pages name the default agent for
+  every provider. The Tier 1 reference describes the code-integrity rules and
+  the "Plugin static checks" section, and the custom-grader pages list all 22
+  reserved metric names and point benchmark conversion at the bundled
+  `create-custom-grader` skill.
 
 ## 1.4.0 - 2026-12-02
 

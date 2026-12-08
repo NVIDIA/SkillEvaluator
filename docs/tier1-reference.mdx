@@ -326,7 +326,7 @@ For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
 | MEDIUM | `mcp_endpoint_private` | An MCP URL points at a private or loopback address that `mcp.allowed_private_hosts` does not list |
 | MEDIUM | `mcp_auto_approve` | An MCP server sets `autoApprove` or `trust: true` |
 | MEDIUM | `mcp_env_code_injection` | An MCP `env` sets `PYTHONPATH` or `NODE_PATH` to a folder outside the plugin root |
-| MEDIUM | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | The same grant in a plugin with a Codex manifest (`.codex-plugin/plugin.json`), where Codex ignores `allowed-tools` |
+| MEDIUM | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | The same grant in a plugin whose only manifest is the Codex one (`.codex-plugin/plugin.json`), where Codex ignores `allowed-tools`. A plugin that also has a `.claude-plugin/plugin.json` gets the HIGH finding as well |
 | LOW | `plugin_agent_unrestricted_bash` | An agent grants plain `Bash` or omits `tools` |
 | LOW | `mcp_field_ignored` | A declaration sets a field, such as `env`, that the wrapper runtime ignores |
 
@@ -344,7 +344,7 @@ Tier 1 classifies each dependency a manifest declares without fetching anything,
 | `external` | Names another repository or marketplace; nothing is fetched | MEDIUM `plugin_dependency_unverified`; advisory |
 | `unresolved` | Could not be classified: the repository is unknown, the reference is malformed or unsafe, or no marketplace lists it | MEDIUM `plugin_dependency_unverified`; advisory |
 
-An `agent_plugin.yaml` reference counts as same-repository only when the plugin sits in a git clone whose top level has an `origin` remote naming a hosted `<owner>/<repo>`. Without that (no git repository, no `origin`, a local-path `origin`, or a `--repo-root` that is not the git top level) every such reference is `unresolved`, and one `plugin_dependency_unverified` finding names the cause. Validate from the clone, or pass `--repo-root` with its top-level folder.
+An `agent_plugin.yaml` reference counts as same-repository only when the plugin sits in a git clone whose top level has an `origin` remote naming a hosted `<owner>/<repo>`. Without that (no git repository, no `origin`, a local-path `origin`, or a `--repo-root` that contains the plugin but is not the git top level) every such reference is `unresolved`, and one `plugin_dependency_unverified` finding names the cause. A `--repo-root` that does not contain the plugin is ignored instead: the report notes that, and the references are classified against the enclosing git repository as if the option had not been given. Validate from the clone, or pass `--repo-root` with its top-level folder.
 
 ### Dependency audit
 
@@ -367,11 +367,13 @@ A scanner advisory is a `CVE` finding that fails the run at HIGH or CRITICAL. A 
 
 The CLI, Markdown and HTML reports, and the `plugin_static` object in the JSON report, carry these sections. They are static evidence about what the files declare, not proof that an agent loads them.
 
+Each section is a bounded view, not a full listing. A section shows at most 64 rows, the sections together show at most 256 rows and 48 KiB of text, and a cell longer than 300 characters is shortened. When rows are left out, the Markdown report ends the table with `N more rows omitted (T total)`, the section in the JSON report carries `omitted` and `total`, and the report says that some static evidence was omitted by report bounds. A plugin with 65 bundled skills and 65 declared dependencies, for example, shows 64 rows in each table: the component inventory reports 130 total and 66 omitted, and dependency resolution reports 65 total and 1 omitted. Read the omission counts before concluding that a component or dependency is absent from a table.
+
 | Section | Shows |
 | --- | --- |
 | Plugin manifests | Each recognized manifest with its type, name and version, and the one Tier 1 selected |
-| Component inventory and support, Component counts | Every skill, rule, MCP server, hook, agent, command, LSP server, output style, monitor and settings file, where it came from, whether it was statically checked, and how many findings it has |
-| Dependency state counts, Dependency resolution | The five states above, and one row per declared dependency with its reason |
+| Component inventory and support, Component counts | The skills, rules, MCP servers, hooks, agents, commands, LSP servers, output styles, monitors and settings files, where each came from, whether it was statically checked, and how many findings it has |
+| Dependency state counts, Dependency resolution | The five states above, and a row per declared dependency with its reason |
 | MCP declarations and pinning, MCP pinning totals | Each server's kind, transport and whether its package or image is pinned (`yes`, `no` or `unknown`), and the pinned ratio |
 | Hook static risk | Each hook handler's event, matcher, type, target and risk flags |
 | Static component privileges | Each agent's, command's and skill's grants, model, permission mode and risk flags |
@@ -647,7 +649,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | `skillevaluator.javascript.dynamic-code-execution` | `eval(...)` and `new Function(...)` |
     | `skillevaluator.bash.download-pipe-shell` | `curl` or `wget` piped straight into `sh` or `bash` |
 
-    Nothing else is checked in those files. JavaScript, TypeScript and shell code get no rules for weak hashing, path traversal, SSRF or `innerHTML` writes, and `curl ... | sudo bash`, `| bash -s` and `bash <(curl ...)` do not match the shell rule. A namespace or default import of `child_process`, a `var` variable that holds the module, and `require("node:child_process")` held in a variable or called directly do not match the JavaScript command rule. A Python line can be reported by both scanners. Without Semgrep installed, only Bandit runs, so a skill with no Python files passes this scan without being analyzed; set `SKILLEVALUATOR_REQUIRE_SEMGREP=1` to make a missing Semgrep `INCOMPLETE`.
+    Nothing else is checked in those files. JavaScript, TypeScript and shell code get no rules for weak hashing, path traversal, SSRF or `innerHTML` writes, and `curl ... | sudo bash`, `| bash -s` and `bash <(curl ...)` do not match the shell rule. A namespace or default import of `child_process`, a `var` variable that holds the module, and `require("node:child_process")` held in a variable or called directly do not match the JavaScript command rule. A Python line can be reported by both scanners. Without Semgrep installed, only Bandit runs, so a skill with no Python files passes this scan without being analyzed; set `SKILLEVALUATOR_REQUIRE_SEMGREP` to `1`, `true` or `yes` to make a missing Semgrep `INCOMPLETE`.
 
     Accept a reviewed finding with a [policy overlay](#validation-profiles-and-policies) keyed `BANDIT.<test id>:<test name>` or `SEMGREP.<rule id>`, such as `"BANDIT.B113:request_without_timeout": low`. Once an overlay changes a finding of this scan, pass or fail is recomputed from the final severities alone. Only HIGH and CRITICAL findings then block, so lowering one finding also stops every other MEDIUM Bandit finding from blocking, although the report still lists them. Review the whole list before you accept one finding.
 
@@ -1084,7 +1086,8 @@ The command line rejects a malformed waiver file before the run starts, with exi
 
 Bandit installs with SkillEvaluator. Tier 1 provisions SkillSpector and, on
 Linux and macOS, Gitleaks when they are missing; the first run needs network
-access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
+access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP` is set to `1`,
+`true` or `yes` ([environment variables](/skills/skillevaluator/environment-variables#validation-tier-1)).
 See the [installation guide](/skills/skillevaluator/installation-options#system-tools)
 for scanner setup, offline preparation, and the optional dependency-audit extra.
 

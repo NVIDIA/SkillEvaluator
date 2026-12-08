@@ -39,7 +39,7 @@ One eval case becomes one task folder:
 | The entry itself, plus the run settings the verifier needs | `tests/entry.json` |
 | Files declared in `files` | `environment/input/`, copied to `/workspace/input/` |
 | The skill, in the with-skill arm only | `environment/skills/<skill-name>/` |
-| Grading | `tests/test.sh`, which runs `tests/skill_evaluator/eval.py` and writes `reward.json` |
+| Grading | `tests/test.sh`, which runs the grader that `grading.mode` selects and writes `reward.json`: `tests/skill_evaluator/eval.py` for `default`, `tests/skill_evaluator/custom_grader_runner.py` alone for `custom_only`, and `eval.py` followed by the custom grader runner for `default_plus_custom` when the task has a custom grader |
 
 Each run directory holds the staged tasks and Harbor's jobs next to the results.
 Both are deleted when collection finishes unless you pass `--harbor-keep-jobs`,
@@ -162,6 +162,9 @@ Docker and makes real API calls (including grading):
 SKILL_EVAL_HERMES_INTEGRATION=1 python -m pytest -m integration \
   tests/test_hermes_agent.py -k real_hermes
 ```
+
+### Pinned CLI installs and runtime defaults
+
 The pinned CLI releases apply wherever Harbor installs the agent: Docker and
 the remote environments. [Local mode](#local-mode) runs the CLI already on your
 machine instead.

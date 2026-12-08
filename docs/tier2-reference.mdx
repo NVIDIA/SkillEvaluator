@@ -556,8 +556,10 @@ in the [plugin walkthrough](/skills/skillevaluator/tier2-deduplication#check-plu
   skills with the saved entries. Bundles can match on description similarity,
   member-name overlap, or name collision. Its `--threshold` (default `0.75`)
   sets the reporting floor, so use it to see weaker matches than `dedup-scan`
-  reports; a match under 0.50 is named `DISTINCT`. Add `--llm` to this command
-  or to `dedup-scan` for optional verdicts on bundle matches;
+  reports; a description match at or above that floor and under 0.50 is named
+  `DISTINCT`. Below the floor, a match found through member names or a name
+  collision is named `MEMBER_OVERLAP` or `NAME_COLLISION`. Add `--llm` to this
+  command or to `dedup-scan` for optional verdicts on bundle matches;
   [their names and severities](#bundle-match-names-and-severities) are below.
   Findings remain advisory. Unsafe inputs can fail the scan.
 

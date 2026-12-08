@@ -306,10 +306,15 @@ the case is judged and scored normally.
   per-judge budget, scale the verifier timeout with `--timeout-multiplier` so the
   three judges still fit. If the verifier timeout is under 600 seconds, because
   you lowered the multiplier below 1 or a native task sets a shorter
-  `[verifier] timeout_sec`, set `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` to at most the
-  timeout minus 60, divided by 3: 80 at `--timeout-multiplier 0.5`. When Harbor
-  ends the verifier first, the trial fails with `VerifierTimeoutError` and has no
-  reward.
+  `[verifier] timeout_sec`, and the timeout is longer than 60 seconds, set
+  `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` to at most the timeout minus 60, divided by
+  3: 80 at `--timeout-multiplier 0.5`. At 60 seconds or less, such as
+  `--timeout-multiplier 0.1`, that formula gives zero or less, which the
+  verifier does not accept: it ignores the value and uses its 180-second
+  default, longer than the whole verifier run. Raise the verifier timeout
+  instead, with a higher multiplier or a longer `[verifier] timeout_sec`, until
+  it leaves a positive budget. When Harbor ends the verifier first, the trial
+  fails with `VerifierTimeoutError` and has no reward.
 
 Retry counts, delays, and the per-judge budget come from the host environment
 and are forwarded to the verifier; see

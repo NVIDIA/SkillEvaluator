@@ -31,6 +31,10 @@ FileStamp = tuple[int, int]
 # on every poll costs more than listing the folders.
 Stamps = dict[str, FileStamp]
 Groups = dict[Path | None, Stamps]
+# Stamp for a folder inside a skill. Only its presence matters (the quality
+# validator picks resource-based checks when ``assets/`` exists, even empty),
+# and folder mtimes move with every file save, so the stamp is constant.
+FOLDER_STAMP: FileStamp = (0, -1)
 
 
 class SupportsPrint(Protocol):
@@ -266,7 +270,9 @@ def _scan_directory(
     folders (``SCAN_EXCLUDED_DIRS``, links, reparse points) are never
     entered, so no manifest inside them becomes a root. A root is reported
     once it owns a regular file, the same file-driven discovery
-    ``collect_skill_roots`` performs.
+    ``collect_skill_roots`` performs. Every entered folder of a reported
+    root is stamped with ``FOLDER_STAMP``, so creating or removing an empty
+    folder is a change.
     """
     stack: list[tuple[Path, Path | None]] = [(watch.resolve(), None)]
     while stack:
@@ -296,6 +302,10 @@ def _scan_directory(
                 seen.add(root)
                 roots.append(root)
             groups.setdefault(root, {})[entry.path] = (metadata.st_mtime_ns, metadata.st_size)
+        if root is not None and root in seen:
+            # Stamped from its own visit, so the folder sits under the same
+            # root ``_owning_root`` gives it (a nested skill folder is its own).
+            groups[root][str(folder)] = FOLDER_STAMP
         # Reversed onto the stack so folders are visited in sorted order.
         stack.extend((folder / name, root) for name in sorted(subfolders, reverse=True))
 

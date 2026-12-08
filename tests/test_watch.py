@@ -205,6 +205,37 @@ def test_edit_during_a_run_is_checked_on_the_next_quiet_poll(tmp_path: Path, mon
     assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 3
 
 
+def test_creating_or_removing_an_empty_folder_reruns_the_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The quality validator treats a skill with an ``assets/`` folder as
+    # resource-based even when the folder is empty, so its presence is a change.
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    _write_skill(parent, "beta")
+    runs: list[tuple[int, str]] = []
+    phase = {"n": 0}
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        runs.append((phase["n"], root.name))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            (alpha / "assets").mkdir()
+        elif phase["n"] == 3:
+            (alpha / "assets").rmdir()
+
+    code = watch_loop([parent], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=5)
+
+    assert code == 0
+    rerun = runs[len(CHECKS) * 2 :]
+    assert rerun == [(2, "alpha")] * len(CHECKS) + [(4, "alpha")] * len(CHECKS)
+
+
 def test_watch_loop_stops_after_max_cycles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skill = _write_skill(tmp_path, "alpha")
     monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check([]))

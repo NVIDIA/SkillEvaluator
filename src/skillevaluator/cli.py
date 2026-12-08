@@ -53,6 +53,7 @@ from skillevaluator.doctor import (
 from skillevaluator.harness.report import harness_block, harness_note, harness_panel, write_json_block
 from skillevaluator.logging_config import route_logs_to, setup_logging
 from skillevaluator.models.result import ValidationResult
+from skillevaluator.plugin_quality_config import load_plugin_quality_config
 from skillevaluator.precommit import CHECKS
 from skillevaluator.quality_config import QualityConfigError, load_quality_config
 from skillevaluator.reporting.console_ui import (
@@ -164,21 +165,23 @@ CUSTOM_GRADING_MODE_CHOICE = _AliasChoice(
 
 
 class _QualityConfigPath(click.Path):
-    """A ``--quality-config`` file, validated while arguments are parsed."""
+    """A ``--quality-config`` or ``--plugin-quality-config`` file, validated while arguments are parsed."""
 
-    def __init__(self) -> None:
+    def __init__(self, load: Callable[[Path], object] = load_quality_config) -> None:
         super().__init__(exists=True, dir_okay=False, path_type=Path)
+        self._load = load
 
     def convert(self, value, param, ctx):
         path = super().convert(value, param, ctx)
         try:
-            load_quality_config(path)
+            self._load(path)
         except QualityConfigError as exc:
             self.fail(str(exc), param, ctx)
         return path
 
 
 QUALITY_CONFIG_PATH = _QualityConfigPath()
+PLUGIN_QUALITY_CONFIG_PATH = _QualityConfigPath(load_plugin_quality_config)
 # Resolved so parallel catalog children receive the same absolute file.
 SKILLSPECTOR_BASELINE_PATH = click.Path(exists=True, dir_okay=False, readable=True, resolve_path=True, path_type=Path)
 _SKILLSPECTOR_BASELINE_HELP = (
@@ -2537,6 +2540,14 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     help="Override the packaged quality-default.yaml with a custom YAML file.",
 )
 @click.option(
+    "--plugin-quality-config",
+    type=PLUGIN_QUALITY_CONFIG_PATH,
+    default=None,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Override the packaged plugin-quality-default.yaml, the rules of a plugin's own report-only quality score.",
+)
+@click.option(
     "--pii-waivers",
     type=PII_WAIVERS_PATH,
     default=None,
@@ -2877,6 +2888,7 @@ def validate(
     hook_waivers: Path | None,
     min_score: int,
     quality_config: Path | None,
+    plugin_quality_config: Path | None,
     pii_waivers: Path | None,
     profile: str | None,
     external: bool,
@@ -3200,6 +3212,7 @@ def validate(
         hook_waivers=hook_waivers,
         min_score=min_score,
         quality_config=quality_config,
+        plugin_quality_config=plugin_quality_config,
         pii_waivers=pii_waivers,
         previous_version=previous_version,
         policy=policy,

@@ -324,6 +324,18 @@ class JSONReporter(ReporterBase):
         if quality_results:
             data["quality_summary"] = quality_results
 
+        # The score of a plugin's own parts stays apart from its bundled skills' scores above.
+        plugin_quality = next(
+            (
+                block["quality_score"]
+                for r in results
+                if isinstance(block := r.metadata.get("plugin"), dict) and isinstance(block.get("quality_score"), dict)
+            ),
+            None,
+        )
+        if plugin_quality is not None:
+            data["plugin_quality"] = plugin_quality
+
         # Findings alone cannot distinguish a completed failing rubric from
         # an unavailable or malformed judge response. Persist the validator's
         # typed execution contract in the machine-readable report.

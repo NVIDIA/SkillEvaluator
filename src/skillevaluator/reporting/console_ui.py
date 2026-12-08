@@ -1333,6 +1333,27 @@ def summarize_tier1(
         rows.append(
             TierRow("quality", [(grade, f"bold {grade_style(grade, status=status)}"), (f"  {score:.1f} / 100", TEXT)])
         )
+    plugin_quality = next(
+        (
+            block["quality_score"]
+            for r in results
+            if isinstance(block := (r.metadata or {}).get("plugin"), dict)
+            and isinstance(block.get("quality_score"), dict)
+        ),
+        None,
+    )
+    if plugin_quality and isinstance(plugin_quality.get("overall_score"), int | float):
+        grade = str(plugin_quality.get("grade"))
+        rows.append(
+            TierRow(
+                "plugin",
+                [
+                    (grade, f"bold {grade_style(grade)}"),
+                    (f"  {plugin_quality['overall_score']:.1f} / 100", TEXT),
+                    ("  plugin's own parts, report-only", MUTED),
+                ],
+            )
+        )
     items = [item for r in broken for item in _tier1_fixes(r)]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]

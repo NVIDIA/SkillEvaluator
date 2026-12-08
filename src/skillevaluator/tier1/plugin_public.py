@@ -171,6 +171,7 @@ def run_public_plugin_validation(
     llm_verify=False,
     min_score=70,
     quality_config=None,
+    plugin_quality_config=None,
     pii_waivers=None,
     previous_version=None,
     policy=None,
@@ -212,6 +213,11 @@ def run_public_plugin_validation(
 
     ``schema`` cannot be skipped: the manifest and component check always
     runs and is reported under it.
+
+    When the ``quality`` check runs, the plugin's own quality score is recorded
+    on the schema result as ``metadata["plugin"]["quality_score"]``, with the
+    rules of *plugin_quality_config* merged over the packaged ones. It is
+    report-only and never changes a result's pass or fail.
     """
     from skillevaluator.cli_core import resolve_plugin_path
     from skillevaluator.constants import PLUGIN_CONTAINED_MODE, PLUGIN_MANIFEST_TYPE, PLUGIN_MODE
@@ -546,6 +552,8 @@ def run_public_plugin_validation(
                 allowed_private_hosts=policy.mcp_allowed_private_hosts if policy else (),
                 hook_allowed_urls=policy.hook_allowed_urls if policy else (),
                 repo_root=repo_root,
+                min_score=min_score,
+                plugin_quality_config=plugin_quality_config,
             ),
             tree_checks_factory=tree_factory,
             skill_checks_factory=skill_factory,

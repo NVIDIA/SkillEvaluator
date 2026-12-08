@@ -18,8 +18,10 @@ from skillevaluator.constants import (
     CONTENT_DEDUP_MAX_FILE_BYTES,
     CONTENT_DEDUP_MAX_TOTAL_BYTES,
     PLUGIN_TREE_MAX_DISCOVERED_PATHS,
+    QUALITY_DEFAULT_MIN_SCORE,
     SCAN_EXCLUDED_DIRS,
 )
+from skillevaluator.logging_config import get_logger
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.plugin_dependency_audit import collect_audit_inputs, collect_endpoint_targets, run_dependency_audits
 from skillevaluator.plugin_inventory import plugin_inventory_for_root
@@ -32,6 +34,8 @@ from skillevaluator.validators.claude_plugin_validate import (
 )
 from skillevaluator.validators.endpoint_resolution import EndpointChecker
 from skillevaluator.validators.private_plugin_schema import VALIDATOR_NAME, validate_inventory_schema
+
+logger = get_logger(__name__)
 
 TREE_CHECKS = frozenset({"security", "pii", "secrets", "code-integrity", "hygiene", "unicode", "license"})
 SKILL_CHECKS = frozenset({"schema", "quality", "lint", "version"})
@@ -46,6 +50,9 @@ class PrivatePluginChecks:
     allowed_private_hosts: tuple[str, ...] = ()
     hook_allowed_urls: tuple[str, ...] = ()
     repo_root: Path | None = None
+    # The plugin's own quality score runs with the quality check and is report-only.
+    min_score: int = QUALITY_DEFAULT_MIN_SCORE
+    plugin_quality_config: Path | None = None
 
 
 def _tree_checks():
@@ -261,6 +268,23 @@ def _run_hygiene(validator, snapshot: Path, views: dict[str, Path], skills: list
     return result
 
 
+def _attach_plugin_quality(schema: ValidationResult, inventory, options: PrivatePluginChecks) -> None:
+    """Record the plugin's own quality score on the schema result.
+
+    The score is report-only: it adds no finding, gate or scan state, so it cannot change
+    whether the plugin passes. An invalid config file is a usage error and is raised.
+    """
+    from skillevaluator.validators.plugin_quality_score import PluginQualityScorer
+
+    scorer = PluginQualityScorer(min_score=options.min_score, config_path=options.plugin_quality_config)
+    try:
+        score = scorer.score(inventory, schema.findings, repo_root=options.repo_root)
+    except Exception as exc:
+        logger.warning("Plugin quality score unavailable: %s", type(exc).__name__)
+        return
+    schema.metadata["plugin"]["quality_score"] = score
+
+
 def run_plugin_validation(
     path: Path,
     *,
@@ -317,6 +341,8 @@ def run_plugin_validation(
     if on_check is not None:
         on_check("schema")
     schema = validate_inventory_schema(inventory, repo_root=options.repo_root)
+    if "quality" in skill_checks:
+        _attach_plugin_quality(schema, inventory, options)
     results = [schema]
     if on_check_complete is not None:
         on_check_complete("schema", schema)

@@ -298,6 +298,7 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
         "privileges",
         "cve_summary",
         "validator_parity",
+        "quality_score",
         "catalog_skill_similarity",
         "inter_plugin_similarity",
     )
@@ -367,6 +368,44 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
                 for row in manifests
             ],
             total=_count_rows(declarations),
+        )
+    quality = _mapping(merged.get("quality_score"))
+    if quality:
+        dimensions = _mapping(quality.get("dimensions"))
+        issues = [
+            (dimension, issue)
+            for dimension, block in islice(dimensions.items(), 8)
+            for issue in projection.records(_mapping(block).get("issues"))
+        ]
+        scores = "; ".join(
+            f"{dimension} {projection.label(_number(_mapping(block).get('score')))}"
+            for dimension, block in islice(dimensions.items(), 8)
+        )
+        projection.section(
+            "quality_score",
+            "Plugin quality score (report-only)",
+            ("Dimension", "Rule", "Severity", "Points", "Detail"),
+            [
+                [
+                    dimension,
+                    issue.get("rule"),
+                    issue.get("severity"),
+                    _number(issue.get("deduction")),
+                    issue.get("message"),
+                ]
+                for dimension, issue in issues
+            ],
+            notes=[
+                f"Score {projection.label(_number(quality.get('overall_score')))}/100, grade "
+                f"{projection.label(quality.get('grade'))}; {scores}",
+                "Covers the plugin's own parts (manifest, commands, agents, hooks, README). Bundled skills keep "
+                "their own quality score. Report-only: it does not change whether the plugin passes.",
+                *(
+                    [f"Rules not applicable to this plugin: {projection.names(quality['not_applicable'])}"]
+                    if quality.get("not_applicable")
+                    else []
+                ),
+            ],
         )
     hook_block = _mapping(merged.get("hook_risk"))
     privilege_block = _mapping(merged.get("privileges"))

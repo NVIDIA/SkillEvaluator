@@ -530,8 +530,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. The delimiter is a
     comma in a `.csv` and a tab in a `.tsv`, so `id;timestamp;email` in a `.csv` is one column and its numbers and email
-    address are reported in full. The extension match is case-sensitive, as for the other file types: `A.CSV`, like
-    `A.TXT`, is not read, in a folder or as a direct target. Findings are one per distinct value, so a 2,000-row
+    address are reported in full. The extension of a `.csv` or `.tsv` file matches in any letter case (`A.CSV`,
+    `Contacts.Tsv`), which the other file types do not: `A.TXT` is not read. Findings are one per distinct value, so a 2,000-row
     `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output, a 10 MB JSON report, and a
     25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a version label, so a value
     such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS check only for the two rows

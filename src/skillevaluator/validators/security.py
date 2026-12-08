@@ -7514,4 +7514,9 @@ class SecurityValidator(ValidatorBase):
         Evaluation-artifact directories (``evals/``, ``results/``, ``versions/`` and the dot-prefixed variants) are
         skipped at any depth: their agent transcripts and score files hold digit sequences that match PII patterns.
         """
-        return iter_scannable_files(skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True)
+        return iter_scannable_files(
+            skill_path,
+            PII_SCANNABLE_EXTENSIONS,
+            include_shebang_scripts=True,
+            case_insensitive_extensions=PII_DELIMITED_EXTENSIONS,
+        )

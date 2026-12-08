@@ -125,6 +125,7 @@ def iter_scannable_files(
     excluded_files: Iterable[str] | None = None,
     *,
     include_shebang_scripts: bool = False,
+    case_insensitive_extensions: Iterable[str] = (),
 ) -> list[Path]:
     """Walk ``root`` and return files matching any of ``extensions``.
 
@@ -159,6 +160,7 @@ def iter_scannable_files(
             case-sensitive filesystems (Linux), preserving the prior
             ``rglob("*.md")`` behavior of every Tier 1 call site this
             helper replaced.
+        case_insensitive_extensions: File extensions that should also match in other letter cases.
         excluded_dirs: Directory names to skip at any depth. Pass an empty
             iterable to disable exclusion entirely (e.g. for diagnostic
             scans). ``None`` uses :data:`SCAN_EXCLUDED_DIRS`.
@@ -173,11 +175,13 @@ def iter_scannable_files(
     excluded = SCAN_EXCLUDED_DIRS if excluded_dirs is None else frozenset(excluded_dirs)
     excluded_basenames = SCAN_EXCLUDED_FILES if excluded_files is None else frozenset(excluded_files)
     ext_set = set(extensions)
+    insensitive_suffixes = tuple(ext.lower() for ext in case_insensitive_extensions)
 
     if root.is_file():
         if matches_filesystem_name(root, excluded_basenames):
             return []
-        return [root] if root.suffix in ext_set or (include_shebang_scripts and _is_shebang_script(root)) else []
+        by_extension = root.suffix in ext_set or root.suffix.lower() in insensitive_suffixes
+        return [root] if by_extension or (include_shebang_scripts and _is_shebang_script(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
     # output: a skill that has been through Tier 3 can hold tens of
@@ -192,7 +196,9 @@ def iter_scannable_files(
             d for d in dirnames if not matches_filesystem_name(base / d, excluded) and not os.path.isjunction(base / d)
         ]
         for name in filenames:
-            by_extension = name.endswith(suffixes)
+            by_extension = name.endswith(suffixes) or (
+                bool(insensitive_suffixes) and name.lower().endswith(insensitive_suffixes)
+            )
             if not by_extension and not (include_shebang_scripts and not Path(name).suffix):
                 continue
             candidate = base / name

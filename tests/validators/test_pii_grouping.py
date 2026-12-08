@@ -131,6 +131,7 @@ class TestPiiGroupingByValue:
             # Delimited data files are read, and a row that starts with # or // is data, not a comment.
             ("a.csv", "name,email\nJane,j1@acme-corp.io\n", {"j1@acme-corp.io": 2}),
             ("a.tsv", "name\temail\nJane\tj2@acme-corp.io\n", {"j2@acme-corp.io": 2}),
+            ("a.csv", "name,version\nx,1.5.0.5\n", {"1.5.0.5": 2}),
             (
                 "a.csv",
                 "id,email\n#1,h1@acme-corp.io\n// 2,s1@acme-corp.io\n",
@@ -192,6 +193,7 @@ class TestPiiGroupingByValue:
                     "timestamps",
                     "time_stamp",
                     "epoch_ms",
+                    "epoch_s",
                     "event.timestamp",
                     "sha-256",
                     "sha256sum",
@@ -287,6 +289,8 @@ class TestPiiGroupingByValue:
             ("a.csv", "name,email,notes\nJane,j1@acme-corp.io,Copyright 2024 Acme\n", {"j1@acme-corp.io": 2}),
             ("a.csv", "name,phone,url\nJane,415-867-5309,https://acme.io/jane\n", {"415-867-5309": 2}),
             ("a.csv", f"id,card,note\n1,{_CARD},example order\n", {_CARD: 2}),
+            ("a.csv", f"note,card\nexample order,{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f'note,card\n"example order",{_CARD}\n', {_CARD: 2}),
             ("a.csv", "a,b\nj1@acme-corp.io,https://j1@acme-corp.io\n", {"j1@acme-corp.io": 2}),
             ("a.csv", "name,url\nJane,https://j1@acme-corp.io/x\n", {}),
             ("a.csv", f"id,note\n1,example {_CARD}\n", {}),
@@ -352,25 +356,29 @@ class TestPiiGroupingByValue:
         for folder in ("data", "evals"):
             (tmp_path / folder).mkdir()
             (tmp_path / folder / "contacts.csv").write_text("name,email\nJane,j1@acme-corp.io\n", encoding="utf-8")
+        # The extension of a delimited data file matches in any letter case, as a tool on Windows writes A.CSV.
         capitals = tmp_path / "A.CSV"
         capitals.write_text(f"id,timestamp,email\n1,{_TS},j9@acme-corp.io\n", encoding="utf-8")
+        mixed = tmp_path / "contacts.CsV"
+        mixed.write_text("name,email\nJane,j2@acme-corp.io\n", encoding="utf-8")
 
         folder_run = SecurityValidator().validate_pii_only(tmp_path)
         file_run = SecurityValidator().validate_pii_only(tmp_path / "data" / "contacts.csv")
 
-        assert {(f.file_path, f.line_number) for f in _email_findings(folder_run)} == {("data/contacts.csv", 2)}
+        assert {(f.file_path, f.line_number) for f in _email_findings(folder_run)} == {
+            ("data/contacts.csv", 2),
+            ("A.CSV", 2),
+            ("contacts.CsV", 2),
+        }
         assert {(f.metadata["matched_value"], f.line_number) for f in _email_findings(file_run)} == {
             ("j1@acme-corp.io", 2)
         }
-
-        # The extension match is case-sensitive, as for A.TXT: neither a folder run nor a file target reads A.CSV
-        # (the folder run above reported only data/contacts.csv). A direct read of the file finds the extension in any
-        # case, so its timestamp column is judged by its header.
-        assert _email_findings(SecurityValidator().validate_pii_only(capitals)) == []
-        candidates = SecurityValidator()._scan_file_for_pii(capitals)
-        assert [c["matched_value"] for c in candidates if c["category"] in ("credit_cards", "emails")] == [
-            "j9@acme-corp.io"
-        ]
+        for target, value in ((mixed, "j2@acme-corp.io"), (capitals, "j9@acme-corp.io")):
+            findings = SecurityValidator().validate_pii_only(target).findings
+            # The timestamp column of A.CSV is judged by its header, as in a file named a.csv.
+            assert [f.metadata["matched_value"] for f in findings if f.check_name in ("credit_cards", "emails")] == [
+                value
+            ]
 
     def test_minified_bundle_with_version_like_numbers_finishes(self, tmp_path):
         bundle = tmp_path / "bundle.js"

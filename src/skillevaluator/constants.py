@@ -612,6 +612,23 @@ LIFT_BOOTSTRAP_CONFIDENCE = 0.95
 LIFT_CI_MIN_PAIRED_CASES = 5
 LIFT_CI_LOW_PRECISION_WIDTH = 0.20
 
+# Advisory power planning for the paired lift. It derives what lift this run
+# could detect and how many paired cases a target lift would need from the
+# observed per-case differences; it changes no score or verdict.
+#
+# The plan and the lift interval have to describe the same two-sided test, so
+# alpha is derived from the interval's confidence rather than repeated as a
+# second literal. The target lift is its own constant so retuning the
+# interval-width rule cannot silently change the plan. 0.20 is the interval
+# width ``lift_precision`` calls narrow, reused here as an effect size: a rerun
+# at the planned count still has a normal-theory interval about
+# ``2 * 1.96 / 2.80 * 0.20 = 0.28`` wide and can still be labelled low
+# precision. It is not the 0.05 lift the report colours as a pass; sizing for
+# 0.05 would take 16 times the cases.
+POWER_ANALYSIS_ALPHA = round(1.0 - LIFT_BOOTSTRAP_CONFIDENCE, 12)
+POWER_ANALYSIS_POWER = 0.8
+POWER_PLANNING_TARGET_LIFT = 0.20
+
 AGENT_EVAL_DATASET_REQUIRED_FIELDS = [
     "id",
     "question",

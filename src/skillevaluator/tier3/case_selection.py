@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -19,6 +20,9 @@ from pathlib import Path
 from typing import Any
 
 _MAX_PATTERN_CHARS = 256
+# A recorded run id is shown in progress lines, run_config.json and every report, so only a
+# short id-shaped value is trusted; anything else falls back to the run directory name.
+_RECORDED_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
 _MAX_KNOWN_IDS_SHOWN = 20
 _INTERRUPTED_RUN_ARTIFACTS = (
     "_harbor-tasks",
@@ -552,7 +556,11 @@ def read_rerun_source(
     if not failed:
         raise ValueError(f"No failed, errored, or unscored with-skill cases in run {run_dir.name}")
     recorded_run_id = result.get("run_id")
-    run_id = recorded_run_id if isinstance(recorded_run_id, str) and recorded_run_id.strip() else run_dir.name
+    run_id = (
+        recorded_run_id
+        if isinstance(recorded_run_id, str) and _RECORDED_RUN_ID.fullmatch(recorded_run_id)
+        else run_dir.name
+    )
     return RerunSource(
         run_id=run_id,
         run_dir=run_dir,

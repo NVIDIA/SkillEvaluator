@@ -632,6 +632,40 @@ def test_read_rerun_source_validates_skill_name_and_records_traceable_metadata(t
     }
 
 
+@pytest.mark.parametrize(
+    "recorded",
+    ["x" * 20_000, "run\nid", "[click](https://example.com)", " ", "", 42],
+)
+def test_read_rerun_source_falls_back_to_dir_name_for_unexpected_run_id(tmp_path: Path, recorded: object) -> None:
+    run = _write_run(
+        tmp_path,
+        "20260101_120000",
+        {"opencode": _agent({"case-001": {"passed": False, "attempts": [{"passed": False}]}})},
+        expected=["case-001"],
+    )
+    payload = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    payload["run_id"] = recorded
+    (run / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    source = case_selection.read_rerun_source(run, None)
+    assert source.run_id == "20260101_120000"
+    assert source.source_run_record()["run_id"] == "20260101_120000"
+
+
+def test_read_rerun_source_keeps_an_id_shaped_recorded_run_id(tmp_path: Path) -> None:
+    run = _write_run(
+        tmp_path,
+        "copied-run",
+        {"opencode": _agent({"case-001": {"passed": False, "attempts": [{"passed": False}]}})},
+        expected=["case-001"],
+    )
+    payload = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    payload["run_id"] = "20260101_120000_4242_abcdef012345"
+    (run / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    assert case_selection.read_rerun_source(run, None).run_id == "20260101_120000_4242_abcdef012345"
+
+
 def test_budget_exhausted_arm_counts_expected_cases_as_unscored_for_that_agent(tmp_path: Path) -> None:
     passing = {
         "case-001": {"passed": True, "attempts": [{"passed": True}]},

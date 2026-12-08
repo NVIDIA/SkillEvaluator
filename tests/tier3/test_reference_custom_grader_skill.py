@@ -283,8 +283,9 @@ def test_every_guide_states_the_step_local_verifier_rules() -> None:
             "A verifier is shared by default, and separate when its `[verifier]` table (`[steps.verifier]` for a step)"
             ' sets `environment_mode = "separate"` or has an `environment` table',
             "a step's own `environment_mode` or `environment` table wins, and a step with neither uses the task's",
-            "A pass with a separate verifier and a dedicated image (a `docker_image` in `[verifier.environment]`,"
-            " or a `Dockerfile` or `docker-compose.yaml` in `tests/`) has no fallback: Harbor uploads no tests to it",
+            "A pass with a separate verifier and a dedicated image (a `docker_image` in `[verifier.environment]`"
+            " (`[steps.verifier.environment]` for a step), or a `Dockerfile` or `docker-compose.yaml` in `tests/`)"
+            " has no fallback: Harbor uploads no tests to it",
             "the `tests/` directory at the level that defines the image",
             "With a shared verifier, a `Dockerfile` or `docker-compose.yaml` in `tests/` defines no image,"
             " so staging accepts the layout and the step's pass resolves its script as for any shared verifier",
@@ -306,18 +307,19 @@ def test_every_guide_states_the_step_local_verifier_rules() -> None:
             (
                 "A verifier is shared by default, and separate when its `[verifier]` table (`[steps.verifier]` for a step)"
                 ' sets `environment_mode = "separate"` or has an `environment` table',
-                "A separate verifier instead has a dedicated image when the step's or task's `[verifier.environment]`"
-                " sets `docker_image`, or when a `Dockerfile` or `docker-compose.yaml` is in the step's or task's"
-                " `tests/` directory. The `tests/` directory at the level that defines the image must contain its own"
-                " test script, and Harbor uploads no tests to it. With a shared verifier, those two files define no image.",
+                "A separate verifier instead has a dedicated image when `[verifier.environment]`"
+                " (`[steps.verifier.environment]` for a step) sets `docker_image`, or when a `Dockerfile` or"
+                " `docker-compose.yaml` is in the step's or task's `tests/` directory. The `tests/` directory at the"
+                " level that defines the image must contain its own test script, and Harbor uploads no tests to it."
+                " With a shared verifier, those two files define no image.",
             ),
         ),
         (
             "`custom_only` refuses to run without a grader",
             (
                 "A separate verifier with a dedicated image, defined by a `docker_image` in `[verifier.environment]`"
-                " or by a `Dockerfile` or `docker-compose.yaml` in a step or task `tests/` directory, must have its own"
-                " test script in the `tests/` directory at the level that defines the image, because Harbor uploads no"
+                " (`[steps.verifier.environment]` for a step) or by a `Dockerfile` or `docker-compose.yaml` in a step or"
+                " task `tests/` directory, must have its own test script in the `tests/` directory at the level that defines the image, because Harbor uploads no"
                 " tests to it. With a shared verifier, those files define no image.",
             ),
         ),

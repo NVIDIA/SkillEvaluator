@@ -283,12 +283,12 @@ The staged task also has explicit compatibility boundaries:
   wins, and a step with neither uses the task's. A shared verifier, or a
   separate verifier built from `environment/`, uses a step's
   `steps/<step-name>/tests/` script when one exists and otherwise falls back to
-  the top-level test. A separate verifier instead has a dedicated image when the
-  step's or task's `[verifier.environment]` sets `docker_image`, or when a
-  `Dockerfile` or `docker-compose.yaml` is in the step's or task's `tests/`
-  directory. The `tests/` directory at the level that defines the image must
-  contain its own test script, and Harbor uploads no tests to it. With a shared
-  verifier, those two files define no image. A task with `tests/grader.py` or
+  the top-level test. A separate verifier instead has a dedicated image when
+  `[verifier.environment]` (`[steps.verifier.environment]` for a step) sets
+  `docker_image`, or when a `Dockerfile` or `docker-compose.yaml` is in the
+  step's or task's `tests/` directory. The `tests/` directory at the level that
+  defines the image must contain its own test script, and Harbor uploads no
+  tests to it. With a shared verifier, those two files define no image. A task with `tests/grader.py` or
   `tests/grader.sh` cannot use a dedicated verifier image, because
   SkillEvaluator's grader would never reach it. When every native `custom_only`
   verifier pass already resolves an authored test script and no native
@@ -377,7 +377,7 @@ task's. With a shared verifier, or a separate verifier built from
 step has one and `tests/test.sh` otherwise, so a task whose steps each have
 their own script needs no top-level `tests/test.sh`, and staging fails for a
 step that has neither script. A pass with a separate verifier and a dedicated
-image (a `docker_image` in `[verifier.environment]`, or a `Dockerfile` or
+image (a `docker_image` in `[verifier.environment]` (`[steps.verifier.environment]` for a step), or a `Dockerfile` or
 `docker-compose.yaml` in `tests/`) has no fallback: Harbor uploads no tests to
 it, so `test.sh` must be in the `tests/` directory at the level that defines the
 image, which is `steps/<step-name>/tests/` when the step defines it and the
@@ -570,8 +570,9 @@ scores produce null delta/improvement and `NO SCORE`, not a fabricated zero.
     `skillevaluator init-custom-grader ./my-skill --mode custom_only`, or for a
     native Harbor task provide `tests/grader.py`, a top-level `tests/test.sh`,
     or step-local test scripts. A separate verifier with a dedicated image,
-    defined by a `docker_image` in `[verifier.environment]` or by a `Dockerfile`
-    or `docker-compose.yaml` in a step or task `tests/` directory, must have its
+    defined by a `docker_image` in `[verifier.environment]`
+    (`[steps.verifier.environment]` for a step) or by a `Dockerfile` or
+    `docker-compose.yaml` in a step or task `tests/` directory, must have its
     own test script in the `tests/` directory at the level that defines the
     image, because Harbor uploads no tests to it. With a shared verifier, those
     files define no image.

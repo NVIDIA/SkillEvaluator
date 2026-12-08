@@ -70,7 +70,7 @@ matter most:
   otherwise, so a task whose steps each have their own script needs no top-level
   `tests/test.sh`, and staging fails for a step that has neither script. A pass
   with a separate verifier and a dedicated image (a `docker_image` in
-  `[verifier.environment]`, or a `Dockerfile` or `docker-compose.yaml` in
+  `[verifier.environment]` (`[steps.verifier.environment]` for a step), or a `Dockerfile` or `docker-compose.yaml` in
   `tests/`) has no fallback: Harbor uploads no tests to it, so `test.sh` must be
   in the `tests/` directory at the level that defines the image, which is
   `steps/<step-name>/tests/` when the step defines it and the task's `tests/`

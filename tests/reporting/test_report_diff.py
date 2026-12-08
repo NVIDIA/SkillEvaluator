@@ -2643,7 +2643,7 @@ def _run_quality_json(runner: CliRunner, skill_dir: Path, out_dir: Path) -> Path
     return report
 
 
-def test_different_skills_warn_and_fail_on_new_exits_2(tmp_path: Path) -> None:
+def test_different_skills_warn_and_still_compare_under_fail_on_new(tmp_path: Path) -> None:
     runner = CliRunner()
     alpha_dir = _write_minimal_skill(tmp_path / "alpha", "alpha")
     beta_dir = _write_minimal_skill(tmp_path / "beta", "beta")
@@ -2678,11 +2678,8 @@ def test_different_skills_warn_and_fail_on_new_exits_2(tmp_path: Path) -> None:
             str(diff_json),
         ],
     )
-    assert gated.exit_code == 2, gated.output
-    assert (
-        "reports describe different skills, so their findings cannot be compared; "
-        "--fail-on-new needs reports of the same skill"
-    ) in gated.output
+    assert gated.exit_code == 0, gated.output
+    assert "--fail-on-new needs reports of the same skill" not in gated.output
     assert diff.skills_warning in gated.output
     assert diff.skills_warning in json.loads(diff_json.read_text(encoding="utf-8"))["warnings"]
 
@@ -2718,6 +2715,77 @@ def test_same_skill_across_different_checkout_roots_pairs_with_no_skills_warning
     )
     assert gated.exit_code == 0, gated.output
     assert "different skills" not in gated.output
+
+
+def test_plain_folder_rescanned_in_place_compares_when_skill_names_follow_findings(tmp_path: Path) -> None:
+    """A plain folder names its ``skills`` after the files with findings, so a fix can change every name."""
+    runner = CliRunner()
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    email = "Contact jane.doe@northwind-mail.com for access.\n"
+    (docs / "a.md").write_text("# A\n" + email, encoding="utf-8")
+    (docs / "b.md").write_text("# B\n" + email, encoding="utf-8")
+
+    def scan(out: Path) -> Path:
+        result = runner.invoke(cli, ["pii-scan", str(docs), "-r", "json", "-o", str(out)])
+        assert result.exit_code in (0, 1), result.output
+        return out / "skillevaluator-pii.json"
+
+    base_path = scan(tmp_path / "reports-base")
+    (docs / "b.md").write_text("# B\nNo contact details here.\n", encoding="utf-8")
+    new_path = scan(tmp_path / "reports-new")
+
+    base_names = {item["name"] for item in load_report(base_path)["skills"]}
+    new_names = {item["name"] for item in load_report(new_path)["skills"]}
+    assert base_names and new_names
+    assert base_names.isdisjoint(new_names)
+
+    gated = runner.invoke(cli, ["report-diff", str(base_path), str(new_path), "--fail-on-new"])
+    assert gated.exit_code == 0, gated.output
+    assert "0 new, 1 fixed, 1 unchanged" in gated.output
+    assert "reports describe different skills" in gated.output
+
+
+@pytest.mark.parametrize(
+    ("command", "report_file"),
+    [
+        ("pii-scan", "skillevaluator-pii.json"),
+        ("lint-scripts", "skillevaluator-script-lint.json"),
+    ],
+)
+def test_one_skill_checked_out_under_two_folder_names_compares(tmp_path: Path, command: str, report_file: str) -> None:
+    """A single-skill report is named after its folder, so ``base/`` and ``head/`` differ in name only."""
+    fixture = Path(__file__).parents[1] / "fixtures/skills/lookup-code"
+    if command == "pii-scan":
+        fixture = tmp_path / "source"
+        fixture.mkdir()
+        (fixture / "SKILL.md").write_text(
+            "---\nname: lookup\ndescription: Short.\n---\n# Lookup\nMail jane.doe@northwind-mail.com.\n",
+            encoding="utf-8",
+        )
+    base_dir = tmp_path / "base"
+    head_dir = tmp_path / "head"
+    shutil.copytree(fixture, base_dir)
+    shutil.copytree(fixture, head_dir)
+
+    runner = CliRunner()
+    reports: list[Path] = []
+    for checkout in (base_dir, head_dir):
+        out = tmp_path / f"reports-{checkout.name}"
+        scan = runner.invoke(cli, [command, str(checkout), "-r", "json", "-o", str(out)])
+        assert scan.exit_code in (0, 1), scan.output
+        reports.append(out / report_file)
+
+    base_report, head_report = (load_report(path) for path in reports)
+    occurrences = [occ for group in base_report["finding_groups"] for occ in group["occurrences"]]
+    assert occurrences
+
+    diff = diff_reports(base_report, head_report)
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), len(occurrences))
+
+    gated = runner.invoke(cli, ["report-diff", str(reports[0]), str(reports[1]), "--fail-on-new"])
+    assert gated.exit_code == 0, gated.output
+    assert f"0 new, 0 fixed, {len(occurrences)} unchanged" in gated.output
 
 
 def test_missing_or_empty_skills_list_keeps_old_behavior(tmp_path: Path) -> None:

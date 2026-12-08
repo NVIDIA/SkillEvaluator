@@ -57,9 +57,9 @@ def build_report_diff_command(
         Exit 0 unless ``--fail-on-new`` finds a new finding at or above
         ``--min-severity`` (default ``low``). Exit 2 when an input is
         unreadable, not a SkillEvaluator JSON report, or incomplete, or with
-        ``--fail-on-new`` when no validator ran in both reports or the reports
-        describe different skills. A version
-        mismatch warns and still compares.
+        ``--fail-on-new`` when no validator ran in both reports. A version
+        mismatch, or reports whose skill names differ, warns and still
+        compares.
         """
         from skillevaluator.reporting.console_ui import make_view_console
         from skillevaluator.reporting.report_diff import (
@@ -85,11 +85,6 @@ def build_report_diff_command(
             raise _ReportInputError(
                 "no validator ran in both reports, so no finding was compared; "
                 "--fail-on-new needs at least one validator in common"
-            )
-        if fail_on_new and not compared.same_skills:
-            raise _ReportInputError(
-                "reports describe different skills, so their findings cannot be compared; "
-                "--fail-on-new needs reports of the same skill"
             )
         if fail_on_new and any(reaches_threshold(item.severity, threshold) for item in compared.new):
             raise SystemExit(1)

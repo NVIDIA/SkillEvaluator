@@ -26,7 +26,10 @@ whose validators did not run (or were cleanly skipped) in the other report are
 excluded from comparison with a coverage warning. When no validator ran in both
 reports, nothing is comparable and ``comparable`` is false. When both reports
 list skill names in their top-level ``skills`` array and share no name,
-``skills_warning`` is set and ``same_skills`` is false.
+``skills_warning`` is set and ``same_skills`` is false. Skill names are display
+names taken from folder or file names, so this only warns: a skill renamed or
+checked out under another folder name, or a plain folder whose findings moved
+to another file, still compares.
 """
 
 from __future__ import annotations

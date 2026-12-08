@@ -70,12 +70,14 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` (the names are not masked); of the
   selected provider's API key; or it is the user, the password, the
   `user:password` pair or all of a URL with credentials. Shorter values,
-  placeholder keys such as `anything`, JSON numbers and object keys, and
-  URL-encoded, base64 or line-wrapped values are not matched. Failure and
-  exception text is masked before it is cut to its size limit. The marker is
-  `<redacted>` between two `␟` characters, with a third inside the label
-  for a shortest value of 8 to 10 characters. The `_harbor-jobs/` directory
-  kept by `--harbor-keep-jobs` is not masked.
+  placeholder keys such as `anything`, JSON numbers and object keys (a failed
+  judge's metric names excepted), and URL-encoded, base64 or line-wrapped
+  values are not matched. Failure and exception text is masked before it is
+  cut to its size limit, and the recorded results path is left as written. The
+  marker is `<redacted>` between two `␟` characters, with a third inside the
+  label for a shortest value of 8 to 10 characters. The `_harbor-jobs/`
+  directory kept by `--harbor-keep-jobs` is not masked, and a reused baseline
+  arm keeps the files of the earlier run as they were.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

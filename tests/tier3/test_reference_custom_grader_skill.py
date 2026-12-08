@@ -8,6 +8,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from skillevaluator.cli import cli
@@ -60,6 +61,152 @@ def _passage(path: Path, marker: str) -> str:
     start = text.index(marker)
     end = text.find("\n\n", start)
     return text[start : end if end != -1 else None]
+
+
+def _step_local_skill(root: Path, *steps: str, keep_grader: bool = False) -> tuple[Path, Path]:
+    """A native task with the given [[steps]] and no verifier script of its own."""
+    skill = root / "simple"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "skills" / "simple", skill)
+    assert CliRunner().invoke(cli, ["init-harbor-task", str(skill), "--with-config"]).exit_code == 0
+    case = skill / "evals" / "harbor" / "case-001"
+    if keep_grader:
+        (case / "tests" / "test.sh").unlink()
+    else:
+        shutil.rmtree(case / "tests")
+    task_toml = case / "task.toml"
+    task_toml.write_text(
+        task_toml.read_text(encoding="utf-8") + "".join(f'\n[[steps]]\nname = "{name}"\n' for name in steps),
+        encoding="utf-8",
+    )
+    for name in steps:
+        _write(case / "steps" / name / "instruction.md", f"Run step {name}.\n")
+    return skill, case
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _script(label: str) -> str:
+    return f"#!/bin/sh\necho {label}\n"
+
+
+def _stage(skill: Path, tmp_path: Path, name: str, mode: str = "custom_only") -> Path:
+    [staged] = stage_native_harbor_tasks(skill, tmp_path / name, grading_mode=mode)
+    return staged
+
+
+def _warnings(skill: Path) -> list[str]:
+    return [result.message.split(".")[0] for result in validate_harbor_contract(skill) if result.status != "ok"]
+
+
+MISSING_SCRIPT = r"custom_only requires evals/grader\.py or evals/grader\.sh"
+NO_ENTRY_POINT = "No custom grader/test entrypoint found"
+
+
+def test_step_local_verifier_scripts_stage_and_validate_as_the_guides_describe(tmp_path: Path) -> None:
+    from harbor.models.task.config import TaskOS
+    from harbor.models.task.paths import TaskPaths
+
+    # A task whose only verifier script is steps/greet/tests/test.sh: the check warns, --strict exits 1.
+    skill, case = _step_local_skill(tmp_path / "step-only", "greet")
+    _write(case / "steps" / "greet" / "tests" / "test.sh", _script("STEP-LOCAL"))
+    assert _warnings(skill) == [NO_ENTRY_POINT]
+    validate = ["tier3", "validate", str(skill), "--harbor-contract"]
+    assert CliRunner().invoke(cli, validate).exit_code == 0
+    assert CliRunner().invoke(cli, [*validate, "--strict"]).exit_code == 1
+
+    # custom_only resolves the step's own script, so no top-level tests/test.sh is needed or written.
+    staged = _stage(skill, tmp_path, "staged-step-only")
+    assert not (staged / "tests" / "test.sh").exists()
+    assert "STEP-LOCAL" in (staged / "steps" / "greet" / "tests" / "test.sh").read_text(encoding="utf-8")
+    # The other two modes write their own entry point and refuse a non-empty step tests/ directory.
+    for mode in ("default", "default_plus_custom"):
+        with pytest.raises(ValueError, match="step tests overlay"):
+            _stage(skill, tmp_path, f"staged-{mode}", mode)
+
+    # A second step with no script of its own needs the top-level one, and the check cannot tell the difference.
+    task_toml = case / "task.toml"
+    task_toml.write_text(task_toml.read_text(encoding="utf-8") + '\n[[steps]]\nname = "bye"\n', encoding="utf-8")
+    _write(case / "steps" / "bye" / "instruction.md", "Run step bye.\n")
+    assert _warnings(skill) == [NO_ENTRY_POINT]
+    with pytest.raises(FileNotFoundError, match=MISSING_SCRIPT):
+        _stage(skill, tmp_path, "staged-missing-step-script")
+    _write(case / "tests" / "test.sh", _script("TOP-LEVEL"))
+    assert _warnings(skill) == []
+    assert CliRunner().invoke(cli, [*validate, "--strict"]).exit_code == 0
+    staged = _stage(skill, tmp_path, "staged-fallback")
+    paths = TaskPaths(staged)
+    # Harbor's own resolution: the step's script when it has one, the top-level script otherwise.
+    assert (
+        paths.discovered_step_test_path_for("greet", TaskOS.LINUX) == staged / "steps" / "greet" / "tests" / "test.sh"
+    )
+    assert paths.discovered_step_test_path_for("bye", TaskOS.LINUX) is None
+    assert paths.discovered_test_path_for(TaskOS.LINUX) == staged / "tests" / "test.sh"
+
+    # Next to a grader, a step with its own script runs that script instead of the entry point staging writes.
+    skill, case = _step_local_skill(tmp_path / "grader", "greet", keep_grader=True)
+    _write(case / "steps" / "greet" / "tests" / "test.sh", _script("STEP-LOCAL"))
+    assert _warnings(skill) == []
+    staged = _stage(skill, tmp_path, "staged-grader")
+    assert "STEP-LOCAL" in (staged / "steps" / "greet" / "tests" / "test.sh").read_text(encoding="utf-8")
+    assert "custom_grader_runner.py" in (staged / "tests" / "test.sh").read_text(encoding="utf-8")
+
+    # A step with its own verifier image has no fallback: only a test.sh beside its Dockerfile counts.
+    skill, case = _step_local_skill(tmp_path / "step-image", "greet")
+    task_toml = case / "task.toml"
+    task_toml.write_text(
+        task_toml.read_text(encoding="utf-8") + '\n[steps.verifier]\nenvironment_mode = "separate"\n', encoding="utf-8"
+    )
+    _write(case / "steps" / "greet" / "tests" / "Dockerfile", "FROM python:3.12-slim\n")
+    _write(case / "tests" / "test.sh", _script("TOP-LEVEL"))
+    assert _warnings(skill) == []  # the check is quiet although staging rejects this layout
+    with pytest.raises(FileNotFoundError, match=MISSING_SCRIPT):
+        _stage(skill, tmp_path, "staged-step-image-top-script")
+    _write(case / "steps" / "greet" / "tests" / "test.sh", _script("IMAGE-LOCAL"))
+    staged = _stage(skill, tmp_path, "staged-step-image")
+    assert "IMAGE-LOCAL" in (staged / "steps" / "greet" / "tests" / "test.sh").read_text(encoding="utf-8")
+
+    # A task-level verifier image is not satisfied by a step's script either.
+    skill, case = _step_local_skill(tmp_path / "task-image", "greet")
+    task_toml = case / "task.toml"
+    task_toml.write_text(
+        task_toml.read_text(encoding="utf-8").replace("[verifier]\n", '[verifier]\nenvironment_mode = "separate"\n', 1),
+        encoding="utf-8",
+    )
+    _write(case / "tests" / "Dockerfile", "FROM python:3.12-slim\n")
+    _write(case / "steps" / "greet" / "tests" / "test.sh", _script("STEP-LOCAL"))
+    with pytest.raises(FileNotFoundError, match=MISSING_SCRIPT):
+        _stage(skill, tmp_path, "staged-task-image-step-script")
+    _write(case / "tests" / "test.sh", _script("IMAGE-LOCAL"))
+    staged = _stage(skill, tmp_path, "staged-task-image")
+    assert "IMAGE-LOCAL" in (staged / "tests" / "test.sh").read_text(encoding="utf-8")
+
+
+def test_every_guide_states_the_step_local_verifier_rules() -> None:
+    repo = Path(__file__).parents[2]
+    for path, markers in (
+        (SKILL / "SKILL.md", ("Keep `--strict`",)),
+        (repo / "skills/skillevaluator/references/custom-graders.md", ("is a static check",)),
+        (repo / "docs/custom-graders.mdx", ("The check is static.", "The check warns when the task's")),
+    ):
+        passage = " ".join(" ".join(_passage(path, marker).split()) for marker in markers)
+        for phrase in (
+            "a script to resolve for every verifier pass",
+            "a step's pass runs `steps/<step-name>/tests/test.sh` when the step has one and `tests/test.sh` otherwise",
+            "needs no top-level `tests/test.sh`",
+            "staging fails for a step that has neither script",
+            "a non-empty `steps/<step-name>/tests/` directory fails staging",
+            "has no fallback: Harbor uploads no tests to it",
+            "the `tests/` directory that defines the image",
+            "runs that script instead of the entry point staging writes",
+            "it never looks in `steps/<step-name>/tests/`",
+            "`No custom grader/test entrypoint found`, so `--strict` exits `1` for it",
+            "cannot tell a step that has its own script from one that has none",
+            "`grading.mode=custom_only requires evals/grader.py or evals/grader.sh`",
+        ):
+            assert phrase in passage, (path, phrase)
 
 
 def test_every_reserved_metric_name_is_listed_in_the_grader_authoring_text() -> None:

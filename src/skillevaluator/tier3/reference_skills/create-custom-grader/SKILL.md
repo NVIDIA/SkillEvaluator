@@ -119,23 +119,49 @@ grader to replace the default evaluator metrics.
    Keep `--strict` and read every warning. Without it, a grader that never
    writes a reward and a native task with no `instruction.md` print a warning
    and exit `0`. Errors exit `1`: invalid Python, invalid TOML, a missing
-   `task.toml` or `dataset.toml`, or no case directory. The check is static:
-   for a grader it only looks for the text `reward.json` or `reward.txt` and
+   `task.toml` or `dataset.toml`, or no case directory. The check is static: for
+   a grader it only looks for the text `reward.json` or `reward.txt` and
    compiles Python, so run the grader once on a sample and check the reward it
    writes. It does not open the paths listed in `files`; a missing one fails
-   only when a run stages the tasks, so check that every `files` path exists.
-   It compares each native case directory name with the entry IDs in
+   only when a run stages the tasks, so check that every `files` path exists. It
+   compares each native case directory name with the entry IDs in
    `evals/evals.json` and warns when none matches, but a run resolves the final
    case ID from `entry_id` in the `[metadata]` table of `task.toml`, else the
-   directory name, and in
-   `default` and `default_plus_custom` staging fails when no entry has that ID,
-   also after the check passed. Check that ID yourself. It does not require
-   `tests/test.sh` while the task has a `tests/grader.py` or `tests/grader.sh`,
-   because staging writes that entry point. In `custom_only` mode, a task that
-   supplies its own verifier script in place of a grader needs `tests/test.sh`;
-   in `default` and `default_plus_custom`, staging replaces `tests/test.sh`
-   with its own entry point, so a script kept there does not run. The check
-   warns when `tests/` has neither a grader nor `tests/test.sh`.
+   directory name, and in `default` and `default_plus_custom` staging fails when
+   no entry has that ID, also after the check passed. Check that ID yourself. It
+   does not require `tests/test.sh` while the task has a `tests/grader.py` or
+   `tests/grader.sh`, because staging writes that entry point. In `default` and
+   `default_plus_custom`, staging replaces `tests/test.sh` with its own entry
+   point, so a script kept there does not run, and a non-empty
+   `steps/<step-name>/tests/` directory fails staging. In `custom_only` mode, a
+   task that supplies its own verifier script in place of a grader must give
+   Harbor a script to resolve for every verifier pass. A task without
+   `[[steps]]` has one pass, which runs `tests/test.sh`. A task with `[[steps]]`
+   has one pass per step. With a shared verifier, or a separate verifier built
+   from `environment/`, a step's pass runs `steps/<step-name>/tests/test.sh`
+   when the step has one and `tests/test.sh` otherwise, so a task whose steps
+   each have their own script needs no top-level `tests/test.sh`, and staging
+   fails for a step that has neither script. A pass with a dedicated verifier
+   image (a `Dockerfile` or `docker-compose.yaml` in `tests/`, or a
+   `docker_image` in `[verifier.environment]`) has no fallback: Harbor uploads
+   no tests to it, so `test.sh` must be in the `tests/` directory that defines
+   the image, which is `steps/<step-name>/tests/` when the step defines it and
+   the task's `tests/` otherwise. Next to a `tests/grader.py` or
+   `tests/grader.sh`, a step with its own `steps/<step-name>/tests/test.sh` runs
+   that script instead of the entry point staging writes, so the grader does not
+   run for that step unless the script calls it, and neither the check nor
+   staging warns about this. The check warns when the task's `tests/` directory
+   has neither a grader nor `tests/test.sh`, and it never looks in
+   `steps/<step-name>/tests/`. The step-local layout is valid in `custom_only`
+   mode but still gets that warning, `No custom grader/test entrypoint found`,
+   so `--strict` exits `1` for it. The check cannot tell a step that has its own
+   script from one that has none, and it stays quiet for some layouts that
+   staging rejects, such as a step with its own verifier image and a `test.sh`
+   only at the top level. Read the warning as a prompt to list the `[[steps]]`
+   names in `task.toml` and confirm that each resolves a script as described
+   above. A miss is not caught statically: the run fails while staging the tasks
+   with `grading.mode=custom_only requires evals/grader.py or evals/grader.sh`,
+   which asks for a grader although a script is what is missing.
 
 6. Run the deepest practical proof.
    Prefer a real with-skill/baseline run. If services, credentials, GPU, or

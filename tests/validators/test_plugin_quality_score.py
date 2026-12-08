@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 from pathlib import Path
 from typing import Any
@@ -271,13 +272,9 @@ def test_custom_config_overlays_the_packaged_rules(tmp_path):
     custom, custom_provenance = load_plugin_quality_config_with_provenance(config)
     assert custom["correctness"]["name_reserved"]["message"] == packaged["correctness"]["name_reserved"]["message"]
     assert custom["efficiency"] == packaged["efficiency"]
-    assert custom_provenance["digest"] != provenance["digest"] == block_digest(root)
+    assert custom_provenance["digest"] != provenance["digest"] == score(root)["config"]["digest"]
     # The skill config and the plugin config are separate files with separate digests.
     assert provenance["digest"] != load_quality_config_with_provenance()[1]["digest"]
-
-
-def block_digest(root: Path) -> str:
-    return score(root)["config"]["digest"]
 
 
 @pytest.mark.parametrize(
@@ -297,7 +294,7 @@ def block_digest(root: Path) -> str:
 def test_invalid_config_is_a_usage_error(tmp_path, text, problem):
     config = tmp_path / "plugin-quality.yaml"
     config.write_text(text)
-    with pytest.raises(QualityConfigError, match=problem.replace("(", r"\(").replace(")", r"\)")):
+    with pytest.raises(QualityConfigError, match=re.escape(problem)):
         load_plugin_quality_config_with_provenance(config)
     result = CliRunner().invoke(
         cli, ["validate", str(plugin(tmp_path / "plugin")), "--plugin-quality-config", str(config)]

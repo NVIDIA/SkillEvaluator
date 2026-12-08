@@ -564,13 +564,24 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     table below it has its own header, which is not read, so a number in any later row is reported even in a `timestamp`
     column. Those rows are still read cell by cell, as described below. A file that reads as one column, such as a table
     whose words are separated by spaces, is read for headers only when its header is a single word such as `timestamp`;
-    under `name account unix time`, the numbers are reported. A table in another delimiter can also read as several
-    columns, when a name holds the file's own delimiter: so a header cell that holds `;`, `|`, or a tab (a comma too in
-    a `.tsv`) after its blanks are trimmed is never a timestamp or digest header. In a `.csv`,
+    under `name account unix time`, the numbers are reported.
+
+    A table in another delimiter can also read as several columns, when a name holds the file's own delimiter. So a
+    header cell that holds `;`, `|`, or a tab, after its blanks are trimmed, is never a timestamp or digest header in a
+    `.csv` or a `.tsv`, also when it is quoted, and neither is a cell that holds a comma in a `.tsv`. In a `.csv`,
     `Last, First;Timestamp;Account` over `Roe, Jane;1700000000;4532015112830366` is two columns, and the card number is
-    reported, as in a `.txt` file; `Timestamp (UTC)` is still a timestamp header. A table split on spaces whose header
-    has a comma, such as `Last, First Timestamp Account`, is not told apart this way: it reads as two columns, and a
-    number under it is not reported.
+    reported, as in a `.txt` file. `Timestamp (UTC)` is still a timestamp header, and so is a quoted `"Timestamp, UTC"`
+    in a `.csv`, where the comma is the file's own delimiter. A comma in a `.tsv` header cell is a trade-off: a header
+    such as `Timestamp (UTC, microseconds)` is not a timestamp header in a `.tsv`, so the epoch-microsecond values under
+    it are reported as card numbers, rather than risk hiding a card number under a table in another delimiter. Write
+    the header without the comma (`Timestamp (UTC microseconds)`), or accept each reported value with a
+    [PII waiver](#pii-waivers), which needs one entry for each value and line.
+
+    Only those characters are recognized. A table in any other delimiter, such as a colon or spaces, reads as one
+    column, and the header of a one-column file counts only as a single word, so the numbers under
+    `Last First:Timestamp:Account` are reported. When a name in the header of such a table holds a comma, the header
+    reads as two columns, and a number under the cell that holds the timestamp or digest word is not reported:
+    `Last, First:Timestamp:Account` and `Last, First Timestamp Account` are examples.
 
     A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
     delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is
@@ -598,7 +609,9 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Scanning time grows with the size of the file. A row of many decimal columns, such as an embedding matrix, takes
     time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file, also when the row has a soft GPS cue
     (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file name, and
-    no strong cue (`lat`, `lon`, `gps`). Every such row is a finding, and each finding is also written to the reports.
+    no strong cue (`lat`, `lon`, `gps`). The cues alone decide which rows are reported as GPS coordinates, so an
+    embedding table whose text column says `office` or `address` has a finding in each of those rows, and each finding
+    is also written to the reports.
     Measured on one machine, in CPU seconds, for a scan that writes a JSON report only
     (`tier1 --checks pii --no-llm -r json`), a row of 6,400 decimal columns took about 1 s in a file named `emb.csv` and
     in a file named `office_embeddings.csv`, and a file of 10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and

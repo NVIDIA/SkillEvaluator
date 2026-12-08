@@ -347,8 +347,8 @@ class TestPiiGroupingByValue:
             ),
             ("a.csv", f"id,panamaHash\n1,{_CARD}\n", {}),
             ("a.csv", f"id,accountHash\n1,{_CARD}\n", {}),
-            # A header cell that holds another delimiter than the file's own shows a table split on that delimiter, as
-            # in a European .csv with commas in a name: it is no timestamp or digest label, so it hides nothing.
+            # A header cell that holds ";", "|" or a tab shows a table split on that delimiter, as in a European .csv
+            # with commas in a name: it is no timestamp or digest label, so it hides nothing.
             *(
                 ("a.csv", f"Last, First{d}Timestamp{d}{label}\nRoe, Jane{d}1700000000{d}{value}\n", {value: 2})
                 for d in (";", "|", "\t")
@@ -360,14 +360,26 @@ class TestPiiGroupingByValue:
                 ("a.tsv", f"Last\tFirst{d}Timestamp{d}Account\nRoe\tJane{d}1700000000{d}{_CARD}\n", {_CARD: 2})
                 for d in (",", ";", "|")
             ),
-            # Only that cell is refused: another column still counts, and the file's own delimiter in a quoted cell, or
-            # blanks around the label, leave it a label.
+            # Only that cell is refused: another column still counts, and a comma in a quoted cell of a .csv, or blanks
+            # around the label, leave it a label.
             ("a.csv", f"x;y,timestamp\n1;2,{_TS}\n", {}),
             ("a.csv", f'id,"Timestamp, UTC"\n1,{_TS}\n', {}),
-            ("a.tsv", f'id\t"Timestamp\tUTC"\n1\t{_TS}\n', {}),
             ("a.csv", f"id, Timestamp (UTC) \n1,{_TS}\n", {}),
             ("a.tsv", f"id\tTimestamp (UTC)\n1\t{_TS}\n", {}),
-            # A table split on spaces whose first header holds a comma reads as two columns.
+            # A quoted cell that holds one of those characters is refused too, a tab in a .tsv as well as in a .csv.
+            ("a.csv", f'id,"Timestamp\tUTC"\n1,{_TS}\n', {_TS: 2}),
+            ("a.csv", f'id,"Timestamp;UTC"\n1,{_TS}\n', {_TS: 2}),
+            ("a.tsv", f'id\t"Timestamp\tUTC"\n1\t{_TS}\n', {_TS: 2}),
+            ("a.tsv", f'id\t"Timestamp|UTC"\n1\t{_TS}\n', {_TS: 2}),
+            # A comma in a .tsv header cell is refused, so this timestamp is reported; the same header without the comma
+            # is a label.
+            ("a.tsv", f"id\tTimestamp (UTC, microseconds)\n1\t{_TS}\n", {_TS: 2}),
+            ("a.tsv", f"id\tTimestamp (UTC microseconds)\n1\t{_TS}\n", {}),
+            # Only those characters are recognized. A table split on another one reads as one column, whose header
+            # counts only as a single word, and as two when a name in the header holds a comma: the number under the
+            # cell with the word is then not reported.
+            ("a.csv", f"Last First:Timestamp:Account\nRoe Jane:1700000000:{_CARD}\n", {_CARD: 2}),
+            ("a.csv", f"Last, First:Timestamp:Account\nRoe, Jane:1700000000:{_CARD}\n", {}),
             ("a.csv", f"Last, First Timestamp Account\nRoe, Jane 1700000000 {_CARD}\n", {}),
             # Quoting, a byte order mark and a CRLF line end do not change the column.
             ("a.csv", f'"id","timestamp_us"\n"1","{_TS}"\n', {}),

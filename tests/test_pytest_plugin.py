@@ -460,6 +460,31 @@ def test_flag_checks_skills_outside_the_rootdir(pytester: pytest.Pytester, monke
     assert "skill::shared" in result.stdout.str()
 
 
+def test_equals_form_keeps_the_projects_test_selection_for_an_external_skill(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # pytest picks its rootdir and config from the positional-looking arguments
+    # before plugins load, so a spaced ``--skillevaluator ../path`` would widen
+    # it to the common parent. The equals form keeps the project's own config.
+    project = pytester.mkdir("project")
+    _write_skill(pytester.path / "shared-skills", "shared")
+    (project / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n", encoding="utf-8")
+    (project / "tests").mkdir()
+    (project / "tests" / "test_selected.py").write_text("def test_selected():\n    assert True\n", encoding="utf-8")
+    (project / "scratch").mkdir()
+    (project / "scratch" / "test_stray.py").write_text("def test_stray():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    result = _run(pytester, "--skillevaluator=../shared-skills", "-v")
+
+    result.assert_outcomes(passed=2)
+    output = result.stdout.str()
+    assert "test_selected PASSED" in output
+    assert "skill::shared PASSED" in output
+    assert "test_stray" not in output
+    assert f"rootdir: {project}" in output
+
+
 def test_skill_roots_outside_cwd_are_kept(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()

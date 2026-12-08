@@ -19,6 +19,8 @@ All notable changes to SkillEvaluator are documented in this file.
   A missing path or a path with no skills under it is a usage error (exit 4).
   `skillevaluator_paths` adds skill items only to a run that names no test
   paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
+  Pass a skill path outside the project as `--skillevaluator=PATH`, so pytest
+  keeps the project's rootdir and configuration.
   The plugin makes no network or model call, and it collects nothing until
   enabled. Pytest is not a SkillEvaluator dependency. The checks need pytest
   7.2 or newer; on an older pytest, ordinary runs are unchanged and enabling

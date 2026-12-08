@@ -305,6 +305,17 @@ A path that does not exist, or a path with no skills under it, is a usage
 error (pytest exit status 4) rather than an empty run. To rerun one skill,
 select it with `-k <name>`; `skill::<name>` ids are not file paths.
 
+For skills outside the project, such as a sibling checkout, use the equals
+form. Pytest picks its rootdir and configuration file from path-like
+arguments before it loads plugins, so a spaced `--skillevaluator ../shared`
+can move the rootdir to the common parent and skip the project's
+`pytest.ini` or `testpaths`. The equals form keeps the value out of that
+lookup, and the run collects the same tests it would without the flag.
+
+```bash
+pytest --skillevaluator=../shared-skills
+```
+
 You can enable the checks for an ordinary pytest run by setting
 `skillevaluator_paths`. Without that key and without the flag, collection is
 unchanged. Paths on the command line replace the configured list.

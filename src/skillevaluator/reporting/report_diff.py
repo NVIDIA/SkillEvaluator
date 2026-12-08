@@ -255,7 +255,11 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
         key: item for key, item in base_locations.items() if _is_covered(base_validators[key], new_coverage)
     }
     covered_new = {key: item for key, item in new_locations.items() if _is_covered(new_validators[key], base_coverage)}
-    exact = covered_base.keys() & covered_new.keys()
+    exact = {
+        key
+        for key in covered_base.keys() & covered_new.keys()
+        if not _named_apart(covered_base[key].file_path, covered_new[key].file_path)
+    }
     added, removed, moved_pairs = _pair_by_file(
         [covered_base[key] for key in covered_base.keys() - exact],
         [covered_new[key] for key in covered_new.keys() - exact],
@@ -525,6 +529,22 @@ def _checkout_rewrite(
     if not ranked or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
         return None
     return ranked[0][0]
+
+
+_SELF_PATHS = frozenset({".", "./"})
+
+
+def _named_apart(base_path: str | None, new_path: str | None) -> bool:
+    """Whether one location id names two differently named absolute files.
+
+    A standalone scan of one file records its finding at ``.``, which becomes
+    the scanned file (see ``_occurrence``). Two such scans of different files
+    share the location id, so the name, not the id, tells them apart; the same
+    name under another checkout still pairs through the checkout rewrite.
+    """
+    if not _is_absolute(base_path) or not _is_absolute(new_path):
+        return False
+    return PurePosixPath(base_path).name != PurePosixPath(new_path).name
 
 
 def _scan_root_parts(target: str, paths: set[str]) -> tuple[str, ...]:
@@ -866,6 +886,7 @@ def _index_occurrences(
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
     covered_severities, result_group_severities, result_contributors = _result_severities(report, other_coverage)
     stages = _stage_names(report)
+    target = _slashed(_text(report.get("target_path"))) or ""
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
     validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
     for group in report["finding_groups"]:
@@ -895,7 +916,7 @@ def _index_occurrences(
                 covered_severities.get((finding_id, occurrence_id)),
                 result_group_severities.get(finding_id),
             )
-            item = _occurrence(group, finding_id, raw, occurrence_id, severity)
+            item = _occurrence(group, finding_id, raw, occurrence_id, severity, target)
             key = (item.finding_id, item.occurrence_id)
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
@@ -1136,11 +1157,14 @@ def _occurrence(
     raw: dict[str, Any],
     occurrence_id: str,
     severity: str,
+    target: str = "",
 ) -> DiffOccurrence:
     line_number = raw.get("line_number")
     if isinstance(line_number, bool) or not isinstance(line_number, int):
         line_number = None
     file_path = raw.get("file_path")
+    if file_path in _SELF_PATHS and _is_absolute(target):
+        file_path = target.rstrip("/") or target
     suggestion = group.get("suggestion")
     return DiffOccurrence(
         finding_id=finding_id,

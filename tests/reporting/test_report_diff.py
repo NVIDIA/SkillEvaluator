@@ -852,6 +852,37 @@ def test_file_target_path_keeps_the_filename() -> None:
     assert (len(checkout.new), len(checkout.fixed), checkout.unchanged_count) == (0, 0, 1)
 
 
+def test_standalone_single_file_scans_record_the_file_at_dot(tmp_path: Path) -> None:
+    """A real ``pii-scan`` of one file records its findings at ``.``; renaming the file is new and fixed."""
+    text = "# Notes\nCall Jane Doe at +1 415 555 0142 or jane.doe@northwind-mail.com.\n"
+
+    def scan(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        out = tmp_path / "reports" / f"{path.parent.name}-{path.stem}"
+        result = CliRunner().invoke(cli, ["pii-scan", str(path), "-r", "json", "-o", str(out)])
+        assert result.exit_code in (0, 1), result.output
+        report = out / "skillevaluator-pii.json"
+        document = json.loads(report.read_text(encoding="utf-8"))
+        paths = {row.get("file_path") for group in document["finding_groups"] for row in group["occurrences"]}
+        assert paths == {"."}
+        return report
+
+    renamed = CliRunner().invoke(
+        cli,
+        ["report-diff", str(scan(tmp_path / "repo" / "a.md")), str(scan(tmp_path / "repo" / "b.md")), "--fail-on-new"],
+    )
+    assert renamed.exit_code == 1, renamed.output
+    assert "2 new, 2 fixed, 0 unchanged" in renamed.output
+
+    relocated = CliRunner().invoke(
+        cli,
+        ["report-diff", str(scan(tmp_path / "one" / "a.md")), str(scan(tmp_path / "two" / "a.md")), "--fail-on-new"],
+    )
+    assert relocated.exit_code == 0, relocated.output
+    assert "0 new, 0 fixed, 2 unchanged" in relocated.output
+
+
 def _security_document(findings: list[Finding], *, llm: bool) -> dict:
     security = ValidationResult(validator_name="SECURITY")
     for finding in findings:
@@ -1686,9 +1717,7 @@ def test_finished_tier3_results_load(tmp_path: Path, payload: dict[str, str]) ->
 def _big_skill(parent: Path, name: str) -> Path:
     skill = parent / name
     skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text(
-        f'---\nname: {name}\ndescription: "{"a" * 70_000}"\n---\n# Big\n', encoding="utf-8"
-    )
+    (skill / "SKILL.md").write_text(f'---\nname: {name}\ndescription: "{"a" * 70_000}"\n---\n# Big\n', encoding="utf-8")
     return skill
 
 

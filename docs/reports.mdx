@@ -943,7 +943,8 @@ completed run directly:
   partway still shows the steps that ran. Besides common credential shapes,
   these files mask known run credential values of at least eight characters.
   The values come from the selected providers' API keys, approved credential
-  variables resolved through `harbor.runtime_env`, and Harbor's environment.
+  variables forwarded to Harbor (including through `harbor.runtime_env`),
+  and credential-shaped variables in Harbor's environment.
   Environment matching includes names containing `api_key`, `access_key`,
   `auth`, `credential`, `password`, `secret` or `token` (case-insensitive),
   and credential parts extracted from proxy and endpoint URLs. The

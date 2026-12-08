@@ -104,6 +104,7 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_JUDGE_CONTROL_ENV_VARS,
     _VERIFIER_JUDGE_MODEL_ENV_VARS,
     _VERIFIER_RETRY_ENV_VARS,
+    McpSecurityPolicy,
     _native_entry_id,
     _native_verifier_build_contexts,
     _prevalidate_baseline_skill_candidates,
@@ -2934,8 +2935,6 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
         return True
     if not is_sensitive_key(name):
         return False
-    from skillevaluator.tier3.harbor.adapter import McpSecurityPolicy
-
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
@@ -6091,17 +6090,16 @@ def _run_harbor_eval_impl(
     except (EnvironmentBackendError, ValueError) as exc:
         reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail=str(exc)))
         return {"error": [str(exc)]}
-    runtime_secret_values = {value for name, value in configured_runtime_env.items() if is_sensitive_key(name)}
+    approved_names = McpSecurityPolicy.from_environ().allowed_secrets
+    runtime_secret_values: set[str] = set()
     for plan in runtime_plans.values():
-        runtime_secret_values.update(
-            secret_values_from_environment(
-                {
-                    name: value
-                    for name, value in plan.subprocess_env.items()
-                    if name.upper() != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"
-                }
-            )
-        )
+        environment = {
+            name: value
+            for name, value in plan.subprocess_env.items()
+            if name.upper() != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"
+        }
+        runtime_secret_values.update(secret_values_from_environment(environment))
+        runtime_secret_values.update(value for name, value in environment.items() if name in approved_names)
 
     # Probe each exact agent route before reserving output space, building images,
     # or staging tasks. The runtime-preflight module imports runner helpers, so

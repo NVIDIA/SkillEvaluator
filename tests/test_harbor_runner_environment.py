@@ -1242,11 +1242,13 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     launched_task_selectors: dict[str, list[str]] = {}
     collected: dict[str, object] = {}
 
-    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN,SERVICE_KEY")
+    approved_names = "SERVICE_API_TOKEN,SERVICE_KEY,APPROVED_VALUE"
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", approved_names)
+    monkeypatch.setenv("APPROVED_VALUE", "fixture-approved-value")
     monkeypatch.setenv("SERVICE_API_TOKEN", "fixture-api-value")
     monkeypatch.setenv("SERVICE_KEY", "fixture-service-value")
     monkeypatch.setenv("PLAIN_SETTING", "fixture-plain-value")
-    runtime_names = ("SERVICE_API_TOKEN", "SERVICE_KEY", "PLAIN_SETTING")
+    runtime_names = ("SERVICE_API_TOKEN", "SERVICE_KEY", "APPROVED_VALUE", "PLAIN_SETTING")
     configured_env = {name: f"${{{name}}}" for name in runtime_names}
 
     monkeypatch.setenv("LLM_JUDGE_MODEL", "legacy-judge-model")
@@ -1378,11 +1380,15 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     assert launched_task_selectors == {"opencode": ["case-001"], "claude-code": ["case-001"]}
     assert collected["expected_case_ids"] == ["logical-case-001"]
     assert collected["case_id_by_task_selector"] == {"case-001": "logical-case-001"}
-    assert {"provider-key", "fixture-api-value", "fixture-service-value", "fixture-probe-provider"} <= collected[
-        "secret_values"
-    ]
+    assert {
+        "provider-key",
+        "fixture-api-value",
+        "fixture-service-value",
+        "fixture-approved-value",
+        "fixture-probe-provider",
+    } <= collected["secret_values"]
     assert "fixture-probe-provider" not in launched["opencode"][2].values()
-    assert {"SERVICE_API_TOKEN,SERVICE_KEY", "fixture-plain-value"}.isdisjoint(collected["secret_values"])
+    assert {approved_names, "fixture-plain-value"}.isdisjoint(collected["secret_values"])
     assert launched["opencode"][2]["LLM_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["SKILL_EVAL_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["LLM_JUDGE_FALLBACK_MODELS"] == "fallback-one,fallback-two"

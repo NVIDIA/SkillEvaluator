@@ -1754,6 +1754,16 @@ def test_catalog_with_an_unscorable_member_is_refused(tmp_path: Path) -> None:
         load_report(report)
 
 
+def test_ci_docs_describe_unscorable_frontmatter_as_failed() -> None:
+    docs = (Path(__file__).resolve().parents[2] / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
+    rows = {line.split(" | ", 1)[0]: line for line in docs.splitlines() if line.startswith("| `")}
+
+    assert "| `results[].quality_unscored`" in rows
+    assert "`report-diff` exits 2" in rows["| `results[].quality_unscored`"]
+    assert "too large to score, is marked incomplete" not in docs
+    assert "too large to score is not marked incomplete" in docs
+
+
 def test_json_output_escapes_a_surrogate_file_name(tmp_path: Path) -> None:
     base = tmp_path / "before.json"
     new = tmp_path / "after.json"

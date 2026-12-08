@@ -381,6 +381,9 @@ class TestPiiGroupingByValue:
             ("a.csv", f"Last First:Timestamp:Account\nRoe Jane:1700000000:{_CARD}\n", {_CARD: 2}),
             ("a.csv", f"Last, First:Timestamp:Account\nRoe, Jane:1700000000:{_CARD}\n", {}),
             ("a.csv", f"Last, First Timestamp Account\nRoe, Jane 1700000000 {_CARD}\n", {}),
+            # Only a cell that holds a refused character is refused: a comma in a name of a ";" table can leave the label
+            # in a cell of its own.
+            ("a.csv", f"Account;Name, Timestamp\nAcct;Roe, {_CARD}\n", {}),
             # Quoting, a byte order mark and a CRLF line end do not change the column.
             ("a.csv", f'"id","timestamp_us"\n"1","{_TS}"\n', {}),
             ("a.csv", f'name,timestamp\n"Doe, John",{_TS}\n', {}),

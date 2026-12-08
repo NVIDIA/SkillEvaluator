@@ -581,7 +581,9 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     column, and the header of a one-column file counts only as a single word, so the numbers under
     `Last First:Timestamp:Account` are reported. When a name in the header of such a table holds a comma, the header
     reads as two columns, and a number under the cell that holds the timestamp or digest word is not reported:
-    `Last, First:Timestamp:Account` and `Last, First Timestamp Account` are examples.
+    `Last, First:Timestamp:Account` and `Last, First Timestamp Account` are examples. Only a cell that holds one of the
+    recognized characters is refused, so when the comma in a name of a `;` table leaves the label in a cell of its own,
+    as in `Account;Name, Timestamp` in a `.csv`, that cell is a timestamp header and a number under it is not reported.
 
     A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
     delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is

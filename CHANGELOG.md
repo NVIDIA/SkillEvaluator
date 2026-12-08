@@ -80,9 +80,11 @@ All notable changes to SkillEvaluator are documented in this file.
   or spaces, reads as one column, whose header counts only as a single word;
   when a name in its header holds a comma (`Last, First:Timestamp:Account`), it
   reads as two columns, and a number under the timestamp or digest word is not
-  reported. A payment word such as `card` counts also inside a longer word
-  (`creditcard_hash`), and `cc` and `pan` count as whole words (`panHash`). In a
-  row whose columns are known, a phrase such as
+  reported; so is one under a label that the comma in a name of a `;` table
+  leaves in a cell of its own (`Account;Name, Timestamp`). A payment word such
+  as `card` counts also inside a longer word (`creditcard_hash`), and `cc` and
+  `pan` count as whole words (`panHash`). In a row whose columns are known, a
+  phrase such as
   `https://`, `Copyright` or `example` hides a value only when it is in the same
   cell, and a match that joins tab-separated cells is read cell by cell: four
   adjacent four-digit cells of a `.tsv` are not read as a card number, and a

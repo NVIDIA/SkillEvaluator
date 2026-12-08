@@ -230,7 +230,8 @@ class PluginQualityScorer:
                 continue
             if member.path.endswith("#hooks"):
                 continue
-            if member.path != manifest and member.config and "hooks" not in member.config:
+            bare_event_map = "hooks" not in member.config and any(isinstance(v, list) for v in member.config.values())
+            if member.path != manifest and bare_event_map:
                 unwrapped.add(report_text(member.path, 120))
             for event, group, matcher, index, handler in iter_hook_handlers(member.config):
                 if not isinstance(handler, dict):

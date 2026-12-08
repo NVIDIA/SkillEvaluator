@@ -222,7 +222,9 @@ def test_hook_rules_skip_narrowed_handlers_inline_hooks_and_frontmatter_hooks(tm
     root = plugin(
         tmp_path,
         **{
-            CLAUDE: {**MANIFEST, "hooks": hooks()["hooks"]},  # an inline event map needs no wrapper
+            # An inline event map needs no wrapper, and a hooks file without handlers is not an event map.
+            CLAUDE: {**MANIFEST, "hooks": [hooks()["hooks"], "./hooks/later.json"]},
+            "hooks/later.json": {"description": "No handlers yet."},
             "hooks/hooks.json": narrowed,
             "skills/demo/SKILL.md": skill_hooks,
         },

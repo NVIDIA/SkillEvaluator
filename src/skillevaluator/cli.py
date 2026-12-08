@@ -1348,12 +1348,12 @@ def _ensure_autopilot_dataset(
                     if prepare_environment is not None:
                         prepare_environment()
                     _preflight_environment(params, environment_kwargs=environment_kwargs)
-            provider_name, model_name = safe_llm_labels(provider.provider, provider.model)
-            echo(f"Autopilot: generating one case with {provider_name} / {model_name}.")
             from skillevaluator.tier3.generate_dataset import skill_md_truncation_notice
 
-            # Outside the fallback below: an unusable budget setting is an error, not a reason for a template case.
+            # Read before the fallback below: an unusable budget setting is an error, not a reason for a template case.
             skill_md_notice = skill_md_truncation_notice(skill_path)
+            provider_name, model_name = safe_llm_labels(provider.provider, provider.model)
+            echo(f"Autopilot: generating one case with {provider_name} / {model_name}.")
             if skill_md_notice is not None:
                 echo(f"Autopilot: {skill_md_notice}")
 

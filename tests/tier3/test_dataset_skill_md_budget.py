@@ -388,6 +388,7 @@ def test_autopilot_rejects_an_unusable_budget_instead_of_falling_back(tmp_path, 
 
     assert result.exit_code != 0
     assert f"{BUDGET_ENV} must be a whole number of characters from 1 to 1000000" in result.stderr
+    assert "generating one case" not in result.output
     assert "falling back" not in result.output.lower()
     assert autopilot_prompts == []
     assert not (skill / "evals").exists()

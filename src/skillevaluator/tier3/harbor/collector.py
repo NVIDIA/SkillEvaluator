@@ -7068,8 +7068,14 @@ def _job_stats_match_trials(job_dir: Path) -> bool:
         return False
 
 
-def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path, *, passed: bool) -> bool:
-    """Check one failed single-trial launch against its successful fresh attempt; ``passed`` says it passed."""
+def harbor_timeout_job_recovered(
+    failed_job: Path, completed_job: Path, *, passed: bool, allow_transient: bool = True
+) -> bool:
+    """Check one failed single-trial launch against its successful fresh attempt.
+
+    ``passed`` says it passed. ``allow_transient`` is False where a transient failure is not recovered
+    (a run without ``--stop-on-pass``); an agent timeout is recovered either way.
+    """
     failures = _extract_trial_failures(failed_job)
     if (
         len(failures) != 1
@@ -7086,11 +7092,10 @@ def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path, *, passe
         return False
     failed = _read_json(failed_trials[0] / "result.json")
     successful = _read_json(successful_trials[0] / "result.json")
-    return (
-        isinstance(failed, dict)
-        and isinstance(successful, dict)
-        and bool(_recovery_kind(failed, successful, failed_trials[0], passed=passed))
-    )
+    if not isinstance(failed, dict) or not isinstance(successful, dict):
+        return False
+    kind = _recovery_kind(failed, successful, failed_trials[0], passed=passed)
+    return kind is not None and (allow_transient or kind == "AgentTimeoutError")
 
 
 def _recovered_timeout_attempts(

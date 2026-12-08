@@ -522,9 +522,10 @@ def test_runner_does_not_retain_recovered_deadline_as_launch_failure(
     calls, errors = launch_after_failed_attempt(
         tmp_path, monkeypatch, error_type, ERRORED, budgeted=budgeted, stop_on_pass=stop_on_pass
     )
-    # Without --stop-on-pass the collector recovers nothing, so no launch error is dropped either.
+    # Without --stop-on-pass a transient failure is not recovered, so its launch error stays; a timeout's
+    # launch error is dropped as before.
     assert len(calls) == (2 if stop_on_pass else 3)
-    assert len(errors) == (0 if stop_on_pass else 1)
+    assert len(errors) == (0 if stop_on_pass or error_type == "AgentTimeoutError" else 1)
 
 
 def test_recovery_ignores_harbor_job_metrics(tmp_path):

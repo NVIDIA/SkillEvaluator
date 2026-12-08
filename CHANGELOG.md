@@ -215,9 +215,14 @@ All notable changes to SkillEvaluator are documented in this file.
 - The api-caller reference skill's `parse_openapi.py` lists a spec whose
   `info` or `paths` is `null` or not an object, and an operation whose
   `parameters` is `null` or not a list, or whose `requestBody` or body
-  `properties` is a string or a list. Each stopped the run with a traceback. Such `info` reads as missing, such `paths` as no operations,
-  operation `parameters` as none (path-level parameters still apply), a
-  `requestBody` as no body, and `properties` as a schema without properties.
+  `properties` is a string or a list. Each stopped the run with a traceback.
+  Such `info` reads as missing, such `paths` as no operations, operation
+  `parameters` as none (path-level parameters still apply), a `requestBody`
+  as no body, and `properties` as a schema without properties. Non-object
+  items in a `parameters` list are skipped. A spec that is not a JSON object
+  now exits with the usual `Invalid input` error, and a Swagger 2.0 `schemes`
+  list holding a list or an object is treated like one with no HTTP or HTTPS
+  scheme.
 - The Markdown report's Passed count and result headings follow each result's
   status. A completed Tier 3 run with a FAIL verdict, or a graded result with a
   confirmed failure, is no longer counted as both passed and failed or headed

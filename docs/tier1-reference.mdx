@@ -593,7 +593,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     name, and no strong cue (`lat`, `lon`, `gps`): the time then grows with the square of the row width, for every row
     of such a file. Measured on one machine, in CPU seconds, for a scan that writes a JSON report only
     (`tier1 --checks pii --no-llm -r json`), a file named `office_embeddings.csv` took about 1 s longer than the same
-    file named `emb.csv` for a row of 1,600 decimal columns, 4 to 5 s longer for 3,200 columns, 17 to 18 s longer for
+    file named `emb.csv` for a row of 1,600 decimal columns, 4 to 5 s longer for 3,200 columns, 17 to 19 s longer for
     6,400 columns, and about 2 s longer for 10,000 rows of 10 columns. Every such row is a finding, and with the default
     reports (`cli`, `json`, `html`) the 10,000-row file took 15.5 s instead of 3.1 s, because its 10,000 findings are
     also written to the terminal and the HTML report (60,032 lines and 58 MB).

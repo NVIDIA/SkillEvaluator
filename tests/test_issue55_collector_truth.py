@@ -4202,7 +4202,7 @@ def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_
 
 def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path) -> None:
     secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
-    composite = "corp:sk-ddddeeeeffff-2222:tail-99x"  # holds a key shape, which alone would leave its two ends
+    composite = "corp:sk-ddddddddeeee-2222:tail-222"  # holds a key shape, which alone would leave its two ends
     secrets, marker = {secret, composite}, "<redacted>"
     tmp_path = tmp_path / secret  # the value is in every path too: the real output_dir is not rewritten
     tmp_path.mkdir()

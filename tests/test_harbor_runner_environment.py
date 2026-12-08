@@ -1251,8 +1251,8 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN,SERVICE_KEY")
     monkeypatch.setenv("SERVICE_API_TOKEN", "svc-token-aaaabbbb")
     monkeypatch.setenv("SERVICE_KEY", "svc-key-aaaabbbb")
-    monkeypatch.setenv("PLAIN_SETTING", "plain-setting-value")
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxyuser:proxy-pass-1234@proxy.example.com:3128")  # not approved by name
+    monkeypatch.setenv("PLAIN_SETTING", "plain-setting-aaaa")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxyuser:proxy-pass-1111@proxy.example.com:3128")  # not approved by name
     runtime_env = {
         "SERVICE_API_TOKEN": "${SERVICE_API_TOKEN}",
         "SERVICE_KEY": "Bearer ${SERVICE_KEY}",  # the value the agent sees is not the variable's own
@@ -1386,9 +1386,9 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     # names (that variable lists names, and masking those would hide the key-shape masking of `NAME=value`).
     masked_values = set(collected["secret_values"])
     assert {"svc-token-aaaabbbb", "svc-key-aaaabbbb", "Bearer svc-key-aaaabbbb", "provider-key"} <= masked_values
-    assert "proxy-pass-1234" in masked_values  # a credential in the agent's environment that nobody approved by name
+    assert "proxy-pass-1111" in masked_values  # a credential in the agent's environment that nobody approved by name
     assert (
-        not {"plain-setting-value", "SERVICE_API_TOKEN", "SERVICE_KEY", "SERVICE_API_TOKEN,SERVICE_KEY"} & masked_values
+        not {"plain-setting-aaaa", "SERVICE_API_TOKEN", "SERVICE_KEY", "SERVICE_API_TOKEN,SERVICE_KEY"} & masked_values
     )
     log = "SERVICE_API_TOKEN is set\ndebug: SERVICE_API_TOKEN=svc-live-aaabbbcccdddeee (first)\nused svc-key-aaaabbbb\n"
     copy = collector._redacted_artifact_text(tmp_path / "trial.log", log, masked_values)

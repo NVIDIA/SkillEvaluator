@@ -282,6 +282,24 @@ INCOMPLETE_REPORT_CASES = {
         False,
         False,
     ),
+    "scanner-launch-failure": (
+        [
+            (
+                1,
+                payload(
+                    False,
+                    "incomplete",
+                    ["skillspector"],
+                    findings=0,
+                    warning="skillspector execution failed: permission denied",
+                ),
+            )
+        ],
+        1,
+        "incomplete",
+        False,
+        False,
+    ),
     "scanner-not-installed": (
         [
             (
@@ -348,7 +366,7 @@ def test_incomplete_report_only_relaxes_incomplete_scans(tmp_path, capsys, case)
     note = "**Incomplete scans are reported, not enforced** (`incomplete: report`)"
     for name in ("summary.md", "pr-comment.md"):
         assert (note in (reports / name).read_text()) is reported
-    if "not-installed" in case:
+    if "not-installed" in case or case == "scanner-launch-failure":
         assert "a scanner could not be started, so incomplete=report does not apply" in output
 
 
@@ -1005,7 +1023,13 @@ def test_confirmed_failure_and_incomplete_scanner_survive_retained_publication(t
     assert row["incomplete_scans"] == ["semgrep"]
     assert row.get("error") is None
     assert (summary["failed"], summary["incomplete"]) == (1, 0)
+    assert summary["incomplete_coverage"] == 1
+    comment = (reports / "pr-comment.md").read_text()
+    assert "| skills/a | FAIL (incomplete scan) |" in comment
+    assert "Incomplete scanner coverage: semgrep" in comment
     publisher.validate_summary(summary)
+    with pytest.raises(publisher.PublicationError, match="scanner coverage"):
+        publisher.validate_summary({**summary, "incomplete_coverage": 0})
     artifact = io.BytesIO()
     with zipfile.ZipFile(artifact, "w") as archive:
         archive.write(reports / "summary.json", "summary.json")

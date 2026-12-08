@@ -76,7 +76,7 @@ An advisory caller can set `incomplete: report` to stop an incomplete scan from
 failing the job, for example when a scanner reports partial analysis of a
 reference file. The skill does not pass: it stays `INCOMPLETE` in `summary.md`,
 the PR comment and the HTML and JSON reports, and `summary.json` keeps
-`overall_passed: false`, the `incomplete` count and each skill's
+`overall_passed: false`, the `incomplete_coverage` count and each skill's
 `incomplete_scans`. The run adds a workflow warning that names the skills and
 records `incomplete: report` and `incomplete_reported: true` under
 `enforcement` in `summary.json`.
@@ -84,7 +84,9 @@ records `incomplete: report` and `incomplete_reported: true` under
 `incomplete: report` relaxes nothing else. A scanner that could not be started,
 an evaluator error, the scan time limit, and missing or contradictory report
 evidence still fail the job. So does Code Scanning publication of an incomplete
-full scan when `upload-sarif` is enabled. `incomplete: report` with
+full scan when `upload-sarif` is enabled. The resulting workflow failure also
+prevents hosted feedback for the advisory result. The workflow retains its report
+artifacts. `incomplete: report` with
 `enforcement-mode: strict`, and any value other than `fail` or `report`, is
 rejected as a configuration error before the scan starts. The option needs a
 workflow and scanner image from a release that includes it; an older image

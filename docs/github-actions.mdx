@@ -256,15 +256,17 @@ error, 10 warning, and 10 notice annotations per step; see
     summary and PR comment show `INCOMPLETE` with the affected skills and add
     a line saying that incomplete scans are reported, not enforced. The run emits
     a workflow warning naming the skills. `summary.json` keeps
-    `overall_passed: false`, the `incomplete` count and each skill's
-    `incomplete_scans`, and records
+    `overall_passed: false` and each skill's `incomplete_scans`. The
+    `incomplete_coverage` count includes skills that also failed policy. The run records
     `enforcement: {mode: advisory, incomplete: report, incomplete_reported: true}`.
-    Hosted publication and PR comments run for these results.
+    A successful workflow can publish hosted reports and PR comments for these results.
 
     Only incomplete scans are relaxed. A scanner that could not be started,
     an evaluator error, the scan time limit, and missing or malformed
     evidence still fail the job. With `upload-sarif: true`, an incomplete full
-    scan is still not published to Code Scanning and that step fails.
+    scan fails the Code Scanning step. Hosted report publication and PR comments
+    also reject this workflow conclusion for an otherwise valid advisory report.
+    The workflow retains its local report artifacts for inspection.
 
     `incomplete: report` with `enforcement-mode: strict`, or any value other
     than `fail` and `report`, is a configuration error. Pin a workflow and

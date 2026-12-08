@@ -195,6 +195,11 @@ def validate_summary(summary: dict) -> None:
                 raise PublicationError("A skill summary lacks valid severity counts.")
     passed = sum(row["passed"] for row in rows)
     incomplete = sum(row["overall_status"] in {"incomplete", "error"} for row in rows)
+    if "incomplete_coverage" in summary:
+        coverage = summary["incomplete_coverage"]
+        expected = sum(bool(row["incomplete_scans"]) or row["overall_status"] == "incomplete" for row in rows)
+        if not _integer(coverage) or coverage != expected:
+            raise PublicationError("The summary scanner coverage contradicts its skill rows.")
     if (summary["total"], summary["passed"], summary["failed"], summary["incomplete"]) != (
         len(rows),
         passed,

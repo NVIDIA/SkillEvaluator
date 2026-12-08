@@ -89,6 +89,7 @@ INCOMPLETE_WARNING_SKILLS = 10
 SCANNER_UNAVAILABLE_PHRASES = (
     "{scanner} not installed",
     "{scanner} binary not found in path",
+    "{scanner} execution failed:",
     "couldn't download {scanner}",
     "couldn't set up {scanner}",
 )
@@ -294,6 +295,9 @@ def _summary(skills: list[dict], error: str | None = None) -> dict:
         "passed": passed,
         "failed": len(skills) - passed,
         "incomplete": incomplete,
+        "incomplete_coverage": sum(
+            bool(item.get("incomplete_scans")) or item["overall_status"] == "incomplete" for item in skills
+        ),
         "overall_passed": bool(skills) and passed == len(skills) and error is None,
         "overall_status": "error"
         if error

@@ -545,6 +545,12 @@ def _compact_summary(
     lines.append(
         f"{len(models)} {noun} · {counts['PASS']} passed · {counts['FAIL']} failed · {counts['INCOMPLETE']} incomplete"
     )
+    coverage = sum(
+        bool(model["row"].get("incomplete_scans")) or model["row"].get("overall_status") == "incomplete"
+        for model in models
+    )
+    if coverage > counts["INCOMPLETE"]:
+        lines.append(f"**Incomplete scanner coverage:** {coverage} of {len(models)} {noun}.")
     if _dict(summary.get("enforcement")).get("incomplete_reported") is True:
         # The check is green by request; say so next to the counts that are not.
         lines.append(
@@ -557,7 +563,8 @@ def _compact_summary(
             quality = model["quality"][0] if len(model["quality"]) == 1 else {}
             score = _score(quality.get("overall_score"))
             grade = _brief(quality.get("grade"))
-            lines.append(f"| {_brief(model['row'].get('path'), 240)} | {outcome} | {score} / {grade} |")
+            label = "FAIL (incomplete scan)" if outcome == "FAIL" and model["row"].get("incomplete_scans") else outcome
+            lines.append(f"| {_brief(model['row'].get('path'), 240)} | {label} | {score} / {grade} |")
         if len(models) > SUMMARY_SKILL_LIMIT:
             lines.append(f"{len(models) - SUMMARY_SKILL_LIMIT} more skills are listed in the full report.")
     if summary.get("error"):
@@ -574,6 +581,8 @@ def _compact_summary(
         for model in affected[:SUMMARY_SKILL_LIMIT]:
             reason, location, fix = _first_action(model)
             lines.append(f"**{_brief(model['row'].get('path'), 200)}**")
+            if model["skill_status"] == "FAIL" and (scans := _items(model["row"].get("incomplete_scans"))):
+                lines.append(f"Incomplete scanner coverage: {_brief(', '.join(map(str, scans)), 240)}")
             lines.append(f"Problem: {_brief(reason)}")
             if location:
                 lines.append(f"File: {_brief(location, 240)}")

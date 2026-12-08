@@ -26,10 +26,11 @@ caller uses its existing pins until you update them. [Installation](/skills/skil
   CI consumes those cases with paired positive and negative coverage; it does
   not generate them. See [datasets](/skills/skillevaluator/eval-datasets) and
   [agents and runtimes](/skills/skillevaluator/agents-and-sandboxes).
-- **Platform setup:** provide compatible runners and trusted execution/feedback
-  environments. Merge the trusted feedback entrypoint onto the default branch
-  before expecting automatic PR or MR comments. GitLab additionally needs its
-  protected-branch, environment, token and existing-pipeline setup.
+- **Platform setup:** provide compatible runners and trusted execution
+  environments. Automatic PR or MR comments use a trusted feedback
+  entrypoint merged onto the default branch. For GitLab artifact reports with
+  existing includes, use the manual checks setup.
+  [GitLab checks with existing includes](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/all-tiers/README.md#run-checks-with-existing-includes)
 
 ## Setup and retained evidence
 

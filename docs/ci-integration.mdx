@@ -359,6 +359,10 @@ To fail the job when a stage did not run, pick the route for that stage:
 | Tier 3 | Add `--block-on-agent-eval` to `validate`, or run `skillevaluator tier3 ./my-skill`. This is the route for a job that requires Tier 3 to execute | `validate` exits `1` when Tier 3 cannot start, as without an LLM provider or without Docker, and when the skill has no usable `evals/evals.json`. `tier3` exits `1` when the run fails to complete |
 | Tier 2 or Tier 3 requested and not skipped or incomplete, from the saved reports | A `jq` check that names the tier, shown below. It does not show that Tier 3 executed | Exits `1` when a report does not list the tier, or when a result in any report was incomplete or skipped, except the two catalog comparisons that `validate` always records as skipped for a bundle |
 
+Run the check as a step after `validate`. It reads the saved reports for what
+the exit code of `validate` does not show: whether the run requested the tier,
+and whether a result in it was skipped or incomplete.
+
 ```bash title="Fail unless the tier is in every report and no result was skipped or incomplete"
 jq -e -s --arg tier 2 'length > 0 and all(.[]; .gating.tiers[$tier] != null and all(.results[]; .status != "incomplete" and (.skipped != true or .optional_skip == true)))' \
   reports/*/skillevaluator-output-*.json

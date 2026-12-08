@@ -4,7 +4,9 @@
 """The ordinary validation path prepares and runs all three skill tiers."""
 
 import json
+import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,7 @@ TASK_SOURCES = {
     ),
 }
 CATALOG_SKIP = (True, "No local catalog supplied")
+SKIPPED_BY_FLAG = (None, "skipped with --skip")
 TIER3_CANNOT_START = "Docker Compose v2 is required for Tier 3 Docker mode"
 
 
@@ -40,6 +43,26 @@ def _recipe_passes(report: dict, tier: str) -> bool:
         result["status"] != "incomplete" and (result.get("skipped") is not True or result.get("optional_skip") is True)
         for result in report["results"]
     )
+
+
+def _jq_exit_code(report_path: Path, tier: str) -> int | None:
+    """Exit status of the page's own ``jq`` command on one saved report; None when jq is not installed."""
+    jq = shutil.which("jq")
+    if jq is None:
+        return None
+    command = shlex.split(_fenced_block("ci-integration", REQUIRED_TIER_RECIPE).replace("\\\n", " "))
+    # Keep the page's flags and filter; swap in this tier and this report for its collection glob.
+    assert command[:2] == ["jq", "-e"] and command[-1].endswith("skillevaluator-output-*.json"), command
+    command[command.index("--arg") + 2] = tier
+    run = subprocess.run([jq, *command[1:-1], str(report_path)], capture_output=True, text=True, check=False)
+    return run.returncode
+
+
+def _recipe_passes_report(report_path: Path, tier: str) -> bool:
+    """The recipe on one saved report: the transcription decides, and the page's own jq must agree."""
+    passes = _recipe_passes(json.loads(report_path.read_text(encoding="utf-8")), tier)
+    assert _jq_exit_code(report_path, tier) in (None, 0 if passes else 1), report_path
+    return passes
 
 
 def _target(kind: str, root: Path) -> Path:
@@ -307,14 +330,15 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
         args = ["validate", str(skill), "--checks", "schema", *flags, "-r", "json", "--tiers", tiers]
         result = CliRunner().invoke(cli_module.cli, [*args, "-o", str(output_dir)])
         assert result.exit_code == 0, result.output
-        return json.loads(next(output_dir.glob("*.json")).read_text(encoding="utf-8"))
+        return next(output_dir.glob("*.json"))
 
     # A run that never asked for Tier 2 has no gating entry for it, which is what
     # the recipe's `.gating.tiers[$tier] != null` relies on to fail that report.
     tier1_only = run("1", tmp_path / "tier1-only")
-    assert "2" not in tier1_only["gating"]["tiers"]
-    assert not _recipe_passes(tier1_only, "2")
-    report = run("1,2", tmp_path / "reports")
+    assert "2" not in json.loads(tier1_only.read_text(encoding="utf-8"))["gating"]["tiers"]
+    assert not _recipe_passes_report(tier1_only, "2")
+    report_path = run("1,2", tmp_path / "reports")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["overall_status"] == "passed"
     assert (report["total_skipped"], report["total_advisory_skipped"]) == (1, 0)
     [skipped] = [entry for entry in report["results"] if entry["skipped"]]
@@ -323,7 +347,7 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
     # A skipped tier keeps its gating entry, so a key shows that a tier was requested, not that it ran.
     assert report["gating"]["tiers"]["2"]["blocking"] is True
     assert report["publication_status"] == "incomplete"
-    assert not _recipe_passes(report, "2")
+    assert not _recipe_passes_report(report_path, "2")
 
     # The filter must sit in the recipe block: the page's prose also names `total_skipped`.
     recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
@@ -341,6 +365,9 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
         ("bundle", "1,2", False, [], 0, "passed", [CATALOG_SKIP] * 2, 0),
         ("bundle", "1,2", True, [], 0, "passed", [CATALOG_SKIP] * 2, 1),
         ("bundle", "1,2", True, ["--block-on-dedup"], 0, "passed", [CATALOG_SKIP] * 2, 1),
+        # A check left out with --skip is a skipped result, which the check fails; a bundle's catalog skips stay allowed.
+        ("skill", "1,2", False, ["--skip", "quality"], 0, "passed", [SKIPPED_BY_FLAG], 0),
+        ("bundle", "1,2", False, ["--skip", "quality"], 0, "passed", [SKIPPED_BY_FLAG, *[CATALOG_SKIP] * 2], 0),
         # Tier 3 with a task source `validate` cannot use: neither skipped nor incomplete, so the
         # check passes it, and only --block-on-agent-eval fails the run.
         ("empty-evals", "1,3", False, [], 0, "passed", [], 0),
@@ -392,7 +419,7 @@ def test_configured_embedding_provider_outcomes_for_the_required_tier_check(
             "--tiers",
             tiers,
             "--checks",
-            "schema",
+            "schema,quality" if "--skip" in flags else "schema",
             *flags,
             "-r",
             "json",
@@ -402,7 +429,8 @@ def test_configured_embedding_provider_outcomes_for_the_required_tier_check(
     )
 
     assert result.exit_code == exit_code, result.output
-    report = json.loads(next(output_dir.glob("*.json")).read_text(encoding="utf-8"))
+    report_path = next(output_dir.glob("*.json"))
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["overall_status"] == status
     assert report["total_skipped"] == len(skips)
     unfinished = [entry for entry in report["results"] if entry["status"] == "incomplete"]
@@ -414,7 +442,9 @@ def test_configured_embedding_provider_outcomes_for_the_required_tier_check(
     assert [
         (entry.get("optional_skip"), entry["skip_reason"]) for entry in report["results"] if entry["skipped"]
     ] == skips
-    assert _recipe_passes(report, tiers[-1]) is (not incomplete and all(optional is True for optional, _ in skips))
+    assert _recipe_passes_report(report_path, tiers[-1]) is (
+        not incomplete and all(optional is True for optional, _ in skips)
+    )
     recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
     assert REQUIRED_TIER_FILTER in recipe
     if target == "empty-evals":

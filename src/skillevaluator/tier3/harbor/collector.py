@@ -216,7 +216,7 @@ _TRANSIENT_RECOVERY_TYPES = frozenset(
 )
 # An agent log reason that names a credential or model problem, which a later score does not excuse.
 _CONFIGURATION_FAILURE_REASON = re.compile(
-    r"AuthenticationError|Unauthorized|\b40[145]\b|invalid[_ ]api[_ ]key|missing api key|model[_ ]not[_ ]found|NotFoundError",
+    r"AuthenticationError|Unauthorized|\b40[1345]\b|invalid[_ ]api[_ ]key|missing api key|model[_ ]not[_ ]found|NotFoundError",
     re.IGNORECASE,
 )
 

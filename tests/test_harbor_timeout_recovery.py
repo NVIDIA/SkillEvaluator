@@ -337,6 +337,7 @@ PROVIDER_ERROR_LOGS = [
     ("ApiRateLimitError", "opencode.txt", "Missing API key for the provider", "Missing API key", True),
     ("ApiRateLimitError", "opencode.txt", "NotFoundError: no such route", "NotFoundError", True),
     ("ApiRateLimitError", "opencode.txt", "API Error: 401 authentication_error", "API Error: 401", True),
+    ("ApiRateLimitError", "opencode.txt", "API Error: 403 permission_error", "API Error: 403", True),
     ("ApiRateLimitError", "opencode.txt", "model_not_found: no such model", "model_not_found", True),
     ("ApiRateLimitError", "nvidia-build-bridge.log", REQUEST_CAP, "ApiRateLimitError:", True),
     ("AgentTimeoutError", "nvidia-build-bridge.log", REQUEST_CAP, "AgentTimeoutError:", False),

@@ -354,12 +354,18 @@ class TestPiiGroupingByValue:
             parsed.clear()
             cue_texts.clear()
             result = SecurityValidator().validate_pii_only(folder)
-            assert [f for f in result.findings if f.check_name == "credit_cards"] == []
+            # The decimals are coordinate-shaped but have no cue, so they are not reported.
+            assert [f for f in result.findings if f.check_name in ("credit_cards", "gps_coordinates")] == []
             return len(parsed), len(cue_texts)
 
         narrow = reads_for(2)
         assert min(narrow) > 0
         assert reads_for(60) == narrow
+
+        # A cue in the file name keeps the pair.
+        (tmp_path / "gps.csv").write_text("37.774929,-122.419416\n", encoding="utf-8")
+        gps = SecurityValidator().validate_pii_only(tmp_path / "gps.csv")
+        assert [f.line_number for f in gps.findings if f.check_name == "gps_coordinates"] == [1]
 
     def test_delimited_data_is_scanned_outside_evals_and_as_a_file_target(self, tmp_path):
         for folder in ("data", "evals"):

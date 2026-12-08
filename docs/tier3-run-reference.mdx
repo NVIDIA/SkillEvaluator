@@ -292,6 +292,15 @@ provider usage limit, and a failure outside the agent run such as a
 setup or verifier error. For both kinds of recovery the later attempt must be a
 fresh run of the same task with the same checksum and configuration.
 
+A recovered failure uses one of the case's planned attempts and does not get an
+extra launch, so two arms can end with different numbers of scored attempts.
+The pass condition keeps a lost transient attempt from changing a case's
+pass@k, but the overall score and its lift count scored attempts only: a case
+that lost its first attempt to a transient failure and then passed is not
+scored like one whose first attempt scored and failed before it passed. Compare
+each arm's scored and recovered counts in **Attempt Details** when reading the
+lift.
+
 ### Cost and local mode
 
 `--env-mode local` avoids managed cloud-sandbox charges by running the agent

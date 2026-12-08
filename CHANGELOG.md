@@ -87,7 +87,11 @@ All notable changes to SkillEvaluator are documented in this file.
   Every other failure (non-zero agent exit, authentication, model,
   usage-limit, setup or verifier errors) and every run without `--stop-on-pass`
   still fails as before. A baseline with such a recovered failure beside agent
-  timeouts is still not tolerated by `--tolerate-baseline-timeouts`.
+  timeouts is still not tolerated by `--tolerate-baseline-timeouts`. A
+  recovered attempt uses one of the case's planned attempts and is never
+  scored. For a transient failure the pass condition keeps that from changing
+  the case's pass@k, but the overall score and its lift count scored attempts
+  only.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

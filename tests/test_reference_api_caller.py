@@ -280,6 +280,25 @@ def test_specs_with_null_info_or_paths_are_parsed(fields: dict, expected: dict) 
 
 
 @pytest.mark.parametrize(
+    "spec", [None, "openapi", 1, True, [{"paths": {}}]], ids=["null", "string", "number", "boolean", "list"]
+)
+def test_non_object_specs_report_json_errors(
+    spec: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parser = _load_script("parse_openapi")
+    monkeypatch.setattr(parser, "fetch_spec", lambda url: (spec, url))
+    monkeypatch.setattr(sys, "argv", ["parse_openapi.py", "https://example.invalid/openapi.json"])
+
+    with pytest.raises(SystemExit) as exc:
+        parser.main()
+
+    captured = capsys.readouterr()
+    assert exc.value.code == 1
+    assert captured.out == ""
+    assert json.loads(captured.err) == {"error": "Invalid input: OpenAPI spec must be a JSON object"}
+
+
+@pytest.mark.parametrize(
     ("operation", "expected"),
     [
         ({"parameters": None}, None),

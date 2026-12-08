@@ -91,6 +91,8 @@ def parse_request_body(body: dict) -> dict:
 
 def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None = None) -> dict:
     """Parse OpenAPI spec and extract operations."""
+    if not isinstance(spec, dict):
+        raise ValueError("OpenAPI spec must be a JSON object")
     info = spec.get("info")
     if not isinstance(info, dict):
         info = {}
@@ -185,7 +187,7 @@ def main():
 
     # Fetch the spec
     spec, final_url = fetch_spec(spec_url)
-    if "error" in spec:
+    if isinstance(spec, dict) and "error" in spec:
         print(json.dumps(spec, indent=2), file=sys.stderr)
         sys.exit(1)
 

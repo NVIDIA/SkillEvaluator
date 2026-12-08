@@ -859,11 +859,19 @@ def _withheld_attempt_usage(rewards: list[dict[str, Any]]) -> list[dict[str, Any
 
 
 def _load_statistics(agent_dir: Path) -> dict[str, Any]:
-    """Read ``statistics.json`` silently: a missing, oversize, linked or malformed file gives no blocks."""
+    """Read ``statistics.json`` silently: a missing, oversize, linked or malformed file gives no blocks.
+
+    A block the run withheld is stored as an explicit ``null`` and is kept as
+    ``null``; a block an older file never recorded stays absent.
+    """
     raw = _load_bounded_json(agent_dir / "statistics.json", [], artifact="statistics")
     if not isinstance(raw, dict):
         return {}
-    return {field: raw[field] for field in stats.RUN_STATISTICS_FIELDS if isinstance(raw.get(field), dict)}
+    return {
+        field: raw[field]
+        for field in stats.RUN_STATISTICS_FIELDS
+        if isinstance(raw.get(field), dict) or (field in raw and raw[field] is None)
+    }
 
 
 def load_agent_data(

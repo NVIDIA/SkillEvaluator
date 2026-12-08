@@ -114,6 +114,16 @@ def fetch_openapi_spec(spec_url: str) -> tuple[dict | None, str]:
 _HTTP_METHODS = ("get", "post", "put", "delete", "patch")
 
 
+def _encode_query(params: dict) -> str:
+    """URL-encode query parameters, writing non-string values as JSON, lists as repeated keys and dropping nulls."""
+    pairs = []
+    for key, value in params.items():
+        for item in value if isinstance(value, list) else [value]:
+            if item is not None:
+                pairs.append((key, item if isinstance(item, str) else json.dumps(item)))
+    return urlencode(pairs)
+
+
 def find_operation(spec: dict, operation_id: str) -> tuple:
     """Find an operation in the OpenAPI spec by operation ID."""
     paths = spec.get("paths", {})
@@ -173,7 +183,7 @@ def build_url_from_spec(
         name = url_path[leftover + 1 : closing] if closing != -1 else url_path[leftover + 1 :]
         raise ValueError(f"missing path parameter '{name}'")
 
-    return join_url_path(base_url, url_path, query=urlencode(query_params))
+    return join_url_path(base_url, url_path, query=_encode_query(query_params))
 
 
 def _parse_json_argument(value: str | None, label: str, expected_type: type | None = None) -> object | None:
@@ -224,11 +234,9 @@ def main():
 
     # If using direct URL with params, append query parameters
     if url and params and not args.spec:
-        # Check if URL already has query params
-        if "?" in url:
-            url += "&" + urlencode(params)
-        else:
-            url += "?" + urlencode(params)
+        query = _encode_query(params)
+        if query:
+            url += ("&" if "?" in url else "?") + query
 
     # If using OpenAPI spec
     if args.spec and args.operation:

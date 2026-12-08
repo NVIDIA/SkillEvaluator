@@ -56,8 +56,9 @@ def parse_request_body(body: dict) -> dict:
     if not body:
         return None
 
-    content = body.get("content", {})
-    json_content = content.get("application/json", {})
+    content = body.get("content")
+    media = content.get("application/json") if isinstance(content, dict) else None
+    json_content = media if isinstance(media, dict) else {}
     schema = json_content.get("schema", {})
     if isinstance(schema, bool):
         return {"schema": schema}
@@ -66,7 +67,9 @@ def parse_request_body(body: dict) -> dict:
 
     # Extract properties if it's an object
     properties = schema.get("properties", {})
-    required = schema.get("required", [])
+    required = schema.get("required")
+    if not isinstance(required, list):
+        required = []
 
     if properties:
         fields = []
@@ -134,10 +137,11 @@ def parse_spec(spec: dict, filter_path: str | None = None, spec_url: str | None 
                     op["error"] = str(exc)
                 else:
                     op["full_url"] = join_url_path(operation_base_url, path)
+                summary = details.get("summary")
                 op.update(
                     {
                         "operation_id": details.get("operationId", ""),
-                        "summary": details.get("summary", "")[:100],
+                        "summary": summary[:100] if isinstance(summary, str) else "",
                         "parameters": parse_parameters(parameters),
                     }
                 )

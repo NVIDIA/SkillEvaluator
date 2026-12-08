@@ -27,6 +27,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.
 
+- Set `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` to run all-tier GitLab checks
+  and keep report artifacts with existing pipeline includes. The setting
+  skips the trusted MR feedback request job. It needs a template from a
+  release after v1.4.0; older pins ignore it, so use the job override in the
+  setup guide with those.
+  [GitLab setup](ci/templates/all-tiers/README.md#run-checks-with-existing-includes)
+
 - Installed Python distributions can declare plugin dependency source names through
   `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
   and canonical references. Sources without a checkout resolver remain unresolved.
@@ -37,8 +44,26 @@ All notable changes to SkillEvaluator are documented in this file.
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.
 
+- The all-tier GitLab include no longer sets `GIT_DEPTH: 0` and
+  `PYTHON_DOTENV_DISABLED: 1` for the whole pipeline. They now apply only to
+  the SkillEvaluator evaluation jobs. After you update the pin, your other
+  jobs use the project's clone depth and dotenv behavior again; set
+  `GIT_DEPTH: 0` on any job that needs full history.
+
 ### Fixed
 
+- `tier3 validate-grader` reports a Wilson 95% interval that contains an
+  observed rate of 0 or 1. Floating-point rounding could leave a lower bound
+  such as `5.6e-17` above a rate of 0, or an upper bound of
+  `0.9999999999999999` below a rate of 1, in `grader-validation.json`.
+- Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
+  answer instead of silently accepting the first object. A single fenced answer
+  followed by explanatory prose remains accepted.
+- The api-caller reference skill's `call_api.py` sends `--params` booleans as
+  `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
+  and leaves out `null` values, both for `--url` and for an OpenAPI
+  operation's query string. They went out as Python values, `True`, `None` and
+  `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -128,6 +153,12 @@ All notable changes to SkillEvaluator are documented in this file.
   line that starts with a comment marker is skipped (`#` in Python, shell, and
   Ruby, `//` in the other languages); block comments are scanned. Accept a
   reviewed value with `--pii-waivers`.
+- The api-caller reference skill's `parse_openapi.py` lists an operation whose
+  `summary`, request body `content`, `application/json` media type or body
+  schema `required` is `null`. Each stopped the run with a traceback, so no
+  operations were listed. A null summary is listed as `""`, a body with null
+  content as `{"type": "object"}` like a body without content, and a
+  `required` that is not a list marks no field as required.
 - The PII check scans a long line of dot-separated numbers, such as SVG path
   data in a minified bundle, that holds many IPv4-shaped values: a 25 KB line
   takes a few seconds. The time grows with the square of the line length, so a
@@ -209,6 +240,14 @@ All notable changes to SkillEvaluator are documented in this file.
   property, or a property with a null `description`. It stopped with a
   traceback instead, so no operations were listed. A boolean schema is listed
   as `"schema": true` or `"schema": false`, as for parameters.
+- The Markdown report's Passed count and result headings follow each result's
+  status. A completed Tier 3 run with a FAIL verdict, or a graded result with a
+  confirmed failure, is no longer counted as both passed and failed or headed
+  with ✅, and an INCONCLUSIVE Tier 3 run counts as incomplete instead of
+  passed.
+
+- Preserve literal backslashes in POSIX file names in SARIF and JUnit report
+  locations, matching GitHub annotations while retaining Windows-style input support.
 
 ## 1.4.0 - 2026-12-02
 

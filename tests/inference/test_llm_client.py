@@ -1034,28 +1034,17 @@ def _extract_json_reply(monkeypatch: pytest.MonkeyPatch, content: str) -> dict:
 
 class TestExtractJsonFromResponse:
     def test_parses_plain_json(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
-        monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
-        mock_openai = MagicMock()
-        mock_openai.chat.completions.create.return_value.choices = [
-            MagicMock(message=MagicMock(content='{"key": "value"}'))
-        ]
-        with patch("openai.OpenAI", return_value=mock_openai):
-            client = LLMClient()
-            result = client.extract_json_from_response("system", "user")
-        assert result == {"key": "value"}
+        assert _extract_json_reply(monkeypatch, '{"key": "value"}') == {"key": "value"}
 
-    def test_strips_markdown_fences(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
-        monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
-        mock_openai = MagicMock()
-        mock_openai.chat.completions.create.return_value.choices = [
-            MagicMock(message=MagicMock(content='```json\n{"key": "value"}\n```'))
-        ]
-        with patch("openai.OpenAI", return_value=mock_openai):
-            client = LLMClient()
-            result = client.extract_json_from_response("system", "user")
-        assert result == {"key": "value"}
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            pytest.param("", id="fence-only"),
+            pytest.param("\nThe explanation refers to chunks [1] and [2].", id="fence-then-prose"),
+        ],
+    )
+    def test_strips_markdown_fences(self, monkeypatch: pytest.MonkeyPatch, suffix: str) -> None:
+        assert _extract_json_reply(monkeypatch, '```json\n{"key": "value"}\n```' + suffix) == {"key": "value"}
 
     def test_recovers_one_object_surrounded_by_prose(self, monkeypatch: pytest.MonkeyPatch) -> None:
         content = (
@@ -1072,8 +1061,14 @@ class TestExtractJsonFromResponse:
             "suggestion": "Keep both sections.",
         }
 
-    def test_recovers_fenced_object_after_prose_preamble(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        content = 'Here is the result:\n```json\n{"key": "value"}\n```'
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param('Here is the result:\n```json\n{"key": "value"}\n```', id="prose-preamble"),
+            pytest.param('```json\n[{"key": "ignored"}]\n```\n{"key": "value"}', id="fenced-array-then-object"),
+        ],
+    )
+    def test_recovers_fenced_object_after_prose_preamble(self, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
 
         assert _extract_json_reply(monkeypatch, content) == {"key": "value"}
 
@@ -1093,9 +1088,22 @@ class TestExtractJsonFromResponse:
 
         assert _extract_json_reply(monkeypatch, content) == {"key": "value"}
 
-    def test_multiple_embedded_objects_raise(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param('First: {"key": "one"}\nSecond: {"key": "two"}', id="prose"),
+            pytest.param(
+                '```json\n{"verdict": "DUPLICATE"}\n```\nCorrection: {"verdict": "RELATED_BUT_DISTINCT"}',
+                id="object-after-json-fence",
+            ),
+            pytest.param('```\n{"key": "one"}\n```\n{"key": "two"}', id="object-after-plain-fence"),
+            pytest.param('```json {"key": "one"}\n{"key": "two"}\n```', id="object-on-opening-fence-line"),
+            pytest.param('```json\n{"key": "one"}\n```\n```json\n{"key": "two"}\n```', id="two-fences"),
+        ],
+    )
+    def test_multiple_embedded_objects_raise(self, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
         with pytest.raises(LLMClientError, match="found 2 JSON objects; expected exactly one"):
-            _extract_json_reply(monkeypatch, 'First: {"key": "one"}\nSecond: {"key": "two"}')
+            _extract_json_reply(monkeypatch, content)
 
     @pytest.mark.parametrize(
         "container",
@@ -1209,16 +1217,8 @@ class TestExtractJsonFromResponse:
         assert "response_format" not in completion.call_args.kwargs
 
     def test_invalid_json_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
-        monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
-        mock_openai = MagicMock()
-        mock_openai.chat.completions.create.return_value.choices = [
-            MagicMock(message=MagicMock(content="not json at all"))
-        ]
-        with patch("openai.OpenAI", return_value=mock_openai):
-            client = LLMClient()
-            with pytest.raises(LLMClientError, match="invalid JSON"):
-                client.extract_json_from_response("system", "user")
+        with pytest.raises(LLMClientError, match="invalid JSON"):
+            _extract_json_reply(monkeypatch, "not json at all")
 
 
 def _openai_choice_response(content: str | None, *, finish_reason: str = "stop", refusal: str | None = None):

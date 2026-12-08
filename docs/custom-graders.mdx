@@ -350,11 +350,17 @@ skillevaluator tier3 validate ./my-skill --harbor-contract
 Add `--strict` to treat warnings as failures and `--json` for
 machine-readable output.
 
-The check does not open the paths in an entry's `files`, and it does not compare
-native case IDs with `evals/evals.json`. A missing `files` path, or a native
-case ID with no matching entry in `default` or `default_plus_custom` mode, fails
-when a run stages the tasks. Git does not keep empty directories, so give each
-fixture directory at least one file.
+This is a static check. It can flag apparent missing reward output in grader
+source. Run the grader to verify what it writes, and verify that `tests/test.sh`
+exists when the native task supplies its own verifier entry point.
+
+When `evals/evals.json` is present, validation can warn if a native task
+directory has no matching eval entry. Use `--strict` to treat those warnings
+as failures. Staging checks the resolved case ID (`entry_id` in
+`task.toml`’s `[metadata]` section when supplied, otherwise the directory name) against the eval entries in
+`default` and `default_plus_custom` mode. Staging also opens each entry's
+`files` paths. Give each fixture directory at least one file because Git
+does not keep empty directories.
 
 ## Debug retained jobs
 

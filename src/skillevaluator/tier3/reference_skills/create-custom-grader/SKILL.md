@@ -114,14 +114,17 @@ grader to replace the default evaluator metrics.
 
 5. Validate before running.
    ```bash
-   skillevaluator tier3 validate <skill-dir> --harbor-contract
+   skillevaluator tier3 validate <skill-dir> --harbor-contract --strict
    ```
-   It reports invalid Python, a grader that never writes a reward, and missing
-   native task files. It does not open the paths listed in `files` or compare
-   native case IDs with `evals/evals.json`; both fail only when a run stages
-   the tasks, so check them yourself. Every `files` path must exist, and in
-   `default` and `default_plus_custom` each native case ID (`entry_id` in
-   `task.toml`, else the case directory name) must equal an entry `id`.
+   Strict mode fails on errors and warnings. The static checks flag invalid
+   Python, possible missing reward output, and missing native task files.
+   Validation can warn when a native task directory has no matching entry in
+   a present `evals/evals.json`. Staging opens the entry's `files` paths and,
+   in `default` or `default_plus_custom`, checks the resolved case ID
+   (`entry_id` in `task.toml`’s `[metadata]` section when supplied, otherwise
+   the directory name).
+   Check `tests/test.sh` yourself when the task supplies its own verifier entry
+   point. Run the grader to verify that it writes a reward.
 
 6. Run the deepest practical proof.
    Prefer a real with-skill/baseline run. If services, credentials, GPU, or

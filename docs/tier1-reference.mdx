@@ -326,7 +326,7 @@ For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
 | MEDIUM | `mcp_endpoint_private` | An MCP URL points at a private or loopback address that `mcp.allowed_private_hosts` does not list |
 | MEDIUM | `mcp_auto_approve` | An MCP server sets `autoApprove` or `trust: true` |
 | MEDIUM | `mcp_env_code_injection` | An MCP `env` sets `PYTHONPATH` or `NODE_PATH` to a folder outside the plugin root |
-| MEDIUM | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | The same grant in a plugin with a Codex manifest (`.codex-plugin/plugin.json`), where Codex ignores `allowed-tools` |
+| MEDIUM | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | The same grant in a plugin whose only manifest is the Codex manifest (`.codex-plugin/plugin.json`), where Codex ignores `allowed-tools` |
 | LOW | `plugin_agent_unrestricted_bash` | An agent grants plain `Bash` or omits `tools` |
 | LOW | `mcp_field_ignored` | A declaration sets a field, such as `env`, that the wrapper runtime ignores |
 
@@ -344,7 +344,7 @@ Tier 1 classifies each dependency a manifest declares without fetching anything,
 | `external` | Names another repository or marketplace; nothing is fetched | MEDIUM `plugin_dependency_unverified`; advisory |
 | `unresolved` | Could not be classified: the repository is unknown, the reference is malformed or unsafe, or no marketplace lists it | MEDIUM `plugin_dependency_unverified`; advisory |
 
-An `agent_plugin.yaml` reference counts as same-repository only when the plugin sits in a git clone whose top level has an `origin` remote naming a hosted `<owner>/<repo>`. Without that (no git repository, no `origin`, a local-path `origin`, or a `--repo-root` that is not the git top level) every such reference is `unresolved`, and one `plugin_dependency_unverified` finding names the cause. Validate from the clone, or pass `--repo-root` with its top-level folder.
+An `agent_plugin.yaml` reference counts as same-repository only when the plugin sits in a git clone whose top level has an `origin` remote naming a hosted `<owner>/<repo>`. Every such reference is `unresolved` if the Git checkout or hosted `origin` is missing, or if `--repo-root` points to a directory that contains the plugin but sits below the Git top level. One `plugin_dependency_unverified` finding names the cause. An override outside the checkout that does not contain the plugin is ignored, and Tier 1 uses the plugin's enclosing Git checkout. Validate from the clone, or pass its Git top-level directory as `--repo-root`.
 
 ### Dependency audit
 
@@ -370,12 +370,14 @@ The CLI, Markdown and HTML reports, and the `plugin_static` object in the JSON r
 | Section | Shows |
 | --- | --- |
 | Plugin manifests | Each recognized manifest with its type, name and version, and the one Tier 1 selected |
-| Component inventory and support, Component counts | Every skill, rule, MCP server, hook, agent, command, LSP server, output style, monitor and settings file, where it came from, whether it was statically checked, and how many findings it has |
-| Dependency state counts, Dependency resolution | The five states above, and one row per declared dependency with its reason |
+| Component inventory and support, Component counts | Component totals and up to 64 rows showing each retained component's source, static check coverage, and finding count |
+| Dependency state counts, Dependency resolution | Totals for the five states above and up to 64 dependency rows with their reasons |
 | MCP declarations and pinning, MCP pinning totals | Each server's kind, transport and whether its package or image is pinned (`yes`, `no` or `unknown`), and the pinned ratio |
 | Hook static risk | Each hook handler's event, matcher, type, target and risk flags |
 | Static component privileges | Each agent's, command's and skill's grants, model, permission mode and risk flags |
 | Estimated context cost, Context estimates by harness | An estimate of the context each component adds, for Claude Code and Codex in native and wrapper load modes |
+
+The inventory and dependency resolution report how many rows were omitted when their tables are truncated.
 
 The context estimate approximates tokens as characters divided by 4, rounded up for each component, with each CJK or other full-width character counted as 1 token; no tokenizer runs. Always-on cost is what a harness lists up front, such as skill names and descriptions and agent and command descriptions. On-demand cost is the body it loads when a component is used. MCP tool schemas are not known statically, so MCP servers are listed as not counted and the estimate is marked a lower bound. The estimate never changes pass or fail.
 

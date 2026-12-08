@@ -258,7 +258,7 @@ All notable changes to SkillEvaluator are documented in this file.
   Harbor timeouts, the judge time budget and where Harbor stages its tasks and
   jobs. The Metrics Reference says where `token_efficiency` is written, and the
   agent pages name the default agent for every provider. The Tier 1 reference
-  describes the code-integrity rules and the bundle static checks, and the
+  describes the code-integrity rules and plugin static checks, and the
   custom-grader pages list all 22 reserved metric names and point benchmark
   conversion at the bundled `create-custom-grader` skill.
 

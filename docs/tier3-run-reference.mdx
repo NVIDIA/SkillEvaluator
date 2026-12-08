@@ -522,18 +522,20 @@ verifier clock; see
 [Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
 before you lower the multiplier. Claude Code also stops each shell command at a
 limit of its own, which `BASH_DEFAULT_TIMEOUT_MS` raises; see
-[Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#supported-agents).
+[Claude Code execution settings](/skills/skillevaluator/agents-and-sandboxes#claude-code-execution-settings).
 
 Every generated case gets the same budgets: a `timeout_sec` key on an
 `evals.json` entry has no effect on them, and `evals/config.yml` has no per-case
 timeout. A native Harbor task keeps the timeouts in its own `task.toml`, and the
-multiplier scales them in the same way. A native task that sets no
-`[agent] timeout_sec` has no agent limit at all, so no multiplier changes it,
-and one that sets no `[verifier] timeout_sec` is graded under Harbor's default of
-600 seconds. A `tier3 evaluate` run you start yourself has no limit on the whole
-run beyond these clocks, except the one that
+multiplier scales the applicable timeouts, including native step overrides.
+If neither the task nor the step sets an agent timeout, the agent phase
+has no limit. If neither sets a verifier timeout, Harbor defaults to 600
+seconds before the multiplier. For non-GKE Vertex AI OpenAPI runs using
+Application Default Credentials (ADC),
 [`SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC`](/skills/skillevaluator/environment-variables#live-evaluation-tier-3)
-sets for short-lived Google credentials. The CI workflows from
+caps each Harbor subprocess, subject to the remaining credential lifetime.
+A standalone `tier3 evaluate` command does not impose one deadline across all
+arms and attempts. The CI workflows from
 `skillevaluator ci init --tiers 1,2,3` also stop the evaluator at their
 `--timeout-minutes` limit, less a reserve; see
 [ci init](/skills/skillevaluator/cli-reference#ci-init).

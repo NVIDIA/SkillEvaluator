@@ -47,8 +47,13 @@ matter most:
   `/workspace/input/`. Keep reference answers and answer keys out of every staged
   path; hold them in the grader or in the eval entry, which the grader reads as
   `/tests/entry.json`.
-- `tier3 validate --harbor-contract` does not open `files` paths or compare
-  native case IDs with `evals/evals.json`. A missing `files` path, or a native
-  case ID with no entry `id` in `default` or `default_plus_custom`, fails when a
-  run stages the tasks, so check both yourself. Git does not keep empty
-  directories, so give each fixture directory at least one file.
+- `tier3 validate --harbor-contract --strict` runs static checks. It can warn
+  when a native task directory has no matching entry in a present
+  `evals/evals.json`. Staging uses the resolved case ID (`entry_id` in `task.toml`’s
+  `[metadata]` section when supplied, otherwise the directory name) and requires a
+  matching eval entry in `default` and `default_plus_custom`. Staging also
+  checks `files` paths. Give each fixture directory at least one file because
+  Git does not keep empty directories.
+- Verify `tests/test.sh` if the native task provides its own verifier entry
+  point. Run the grader to verify reward output, since validation reads its
+  source without executing it.

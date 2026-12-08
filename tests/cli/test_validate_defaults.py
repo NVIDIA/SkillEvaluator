@@ -4,6 +4,9 @@
 """The ordinary validation path prepares and runs all three skill tiers."""
 
 import json
+import shlex
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,10 +16,10 @@ from tests.test_docs_guides import _fenced_block
 from skillevaluator import cli as cli_module
 from skillevaluator.models.result import ValidationResult
 
-REQUIRED_TIER_RECIPE = "Fail unless the tier is in every report and nothing was skipped or incomplete"
+REQUIRED_TIER_RECIPE = "Check the requested tier and report result statuses"
 REQUIRED_TIER_FILTER = (
-    "length > 0 and all(.[]; .gating.tiers[$tier] != null and .total_skipped == 0"
-    ' and all(.results[]; .status != "incomplete"))'
+    'length > 0 and all(.[]; .gating.tiers[$tier] != null and all(.results[]; .status != "incomplete"'
+    " and (.skipped != true or .optional_skip == true)))"
 )
 
 
@@ -278,7 +281,7 @@ def test_keyless_tier2_skip_passes_the_gate_and_is_recorded(monkeypatch, tmp_pat
     assert report["gating"]["tiers"]["2"]["blocking"] is True
     assert report["publication_status"] == "incomplete"
 
-    # The predicates must sit in the recipe block: the prose also says `.total_skipped == 0`.
+    # Pin the executable recipe instead of matching its surrounding explanation.
     recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
     assert f"jq -e -s --arg tier 2 '{REQUIRED_TIER_FILTER}'" in recipe
     docs = (Path(__file__).parents[2] / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
@@ -323,3 +326,53 @@ def test_rejected_embedding_key_is_incomplete_not_skipped(monkeypatch, tmp_path,
     # An incomplete Tier 2 keeps its gating entry too, as the page says.
     assert "2" in report["gating"]["tiers"]
     assert REQUIRED_TIER_FILTER in _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
+
+
+def test_required_tier_recipe_checks_real_bundle_reports(monkeypatch, tmp_path):
+    from tests.tier2.test_public_plugin_dispatch import make_plugin
+
+    from skillevaluator.deduplication.intra_skill import intra_skill_validator
+
+    jq = shutil.which("jq")
+    if jq is None:
+        pytest.skip("jq is needed to execute the documented CI recipe")
+
+    bundle = make_plugin(tmp_path / "bundle")
+    member = bundle / "skills" / "demo-member" / "SKILL.md"
+    fixture = Path(__file__).parent.parent / "fixtures" / "skills" / "simple" / "SKILL.md"
+    member.write_text(
+        fixture.read_text(encoding="utf-8").replace("name: simple", "name: demo-member"), encoding="utf-8"
+    )
+
+    class DistinctEmbedding:
+        def __init__(self, **_kwargs):
+            pass
+
+        def embed(self, texts):
+            return [[float(i == j) for j in range(len(texts))] for i in range(len(texts))]
+
+    monkeypatch.setenv("SKILL_EVAL_EMBEDDING_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("SKILL_EVAL_EMBEDDING_API_KEY", "test-not-a-key")
+    monkeypatch.setenv("SKILL_EVAL_EMBEDDING_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setattr(intra_skill_validator, "EmbeddingClient", DistinctEmbedding)
+    recipe = _fenced_block("ci-integration", REQUIRED_TIER_RECIPE)
+    # Use the documented command and substitute the actual bundle report path for its collection glob.
+    argv = shlex.split(recipe.replace("\\\n", ""))
+    assert argv[0] == "jq"
+
+    common_args = ["validate", str(bundle), "--checks", "schema,quality", "-r", "json"]
+    for label, options, expected in [
+        ("completed", ["--tiers", "1,2"], 0),
+        ("tier-not-requested", ["--tiers", "1"], 1),
+        ("check-explicitly-skipped", ["--tiers", "1,2", "--skip", "quality"], 1),
+    ]:
+        output = tmp_path / label
+        result = CliRunner().invoke(cli_module.cli, [*common_args, *options, "-o", str(output)])
+        assert result.exit_code == 0, result.output
+        [report] = output.glob("skillevaluator-output-*.json")
+        document = json.loads(report.read_text(encoding="utf-8"))
+        if label == "completed":
+            assert len([entry for entry in document["results"] if entry.get("optional_skip")]) == 2
+            assert not any(entry["status"] == "incomplete" for entry in document["results"])
+        gate = subprocess.run([jq, *argv[1:-1], str(report)], capture_output=True, text=True, check=False)
+        assert gate.returncode == expected, (label, gate.stdout, gate.stderr)

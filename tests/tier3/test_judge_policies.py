@@ -341,29 +341,22 @@ def test_strict_availability_moves_on_only_after_one_retry(verifier, monkeypatch
     assert requested == [PRIMARY, PRIMARY, "family/backup"]
 
 
-def test_strict_connection_failure_moves_on_after_one_retry(verifier, monkeypatch):
-    strict(monkeypatch)
-    refused = urllib.error.URLError(ConnectionRefusedError("connection refused"))
-    requested = replay(verifier, monkeypatch, [refused, refused, completion("judged")])
-
-    assert verifier.call_public_llm("prompt") == ("judged", None)
-    assert requested == [PRIMARY, PRIMARY, "family/backup"]
-
-
 @pytest.mark.parametrize("recovers", [True, False], ids=["recovers", "moves-on"])
 @pytest.mark.parametrize(
-    "cut_off",
+    "failure",
     [
+        lambda: urllib.error.URLError(ConnectionRefusedError("connection refused")),
         lambda: http.client.IncompleteRead(b'{"choices"', 40),
         lambda: http.client.BadStatusLine("HTTP/1.1 429 content filter"),
         lambda: io.BytesIO(b'{"choices": [{"mess'),
         lambda: ConnectionResetError("Connection reset by peer"),
     ],
-    ids=["incomplete-read", "bad-status-line", "json-cut-off", "connection-reset"],
+    ids=["connection-refused", "incomplete-read", "bad-status-line", "json-cut-off", "connection-reset"],
 )
-def test_strict_counts_a_cut_off_reply_as_a_retried_request(verifier, monkeypatch, cut_off, recovers):
+def test_strict_connection_failure_moves_on_after_one_retry(verifier, monkeypatch, failure, recovers):
+    """A cut-off reply or an unreadable status line is a connection failure: one retry, then the next model."""
     strict(monkeypatch)
-    outcomes = [cut_off(), completion("judged")] if recovers else [cut_off(), cut_off(), completion("judged")]
+    outcomes = [failure(), completion("judged")] if recovers else [failure(), failure(), completion("judged")]
     requested = replay(verifier, monkeypatch, outcomes)
 
     assert verifier.call_public_llm("prompt") == ("judged", None)

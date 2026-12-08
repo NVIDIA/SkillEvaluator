@@ -18,12 +18,12 @@
 # listed under not_applicable and subtract nothing.
 
 correctness:
-  # error. The selected manifest cannot be read, or the schema check reported a field
-  # problem that makes the client refuse the plugin.
+  # error. The manifest cannot be read, uses the wrong client path spelling, or
+  # has a schema field problem that makes the client refuse the plugin.
   manifest_invalid:
     points: 15
     message: "Manifest fails the schema check"
-    suggestion: "Fix the manifest fields the schema check reports"
+    suggestion: "Fix the manifest path or contents as reported by the schema check"
   # error. The manifest declares a component path that does not exist in the plugin.
   component_path_missing:
     points: 15
@@ -126,12 +126,12 @@ reliability:
     headings: ["## Limitations", "## Known Limitations", "## Troubleshooting", "## Common Issues", "## FAQ"]
 
 efficiency:
-  # The static estimate of the text the plugin adds to every session is above max_tokens.
+  # The static estimate of the plugin's own always-on text is above max_tokens.
   # The finding appends the estimate and the limit to the message.
   context_cost_high:
     points: 15
     message: "High always-on context cost"
-    suggestion: "Shorten skill, command and agent descriptions, and move fixed text out of session hooks"
+    suggestion: "Reduce always-on text in commands, agents and session hooks"
     max_tokens: 5000
   # A hook on one of the events has no matcher, or the matcher "", "*" or ".*", and no "if"
   # condition, so it runs on every tool call.

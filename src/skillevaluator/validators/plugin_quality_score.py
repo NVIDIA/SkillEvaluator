@@ -22,6 +22,7 @@ from skillevaluator.constants import (
     PLUGIN_CONTAINED_MANIFEST_TYPE,
     PLUGIN_OPENCLAW_MANIFEST_TYPE,
     QUALITY_DEFAULT_MIN_SCORE,
+    SKILL_MANIFEST_VARIANTS,
 )
 from skillevaluator.models.quality import PluginQualityScoreResult
 from skillevaluator.models.result import Finding, Severity
@@ -48,6 +49,9 @@ README_RULES = ("readme_missing", "readme_limitations_missing")
 # Matchers that select every tool, besides a missing one.
 _MATCH_ALL = frozenset({"", "*", ".*"})
 _BLOCKING = (Severity.CRITICAL, Severity.HIGH)
+_MANIFEST_STRUCTURE_CHECKS = frozenset(
+    {"manifest_unreadable", "plugin_manifest_unreadable", "manifest_case_variant", "plugin_component_path_style"}
+)
 _MAX_LISTED = 3
 
 
@@ -111,7 +115,18 @@ class PluginQualityScorer:
         else:
             result.not_applicable.extend(HOOK_RULES)
         budget = self.config["efficiency"]["context_cost_high"]
-        tokens = inventory.context_cost().get("always_on_tokens", 0)
+        # Keep the package-wide estimate intact. This score excludes bundled skills and their own hooks.
+        skill_hooks = {
+            f"{PurePosixPath(member.path, filename)}#hooks"
+            for member in inventory.selected_skills
+            if member.path is not None
+            for filename in SKILL_MANIFEST_VARIANTS
+        }
+        tokens = sum(
+            row["always_on_tokens"]
+            for row in inventory.context_cost()["by_component"]
+            if row["type"] != "skill" and not (row["type"] == "hook" and row["name"] in skill_hooks)
+        )
         if tokens > budget["max_tokens"]:
             self._deduct(result, "context_cost_high", f"~{tokens} estimated tokens, maximum {budget['max_tokens']}")
         return {
@@ -144,7 +159,9 @@ class PluginQualityScorer:
         entry: dict[str, Any],
         name: str,
     ) -> None:
-        schema = [f for f in findings if f.check_name.startswith("schema:") or f.check_name == "manifest_unreadable"]
+        schema = [
+            f for f in findings if f.check_name.startswith("schema:") or f.check_name in _MANIFEST_STRUCTURE_CHECKS
+        ]
         refused = {f.check_name for f in schema if f.severity in _BLOCKING}
         if refused:
             self._deduct(result, "manifest_invalid", _listed(refused))

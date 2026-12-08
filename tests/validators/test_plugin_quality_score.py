@@ -107,6 +107,48 @@ def test_clean_plugin_scores_100_with_the_skill_weights(tmp_path):
     assert block["config"]["source"] == "packaged" and block["config"]["digest"].startswith("sha256:")
 
 
+@pytest.mark.parametrize("with_hook", [False, True])
+def test_plugin_context_budget_excludes_bundled_skill(tmp_path, with_hook):
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text("efficiency:\n  context_cost_high:\n    max_tokens: 5\n", encoding="utf-8")
+    minimal = {"commands/format.md": None, "agents/reviewer.md": None}
+    unbundled = plugin(tmp_path / "unbundled", **minimal)
+    skill = SKILL
+    if with_hook:
+        skill = skill.replace(
+            "\n---\n# Demo",
+            "\nhooks:\n  UserPromptSubmit:\n    - hooks:\n        - type: command\n"
+            "          command: echo Formatting guidance for source files\n---\n# Demo",
+        )
+    bundled = plugin(tmp_path / "bundled", **minimal, **{"skills/demo/SKILL.md": skill})
+
+    inventory = plugin_inventory_for_root(bundled)
+    assert inventory is not None
+    package_context = inventory.context_cost()
+    assert package_context["always_on_tokens"] > 5
+    if with_hook:
+        assert any(row["type"] == "hook" and row["always_on_tokens"] > 5 for row in package_context["by_component"])
+    assert score(bundled, config) == score(unbundled, config)
+
+
+@pytest.mark.parametrize(
+    ("changes", "check_name"),
+    [
+        ({CLAUDE: None, ".claude-plugin/Plugin.json": MANIFEST}, "manifest_case_variant"),
+        ({CLAUDE: {**MANIFEST, "commands": ["commands/format.md"]}}, "plugin_component_path_style"),
+    ],
+)
+def test_structural_plugin_manifest_failure_gets_a_manifest_invalid_deduction(tmp_path, changes, check_name):
+    root = plugin(tmp_path, **changes)
+    results = run_public_plugin_validation(root, checks="schema,quality")
+
+    assert not results[0].passed
+    assert any(finding.check_name == check_name for finding in results[0].findings)
+    block = results[0].metadata["plugin_quality"]
+    assert fired(block)["manifest_invalid"] == ("correctness", 15, "error")
+    assert block["error_rules"] == ["manifest_invalid"]
+
+
 # One change to the clean plugin per rule: (changed files, rule, dimension, points, severity).
 RULE_CASES = [
     ({CLAUDE: {**MANIFEST, "name": "demo tools"}}, "manifest_invalid", "correctness", 15, "error"),

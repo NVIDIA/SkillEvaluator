@@ -789,7 +789,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     | Category | Rule | Points | Deducted when |
     | --- | --- | --- | --- |
-    | Correctness | `manifest_invalid` (error) | 15 | The manifest cannot be read, or the schema check reports a field problem that makes the client refuse the plugin |
+    | Correctness | `manifest_invalid` (error) | 15 | The manifest cannot be read, its path spelling differs from the client path, or a field such as a component path uses a format the client rejects |
     | Correctness | `component_path_missing` (error) | 15 | The manifest declares a component path that does not exist in the plugin |
     | Correctness | `component_path_outside_root` | 15 | The manifest declares a component path that is absolute or leaves the plugin root |
     | Correctness | `name_format` | 15 | The schema check reports a name the client accepts but advises against, such as a name that is not kebab-case |
@@ -806,7 +806,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | Discoverability | `readme_missing` | 10 | The plugin root has no README file |
     | Reliability | `hook_timeout_missing` | 5 | A command hook sets no `timeout` |
     | Reliability | `readme_limitations_missing` | 5 | The Markdown README has none of `## Limitations`, `## Known Limitations`, `## Troubleshooting`, `## Common Issues` or `## FAQ` |
-    | Efficiency | `context_cost_high` | 15 | The static estimate of the text the plugin adds to every session is above 5,000 tokens |
+    | Efficiency | `context_cost_high` | 15 | The plugin's own always-on text exceeds an estimated 5,000 tokens. The estimate for this rule excludes bundled skills and their hooks |
     | Efficiency | `hook_matcher_broad` | 10 | A `PreToolUse` or `PostToolUse` hook has no matcher (or `""`, `"*"`, `".*"`) and no `if` condition, so it runs on every tool call |
 
     A rule deducts its points once, however many places it fires in; the message names up to three of them. The description comes from the manifest, or from the marketplace entry when the manifest has none. The hook rules read hooks files and inline manifest hooks of a Claude Code manifest (`.claude-plugin/plugin.json`). For a manifest of another client they are listed under `not_applicable` and deduct nothing, as is `author_missing` for an OpenClaw manifest, which has no author field. Hooks in the frontmatter of a skill or command are not scored.

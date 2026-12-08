@@ -52,7 +52,11 @@ matter most:
   compiles Python, so run the grader on a sample to see the reward it writes. It
   does not open `files` paths, and a missing `files` path fails when a run stages
   the tasks. Git does not keep empty directories, so give each fixture directory
-  at least one file.
+  at least one file. It does not require `tests/test.sh`: with a
+  `tests/grader.py` or `tests/grader.sh` in the task, staging writes that entry
+  point, so a task without it still prints `all checks passed`. A task that
+  supplies its own verifier script in place of a grader needs `tests/test.sh`, and
+  the check warns when `tests/` has neither.
 - For native tasks, the check compares each case directory name with the entry
   IDs in `evals/evals.json` and warns about a directory that has none, unless
   `dataset.toml` lists a task named `nvidia/<directory>`. It is a warning, so

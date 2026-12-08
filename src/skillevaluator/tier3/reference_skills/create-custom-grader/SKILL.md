@@ -128,7 +128,11 @@ grader to replace the default evaluator metrics.
    `evals/evals.json` and warns when none matches, but a run resolves the final
    case ID from `entry_id` in `task.toml`, else the directory name, and in
    `default` and `default_plus_custom` staging fails when no entry has that ID,
-   also after the check passed. Check that ID yourself.
+   also after the check passed. Check that ID yourself. It does not require
+   `tests/test.sh` while the task has a `tests/grader.py` or `tests/grader.sh`,
+   because staging writes that entry point; a task that supplies its own
+   verifier script in place of a grader needs `tests/test.sh`, and the check
+   warns when `tests/` has neither.
 
 6. Run the deepest practical proof.
    Prefer a real with-skill/baseline run. If services, credentials, GPU, or

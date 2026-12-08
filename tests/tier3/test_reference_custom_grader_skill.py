@@ -5,19 +5,48 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+
+from click.testing import CliRunner
+
+from skillevaluator.cli import cli
+from skillevaluator.tier3.evals_spec import validate_harbor_contract
+from skillevaluator.tier3.harbor.adapter import stage_native_harbor_tasks
 
 SKILL = Path(__file__).parents[2] / "src/skillevaluator/tier3/reference_skills/create-custom-grader"
 SKILL_TEXT = (SKILL / "SKILL.md").read_text(encoding="utf-8")
 EVALS_TEXT = (SKILL / "evals" / "evals.json").read_text(encoding="utf-8")
 
 
-def test_every_command_that_names_the_contract_flag_is_a_tier3_validate_command() -> None:
+def test_every_command_that_names_the_contract_flag_is_a_tier3_validate_command(tmp_path: Path) -> None:
     # Only `tier3 validate` has --harbor-contract; `validate` rejects it as an unknown option.
     lines = [line for line in (SKILL_TEXT + "\n" + EVALS_TEXT).splitlines() if "--harbor-contract" in line]
 
     assert lines
     assert all("tier3 validate" in line for line in lines), lines
+
+    # What the command does with tests/test.sh, as the three texts that describe it say: a task with a grader
+    # passes without it (staging writes it), and a task with neither a grader nor test.sh gets a warning.
+    skill = tmp_path / "simple"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "skills" / "simple", skill)
+    assert CliRunner().invoke(cli, ["init-harbor-task", str(skill), "--with-config"]).exit_code == 0
+    tests = skill / "evals" / "harbor" / "case-001" / "tests"
+    (tests / "test.sh").unlink()
+    assert {result.status for result in validate_harbor_contract(skill)} == {"ok"}
+    for mode in ("default", "custom_only", "default_plus_custom"):
+        [staged] = stage_native_harbor_tasks(skill, tmp_path / f"staged-{mode}", grading_mode=mode)
+        assert (staged / "tests" / "test.sh").is_file(), mode
+    (tests / "grader.py").unlink()
+    assert [result.status for result in validate_harbor_contract(skill) if result.status != "ok"] == ["warning"]
+    repo = Path(__file__).parents[2]
+    for path, marker in (
+        (SKILL / "SKILL.md", "Keep `--strict`"),
+        (repo / "skills/skillevaluator/references/custom-graders.md", "is a static check"),
+        (repo / "docs/custom-graders.mdx", "The check is static."),
+    ):
+        passage = " ".join(_passage(path, marker).split())
+        assert "does not require `tests/test.sh`" in passage, path
 
 
 def _passage(path: Path, marker: str) -> str:

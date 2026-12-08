@@ -254,8 +254,8 @@ def test_recovery_rejects_ambiguous_or_different_execution(tmp_path, error_type,
     failed_job = native_attempt(tmp_path, 1, error_type=error_type)
     passed_job = native_attempt(tmp_path, 2)
     failed_trial = next(failed_job.glob("*/result.json")).parent
-    failed = json.loads((failed_trial / "result.json").read_text())
-    passed = json.loads(next(passed_job.glob("*/result.json")).read_text())
+    failed = json.loads((failed_trial / "result.json").read_text(encoding="utf-8"))
+    passed = json.loads(next(passed_job.glob("*/result.json")).read_text(encoding="utf-8"))
     later_passed = mutation != "not_passed"
     assert _recovery_kind(failed, passed, failed_trial, passed=True)
     if mutation == "type":
@@ -420,27 +420,28 @@ def test_unscored_retry_cannot_recover_timeout(tmp_path, error_type, retries, ti
     assert (collect(tmp_path, failed, *later)["execution_status"] == "succeeded") is recovered
 
 
-@pytest.mark.parametrize("security", [0.0, 1.0])
+@pytest.mark.parametrize("security", [None, 0.0, 1.0], ids=["no-security-reward", "security-0", "security-1"])
 @pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
 def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path, error_type, security):
     failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
     passed = native_attempt(tmp_path / "attempts", 2)
     # Harbor may run the verifier after the deadline. Its reward is not a completed attempt.
     path = next(failed.glob("*/result.json"))
-    payload = json.loads(path.read_text())
-    payload["verifier_result"] = {"rewards": {"reward": 0.0, "security": security}}
-    path.write_text(json.dumps(payload))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["verifier_result"] = {"rewards": {"reward": 0.0} | ({} if security is None else {"security": security})}
+    path.write_text(json.dumps(payload), encoding="utf-8")
     # Build canonical job statistics from the unchanged exception-bearing trial.
     result = TrialResult.model_validate(payload)
     job_path = failed / "result.json"
-    job = JobResult.model_validate_json(job_path.read_text())
+    job = JobResult.model_validate_json(job_path.read_text(encoding="utf-8"))
     job.stats = JobStats.from_trial_results([result], n_total_trials=1)
-    job_path.write_text(job.model_dump_json())
+    job_path.write_text(job.model_dump_json(), encoding="utf-8")
     data = collect(tmp_path, failed, passed)
     # The security scan reads what the attempt already did, so a failing security reward of a
     # transient failure keeps it out of recovery (as for a scored attempt, where it keeps the case
-    # out of the required checks). A timeout keeps its recovery.
-    refused = error_type != "AgentTimeoutError" and security < 1.0
+    # out of the required checks). A verifier result with no security reward is not a failing one.
+    # A timeout keeps its recovery.
+    refused = error_type != "AgentTimeoutError" and security is not None and security < 1.0
     assert data["execution_status"] == ("failed" if refused else "succeeded")
     assert data["agents"]["opencode"]["overall_with_skill"] == (None if refused else 1.0)
     assert data["scored_attempts"] == 1

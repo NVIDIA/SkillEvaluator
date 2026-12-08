@@ -4271,7 +4271,7 @@ def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path
     exit_failure = exception("NonZeroAgentExitCodeError", "exit 1")
     nested = json.loads("[" * 3000 + json.dumps(f"leak {secret}") + "]" * 3000)  # far deeper than the collector walks
     judge_failure = {"entry_id": "case-003", "evaluation_status": "failed"}
-    judge_failure["evaluation_errors"] = {"accuracy": long_text("", cut=498)}
+    judge_failure["evaluation_errors"] = {"accuracy": long_text("", cut=498), f"tool {secret}": "no answer"}
     copied = {"task_id": f"id-{secret}", "started_at": f"at-{secret}"}  # fields copied from result.json
     copied["exception_info"] = {
         "exception_type": f"Type{secret}",
@@ -4295,7 +4295,7 @@ def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path
             "files": {"agent/opencode.txt": json.dumps({"type": "error", "message": api_error})},
         },
         "case-006": {"result": exit_failure, "files": {"agent/trajectory.json": tokenless}},
-        "case-007": {"result": {"step_results": [{"step_name": "one", **timeout}]}},
+        "case-007": {"result": {"step_results": [{"step_name": f"step {secret}", **timeout}]}},
         # A failed judge beside a numeric reward and no exception: the collector reads it as an invalid reward.
         "case-008": {"files": {"verifier/reward.json": numeric, "verifier/skill_evaluator_reward.json": rich}},
         "case-009": {"result": copied},  # the value in the fields that failure.json copies besides the message
@@ -4317,12 +4317,14 @@ def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path
         text = "." * at + secret + "." * 30
         for route, result in routes.items():
             numeric, rich = _failed_judge_artifacts(f"case-{route}{at}", reason=text)
+            rich["evaluation_errors"][f"tool {secret}"] = "no answer"  # a metric name that holds the value
             rich["evaluation_status"] = "ok" if route == "ok" else "failed"  # "ok": a sidecar that did not fail
             files = {"verifier/skill_evaluator_reward.json": rich}
             if route in ("file", "ok"):  # next to a numeric reward file; the other routes read Harbor's result.json
                 files["verifier/reward.json"] = numeric
             trials[f"case-{route}{at}"] = {"result": result, "files": files}
         scored = {**_default_reward(f"case-scored{at}", 0.5), "evaluation_errors": {"accuracy": text}}
+        scored["evaluation_errors"][f"tool {secret}"] = "no answer"
         trials[f"case-scored{at}"] = {"files": {"verifier/reward.json": scored}}
     collected = collect("main", trials, errored=errored)
 

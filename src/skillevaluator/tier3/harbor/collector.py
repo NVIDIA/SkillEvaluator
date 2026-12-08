@@ -507,7 +507,7 @@ def _safe_evaluation_errors(
     if isinstance(value, dict):
         normalized: dict[str, str] = {}
         for metric, reason in list(value.items())[: len(DEFAULT_METRICS)]:
-            safe_metric = _safe_diagnostic_text(metric, max_len=64) or "judge"
+            safe_metric = _safe_diagnostic_text(metric, max_len=64, secret_values=secret_values) or "judge"
             safe_reason = reason_text(reason)
             if safe_reason:
                 normalized[safe_metric] = safe_reason
@@ -909,7 +909,8 @@ def _step_exception_details(
         if not reason:
             continue
         if include_step_name:
-            step_name = _safe_diagnostic_text(step.get("step_name"), max_len=64) or str(index)
+            step_name = _safe_diagnostic_text(step.get("step_name"), max_len=64, secret_values=secret_values)
+            step_name = step_name or str(index)
             reason = f"Constituent step {step_name}: {reason}"
         exceptions.append((exception_type, reason))
     return exceptions
@@ -3356,7 +3357,9 @@ def _merge_reward_sidecars(
         if sidecar_failed:
             data["evaluation_status"] = "failed"
             if "evaluation_errors" in skill_evaluator_reward:
-                data["evaluation_errors"] = _safe_evaluation_errors(skill_evaluator_reward["evaluation_errors"])
+                data["evaluation_errors"] = _safe_evaluation_errors(
+                    skill_evaluator_reward["evaluation_errors"], secret_values=secret_values
+                )
             else:
                 data.pop("evaluation_errors", None)
         for key, value in skill_evaluator_reward.items():
@@ -6893,7 +6896,9 @@ def _save_trials(
             clean_reward["model_source"] = agent_model_source
         clean_reward = _mask_exact_values(clean_reward, secret_values)  # before any text below is bounded
         if "evaluation_errors" in clean_reward:
-            clean_reward["evaluation_errors"] = _safe_evaluation_errors(clean_reward["evaluation_errors"])
+            clean_reward["evaluation_errors"] = _safe_evaluation_errors(
+                clean_reward["evaluation_errors"], secret_values=secret_values
+            )
         clean_reward = _sanitize_reward_metric_surfaces(clean_reward)
         diagnostic_reward = (
             str(clean_reward.get("evaluation_status") or "").casefold() in {"error", "failed"}

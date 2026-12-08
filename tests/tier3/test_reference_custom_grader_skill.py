@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,26 @@ def _warnings(skill: Path) -> list[str]:
     return [result.message.split(".")[0] for result in validate_harbor_contract(skill) if result.status != "ok"]
 
 
+def _append(path: Path, text: str) -> None:
+    path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+
+def _verifier_definition(case: Path):
+    """Harbor's own answer for the case's only step: a dedicated or built image, or None when shared."""
+    from harbor.models.task.config import TaskConfig
+    from harbor.models.task.paths import TaskPaths
+    from harbor.models.task.verifier_mode import resolve_verifier_environment_definition
+
+    config = TaskConfig.model_validate(tomllib.loads((case / "task.toml").read_text(encoding="utf-8")))
+    return resolve_verifier_environment_definition(config, TaskPaths(case), config.steps[0])
+
+
+IMAGE_FILES = {
+    "Dockerfile": "FROM python:3.12-slim\n",
+    "docker-compose.yaml": "services:\n  helper:\n    image: busybox:1.36\n",
+}
+
+
 MISSING_SCRIPT = r"custom_only requires evals/grader\.py or evals/grader\.sh"
 NO_ENTRY_POINT = "No custom grader/test entrypoint found"
 
@@ -153,14 +174,31 @@ def test_step_local_verifier_scripts_stage_and_validate_as_the_guides_describe(t
     assert "STEP-LOCAL" in (staged / "steps" / "greet" / "tests" / "test.sh").read_text(encoding="utf-8")
     assert "custom_grader_runner.py" in (staged / "tests" / "test.sh").read_text(encoding="utf-8")
 
+    # While the verifier is shared, a Dockerfile or docker-compose.yaml in a step's tests/ defines no image:
+    # the layout stages and the step falls back to the top-level script.
+    for image_file, image_text in IMAGE_FILES.items():
+        skill, case = _step_local_skill(tmp_path / f"shared-{image_file}", "greet")
+        _write(case / "steps" / "greet" / "tests" / image_file, image_text)
+        _write(case / "tests" / "test.sh", _script("TOP-LEVEL"))
+        assert _warnings(skill) == []
+        assert _verifier_definition(case) is None
+        staged = _stage(skill, tmp_path, f"staged-shared-{image_file}")
+        paths = TaskPaths(staged)
+        assert paths.discovered_step_test_path_for("greet", TaskOS.LINUX) is None
+        assert paths.discovered_test_path_for(TaskOS.LINUX) == staged / "tests" / "test.sh"
+        assert "TOP-LEVEL" in (staged / "tests" / "test.sh").read_text(encoding="utf-8")
+        # environment_mode = "separate" on the step turns the same layout into a dedicated image with no fallback.
+        _append(case / "task.toml", '\n[steps.verifier]\nenvironment_mode = "separate"\n')
+        assert _verifier_definition(case).bundled_tests
+        with pytest.raises(FileNotFoundError, match=MISSING_SCRIPT):
+            _stage(skill, tmp_path, f"staged-separate-{image_file}")
+
     # A step with its own verifier image has no fallback: only a test.sh beside its Dockerfile counts.
     skill, case = _step_local_skill(tmp_path / "step-image", "greet")
-    task_toml = case / "task.toml"
-    task_toml.write_text(
-        task_toml.read_text(encoding="utf-8") + '\n[steps.verifier]\nenvironment_mode = "separate"\n', encoding="utf-8"
-    )
-    _write(case / "steps" / "greet" / "tests" / "Dockerfile", "FROM python:3.12-slim\n")
+    _append(case / "task.toml", '\n[steps.verifier]\nenvironment_mode = "separate"\n')
+    _write(case / "steps" / "greet" / "tests" / "Dockerfile", IMAGE_FILES["Dockerfile"])
     _write(case / "tests" / "test.sh", _script("TOP-LEVEL"))
+    assert _verifier_definition(case).bundled_tests
     assert _warnings(skill) == []  # the check is quiet although staging rejects this layout
     with pytest.raises(FileNotFoundError, match=MISSING_SCRIPT):
         _stage(skill, tmp_path, "staged-step-image-top-script")
@@ -183,6 +221,50 @@ def test_step_local_verifier_scripts_stage_and_validate_as_the_guides_describe(t
     staged = _stage(skill, tmp_path, "staged-task-image")
     assert "IMAGE-LOCAL" in (staged / "tests" / "test.sh").read_text(encoding="utf-8")
 
+    # A step's own environment_mode wins over the task's: a shared step ignores the task's Dockerfile.
+    skill, case = _step_local_skill(tmp_path / "step-shared-in-separate-task", "greet")
+    task_toml = case / "task.toml"
+    task_toml.write_text(
+        task_toml.read_text(encoding="utf-8").replace("[verifier]\n", '[verifier]\nenvironment_mode = "separate"\n', 1),
+        encoding="utf-8",
+    )
+    _write(case / "tests" / "Dockerfile", IMAGE_FILES["Dockerfile"])
+    _write(case / "steps" / "greet" / "tests" / "test.sh", _script("STEP-LOCAL"))
+    with pytest.raises(FileNotFoundError, match=MISSING_SCRIPT):
+        _stage(skill, tmp_path, "staged-step-inherits-task-image")
+    _append(case / "task.toml", '\n[steps.verifier]\nenvironment_mode = "shared"\n')
+    assert _verifier_definition(case) is None
+    staged = _stage(skill, tmp_path, "staged-step-shared-in-separate-task")
+    assert not (staged / "tests" / "test.sh").exists()
+
+    # An environment table makes the verifier separate without environment_mode. Its docker_image is a dedicated
+    # image whose own tests/ directory, at the step or task level that sets it, must hold the script.
+    for level, header, wrong, right in (
+        ("task", "[verifier.environment]", "steps/greet/tests", "tests"),
+        ("step", "[steps.verifier.environment]", "tests", "steps/greet/tests"),
+    ):
+        skill, case = _step_local_skill(tmp_path / f"{level}-docker-image", "greet")
+        _append(case / "task.toml", f'\n{header}\ndocker_image = "registry.example/verifier:1"\n')
+        definition = _verifier_definition(case)
+        assert definition.bundled_tests
+        assert definition.config.docker_image == "registry.example/verifier:1"
+        _write(case / wrong / "test.sh", _script("WRONG-DIRECTORY"))
+        with pytest.raises(FileNotFoundError, match=MISSING_SCRIPT):
+            _stage(skill, tmp_path, f"staged-{level}-docker-image-wrong-directory")
+        _write(case / right / "test.sh", _script("IMAGE-LOCAL"))
+        staged = _stage(skill, tmp_path, f"staged-{level}-docker-image")
+        assert "IMAGE-LOCAL" in (staged / right / "test.sh").read_text(encoding="utf-8")
+
+    # An environment table with no docker_image and no Dockerfile builds the separate verifier from
+    # environment/, which receives the uploaded tests, so a step's own script still resolves.
+    skill, case = _step_local_skill(tmp_path / "environment-table", "greet")
+    _append(case / "task.toml", "\n[verifier.environment]\ncpus = 1\n")
+    definition = _verifier_definition(case)
+    assert definition is not None and not definition.bundled_tests
+    _write(case / "steps" / "greet" / "tests" / "test.sh", _script("STEP-LOCAL"))
+    staged = _stage(skill, tmp_path, "staged-environment-table")
+    assert not (staged / "tests" / "test.sh").exists()
+
 
 def test_every_guide_states_the_step_local_verifier_rules() -> None:
     repo = Path(__file__).parents[2]
@@ -198,8 +280,15 @@ def test_every_guide_states_the_step_local_verifier_rules() -> None:
             "needs no top-level `tests/test.sh`",
             "staging fails for a step that has neither script",
             "a non-empty `steps/<step-name>/tests/` directory fails staging",
-            "has no fallback: Harbor uploads no tests to it",
-            "the `tests/` directory that defines the image",
+            "A verifier is shared by default, and separate when its `[verifier]` table (`[steps.verifier]` for a step)"
+            ' sets `environment_mode = "separate"` or has an `environment` table',
+            "a step's own `environment_mode` or `environment` table wins, and a step with neither uses the task's",
+            "A pass with a separate verifier and a dedicated image (a `docker_image` in `[verifier.environment]`,"
+            " or a `Dockerfile` or `docker-compose.yaml` in `tests/`) has no fallback: Harbor uploads no tests to it",
+            "the `tests/` directory at the level that defines the image",
+            "With a shared verifier, a `Dockerfile` or `docker-compose.yaml` in `tests/` defines no image,"
+            " so staging accepts the layout and the step's pass resolves its script as for any shared verifier",
+            "such as a step whose separate verifier has its own image and a `test.sh` only at the top level",
             "runs that script instead of the entry point staging writes",
             "it never looks in `steps/<step-name>/tests/`",
             "`No custom grader/test entrypoint found`, so `--strict` exits `1` for it",
@@ -207,6 +296,35 @@ def test_every_guide_states_the_step_local_verifier_rules() -> None:
             "`grading.mode=custom_only requires evals/grader.py or evals/grader.sh`",
         ):
             assert phrase in passage, (path, phrase)
+        # A Dockerfile or compose file only makes a dedicated image for a separate verifier.
+        assert "A pass with a dedicated verifier image" not in passage, path
+
+    page = repo / "docs/custom-graders.mdx"
+    for marker, phrases in (
+        (
+            "- Use `custom_only` when the native task must own those surfaces.",
+            (
+                "A verifier is shared by default, and separate when its `[verifier]` table (`[steps.verifier]` for a step)"
+                ' sets `environment_mode = "separate"` or has an `environment` table',
+                "A separate verifier instead has a dedicated image when the step's or task's `[verifier.environment]`"
+                " sets `docker_image`, or when a `Dockerfile` or `docker-compose.yaml` is in the step's or task's"
+                " `tests/` directory. The `tests/` directory at the level that defines the image must contain its own"
+                " test script, and Harbor uploads no tests to it. With a shared verifier, those two files define no image.",
+            ),
+        ),
+        (
+            "`custom_only` refuses to run without a grader",
+            (
+                "A separate verifier with a dedicated image, defined by a `docker_image` in `[verifier.environment]`"
+                " or by a `Dockerfile` or `docker-compose.yaml` in a step or task `tests/` directory, must have its own"
+                " test script in the `tests/` directory at the level that defines the image, because Harbor uploads no"
+                " tests to it. With a shared verifier, those files define no image.",
+            ),
+        ),
+    ):
+        passage = " ".join(_passage(page, marker).split())
+        for phrase in phrases:
+            assert phrase in passage, (marker, phrase)
 
 
 def test_every_reserved_metric_name_is_listed_in_the_grader_authoring_text() -> None:

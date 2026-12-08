@@ -137,31 +137,38 @@ grader to replace the default evaluator metrics.
    task that supplies its own verifier script in place of a grader must give
    Harbor a script to resolve for every verifier pass. A task without
    `[[steps]]` has one pass, which runs `tests/test.sh`. A task with `[[steps]]`
-   has one pass per step. With a shared verifier, or a separate verifier built
-   from `environment/`, a step's pass runs `steps/<step-name>/tests/test.sh`
-   when the step has one and `tests/test.sh` otherwise, so a task whose steps
-   each have their own script needs no top-level `tests/test.sh`, and staging
-   fails for a step that has neither script. A pass with a dedicated verifier
-   image (a `Dockerfile` or `docker-compose.yaml` in `tests/`, or a
-   `docker_image` in `[verifier.environment]`) has no fallback: Harbor uploads
-   no tests to it, so `test.sh` must be in the `tests/` directory that defines
-   the image, which is `steps/<step-name>/tests/` when the step defines it and
-   the task's `tests/` otherwise. Next to a `tests/grader.py` or
-   `tests/grader.sh`, a step with its own `steps/<step-name>/tests/test.sh` runs
-   that script instead of the entry point staging writes, so the grader does not
-   run for that step unless the script calls it, and neither the check nor
-   staging warns about this. The check warns when the task's `tests/` directory
-   has neither a grader nor `tests/test.sh`, and it never looks in
-   `steps/<step-name>/tests/`. The step-local layout is valid in `custom_only`
-   mode but still gets that warning, `No custom grader/test entrypoint found`,
-   so `--strict` exits `1` for it. The check cannot tell a step that has its own
-   script from one that has none, and it stays quiet for some layouts that
-   staging rejects, such as a step with its own verifier image and a `test.sh`
-   only at the top level. Read the warning as a prompt to list the `[[steps]]`
-   names in `task.toml` and confirm that each resolves a script as described
-   above. A miss is not caught statically: the run fails while staging the tasks
-   with `grading.mode=custom_only requires evals/grader.py or evals/grader.sh`,
-   which asks for a grader although a script is what is missing.
+   has one pass per step. A verifier is shared by default, and separate when its
+   `[verifier]` table (`[steps.verifier]` for a step) sets
+   `environment_mode = "separate"` or has an `environment` table; a step's own
+   `environment_mode` or `environment` table wins, and a step with neither uses
+   the task's. With a shared verifier, or a separate verifier built from
+   `environment/`, a step's pass runs `steps/<step-name>/tests/test.sh` when the
+   step has one and `tests/test.sh` otherwise, so a task whose steps each have
+   their own script needs no top-level `tests/test.sh`, and staging fails for a
+   step that has neither script. A pass with a separate verifier and a dedicated
+   image (a `docker_image` in `[verifier.environment]`, or a `Dockerfile` or
+   `docker-compose.yaml` in `tests/`) has no fallback: Harbor uploads no tests
+   to it, so `test.sh` must be in the `tests/` directory at the level that
+   defines the image, which is `steps/<step-name>/tests/` when the step defines
+   it and the task's `tests/` otherwise. With a shared verifier, a `Dockerfile`
+   or `docker-compose.yaml` in `tests/` defines no image, so staging accepts the
+   layout and the step's pass resolves its script as for any shared verifier.
+   Next to a `tests/grader.py` or `tests/grader.sh`, a step with its own
+   `steps/<step-name>/tests/test.sh` runs that script instead of the entry point
+   staging writes, so the grader does not run for that step unless the script
+   calls it, and neither the check nor staging warns about this. The check warns
+   when the task's `tests/` directory has neither a grader nor `tests/test.sh`,
+   and it never looks in `steps/<step-name>/tests/`. The step-local layout is
+   valid in `custom_only` mode but still gets that warning,
+   `No custom grader/test entrypoint found`, so `--strict` exits `1` for it. The
+   check cannot tell a step that has its own script from one that has none, and
+   it stays quiet for some layouts that staging rejects, such as a step whose
+   separate verifier has its own image and a `test.sh` only at the top level.
+   Read the warning as a prompt to list the `[[steps]]` names in `task.toml` and
+   confirm that each resolves a script as described above. A miss is not caught
+   statically: the run fails while staging the tasks with
+   `grading.mode=custom_only requires evals/grader.py or evals/grader.sh`, which
+   asks for a grader although a script is what is missing.
 
 6. Run the deepest practical proof.
    Prefer a real with-skill/baseline run. If services, credentials, GPU, or

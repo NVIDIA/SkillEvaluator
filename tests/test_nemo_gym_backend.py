@@ -2114,7 +2114,7 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
     config = (
         "schema_version: 1\nharbor:\n  runtime_env:\n"
         '    SERVICE_API_TOKEN: ${SERVICE_API_TOKEN}\n    SERVICE_KEY: "Bearer ${SERVICE_KEY}"\n'
-        "    PLAIN_SETTING: ${PLAIN_SETTING}\n    TARGET_CASE: ${TARGET_CASE}\n"
+        "    PLAIN_SETTING: ${PLAIN_SETTING}\n    TARGET_CASE: ${TARGET_CASE}\n    ALIAS_SETTING: ${CORP_VALUE}\n"
     )
     skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
     # No value has a known key shape, so only its exact text identifies it. The shell also holds a credential
@@ -2129,13 +2129,15 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
         "proxy password": "proxy-pass-1111",  # the userinfo of a URL with credentials that Gym receives
         "first launch": "tok-arm1-aaaabbbbcccc",  # the provider token of the first launch only
         "second launch": "tok-arm2-aaaabbbbcccc",  # and of the second launch only
+        "alias": "corp-alias-aaaabbbb-4242",  # approved by name, and the value of another variable
     }
     plain, shell_only = "plain-setting-aaaa", "host-only-token"
-    approved = "SERVICE_API_TOKEN,SERVICE_KEY,SHELL_APPROVED_KEY"  # names, which the verifier may print
+    approved = "SERVICE_API_TOKEN,SERVICE_KEY,SHELL_APPROVED_KEY,ALIAS_SETTING"  # names, which the verifier may print
     monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", approved)
     monkeypatch.setenv("SERVICE_API_TOKEN", masked["token"])
     monkeypatch.setenv("SERVICE_KEY", masked["bare key"])
     monkeypatch.setenv("SHELL_APPROVED_KEY", masked["shell key"])
+    monkeypatch.setenv("CORP_VALUE", masked["alias"])  # the entry ALIAS_SETTING takes it; the shell has no such name
     monkeypatch.setenv(MODEL_API_KEY_ENV, masked["policy"])
     monkeypatch.setenv("UV_INDEX_PRIVATE_PASSWORD", masked["uv index"])
     monkeypatch.setenv("HTTPS_PROXY", f"http://proxyuser:{masked['proxy password']}@proxy.example.com:3128")
@@ -2148,20 +2150,34 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
 
     monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
     quoted = ", ".join([*masked.values(), plain, shell_only])
-    reason_text = f"{approved} approved; debug: SERVICE_API_TOKEN=svc-live-aaabbbcccdddeee; printed {quoted}"
-
-    rollouts: dict[Path, str] = {}
+    debug_line = f"{approved} approved; debug: SERVICE_API_TOKEN=svc-live-aaabbbcccdddeee"
+    reason_text = f"{debug_line}; printed {quoted}"
+    real_run_gym = runner._run_gym
+    kept: dict[Path, str] = {}  # what Gym writes in its own folder, which the run leaves as it was written
 
     def replay(command, *, cwd, **kwargs):
+        # Gym prints the debug line, which the runner writes to gym.log through its own redactor.
+        real_run_gym([sys.executable, "-c", f"print({debug_line!r})"], cwd=cwd, **kwargs)
         # A verifier that quotes every value in its judge text, as the fake Gym in this file writes rollouts.
         output = Path(command[command.index("--output") + 1])
+        trajectory = {
+            "schema_version": "ATIF-v1.7",
+            "session_id": "s",
+            "agent": {"name": "a", "version": "1"},
+            "steps": [{"step_id": 1, "source": "agent", "message": debug_line}],
+        }
         rows = []
         for task in sorted(path for path in Path(command[3]).iterdir() if (path / "task.toml").is_file()):
             logs = cwd / "verifier" / task.name
             logs.mkdir(parents=True)
             reward = {"overall": 0.5, "details": {"goal_accuracy": {"score": 0.5, "reason": reason_text}}}
-            for name in ("reward.json", "skill_evaluator_reward.json"):
-                (logs / name).write_text(json.dumps(reward), encoding="utf-8")
+            for name, content in (
+                ("reward.json", reward),
+                ("skill_evaluator_reward.json", reward),
+                ("trajectory.json", trajectory),
+            ):
+                kept[logs / name] = json.dumps(content)
+                (logs / name).write_text(kept[logs / name], encoding="utf-8")
             rows.append(
                 {
                     "_ng_task_id": {"taskset": Path(command[3]).name, "task_id": task.name},
@@ -2170,8 +2186,8 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
                     "episode_id": {"rollout_id": "r0", "attempt": 0},
                 }
             )
-        rollouts[output] = "".join(json.dumps(row) + "\n" for row in rows)
-        output.write_text(rollouts[output], encoding="utf-8")
+        kept[output] = "".join(json.dumps(row) + "\n" for row in rows)
+        output.write_text(kept[output], encoding="utf-8")
         return 0
 
     monkeypatch.setattr(runner, "_run_gym", replay)
@@ -2179,14 +2195,20 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
     assert "error" not in result, result
     run_dir = Path(result["run_dir"])
 
+    shown = f"{approved} approved; debug: SERVICE_API_TOKEN=<redacted>"
     for arm in ("with-skill", "without-skill"):
         (trial,) = (run_dir / "codex" / arm / "trials").iterdir()
         reward = json.loads((trial / "reward.json").read_text(encoding="utf-8"))
         reason = reward["details"]["goal_accuracy"]["reason"]
-        # The approved name stays readable and keeps the key-shape mask of NAME=value; every passed value is
-        # masked, whichever launch held it (a last-arm-only or first-arm-only set leaves the other launch's token).
-        prefix = f"{approved} approved; debug: SERVICE_API_TOKEN=<redacted>; printed "
-        assert reason.startswith(prefix) and reason.count("<redact") == len(masked) + 1, (arm, reason)
+        # The approved names stay readable, in the judge text and where the runner masks the text it writes
+        # (gym.log and the trajectory), and the trajectory keeps the key-shape mask of NAME=value.
+        gym_log = (run_dir / "_nemo-gym" / f"codex-{arm.partition('-')[0]}" / "gym.log").read_text(encoding="utf-8")
+        trajectory = json.loads((trial / "trajectory.json").read_text(encoding="utf-8"))
+        assert gym_log.startswith(f"{approved} approved; debug: SERVICE_API_TOKEN="), (arm, gym_log)
+        assert trajectory["steps"][0]["message"] == shown, (arm, trajectory)
+        # Every passed value is masked, whichever launch held it (a last-arm-only or first-arm-only set
+        # leaves the other launch's token).
+        assert reason.startswith(f"{shown}; printed ") and reason.count("<redact") == len(masked) + 1, (arm, reason)
         # An ordinary setting and the credential that nothing passed stay as written, and so do the identifiers.
         assert reason.endswith(f", {plain}, {shell_only}"), (arm, reason)
         assert (reward["entry_id"], reward["trial_id"]) == ("calc-001", "calc-001__gym001")
@@ -2202,9 +2224,9 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
     assert any(name.endswith("report.html") for name in published_texts)
     leaked = [name for name, text in published_texts.items() if any(value in text for value in masked.values())]
     assert leaked == []
-    # Gym's own rollouts stay as Gym wrote them, in both arms.
-    assert len(rollouts) == 2
-    assert all(path.read_text(encoding="utf-8") == text for path, text in rollouts.items())
+    # Gym's own folder keeps the rollouts and the verifier files as Gym wrote them, in both arms.
+    assert len(kept) == 8
+    assert all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
 
 
 @pytest.mark.parametrize("multiline", [False, True])

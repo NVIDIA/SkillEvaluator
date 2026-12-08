@@ -985,21 +985,27 @@ completed run directly:
   also masks every other `harbor.runtime_env` value of four or more characters,
   whatever its name, but only where it writes text itself: in `gym.log`, in the
   failure text of a trial, in the trajectories and in a step's
-  `test-stdout.txt`. The judge text in `reward.json`, and the reports built
-  from it, keep such a value as written. Gym's `rollouts.jsonl` under
-  `_nemo-gym/` is kept as Gym wrote it.
+  `test-stdout.txt`. The judge text in `reward.json` and in a trial's
+  `result.json`, and the reports built from it, keep such a value as written.
+  Apart from `gym.log`, what Gym writes under `_nemo-gym/` is kept as Gym
+  wrote it: `rollouts.jsonl` and the verifier files that Gym leaves there
+  (`reward.json`, `skill_evaluator_reward.json`, `test-stdout.txt` and
+  `trajectory.json`) hold every value as written.
 
   A value is also found in the forms JSON writes it in, with or without `\u`
-  escapes. It is masked wherever it appears, so ordinary text that equals a run
-  credential is masked too. An object key that holds a value is masked in a
-  trial's `result.json` and `config.json`, and keys that then read alike are
-  numbered (`#2`, `#3`) so that no entry is dropped; a trajectory drops such an
-  entry instead. Not matched are shorter values, placeholder keys such as
-  `anything`, JSON numbers, object keys in other files (a failed judge's metric
-  names excepted), and URL-encoded, base64 or line-wrapped values; `NAME=value`
-  lines keep their key-shape masking. The marker is `<redacted>` between two
-  `␟` characters, with a third inside the label (`<redact␟ed>`) for a shortest
-  value of 8 to 10 characters. A reused baseline arm keeps the `reward.json`,
+  escapes. It is masked wherever it appears in text, so ordinary text that
+  equals a run credential is masked too. An object key that holds a value is
+  masked in a trial's `result.json` and `config.json`, and keys that then read
+  alike are numbered (`#2`, `#3`) so that no entry is dropped; a trajectory
+  drops such an entry instead. Not matched are shorter values, placeholder keys
+  such as `anything`, JSON numbers, object keys in other files (a custom
+  metric name is not masked; a failed judge's metric names are), and
+  URL-encoded, base64 or line-wrapped values; `NAME=value` lines keep their
+  key-shape masking. The marker is `<redacted>` between two `␟` characters,
+  with a third inside the label (`<redact␟ed>`) for a shortest value of 8 to 10
+  characters. The Gym runner's own masking marks failure text with a plain
+  `<redacted>` and splits the label further when its shortest value has four or
+  five characters. A reused baseline arm keeps the `reward.json`,
   `trajectory.json` and `result.json` of the earlier run as they were; they are
   not masked again. `_harbor-jobs/` (`--harbor-keep-jobs`) is not masked.
 - **`<agent>/baseline_timeout_tolerance.json`** — written only for an agent

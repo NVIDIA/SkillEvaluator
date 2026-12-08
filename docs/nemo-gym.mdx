@@ -321,7 +321,9 @@ the same dataset snapshot and publication target as a Harbor run. As on Harbor
 without `--harbor-keep-jobs`, the staged tasks and per-trial files are removed at
 the end; Gym's own redacted `gym.log` and its `rollouts.jsonl` stay under
 `_nemo-gym/` in the run folder with each arm's `task_case_ids.json`, the case each
-staged task ran as, and the rollouts hold the raw agent responses.
+staged task ran as, and the rollouts hold the raw agent responses. Apart from
+`gym.log`, what Gym writes there, including any verifier files, is kept as Gym
+wrote it.
 
   </Accordion>
 </AccordionGroup>

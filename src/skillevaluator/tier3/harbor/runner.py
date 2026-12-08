@@ -2980,21 +2980,30 @@ def _resolve_runtime_env(
     return resolved, errors
 
 
+def _credential_values(environment: Mapping[str, str]) -> set[str]:
+    """Return the credential values that ``environment`` holds, leaving out the allow-list variable.
+
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` holds the names of approved credentials, not a credential. Masking a name
+    would also stop the key-shape mask of ``NAME=value`` from matching, which leaves the value readable.
+    """
+    return secret_values_from_environment(
+        {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
+    )
+
+
 def _collector_secret_values(configured_runtime_env: Mapping[str, str], *environments: Mapping[str, str]) -> set[str]:
     """Return the run values that the collector masks in the copies it persists.
 
     These are the values of the variables that the operator approved by name in
     ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` (as set in the host, so the bare credential counts when a runtime_env
     entry wraps it in a template, and as a runtime_env entry), and what each of ``environments`` holds under a
-    credential name or as a URL with credentials. The allow-list variable holds those names, not a credential.
+    credential name or as a URL with credentials.
     """
     approved_names = McpSecurityPolicy.from_environ().allowed_secrets
     values = {os.environ[name] for name in approved_names if os.environ.get(name)}
     values |= {value for name, value in configured_runtime_env.items() if name in approved_names}
     for environment in environments:
-        values |= secret_values_from_environment(
-            {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
-        )
+        values |= _credential_values(environment)
     return values
 
 

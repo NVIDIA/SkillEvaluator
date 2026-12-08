@@ -871,6 +871,7 @@ def run_nemo_gym_eval(
         _VERIFIER_JUDGE_MODEL_ENV_VARS,
         _apply_retention_outcome,
         _collector_secret_values,
+        _credential_values,
         _decoy_workspace_skills,
         _judge_model_config,
         _limit_staged_cases,
@@ -1243,7 +1244,8 @@ def run_nemo_gym_eval(
                     else:
                         launch_env = gym_launch_environment(credentials)
                         secrets |= secret_values_from_environment(credentials) - {"EMPTY"}
-                        secrets |= secret_values_from_environment(launch_env)
+                        # launch_env holds the allow-list variable too, and its value is a list of names.
+                        secrets |= _credential_values(launch_env)
                         reporter.set_secret_values(secrets)
                         command = gym_eval_command(
                             gym,

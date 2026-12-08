@@ -531,11 +531,14 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. The delimiter is a
     comma in a `.csv` and a tab in a `.tsv`, so `id;timestamp;email` in a `.csv` is one column and its numbers and email
     address are reported in full. The extension of a `.csv` or `.tsv` file matches in any letter case (`A.CSV`,
-    `Contacts.Tsv`), which the other file types do not: `A.TXT` is not read. Findings are one per distinct value, so a 2,000-row
-    `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output, a 10 MB JSON report, and a
-    25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a version label, so a value
-    such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS check only for the two rows
-    after it, so only the first two rows of such a file are reported.
+    `Contacts.Tsv`), which the other file types do not: `A.TXT` is not read. Findings are one per distinct value, so a
+    2,000-row `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output, a 10 MB JSON report,
+    and a 25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a version label, so a
+    value such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS check only for the two
+    rows after it, so only the first two rows of such a file are reported; a cue word in the file name, as in
+    `gps_points.csv`, cues every row. With `--llm-verify`, and in `tier1` when a model provider is configured, the first
+    100 lines of a file that has a finding go to the provider with the line of each finding, so rows of a data file
+    leave the machine.
 
     The first record is the header, so a title or comment line above the real header is read as the header and the
     columns below it are not recognized. A card-shaped or phone-shaped number is not reported when every column of its
@@ -556,9 +559,10 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     with a line break), on a row with another number of fields, on a longer row, and in every row of a file whose first
     record spans lines or that has a field longer than 131,072 characters. The first blank record, a line or a row whose
     fields are all empty or blank, ends the table: a second table below it has its own header, which is not read, so
-    the numbers in it and in any later row are reported. A file that reads as one column, such as a table whose words
-    are separated by spaces, is read for headers only when its header is a single word such as `timestamp`; under
-    `name account unix time`, the numbers are reported.
+    a number in any later row is reported even in a `timestamp` column. Those rows are still read cell by cell, as
+    described below. A file that reads as one column, such as a table whose words are separated by spaces, is read for
+    headers only when its header is a single word such as `timestamp`; under `name account unix time`, the numbers are
+    reported.
 
     A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
     delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is
@@ -568,11 +572,14 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     reported, as they are not in a `.csv`. A card number or a phone number in its own cell is reported, also when a cell
     of digits comes before or after it (`+14155550123` followed by an age of `42`), and also in a quoted cell that holds
     tabs. A card number written across four tab-separated cells, and a phone number such as `+1`, `415`, `8675309`
-    written across three, are not found in a `.tsv`; a `.txt` file reports both. A row that is not attributed to
-    columns, as described above, is read as one line, as in a text file, so a match that spans cells is reported there.
-    A signed fraction such as `+0.3741` is not a phone number, because no country calling code starts with 0, and is
-    not reported. A signed integer such as `+3477` is still reported as a phone number, as is `+14155550123`, which has
-    the same form.
+    written across three, are not found in a `.tsv`; a `.txt` file reports both. A card-shaped number whose previous
+    cell is a timestamp or digest word, such as `hash` or `timestamp`, is not reported in a `.tsv` either, because the
+    label check reads the tab as a space: `Jane`, `hash`, `4532015112830366` gives no finding, and the same row in a
+    `.csv` gives one. A row that is not attributed to columns, as described above, is read as one line, as in a text
+    file, so a match that spans cells is reported there. A signed fraction such as `+0.3741` is not a phone number,
+    because no country calling code starts with 0, and is not reported. A signed integer such as `+3477` and a signed
+    decimal with a nonzero integer part, such as `+1.2345` or the international form `+44.2079460958`, are still
+    reported as phone numbers, as is `+14155550123`, which has the same form as the integer.
 
     The phrases that except a value in a text file (`://`, `https://`, `Copyright`, `example`, and the others set for a
     check) except a value in a `.csv` or `.tsv` only when they are in the same cell as the value. An email address next
@@ -584,9 +591,12 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file. The exception is a row that has a
     soft GPS cue (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file
     name, and no strong cue (`lat`, `lon`, `gps`): the time then grows with the square of the row width, for every row
-    of such a file. Measured on one machine, a file named `office_embeddings.csv` took about 1 s longer than the same
-    file named `emb.csv` for a row of 1,600 decimal columns, 4 to 5 s longer for 3,200 columns, 16 to 20 s longer for
-    6,400 columns, and about 2 s longer for 10,000 rows of 10 columns.
+    of such a file. Measured on one machine, in CPU seconds, for a scan that writes a JSON report only
+    (`tier1 --checks pii --no-llm -r json`), a file named `office_embeddings.csv` took about 1 s longer than the same
+    file named `emb.csv` for a row of 1,600 decimal columns, 4 to 5 s longer for 3,200 columns, 17 to 18 s longer for
+    6,400 columns, and about 2 s longer for 10,000 rows of 10 columns. Every such row is a finding, and with the default
+    reports (`cli`, `json`, `html`) the 10,000-row file took 15.5 s instead of 3.1 s, because its 10,000 findings are
+    also written to the terminal and the HTML report (60,032 lines and 58 MB).
 
     A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
 

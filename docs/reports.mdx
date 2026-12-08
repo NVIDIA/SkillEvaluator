@@ -965,7 +965,8 @@ completed run directly:
   (the names stay readable); of the provider's API key; or the user, the
   password, the `user:password` pair or all of a URL with credentials. A value
   is also found in the forms JSON writes it in, with or without `\u` escapes.
-  Not matched are shorter values, placeholder keys such as `anything`, JSON
+  It is masked wherever it appears, so ordinary text that equals a run
+  credential is masked too. Not matched are shorter values, placeholder keys such as `anything`, JSON
   numbers and object keys (a failed judge's metric names excepted), and
   URL-encoded, base64 or line-wrapped values; `NAME=value` lines keep their
   key-shape masking. The marker is `<redacted>` between two `␟` characters,

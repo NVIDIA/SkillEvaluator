@@ -1242,16 +1242,30 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     launched_task_selectors: dict[str, list[str]] = {}
     collected: dict[str, object] = {}
 
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN,SERVICE_KEY")
+    monkeypatch.setenv("SERVICE_API_TOKEN", "fixture-api-value")
+    monkeypatch.setenv("SERVICE_KEY", "fixture-service-value")
+    monkeypatch.setenv("PLAIN_SETTING", "fixture-plain-value")
+    runtime_names = ("SERVICE_API_TOKEN", "SERVICE_KEY", "PLAIN_SETTING")
+    configured_env = {name: f"${{{name}}}" for name in runtime_names}
+
     monkeypatch.setenv("LLM_JUDGE_MODEL", "legacy-judge-model")
     monkeypatch.setenv("SKILL_EVAL_JUDGE_MODEL", "judge-model")
     monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", "fallback-one,fallback-two")
     monkeypatch.setenv("SKILL_EVAL_JUDGE_CHARACTER_FACTS", "1")
 
     monkeypatch.setattr(runner, "resolve_llm_provider", lambda: provider)
+    resolve_agent_provider = runner._agent_provider_config
+
+    def probe_only_provider(**kwargs):
+        selected = resolve_agent_provider(**kwargs)
+        return replace(selected, api_key="fixture-probe-provider") if kwargs["agent"] == "opencode" else selected
+
+    monkeypatch.setattr(runner, "_agent_provider_config", probe_only_provider)
     monkeypatch.setattr(
         runner,
         "load_evals_config",
-        lambda _path: ({"harbor": {"task_source": "evals_json"}}, None),
+        lambda _path: ({"harbor": {"task_source": "evals_json", "runtime_env": configured_env}}, None),
     )
     monkeypatch.setattr(runner, "find_evals_file", lambda _path: skill / "evals" / "evals.json")
     monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
@@ -1348,8 +1362,8 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
         (path.split("/")[-2], path.split("/")[-1]): runtime_env
         for path, _with_skill, runtime_env, _verifier_env in emitted
     }
-    assert staged[("opencode", "with")] == {"NVIDIA_API_KEY": "${NVIDIA_API_KEY}"}
-    assert staged[("claude-code", "with")] == {}
+    assert staged[("opencode", "with")] == {**configured_env, "NVIDIA_API_KEY": "${NVIDIA_API_KEY}"}
+    assert staged[("claude-code", "with")] == configured_env
     for _path, _with_skill, runtime_env, verifier_env in emitted:
         assert "LLM_JUDGE_MODEL" not in runtime_env
         assert "SKILL_EVAL_JUDGE_MODEL" not in runtime_env
@@ -1364,7 +1378,11 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     assert launched_task_selectors == {"opencode": ["case-001"], "claude-code": ["case-001"]}
     assert collected["expected_case_ids"] == ["logical-case-001"]
     assert collected["case_id_by_task_selector"] == {"case-001": "logical-case-001"}
-    assert "provider-key" in collected["secret_values"]
+    assert {"provider-key", "fixture-api-value", "fixture-service-value", "fixture-probe-provider"} <= collected[
+        "secret_values"
+    ]
+    assert "fixture-probe-provider" not in launched["opencode"][2].values()
+    assert {"SERVICE_API_TOKEN,SERVICE_KEY", "fixture-plain-value"}.isdisjoint(collected["secret_values"])
     assert launched["opencode"][2]["LLM_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["SKILL_EVAL_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["LLM_JUDGE_FALLBACK_MODELS"] == "fallback-one,fallback-two"

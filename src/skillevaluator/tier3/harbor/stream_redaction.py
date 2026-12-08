@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import unicodedata
 from collections import deque
@@ -159,6 +160,17 @@ class StreamingSecretRedactor:
         self._coverage: deque[tuple[int, int]] = deque()
         self._redaction_open = False
         self._replacement = collision_safe_redaction_marker(secrets)
+
+    def redact(self, text: str) -> str:
+        """Redact an independent string using the compiled matcher."""
+        matcher = copy.copy(self)
+        matcher._state = self._root
+        matcher._pending = ""
+        matcher._pending_start = 0
+        matcher._processed = 0
+        matcher._coverage = deque()
+        matcher._redaction_open = False
+        return matcher.feed(text, final=True)
 
     def _add_coverage(self, start: int, end: int) -> None:
         merged_start = start

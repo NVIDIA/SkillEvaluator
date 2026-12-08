@@ -4094,6 +4094,7 @@ def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_
     eight = "tok-4321"  # exactly the eight-character floor
     first, second = "ovl-aaaabbbb", "aabbbb-cccc1111"  # overlap on "aabbbb": one match, whichever is tried first
     quoted = 'pa"ss\\w\u00f6rd-pa"ss\\w\u00f6rd'  # JSON escapes its quote, backslash and non-ASCII letter
+    digits = "87654321"
     short_values = {"true", "abc1234"}  # under the floor
 
     def collect(root: Path, secret_values: set[str]) -> dict[str, object]:
@@ -4124,8 +4125,14 @@ def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_
                 ],
             }
             (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory), encoding="utf-8")
+            (trial / "result.json").write_text(
+                r'{"task_name":"case-001","number":87654321,"note":"used svc\u002dlive-aaaabbbbcccc-1111"}',
+                encoding="utf-8",
+            )
             if scored:
-                _write_reward(job_dir, trial.name, _default_reward("case-001", 0.9))
+                reward = _default_reward("case-001", 0.6)
+                reward["details"]["goal_accuracy"]["reason"] = f"Judge observed {plain}"
+                _write_reward(job_dir, trial.name, reward)
             _write_complete_job_result(job_dir, [trial.name])
         return collect_harbor_results(
             "demo",
@@ -4137,8 +4144,8 @@ def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_
             secret_values=secret_values,
         )
 
-    run_secrets = {plain, longer, eight, quoted, first, second}
-    masked = collect(tmp_path / "masked", run_secrets | short_values)
+    run_secrets = {plain, longer, eight, quoted, first, second, digits}
+    masked = collect(tmp_path / plain, run_secrets | short_values)
     control = collect(tmp_path / "control", short_values)  # nothing is long enough to mask
 
     forms = {
@@ -4146,49 +4153,77 @@ def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_
         for secret in run_secrets
         for form in (secret, *(json.dumps(secret, ensure_ascii=a)[1:-1] for a in (True, False)))
     }
-    results = tmp_path / "masked" / "results"
+    results = tmp_path / plain / "results"
+    assert Path(masked["agents"]["opencode"]["output_dir"]) == results / "opencode"
     for arm in ("with-skill", "without-skill"):
         trial_out = results / "opencode" / arm / "trials" / "case-001__attempt"
         for name in ("trial.log", "claude-code.txt", "trajectory.json"):
             assert "<redact" in (trial_out / name).read_text(encoding="utf-8"), (arm, name)
         log = (trial_out / "trial.log").read_text(encoding="utf-8")
+        copied_result = json.loads((trial_out / "result.json").read_text(encoding="utf-8"))
+        assert copied_result["number"] == int(digits)
+        assert "<redact" in copied_result["note"] and plain not in copied_result["note"]
+        assert "enabled=true value abc1234" in log
         assert log.startswith("start\ninvalid credential ") and log.endswith(" end\nsvc-l")
         message = json.loads((trial_out / "trajectory.json").read_text(encoding="utf-8"))["steps"][0]["message"]
         assert message.startswith("used ") and " and " in message
         for text in (log, message):  # no tail of an extended value, no leftover of an overlapped one
             assert not {"xxxxxxxx", "ovl", "aaaa", "cccc", "1111"} & set(re.findall(r"[A-Za-z0-9]+", text)), text
     assert [
-        p.name for p in results.rglob("*") if p.is_file() and any(f in p.read_text(encoding="utf-8") for f in forms)
+        p.name
+        for p in results.rglob("*")
+        if p.is_file() and any(f in p.read_text(encoding="utf-8") for f in forms - {digits})
     ] == []
-    # Masking changes neither the scores nor the persisted reward records.
+    # Masking preserves scores, structural labels, and the saved result location.
     assert {k: v for k, v in masked["agents"]["opencode"].items() if k != "output_dir"} == {
         k: v for k, v in control["agents"]["opencode"].items() if k != "output_dir"
     }
     rewards = sorted(p.relative_to(results) for p in results.rglob("reward.json"))
     assert bool(rewards) == scored
     for reward in rewards:
-        assert (results / reward).read_bytes() == (tmp_path / "control" / "results" / reward).read_bytes()
+        persisted = json.loads((results / reward).read_text(encoding="utf-8"))
+        baseline = json.loads((tmp_path / "control" / "results" / reward).read_text(encoding="utf-8"))
+        assert "<redact" in persisted["details"]["goal_accuracy"].pop("reason")
+        assert baseline["details"]["goal_accuracy"].pop("reason") == f"Judge observed {plain}"
+        assert persisted == baseline
+    if scored:
+        loaded = report_data.load_agent_data(results)["opencode"]
+        findings = report._extract_findings(loaded["rewards"])
+        [finding] = [item for item in findings if item["metric"] == "goal_accuracy"]
+        assert "Judge observed " in json.dumps(finding)
+        assert "<redact" in json.dumps(finding)
 
 
-def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path) -> None:
+@pytest.mark.parametrize("judge_failed", (False, True), ids=("runtime-error", "judge-error"))
+def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path, judge_failed: bool) -> None:
     secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
     for variant in ("with", "without"):
         job_dir = tmp_path / "jobs" / f"demo-opencode-{variant}"
         trial = job_dir / "case-001__attempt"
         trial.mkdir(parents=True)
-        (trial / "exception.txt").write_text(f"Traceback\nRuntimeError: bad credential {secret}\n", encoding="utf-8")
-        exception_info = {"exception_type": "RuntimeError", "exception_message": f"bad credential {secret}"}
+        padding = "x" * 560
+        message = f"bad credential {padding} {secret}"
+        (trial / "exception.txt").write_text(f"Traceback\nRuntimeError: {message}\n", encoding="utf-8")
+        exception_info = (
+            {"exception_type": "RuntimeError", "exception_message": message, "occurred_at": secret}
+            if variant == "with"
+            else None
+        )
         (trial / "result.json").write_text(
             json.dumps(
                 {
                     "task_name": "case-001",
                     "trial_name": trial.name,
+                    "task_id": f"task-{secret}",
                     "agent_info": {"model_name": f"model-{secret}"},
                     "exception_info": exception_info,
                 }
             ),
             encoding="utf-8",
         )
+        if judge_failed:
+            numeric, sidecar = _failed_judge_artifacts("case-001", reason=f"Judge said {secret}")
+            _write_reward(job_dir, trial.name, numeric, sidecar=sidecar)
         _write_complete_job_result(job_dir, [trial.name])
         job_result = json.loads((job_dir / "result.json").read_text(encoding="utf-8"))
         job_result["stats"]["n_errored_trials"] = 1
@@ -4209,18 +4244,34 @@ def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path
         failure = json.loads(
             (results / arm / "trials" / "case-001__attempt" / "failure.json").read_text(encoding="utf-8")
         )
-        assert failure["error"]["type"] == "RuntimeError"
-        assert failure["error"]["message"].startswith("bad credential ") and "<redacted>" in failure["error"]["message"]
+        assert failure["error"]["type"] == ("RuntimeError" if arm == "with-skill" else "HarborTrialError")
+        if arm == "with-skill":
+            assert "<redacted>" in failure["error"]["occurred_at"]
+        assert "<redacted>" in failure["task_id"]
+        if judge_failed:
+            diagnostic = json.loads(
+                (results / arm / "trials" / "case-001__attempt" / "reward.json").read_text(encoding="utf-8")
+            )
+            assert diagnostic["evaluation_status"] == "failed"
+            assert "<redacted>" in json.dumps(diagnostic["evaluation_errors"])
+            assert failure["evaluation_errors"] == diagnostic["evaluation_errors"]
         assert failure["model"].startswith("model-") and "<redacted>" in failure["model"]
         summary = json.loads((results / arm / "summary.json").read_text(encoding="utf-8"))
-        assert summary["trial_failures"][0]["reason"].startswith("RuntimeError: bad credential ")
-        assert "<redacted>" in summary["trial_failures"][0]["reason"]
+        reason = summary["trial_failures"][0]["reason"]
+        if judge_failed:
+            assert reason.startswith("Required judge evaluation failed:")
+            assert "<redacted>" in reason
+        else:
+            assert reason.startswith(
+                ("RuntimeError: bad credential ", "HarborTrialError: RuntimeError: bad credential ")
+            )
+            assert secret[:6] not in reason
     # The failure stays reported, with the value masked in the aggregate the run publishes next to the files.
     assert any(
-        error.startswith("Unscoreable reward in case-001__attempt: RuntimeError: bad credential ")
+        error.startswith("Unscoreable reward in case-001__attempt:")
         for error in collected["agents"]["opencode"]["execution_errors"]
     )
-    assert secret not in json.dumps(collected)
+    assert secret[:6] not in json.dumps(collected)
     assert [
         p.name for p in (tmp_path / "results").rglob("*") if p.is_file() and secret in p.read_text(encoding="utf-8")
     ] == []

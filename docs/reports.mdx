@@ -941,15 +941,26 @@ completed run directly:
   A multi-step trial also keeps each named step's redacted `trajectory.json`
   and `test-stdout.txt` under `steps/<step>/`, so an attempt that stopped
   partway still shows the steps that ran. Besides common credential shapes,
-  these copies and `trajectory.json` mask the exact value of each environment
-  variable that SkillEvaluator passes to Harbor with a name containing
-  `api_key`, `access_key`, `auth`, `credential`, `password`, `secret` or
-  `token`, and of the selected provider's API key, when the value has at least
-  eight characters. The same values are masked in the error text that an
-  errored trial records in its `failure.json`, in each arm's `summary.json` and
-  in the run's `result.json`. The `_harbor-jobs/` directory that
-  `--harbor-keep-jobs` keeps is not masked this way, so do not share or commit
-  it. With standard grading, `reward.json` records `trajectory_source` (the
+  these files mask known run credential values of at least eight characters.
+  The values come from the selected providers' API keys, approved credential
+  variables resolved through `harbor.runtime_env`, and Harbor's environment.
+  Environment matching includes names containing `api_key`, `access_key`,
+  `auth`, `credential`, `password`, `secret` or `token` (case-insensitive),
+  and credential parts extracted from proxy and endpoint URLs. The
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` variable identifies approved names.
+  Its list of names stays readable.
+
+  The same values are masked in fresh `reward.json` evidence, in the
+  diagnostics in `failure.json`, and in failure messages in `summary.json`
+  and the run's `result.json`. Exact matching includes decoded JSON strings
+  and ordinary JSON escapes in text logs. Other transformations such as
+  base64, URL encoding outside the recognized URL credentials, and line
+  wrapping are outside its scope. Short eligible values can split the
+  `<redacted>` label with a separator. Reused baseline artifacts retain
+  their original redaction. The `_harbor-jobs/` directory kept by
+  `--harbor-keep-jobs` contains raw Harbor files.
+
+  With standard grading, `reward.json` records `trajectory_source` (the
   trajectory or agent log that was graded) and, under each LLM judge's
   `details`, an `omitted` record showing whether its evidence was truncated to
   fit the [evidence budget](/skills/skillevaluator/tier3-grading#evidence-budgets) or, for

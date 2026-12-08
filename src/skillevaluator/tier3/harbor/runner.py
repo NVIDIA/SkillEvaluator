@@ -6091,9 +6091,17 @@ def _run_harbor_eval_impl(
     except (EnvironmentBackendError, ValueError) as exc:
         reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail=str(exc)))
         return {"error": [str(exc)]}
-    runtime_secret_values = set().union(
-        *(secret_values_from_environment(plan.subprocess_env) for plan in runtime_plans.values())
-    )
+    runtime_secret_values = {value for name, value in configured_runtime_env.items() if is_sensitive_key(name)}
+    for plan in runtime_plans.values():
+        runtime_secret_values.update(
+            secret_values_from_environment(
+                {
+                    name: value
+                    for name, value in plan.subprocess_env.items()
+                    if name.upper() != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"
+                }
+            )
+        )
 
     # Probe each exact agent route before reserving output space, building images,
     # or staging tasks. The runtime-preflight module imports runner helpers, so

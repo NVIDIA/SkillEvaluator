@@ -291,9 +291,12 @@ class DelimitedColumns:
     The first record is the header, and *accept* says which column headers are approved. A value is attributed to
     columns only on a record that fills one line, has as many fields as the header and is at most
     :attr:`MAX_RECORD_CHARS` characters long, and only when the header fills one line too and the ``csv`` module
-    reads the file (it rejects a field over its size limit). A file that reads as one column may be a table in another
-    delimiter, so its header is approved only as a single word. The first blank record ends the table: a later one
-    has its own header, so no column approves a value after it, but its rows are still read cell by cell.
+    reads the file (it rejects a field over its size limit). A table in another delimiter can read as one column, or
+    as several when a cell holds the file's own delimiter (``Last, First;Timestamp;Account`` in a ``.csv``). So a file
+    of one column approves a header only as a single word, and no file approves a header cell that holds another
+    delimiter (``;``, ``|`` or a tab, and a comma in a ``.tsv``) once its blanks are trimmed. The first blank record
+    ends the table: a later one has its own header, so no column approves a value after it, but its rows are still
+    read cell by cell.
     """
 
     # Each question about a record searches it, so the cap keeps a row with many values from costing its width squared.
@@ -324,8 +327,11 @@ class DelimitedColumns:
                     self._header = record
         except csv.Error:
             self._header = []
+        others = [char for char in ",;|\t" if char != self._delimiter]  # a header cell with one is not one label
         self._approved = [
-            self._accept(name) and (len(self._header) > 1 or re.fullmatch(r"\w+", name.strip()) is not None)
+            self._accept(name)
+            and not any(char in name.strip() for char in others)
+            and (len(self._header) > 1 or re.fullmatch(r"\w+", name.strip()) is not None)
             for name in self._header
         ]
         return self._header

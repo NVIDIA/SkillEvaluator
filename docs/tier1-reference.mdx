@@ -545,24 +545,32 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     row that contains it has a timestamp or digest header: one that holds `timestamp`, `time stamp`, `epoch`, `unix`,
     `microseconds`, `nanoseconds`, `md5`, `sha256` (or `sha-256`), `hash`, `digest`, or `checksum`, in any letter case
     and anywhere in the header, as in `timestamp_utc`, `Timestamp (UTC)`, `eventTimestamp`, `unix time`, or
-    `sha256sum`. A column of epoch-microsecond timestamps under such a header is therefore not reported as card numbers,
-    and a UTC offset such as `+0530` in a `timestamp` column is not reported as a phone number. Other headers are not
-    recognized, so a card-shaped or phone-shaped number in a column headed `id`, `created_at`, `ts`, or `time_us` is
-    reported, and a [PII waiver](#pii-waivers) covers one value at one place. Only these two checks read headers: an
-    email address or SSN in a `timestamp` column is reported.
+    `sha256sum`. The word counts inside a longer word too, so `hashtag`, `epochs`, `unix_user`, and `digest_recipient`
+    are timestamp or digest headers, and a card-shaped or phone-shaped number in such a column is not reported unless
+    the header has a payment word. A column of epoch-microsecond timestamps under such a header is therefore not
+    reported as card numbers, and a UTC offset such as `+0530` in a `timestamp` column is not reported as a phone
+    number. Other headers are not recognized, so a card-shaped or phone-shaped number in a column headed `id`,
+    `created_at`, `ts`, or `time_us` is reported, and a [PII waiver](#pii-waivers) covers one value at one place. Only
+    these two checks read headers: an email address or SSN in a `timestamp` column is reported.
 
     A column whose header has a payment word is never treated as a timestamp or digest column: `card`, `credit`,
     `debit`, `payment`, `visa`, `mastercard`, `amex`, or `ccn` anywhere in a word (as in `creditcard_hash`,
-    `ccnum_hash`, or `discard_timestamp`), or `cc` or `pan` as a whole word (`cc.timestamp`, but not
-    `account_timestamp`). A number is attributed to a column only on a row that fits on one line, has as many fields as
-    the header, and is at most 65,536 characters long. Numbers stay reported on a row that spans lines (a quoted field
-    with a line break), on a row with another number of fields, on a longer row, and in every row of a file whose first
-    record spans lines or that has a field longer than 131,072 characters. The first blank record, a line or a row whose
-    fields are all empty or blank, ends the table: a second table below it has its own header, which is not read, so
-    a number in any later row is reported even in a `timestamp` column. Those rows are still read cell by cell, as
-    described below. A file that reads as one column, such as a table whose words are separated by spaces, is read for
-    headers only when its header is a single word such as `timestamp`; under `name account unix time`, the numbers are
-    reported.
+    `ccnum_hash`, or `discard_timestamp`), or `cc` or `pan` as a whole word, where a change of case also starts a word
+    (`cc.timestamp`, `panHash`, and `ccTimestamp`, but not `account_timestamp`). A number is attributed to a column only
+    on a row that fits on one line, has as many fields as the header, and is at most 65,536 characters long. Numbers
+    stay reported on a row that spans lines (a quoted field with a line break), on a row with another number of fields,
+    on a longer row, and in every row of a file whose first record spans lines or that has a field longer than 131,072
+    characters. The first blank record, a line or a row whose fields are all empty or blank, ends the table: a second
+    table below it has its own header, which is not read, so a number in any later row is reported even in a `timestamp`
+    column. Those rows are still read cell by cell, as described below. A file that reads as one column, such as a table
+    whose words are separated by spaces, is read for headers only when its header is a single word such as `timestamp`;
+    under `name account unix time`, the numbers are reported. A table in another delimiter can also read as several
+    columns, when a name holds the file's own delimiter: so a header cell that holds `;`, `|`, or a tab (a comma too in
+    a `.tsv`) after its blanks are trimmed is never a timestamp or digest header. In a `.csv`,
+    `Last, First;Timestamp;Account` over `Roe, Jane;1700000000;4532015112830366` is two columns, and the card number is
+    reported, as in a `.txt` file; `Timestamp (UTC)` is still a timestamp header. A table split on spaces whose header
+    has a comma, such as `Last, First Timestamp Account`, is not told apart this way: it reads as two columns, and a
+    number under it is not reported.
 
     A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
     delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is
@@ -588,14 +596,14 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     cells, such as a coordinate pair, a phrase anywhere on the line still excepts it.
 
     Scanning time grows with the size of the file. A row of many decimal columns, such as an embedding matrix, takes
-    time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file. The exception is a row that has a
-    soft GPS cue (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file
-    name, and no strong cue (`lat`, `lon`, `gps`): the time then grows with the square of the row width, for every row
-    of such a file. Measured on one machine, in CPU seconds, for a scan that writes a JSON report only
-    (`tier1 --checks pii --no-llm -r json`), a file named `office_embeddings.csv` took about 1 s longer than the same
-    file named `emb.csv` for a row of 1,600 decimal columns, 4 to 5 s longer for 3,200 columns, 17 to 19 s longer for
-    6,400 columns, and about 2 s longer for 10,000 rows of 10 columns. Every such row is a finding, and with the default
-    reports (`cli`, `json`, `html`) the 10,000-row file took 15.5 s instead of 3.1 s, because its 10,000 findings are
+    time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file, also when the row has a soft GPS cue
+    (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file name, and
+    no strong cue (`lat`, `lon`, `gps`). Every such row is a finding, and each finding is also written to the reports.
+    Measured on one machine, in CPU seconds, for a scan that writes a JSON report only
+    (`tier1 --checks pii --no-llm -r json`), a row of 6,400 decimal columns took about 1 s in a file named `emb.csv` and
+    in a file named `office_embeddings.csv`, and a file of 10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and
+    4.0 s as `office_embeddings.csv`, whose 10,000 rows are 10,000 findings. With the default reports (`cli`, `json`,
+    `html`) the 10,000-row file took 2.6 s as `emb.csv` and 18.6 s as `office_embeddings.csv`, because its findings are
     also written to the terminal and the HTML report (60,032 lines and 58 MB).
 
     A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.

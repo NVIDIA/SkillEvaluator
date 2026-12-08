@@ -65,12 +65,16 @@ All notable changes to SkillEvaluator are documented in this file.
   card-shaped or phone-shaped number is not reported when every column that
   holds it has a header with a timestamp or digest word and no payment word
   (`timestamp_utc`, `epoch`, `sha256sum`), so epoch-microsecond timestamps under
-  such a header are not reported as card numbers. Other headers, such as `id`,
-  `ts` or `time_us`, are not recognized. A header is not used for a quoted field
-  that spans lines, a row of another width or over 65,536 characters, a file
-  with one column unless its header is a single word, or the rows after the
-  first blank row; a payment word such as `card` counts also inside a longer
-  word (`creditcard_hash`). In a row whose columns are known, a phrase such as
+  such a header are not reported as card numbers. The word counts inside a
+  longer one, so `hashtag` and `unix_user` are such headers too. Other headers,
+  such as `id`, `ts` or `time_us`, are not recognized. A header is not used for
+  a quoted field that spans lines, a row of another width or over 65,536
+  characters, a file with one column unless its header is a single word, or the
+  rows after the first blank row. A header cell that holds `;`, `|` or a tab (a
+  comma too in a `.tsv`) is not read as a timestamp or digest word, because it
+  shows a table in another delimiter. A payment word such as `card` counts also
+  inside a longer word (`creditcard_hash`), and `cc` and `pan` count as whole
+  words (`panHash`). In a row whose columns are known, a phrase such as
   `https://`, `Copyright` or `example` hides a value only when it is in the same
   cell, and a match that joins tab-separated cells is read cell by cell: four
   adjacent four-digit cells of a `.tsv` are not read as a card number, and a
@@ -83,12 +87,9 @@ All notable changes to SkillEvaluator are documented in this file.
   value at one place.
 - The Tier 1 PII check no longer reads a whole line again for each GPS-shaped
   pair on it, so a row of many decimal columns, such as an embedding matrix, is
-  scanned in time proportional to its length, in any scanned file type. When the
-  row, the two lines before it or the file name hold a soft cue such as
-  `location` or `address` and no strong one, the time still grows with the
-  square of the row width, for every row of such a file: measured on one
-  machine with a JSON report only, a row of 3,200 decimal columns in
-  `office_embeddings.csv` took 4 to 5 s longer than in `emb.csv`.
+  scanned in time proportional to its length, in any scanned file type, also
+  when the row, the two lines before it or the file name hold a soft cue such as
+  `location` or `address`.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

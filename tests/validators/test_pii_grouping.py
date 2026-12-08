@@ -11,6 +11,8 @@ line list, so repeated values read as one row instead of pages of noise.
 
 import csv
 import json
+import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from skillevaluator.config import load_pii_patterns
 from skillevaluator.validators import base
 from skillevaluator.validators.security import SecurityValidator
 
@@ -30,6 +33,122 @@ _LONG_WHEEL = "pkg-1.2.3.4-cp312-cp312-" + ".".join(f"manylinux_2_{minor}_x86_64
 # A Luhn-valid epoch-microsecond timestamp, and a card number.
 _TS = "1699999912345003"
 _CARD = "4532015112830366"
+
+
+_GPS_PAIR = re.compile(load_pii_patterns()["gps_coordinates"][0]["pattern"])
+_PAIR = "1.2345, 6.7890"
+_TECHNICAL_LABELS = [
+    *("waypoint", "waypoints", "pose translation", "poseTranslation", "pose_translation", "vector", "scale", "Scale"),
+    *("quaternion", "calibration", "roi", "ROIs", "poses", "x y", "u v", "x  y", "texture coordinates"),
+    *("uvCoordinates", "uv_coordinates", "robot-coordinates", "coordinates=", "coordinate =", "camera coordinate"),
+]
+_SOFT_CUES = ["location", "office", "address", "addresses", "degrees", "\u00b0", "homeLocation", "location2"]
+_OTHER_WORDS = [*("lat", "gps", "latitude", "geo:", "gpsCoords", "text", "id", "item", "x", "y", "u", "v"), "row"]
+_EDGE_CASES = (
+    # A label that touches the digit before it labels the next pair only. One set off by a blank, a tab or an
+    # underscore labels every pair after it up to the next separator.
+    *(
+        (line.replace("{p}", _PAIR), ("a.csv",), lacking)
+        for line, lacking in (
+            ("location {p}scale {p}, {p}", [False, True, False]),
+            ("location {p}poseTranslation {p}, {p}", [False, True, False]),
+            ("location {p}x y {p}, {p}", [False, True, False]),
+            ("location {p}u v {p}, {p}", [False, True, False]),
+            ("location {p}Scale {p}, {p}", [False, True, False]),
+            ("location {p} x y {p}, {p}", [False, True, True]),
+            ("location {p}\tscale {p}, {p}", [False, True, True]),
+            ("location {p}_scale {p}, {p}", [False, True, True]),
+            ("location scale {p}, {p}", [True, True]),
+            # The text after a separator is read on its own, from its first character.
+            ("location;scale {p}|u v {p}, {p}", [True, False, True]),
+            ("location {p};{p}scale {p}, {p}", [False, False, True, False]),
+        )
+    ),
+    # A table of embeddings that keeps its text: a soft cue in a row, or in the file name, cues the row and the two
+    # rows after it.
+    (f"1,the office,{_PAIR},{_PAIR}", ("emb.csv",), [False, False]),
+    (f"1,plain,{_PAIR},{_PAIR}", ("office_emb.csv",), [False, False]),
+    (f"3,plain,{_PAIR},{_PAIR}", ("emb.csv", "1,home address,x", f"2,plain,{_PAIR},{_PAIR}"), [False, False]),
+    (f"4,plain,{_PAIR},{_PAIR}", ("emb.csv", f"2,plain,{_PAIR},{_PAIR}", f"3,plain,{_PAIR},{_PAIR}"), [True, True]),
+    (f"2,pose,{_PAIR},{_PAIR}", ("emb.csv", "1,degrees,x"), [True, True]),
+)
+
+
+def _reference_lacks_geospatial_context(line: str, context: str, pair_start: int, label_start: int) -> bool:
+    """Whether the pair at *pair_start* has no geospatial cue, by reading the text since the last separator again.
+
+    The plain statement of the rule: it searches the whole line, and the whole text since the last ``;`` or ``|``, for
+    each pair, so a row of many pairs costs the square of its width. The production code must give the same answers.
+    """
+    cls = SecurityValidator
+    local = cls._cue_text_variants(line)
+    between = line[label_start:pair_start]
+    tail = between[max(between.rfind(";"), between.rfind("|")) + 1 :]
+    tail_variants = cls._cue_text_variants(tail)
+    if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
+        cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
+    ):
+        between = tail
+    label = cls._cue_text_variants(between)
+    nearby = cls._cue_text_variants(context)
+    if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, local):
+        return False
+    inherits_technical_label = False
+    if label_start and ";" not in line[label_start:pair_start] and "|" not in line[label_start:pair_start]:
+        previous_separator = max(line.rfind(";", 0, label_start), line.rfind("|", 0, label_start))
+        previous_label = cls._cue_text_variants(line[previous_separator + 1 : label_start])
+        inherits_technical_label = cls._search_cue(
+            cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, previous_label
+        ) or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, previous_label)
+    if (
+        cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, label)
+        or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, label)
+        or inherits_technical_label
+    ):
+        return not cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby)
+    if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, local):
+        return False
+    if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby):
+        return False
+    if cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby):
+        return True
+    return not cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, nearby)
+
+
+def _reference_lacking(line: str, context: str) -> list[bool]:
+    """The reference answer for each GPS-shaped pair on *line*."""
+    answers, previous_end = [], 0
+    for pair in _GPS_PAIR.finditer(line):
+        answers.append(_reference_lacks_geospatial_context(line, context, pair.start(), previous_end))
+        previous_end = pair.end()
+    return answers
+
+
+def _random_cases(count: int) -> list[tuple[str, tuple[str, ...], None]]:
+    """Rows of up to five segments split at ``;`` or ``|``, each with a label, words and several pairs."""
+    rng = random.Random(20261208)
+
+    def decimal() -> str:
+        digits = rng.randint(4, 7)
+        return f"{rng.choice(['-', '', '+'])}{rng.randint(0, 90)}.{rng.randint(0, 10**digits - 1):0{digits}d}"
+
+    def row() -> str:
+        segments = []
+        for _ in range(rng.randint(1, 5)):
+            parts = [rng.choice(_TECHNICAL_LABELS + _SOFT_CUES + _OTHER_WORDS), rng.choice([" ", ": ", "=", "_", ""])]
+            for _ in range(rng.randint(0, 6)):
+                if rng.random() < 0.2:
+                    parts += [rng.choice(_TECHNICAL_LABELS + _SOFT_CUES + _OTHER_WORDS), rng.choice([" ", ",", "_"])]
+                number = f"{decimal()}{rng.choice([',', ', ', ' ', chr(9)])}{decimal()}" if rng.random() < 0.85 else "7"
+                parts += [number, rng.choice([", ", ",", " ", "", ";", "|", " | "])]
+            segments.append("".join(parts))
+        return rng.choice([";", "|", "; ", " | ", ","]).join(segments)
+
+    names = ("a.csv", "emb.csv", "location_data.csv", "office.csv", "gps_points.csv", "uv coordinates.csv")
+    return [
+        (line, (rng.choice(names), *(row() for _ in range(rng.randint(0, 2)))), None)
+        for line in (row() for _ in range(count))
+    ]
 
 
 @pytest.fixture
@@ -216,6 +335,40 @@ class TestPiiGroupingByValue:
             ("a.csv", f"id;timestamp\n1;{_TS}\n", {_TS: 2}),
             ("a.csv", "id,timestamp\n1,2024-01-15T10:00:00+0530\n", {}),
             ("a.csv", "id,created\n1,2024-01-15T10:00:00+0530\n", {"+0530": 2}),
+            # The word counts inside a longer word too, so a column named like this is a timestamp or digest column.
+            *(
+                ("a.csv", f"id,{header}\n1,{_TS}\n", {})
+                for header in ("hashtag", "epochs", "unix_user", "digest_recipient", "md5_owner", "checksum_contact")
+            ),
+            # cc and pan are payment words only as whole words, so a header is split where the case changes first.
+            *(
+                ("a.csv", f"id,{header}\n1,{_CARD}\n", {_CARD: 2})
+                for header in ("panHash", "ccTimestamp", "PANHash", "CCTimestamp", "ccHash", "customerPanDigest")
+            ),
+            ("a.csv", f"id,panamaHash\n1,{_CARD}\n", {}),
+            ("a.csv", f"id,accountHash\n1,{_CARD}\n", {}),
+            # A header cell that holds another delimiter than the file's own shows a table split on that delimiter, as
+            # in a European .csv with commas in a name: it is no timestamp or digest label, so it hides nothing.
+            *(
+                ("a.csv", f"Last, First{d}Timestamp{d}{label}\nRoe, Jane{d}1700000000{d}{value}\n", {value: 2})
+                for d in (";", "|", "\t")
+                for label, value in (("Account", _CARD), ("Phone", "+14155550123"))
+            ),
+            ("a.txt", f"Last, First;Timestamp;Account\nRoe, Jane;1700000000;{_CARD}\n", {_CARD: 2}),
+            # In a .tsv a comma is another delimiter too.
+            *(
+                ("a.tsv", f"Last\tFirst{d}Timestamp{d}Account\nRoe\tJane{d}1700000000{d}{_CARD}\n", {_CARD: 2})
+                for d in (",", ";", "|")
+            ),
+            # Only that cell is refused: another column still counts, and the file's own delimiter in a quoted cell, or
+            # blanks around the label, leave it a label.
+            ("a.csv", f"x;y,timestamp\n1;2,{_TS}\n", {}),
+            ("a.csv", f'id,"Timestamp, UTC"\n1,{_TS}\n', {}),
+            ("a.tsv", f'id\t"Timestamp\tUTC"\n1\t{_TS}\n', {}),
+            ("a.csv", f"id, Timestamp (UTC) \n1,{_TS}\n", {}),
+            ("a.tsv", f"id\tTimestamp (UTC)\n1\t{_TS}\n", {}),
+            # A table split on spaces whose first header holds a comma reads as two columns.
+            ("a.csv", f"Last, First Timestamp Account\nRoe, Jane 1700000000 {_CARD}\n", {}),
             # Quoting, a byte order mark and a CRLF line end do not change the column.
             ("a.csv", f'"id","timestamp_us"\n"1","{_TS}"\n', {}),
             ("a.csv", f'name,timestamp\n"Doe, John",{_TS}\n', {}),
@@ -362,10 +515,50 @@ class TestPiiGroupingByValue:
         assert min(narrow) > 0
         assert reads_for(60) == narrow
 
+        # A soft cue such as office on the row cues every pair on it, and each pair asks whether a technical label
+        # came before it. The answer is carried along the row: four times the width is four times the text searched,
+        # where a search of the row for each pair would be sixteen times.
+        def searched_for(columns: int) -> tuple[int, int]:
+            folder = tmp_path / f"office-{columns}"
+            folder.mkdir()
+            numbers = ",".join(f"{n % 89 + 1}.{n:06d}" for n in range(columns))
+            (folder / "emb.csv").write_text(f"id,text\n1,the office,{numbers}\n", encoding="utf-8")
+            SecurityValidator._geospatial_verdicts.cache_clear()
+            cue_texts.clear()
+            result = SecurityValidator().validate_pii_only(folder)
+            assert [f.line_number for f in result.findings if f.check_name == "gps_coordinates"] == [2]
+            return len(cue_texts), sum(cue_texts)
+
+        calls, characters = searched_for(200)
+        wide_calls, wide_characters = searched_for(800)
+        assert wide_calls < 5 * calls
+        assert wide_characters < 5 * characters
+
         # A cue in the file name keeps the pair.
         (tmp_path / "gps.csv").write_text("37.774929,-122.419416\n", encoding="utf-8")
         gps = SecurityValidator().validate_pii_only(tmp_path / "gps.csv")
         assert [f.line_number for f in gps.findings if f.check_name == "gps_coordinates"] == [1]
+
+    @pytest.mark.parametrize(
+        ("cases", "least_decided", "least_mixed"),
+        [pytest.param(_EDGE_CASES, 30, 8, id="edge-rows"), pytest.param(_random_cases(1500), 1500, 150, id="random")],
+    )
+    def test_pairs_without_a_cue_are_the_ones_the_per_pair_reference_finds(self, cases, least_decided, least_mixed):
+        """A row is decided once, carrying the technical labels along it, and not again for each pair."""
+        decided = mixed = 0
+        for line, before, expected in cases:
+            context = "\n".join((*before, line))
+            reference = _reference_lacking(line, context)
+            pairs = list(_GPS_PAIR.finditer(line))
+
+            assert SecurityValidator._pairs_lacking_geospatial_context(line, context, pairs) == reference, line
+            assert expected in (None, reference), line
+            labelled, plain = SecurityValidator._geospatial_verdicts(line, context)
+            decided += len(pairs) if labelled != plain else 0
+            mixed += len(set(reference)) > 1
+        # The rows must reach the pairs that a technical label decides, and rows where it decides some pairs only.
+        assert decided >= least_decided
+        assert mixed >= least_mixed
 
     def test_delimited_data_is_scanned_outside_evals_and_as_a_file_target(self, tmp_path):
         for folder in ("data", "evals"):

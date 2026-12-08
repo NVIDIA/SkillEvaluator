@@ -32,7 +32,7 @@ import tokenize
 import unicodedata
 import zlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -6941,42 +6941,57 @@ class SecurityValidator(ValidatorBase):
         return True, cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby)
 
     @classmethod
-    def _lacks_geospatial_context(
-        cls, line: str, context: str, pair_start: int | None = None, label_start: int = 0
-    ) -> bool:
-        """Return whether GPS-shaped pairs on *line* have no geospatial cue.
+    def _holds_technical_label(cls, text: str, start: int = 0) -> bool:
+        """Return whether *text*, searched from index *start*, holds a technical coordinate or vector label."""
+        return any(
+            pattern.search(variant, start)
+            for variant in cls._cue_text_variants(text)
+            for pattern in (cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, cls._TECHNICAL_VECTOR_CONTEXT_PATTERN)
+        )
+
+    @classmethod
+    def _pairs_lacking_geospatial_context(cls, line: str, context: str, pairs: Sequence[re.Match[str]]) -> list[bool]:
+        """Return for each GPS-shaped match in *pairs* on *line* whether it has no geospatial cue.
 
         Precise vectors, poses, quaternions, and waypoints have the same shape
         as coordinates, so a pair needs a cue. *context* is the file name, up to
         two lines before *line*, and *line*. Keys and file names often use
         snake_case or camelCase, so underscores and case changes separate words.
-        Vector labels such as ``waypoint`` count only before the pair at
-        *pair_start*; a GPS cue after a separator can limit that label segment.
+        Vector labels such as ``waypoint`` count only before a pair; a GPS cue
+        after a separator (``;`` or ``|``) can limit that label segment.
+
+        The labels of the text since the last separator are carried along the
+        row, so a row of many pairs costs time in proportion to its width. A
+        label holds no digit and a pair ends in one, so no label spans a pair.
         """
         labelled, plain = cls._geospatial_verdicts(line, context)
         if labelled == plain:
-            return plain
-        # A technical label labels the pair only when it comes before it, so
-        # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
-        label_end = len(line) if pair_start is None else pair_start
-        between = line[label_start:label_end]
-        last_separator = max(between.rfind(";"), between.rfind("|"))
-        tail = between[last_separator + 1 :]
-        tail_variants = cls._cue_text_variants(tail)
-        cued = cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
-            cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
-        )
-        label = cls._cue_text_variants(tail if cued else between)
-        technical = cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, label) or cls._search_cue(
-            cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, label
-        )
-        if not technical and label_start and ";" not in between and "|" not in between:
-            previous_separator = max(line.rfind(";", 0, label_start), line.rfind("|", 0, label_start))
-            previous_label = cls._cue_text_variants(line[previous_separator + 1 : label_start])
-            technical = cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, previous_label) or cls._search_cue(
-                cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, previous_label
-            )
-        return labelled if technical else plain
+            return [plain] * len(pairs)
+        lacking = []
+        previous_end = 0
+        inherited = False  # a technical label is in the text from the last separator to the previous pair
+        for pair in pairs:
+            # A technical label labels the pair only when it comes before it, so
+            # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
+            between = line[previous_end : pair.start()]
+            last_separator = max(between.rfind(";"), between.rfind("|"))
+            if last_separator < 0:
+                technical = cls._holds_technical_label(between) or (previous_end > 0 and inherited)
+                start, skip = max(previous_end - 1, 0), min(previous_end, 1)
+            else:
+                tail = between[last_separator + 1 :]
+                tail_variants = cls._cue_text_variants(tail)
+                cued = cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
+                    cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
+                )
+                technical = cls._holds_technical_label(tail if cued else between)
+                start, skip, inherited = previous_end + last_separator + 1, 0, False
+            lacking.append(labelled if technical else plain)
+            if not inherited:
+                # Search what is new since the last pair or separator, with the digit before it as context.
+                inherited = cls._holds_technical_label(line[start : pair.end()], skip)
+            previous_end = pair.end()
+        return lacking
 
     @classmethod
     def _geojson_coordinate_lines(cls, lines: list[str]) -> frozenset[int]:
@@ -7318,13 +7333,8 @@ class SecurityValidator(ValidatorBase):
                     geojson_lines = self._geojson_coordinate_lines(lines)
                 if line_num not in geojson_lines:
                     context = "\n".join((file_path.name, *lines[max(0, line_num - 3) : line_num]))
-                    previous_end = 0
-                    kept_matches = []
-                    for pair in matches:
-                        if not self._lacks_geospatial_context(line, context, pair.start(), label_start=previous_end):
-                            kept_matches.append(pair)
-                        previous_end = pair.end()
-                    matches = kept_matches
+                    lacking = self._pairs_lacking_geospatial_context(line, context, matches)
+                    matches = [pair for pair, lacks in zip(matches, lacking, strict=True) if not lacks]
                     if not matches:
                         continue
             if category == "ip_addresses":

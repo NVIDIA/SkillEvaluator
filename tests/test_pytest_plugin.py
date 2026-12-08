@@ -146,6 +146,39 @@ def test_case_aliases_of_one_skill_collect_once(pytester: pytest.Pytester) -> No
     result.stdout.no_fnmatch_line("*skill::ALPHA*")
 
 
+def test_uppercase_alias_first_collects_the_stored_spelling(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "alpha")
+    if not (pytester.path / "skills" / "ALPHA").exists():
+        pytest.skip("needs a case-insensitive filesystem")
+
+    result = _run(pytester, "--skillevaluator", "skills/ALPHA", "--skillevaluator", "skills/alpha", "-v")
+
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*skill::alpha PASSED*"])
+    result.stdout.no_fnmatch_line("*skill::ALPHA*")
+
+
+def test_uppercase_alias_alone_collects_the_stored_spelling(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "alpha")
+    if not (pytester.path / "skills" / "ALPHA").exists():
+        pytest.skip("needs a case-insensitive filesystem")
+
+    result = _run(pytester, "--skillevaluator", "skills/ALPHA", "-v")
+
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*skill::alpha PASSED*"])
+    result.stdout.no_fnmatch_line("*skill::ALPHA*")
+
+
+def test_stored_spelling_matches_the_directory_listing(tmp_path: Path) -> None:
+    alpha = _write_skill(tmp_path / "skills", "alpha")
+    assert pytest_plugin._stored_spelling(alpha) == alpha
+    if not (tmp_path / "skills" / "ALPHA").exists():
+        pytest.skip("needs a case-insensitive filesystem")
+
+    assert pytest_plugin._stored_spelling(tmp_path / "SKILLS" / "ALPHA").parts[-2:] == ("skills", "alpha")
+
+
 def test_missing_path_is_a_usage_error(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_plain():\n    assert True\n")
 

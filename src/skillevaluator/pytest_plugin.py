@@ -122,6 +122,35 @@ def _directory_identity(path: Path) -> object:
     return (info.st_dev, info.st_ino)
 
 
+def _stored_spelling(path: Path) -> Path:
+    """Spell *path* the way its directories are stored on disk.
+
+    On a case-insensitive filesystem ``skills/ALPHA`` opens ``skills/alpha``,
+    and ``Path.resolve()`` keeps the typed case. Each component is matched
+    against its parent's listing (exact name first, then a case-insensitive
+    match), so naming and validation see the stored ``alpha``. A component
+    that cannot be listed or matched keeps its typed spelling.
+    """
+    if not path.is_absolute():
+        return path
+    spelled = Path(path.anchor)
+    for part in path.parts[1:]:
+        if part in (".", ".."):
+            spelled /= part
+            continue
+        try:
+            entries = [entry.name for entry in spelled.iterdir()]
+        except OSError:
+            entries = []
+        if part not in entries:
+            folded = part.casefold()
+            matches = [entry for entry in entries if entry.casefold() == folded]
+            if len(matches) == 1:
+                part = matches[0]
+        spelled /= part
+    return spelled
+
+
 def _item_names(roots: list[Path], rootdir: Path) -> list[str]:
     """Use each directory name, qualifying it when two skills share that name."""
     counts: dict[str, int] = {}
@@ -222,7 +251,9 @@ class SkillCheckCollector(pytest.Collector):
                 if identity in seen:
                     continue
                 seen.add(identity)
-                roots.append(root)
+                # Whichever spelling comes first, the item and the checks use
+                # the stored one, so ``skills/ALPHA`` alone still reads ``alpha``.
+                roots.append(_stored_spelling(root))
         for line in skipped_skills(self.paths, cwd=self.rootdir):
             # A skipped skill must not read as a passed one.
             warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)

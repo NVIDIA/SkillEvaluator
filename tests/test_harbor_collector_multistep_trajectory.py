@@ -17,6 +17,7 @@ from harbor.models.trajectories import Trajectory
 from skillevaluator.tier3.harbor import report_data
 from skillevaluator.tier3.harbor.collector import (
     COLLECTED_REWARD_JSON_MAX_BYTES,
+    _artifact_redactor,
     _materialize_trajectory_file,
     _merged_step_trajectory,
     _redacted_artifact_text,
@@ -2231,11 +2232,11 @@ def test_persisted_multistep_copies_mask_exact_run_secret_values(tmp_path: Path,
             skill_name="demo",
             agent="opencode",
             variant="with_skill",
-            secret_values={secret},
+            redactor=_artifact_redactor({secret}),
         )
     else:
         _save_unscored_trials(
-            [], trials_dir, tmp_path / "jobs", agent="opencode", variant="with", secret_values={secret}
+            [], trials_dir, tmp_path / "jobs", agent="opencode", variant="with", redactor=_artifact_redactor({secret})
         )
 
     for name in (

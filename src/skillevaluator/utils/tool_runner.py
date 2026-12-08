@@ -123,6 +123,7 @@ class ToolResult:
     stderr: str
     exit_code: int
     error_message: str | None = None
+    managed_install_failed: bool = False
 
 
 def _captured_text(value: str | bytes | None) -> str:
@@ -427,7 +428,9 @@ class ExternalTool:
 
         launch_args = self._launch_args()
         if self._ensure is not None and self._path == self._ensure[0] and (error := self._ensure[1]()):
-            return ToolResult(success=False, stdout="", stderr="", exit_code=-1, error_message=error)
+            return ToolResult(
+                success=False, stdout="", stderr="", exit_code=-1, error_message=error, managed_install_failed=True
+            )
 
         cmd = [self._path, *launch_args, *args]
         if launch_args:

@@ -192,10 +192,12 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     [
         ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
         ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
+        ("SkillSpector", "SkillSpector 2.13.7 download failed checksum verification"),
+        ("Gitleaks", "Gitleaks 8.30.0 download exceeded the size limit"),
     ],
 )
-def test_tier1_failed_scanner_download_names_the_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
-    """A scanner that could not be downloaded keeps its install command, as in validate."""
+def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
+    """Failed provisioning retains the diagnostic and manual installation command."""
     tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
 
     rows = _rows(tier="1", checks="security,code")
@@ -211,7 +213,7 @@ def test_tier1_failed_scanner_download_names_the_manual_install(scanners, monkey
 
 
 def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:
-    """Reinstalling does not fix a slow probe, so only a failed download names the install."""
+    """Reinstalling does not fix a slow probe of an already installed tool."""
     gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
     answer = tool_runner.subprocess.run
 

@@ -80,9 +80,7 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     result = tool.run(version_args, timeout=timeout, log_command=False, **_probe_run_options(tool.command))
     if result.error_message:
         detail = result.error_message
-        if detail.startswith("couldn't "):
-            # SkillEvaluator could not download the scanner itself; name the
-            # manual install as the validators do for the same failure.
+        if result.managed_install_failed:
             detail = f"{detail}. {tool.get_install_hint()}"
         return (label, "fail", detail)
     location = tool.path

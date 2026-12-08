@@ -463,6 +463,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
     [
         ("## Prompt notes", "Keep answers short.", "notes"),
         ("## Notes \u2013 questions to ask", "How many words are in the first line?", "prompt"),
+        ("## Notes; questions to ask", "How many words are in the first line?", "prompt"),
         ("## Notes + questions", "How many words are in the first line?", "prompt"),
         ("## Notes / **Questions**", "How many words are in the first line?", "prompt"),
         ("## Notes & **Behaviors**", "The response names the first word.", "assertions"),

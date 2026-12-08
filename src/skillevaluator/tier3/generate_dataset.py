@@ -409,7 +409,7 @@ _SECTION_CUES = (
 )
 _NOTES_HEADING = re.compile(
     rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
-    rf"(?!\s*(?:[-\u2013\u2014:&/,+]|and\b)\s*{_SECTION_CUES})"
+    rf"(?!\s*(?:[-\u2013\u2014:;&/,+]|and\b)\s*{_SECTION_CUES})"
 )
 
 

@@ -300,6 +300,21 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
             },
         ),
         (
+            {
+                "properties": {
+                    "name": {"type": "string", "description": None},
+                    "note": {"type": "string", "description": "A note"},
+                },
+                "required": ["name"],
+            },
+            {
+                "fields": [
+                    {"name": "name", "type": "string", "required": True, "description": ""},
+                    {"name": "note", "type": "string", "required": False, "description": "A note"},
+                ],
+            },
+        ),
+        (
             {"properties": {"name": None}},
             {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
         ),
@@ -310,6 +325,7 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
     ids=[
         "true-property-null-description",
         "false-property-non-string-description",
+        "mixed-property-descriptions",
         "null-property",
         "true-schema",
         "false-schema",

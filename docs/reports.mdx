@@ -940,16 +940,7 @@ completed run directly:
   `trial.log`, `exception.txt`, and agent logs (`codex.txt`, `opencode.txt`).
   A multi-step trial also keeps each named step's redacted `trajectory.json`
   and `test-stdout.txt` under `steps/<step>/`, so an attempt that stopped
-  partway still shows the steps that ran. Besides common credential shapes,
-  these copies and `trajectory.json` mask the exact value of each environment
-  variable that SkillEvaluator passes to Harbor with a name containing
-  `api_key`, `access_key`, `auth`, `credential`, `password`, `secret` or
-  `token`, and of the selected provider's API key, when the value has at least
-  eight characters. The same values are masked in the error text that an
-  errored trial records in its `failure.json`, in each arm's `summary.json` and
-  in the run's `result.json`. The `_harbor-jobs/` directory that
-  `--harbor-keep-jobs` keeps is not masked this way, so do not share or commit
-  it. With standard grading, `reward.json` records `trajectory_source` (the
+  partway still shows the steps that ran. With standard grading, `reward.json` records `trajectory_source` (the
   trajectory or agent log that was graded) and, under each LLM judge's
   `details`, an `omitted` record showing whether its evidence was truncated to
   fit the [evidence budget](/skills/skillevaluator/tier3-grading#evidence-budgets) or, for
@@ -963,6 +954,22 @@ completed run directly:
   evidence is incomplete is reported as an evaluation error with no score,
   which also leaves the trial's `overall_score` null; see
   [evidence budgets](/skills/skillevaluator/tier3-grading#evidence-budgets).
+  Besides common credential shapes, the exact value of a run credential is
+  masked in the files under `trials/<trial>/` (including the judge text in
+  `reward.json` and the error text in `failure.json`), in each arm's
+  `summary.json` and in the run's `result.json`, and so in the reports built
+  from them. A run credential has eight or more characters and is the value of
+  a variable whose name contains `api_key`, `access_key`, `auth`, `credential`,
+  `password` or `secret` (`-` or nothing may replace `_`; any case) or `token`
+  not followed by `s`; of one named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`
+  (the names stay readable); of the provider's API key; or the user, the
+  password, the `user:password` pair or all of a URL with credentials. Not
+  matched are shorter values, placeholder keys such as `anything`, JSON numbers
+  and object keys, and URL-encoded, base64 or line-wrapped values; `NAME=value`
+  lines keep their key-shape masking. The marker is `<redacted>` between two
+  `␟` characters, with a third inside the label (`<redact␟ed>`) for a
+  shortest value of 8 to 10 characters. `_harbor-jobs/` (`--harbor-keep-jobs`)
+  is not masked.
 - **`<agent>/baseline_timeout_tolerance.json`** — written only for an agent
   kept scored by `--tolerate-baseline-timeouts`: the baseline attempts that hit
   the agent execution timeout. `result.json` carries the same record as

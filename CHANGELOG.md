@@ -52,15 +52,24 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- Tier 3 now masks a run's credential values that match no known key shape in
-  the per-trial copies under `<agent>/<arm>/trials/` (`trial.log`,
-  `result.json`, `exception.txt`, agent logs, `trajectory.json` and each step's
-  files), in the error text of `failure.json`, and in each arm's `summary.json`
-  and the run's `result.json`. The exact value of every environment variable
-  passed to Harbor whose name contains `api_key`, `access_key`, `auth`,
-  `credential`, `password`, `secret` or `token`, and of the selected provider's
-  API key, is replaced when it has at least eight characters. The
-  `_harbor-jobs/` directory that `--harbor-keep-jobs` keeps is still not masked.
+- Tier 3 now masks the exact value of a run credential that matches no known
+  key shape, in the files under `<agent>/<arm>/trials/` (copies of logs,
+  `result.json`, `exception.txt` and trajectories, the judge text in
+  `reward.json` and the error text in `failure.json`), in each arm's
+  `summary.json` and in the run's `result.json`, and so in the reports built
+  from them. A run credential has at least eight characters and is the value of
+  an environment variable whose name contains `api_key`, `access_key`, `auth`,
+  `credential`, `password` or `secret` (`-` or nothing may replace `_`; any
+  case) or `token` not followed by `s`; of a variable named in
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` (the names are not masked); of the
+  selected provider's API key; or it is the user, the password, the
+  `user:password` pair or all of a URL with credentials. Shorter values,
+  placeholder keys such as `anything`, JSON numbers and object keys, and
+  URL-encoded, base64 or line-wrapped values are not matched. Failure and
+  exception text is masked before it is cut to its size limit. The marker is
+  `<redacted>` between two `␟` characters, with a third inside the label
+  for a shortest value of 8 to 10 characters. The `_harbor-jobs/` directory
+  kept by `--harbor-keep-jobs` is not masked.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

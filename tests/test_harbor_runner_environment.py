@@ -19,7 +19,7 @@ import pytest
 from harbor.utils.env import resolve_env_vars
 
 from skillevaluator.provider_config import ProviderConfig, ProviderConfigurationError, resolve_llm_provider
-from skillevaluator.tier3.harbor import runner, runtime_preflight
+from skillevaluator.tier3.harbor import collector, runner, runtime_preflight
 from skillevaluator.tier3.harbor.adapter import _verifier_env_vars
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS, LEGACY_SCORE_POLICY
 from skillevaluator.tier3_environments import HARBOR_NATIVE_ENV_MODES
@@ -1246,12 +1246,29 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     monkeypatch.setenv("SKILL_EVAL_JUDGE_MODEL", "judge-model")
     monkeypatch.setenv("LLM_JUDGE_FALLBACK_MODELS", "fallback-one,fallback-two")
     monkeypatch.setenv("SKILL_EVAL_JUDGE_CHARACTER_FACTS", "1")
+    # The cookbook's setup: two credentials approved by name (SERVICE_KEY has no credential word in its name) and
+    # a plain setting, all passed through runtime_env.
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN,SERVICE_KEY")
+    monkeypatch.setenv("SERVICE_API_TOKEN", "svc-token-aaaabbbb")
+    monkeypatch.setenv("SERVICE_KEY", "svc-key-aaaabbbb")
+    monkeypatch.setenv("PLAIN_SETTING", "plain-setting-value")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxyuser:proxy-pass-1234@proxy.example.com:3128")  # not approved by name
+    runtime_env = {
+        "SERVICE_API_TOKEN": "${SERVICE_API_TOKEN}",
+        "SERVICE_KEY": "Bearer ${SERVICE_KEY}",  # the value the agent sees is not the variable's own
+        "PLAIN_SETTING": "${PLAIN_SETTING}",
+    }
+    # No environment name carries the provider's own key here, so only the provider path can supply it.
+    environment_values = runner.secret_values_from_environment
+    monkeypatch.setattr(
+        runner, "secret_values_from_environment", lambda env: environment_values(env) - {provider.api_key}
+    )
 
     monkeypatch.setattr(runner, "resolve_llm_provider", lambda: provider)
     monkeypatch.setattr(
         runner,
         "load_evals_config",
-        lambda _path: ({"harbor": {"task_source": "evals_json"}}, None),
+        lambda _path: ({"harbor": {"task_source": "evals_json", "runtime_env": runtime_env}}, None),
     )
     monkeypatch.setattr(runner, "find_evals_file", lambda _path: skill / "evals" / "evals.json")
     monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
@@ -1348,8 +1365,9 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
         (path.split("/")[-2], path.split("/")[-1]): runtime_env
         for path, _with_skill, runtime_env, _verifier_env in emitted
     }
-    assert staged[("opencode", "with")] == {"NVIDIA_API_KEY": "${NVIDIA_API_KEY}"}
-    assert staged[("claude-code", "with")] == {}
+    configured = {name: f"${{{name}}}" for name in runtime_env}  # staged as references, never as values
+    assert staged[("opencode", "with")] == {"NVIDIA_API_KEY": "${NVIDIA_API_KEY}", **configured}
+    assert staged[("claude-code", "with")] == configured
     for _path, _with_skill, runtime_env, verifier_env in emitted:
         assert "LLM_JUDGE_MODEL" not in runtime_env
         assert "SKILL_EVAL_JUDGE_MODEL" not in runtime_env
@@ -1364,7 +1382,18 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     assert launched_task_selectors == {"opencode": ["case-001"], "claude-code": ["case-001"]}
     assert collected["expected_case_ids"] == ["logical-case-001"]
     assert collected["case_id_by_task_selector"] == {"case-001": "logical-case-001"}
-    assert "provider-key" in collected["secret_values"]
+    # The collector masks the approved values and the provider key. It gets neither the plain setting nor the
+    # names (that variable lists names, and masking those would hide the key-shape masking of `NAME=value`).
+    masked_values = set(collected["secret_values"])
+    assert {"svc-token-aaaabbbb", "svc-key-aaaabbbb", "Bearer svc-key-aaaabbbb", "provider-key"} <= masked_values
+    assert "proxy-pass-1234" in masked_values  # a credential in the agent's environment that nobody approved by name
+    assert (
+        not {"plain-setting-value", "SERVICE_API_TOKEN", "SERVICE_KEY", "SERVICE_API_TOKEN,SERVICE_KEY"} & masked_values
+    )
+    log = "SERVICE_API_TOKEN is set\ndebug: SERVICE_API_TOKEN=svc-live-aaabbbcccdddeee (first)\nused svc-key-aaaabbbb\n"
+    copy = collector._redacted_artifact_text(tmp_path / "trial.log", log, masked_values)
+    assert copy.startswith("SERVICE_API_TOKEN is set\ndebug: SERVICE_API_TOKEN=<redacted> (first)\nused ")
+    assert "svc-key-aaaabbbb" not in copy and "<redact" in copy.splitlines()[-1]
     assert launched["opencode"][2]["LLM_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["SKILL_EVAL_JUDGE_MODEL"] == "legacy-judge-model"
     assert launched["opencode"][2]["LLM_JUDGE_FALLBACK_MODELS"] == "fallback-one,fallback-two"

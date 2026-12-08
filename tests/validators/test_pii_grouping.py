@@ -376,6 +376,8 @@ class TestPiiGroupingByValue:
         capitals.write_text(f"id,timestamp,email\n1,{_TS},j9@acme-corp.io\n", encoding="utf-8")
         mixed = tmp_path / "contacts.CsV"
         mixed.write_text("name,email\nJane,j2@acme-corp.io\n", encoding="utf-8")
+        # The other extensions still match in lower case only.
+        (tmp_path / "A.TXT").write_text("Jane j3@acme-corp.io\n", encoding="utf-8")
 
         folder_run = SecurityValidator().validate_pii_only(tmp_path)
         file_run = SecurityValidator().validate_pii_only(tmp_path / "data" / "contacts.csv")

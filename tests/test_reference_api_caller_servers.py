@@ -731,8 +731,9 @@ def test_swagger2_operation_schemes_override_document_schemes() -> None:
 
     with pytest.raises(ValueError, match=r"Swagger 2\.0 schemes must be a list"):
         caller.build_url_from_spec(spec, "/pets/secure", {}, spec_url=spec_url, operation={"schemes": "https"})
-    with pytest.raises(ValueError, match="no HTTP or HTTPS scheme"):
-        caller.build_url_from_spec(spec, "/pets/secure", {}, spec_url=spec_url, operation={"schemes": ["ws"]})
+    for schemes in (["ws"], [["https"]], [{}]):
+        with pytest.raises(ValueError, match="no HTTP or HTTPS scheme"):
+            caller.build_url_from_spec(spec, "/pets/secure", {}, spec_url=spec_url, operation={"schemes": schemes})
 
 
 def test_parse_openapi_isolates_per_operation_server_errors_and_fails_on_document_errors() -> None:
@@ -786,12 +787,13 @@ def test_parse_openapi_isolates_per_operation_server_errors_and_fails_on_documen
             spec_url=spec_url,
         )
 
-    with pytest.raises(ValueError, match="no HTTP or HTTPS scheme"):
-        parser.parse_spec(
-            {
-                "swagger": "2.0",
-                "schemes": ["ws"],
-                "paths": {"/health": {"get": {"operationId": "getHealth"}}},
-            },
-            spec_url=spec_url,
-        )
+    for schemes in (["ws"], [["https"]], [{}]):
+        with pytest.raises(ValueError, match="no HTTP or HTTPS scheme"):
+            parser.parse_spec(
+                {
+                    "swagger": "2.0",
+                    "schemes": schemes,
+                    "paths": {"/health": {"get": {"operationId": "getHealth"}}},
+                },
+                spec_url=spec_url,
+            )

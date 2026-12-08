@@ -53,7 +53,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         type=int,
         default=None,
         metavar="N",
-        help="Minimum quality score for --skillevaluator (default: 70).",
+        help="Minimum quality score (0-100) for --skillevaluator (default: 70).",
     )
     parser.addini(
         "skillevaluator_paths",
@@ -110,7 +110,11 @@ def _min_score(config: pytest.Config) -> int:
         from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE
 
         return QUALITY_DEFAULT_MIN_SCORE
-    return int(value)
+    score = int(value)
+    # The same 0 through 100 range precommit-run --min-score accepts.
+    if not 0 <= score <= 100:
+        raise pytest.UsageError(f"--skillevaluator-min-score: {score} is not in the range 0<=x<=100.")
+    return score
 
 
 def _directory_identity(path: Path) -> object:

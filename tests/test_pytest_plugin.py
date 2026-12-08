@@ -341,6 +341,17 @@ def test_min_score_uses_the_precommit_quality_line(pytester: pytest.Pytester) ->
     assert "(min 100)" in output
 
 
+@pytest.mark.parametrize("score", ["-1", "101"])
+def test_min_score_outside_0_to_100_is_a_usage_error(pytester: pytest.Pytester, score: str) -> None:
+    _write_skill(pytester.path / "skills", "sample-skill")
+
+    result = _run(pytester, "--skillevaluator", "skills", f"--skillevaluator-min-score={score}")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert f"{score} is not in the range 0<=x<=100" in result.stderr.str()
+    assert "skill::" not in result.stdout.str()
+
+
 def test_duplicate_skill_directory_names_get_distinct_ids(pytester: pytest.Pytester) -> None:
     _write_skill(pytester.path / "a", "demo")
     _write_skill(pytester.path / "b", "demo")

@@ -215,7 +215,7 @@ def run_public_plugin_validation(
     runs and is reported under it.
 
     When the ``quality`` check runs, the plugin's own quality score is recorded
-    on the schema result as ``metadata["plugin"]["quality_score"]``, with the
+    on the schema result as ``metadata["plugin_quality"]``, with the
     rules of *plugin_quality_config* merged over the packaged ones. It is
     report-only and never changes a result's pass or fail.
     """

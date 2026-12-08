@@ -84,7 +84,8 @@ def load_plugin_quality_config_with_provenance(path: Path | None = None) -> tupl
     declared: dict = {}
     for name, rules in PLUGIN_RULE_SECTIONS.items():
         raw_section = raw.get(name) if packaged is None else raw.get(name, {})
-        config[name] = _parse_rule_section(name, raw_section, source, packaged and packaged[name], rules)
+        base = packaged[name] if packaged is not None else None
+        config[name] = _parse_rule_section(name, raw_section, source, base, rules)
         if packaged is not None and (declared_rules := _declared_rules(config[name], raw_section)):
             declared[name] = declared_rules
     provenance: QualityConfigProvenance = {

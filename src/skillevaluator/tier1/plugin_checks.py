@@ -24,7 +24,7 @@ from skillevaluator.constants import (
 from skillevaluator.logging_config import get_logger
 from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.plugin_dependency_audit import collect_audit_inputs, collect_endpoint_targets, run_dependency_audits
-from skillevaluator.plugin_inventory import plugin_inventory_for_root
+from skillevaluator.plugin_inventory import PluginInventory, plugin_inventory_for_root
 from skillevaluator.plugin_paths import PluginRootReader
 from skillevaluator.utils.secure_fs import SecureFile, SecurePathError, SecureRoot, discover_secure_files
 from skillevaluator.validators.claude_plugin_validate import (
@@ -268,7 +268,7 @@ def _run_hygiene(validator, snapshot: Path, views: dict[str, Path], skills: list
     return result
 
 
-def _attach_plugin_quality(schema: ValidationResult, inventory, options: PrivatePluginChecks) -> None:
+def _attach_plugin_quality(schema: ValidationResult, inventory: PluginInventory, options: PrivatePluginChecks) -> None:
     """Record the plugin's own quality score on the schema result.
 
     The score is report-only: it adds no finding, gate or scan state, so it cannot change
@@ -282,7 +282,7 @@ def _attach_plugin_quality(schema: ValidationResult, inventory, options: Private
     except Exception as exc:
         logger.warning("Plugin quality score unavailable: %s", type(exc).__name__)
         return
-    schema.metadata["plugin"]["quality_score"] = score
+    schema.metadata["plugin_quality"] = score
 
 
 def run_plugin_validation(

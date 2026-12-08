@@ -53,6 +53,7 @@ from skillevaluator.reporting.base import (
     source_validation_errors,
     source_validation_preview,
 )
+from skillevaluator.reporting.plugin_static import plugin_quality_score
 from skillevaluator.reporting.presentation import result_execution_status
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
@@ -1333,27 +1334,10 @@ def summarize_tier1(
         rows.append(
             TierRow("quality", [(grade, f"bold {grade_style(grade, status=status)}"), (f"  {score:.1f} / 100", TEXT)])
         )
-    plugin_quality = next(
-        (
-            block["quality_score"]
-            for r in results
-            if isinstance(block := (r.metadata or {}).get("plugin"), dict)
-            and isinstance(block.get("quality_score"), dict)
-        ),
-        None,
-    )
-    if plugin_quality and isinstance(plugin_quality.get("overall_score"), int | float):
-        grade = str(plugin_quality.get("grade"))
-        rows.append(
-            TierRow(
-                "plugin",
-                [
-                    (grade, f"bold {grade_style(grade)}"),
-                    (f"  {plugin_quality['overall_score']:.1f} / 100", TEXT),
-                    ("  plugin's own parts, report-only", MUTED),
-                ],
-            )
-        )
+    if plugin_quality := plugin_quality_score(results):
+        grade, score = str(plugin_quality.get("grade"))[:1], f"  {plugin_quality['overall_score']:.1f} / 100"
+        note = ("  plugin's own parts, report-only", MUTED)
+        rows.append(TierRow("plugin", [(grade, f"bold {grade_style(grade)}"), (score, TEXT), note]))
     items = [item for r in broken for item in _tier1_fixes(r)]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]

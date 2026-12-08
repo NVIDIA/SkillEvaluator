@@ -2106,8 +2106,16 @@ def test_catalog_child_argv_forwards_every_validate_option() -> None:
     from skillevaluator.cli import _catalog_child_argv_from_ctx, validate
     from skillevaluator.cli_plugin_evaluation import BUNDLE_RUN_OPTION_NAMES
 
-    # Component resolution, endpoint and manifest checks, context limits and the bundle run options apply to a bundle.
-    bundle_only = ("repo_root", "resolve_endpoints", "claude_validate", "max_chunks", "max_scalar_comparisons")
+    # Component resolution, endpoint and manifest checks, the plugin's own quality rules, context limits and the
+    # bundle run options apply to a bundle.
+    bundle_only = (
+        "repo_root",
+        "resolve_endpoints",
+        "claude_validate",
+        "plugin_quality_config",
+        "max_chunks",
+        "max_scalar_comparisons",
+    )
     not_forwarded = {
         "catalog_root": "each child is given the folder it was found in, not the parent's own value",
         "target_path": "the child is given one skill directory, not the catalog root",

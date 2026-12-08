@@ -274,6 +274,15 @@ def _count_rows(value: object) -> int | None:
     return len(value) if isinstance(value, (list, tuple)) else None
 
 
+def plugin_quality_score(results: list[ValidationResult]) -> dict | None:
+    """The report-only quality score of a plugin's own parts, when a result carries one."""
+    for result in results:
+        score = _mapping(result.metadata).get("plugin_quality")
+        if isinstance(score, dict) and _number(score.get("overall_score")) is not None:
+            return score
+    return None
+
+
 def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport | None:
     """Reduce private static results once, keeping unknown and incomplete facts explicit."""
     projection = _Projection()
@@ -281,6 +290,7 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
     sources = []
     endpoints = []
     conflicts = []
+    quality: dict = {}
     blocked = False
     incomplete = len(results) > MAX_RESULTS
     known_keys = (
@@ -298,7 +308,6 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
         "privileges",
         "cve_summary",
         "validator_parity",
-        "quality_score",
         "catalog_skill_similarity",
         "inter_plugin_similarity",
     )
@@ -336,6 +345,7 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
         endpoint = _mapping(metadata.get("endpoint_resolution"))
         if endpoint:
             endpoints.append(endpoint)
+        quality = quality or _mapping(metadata.get("plugin_quality"))
     projection.truncated |= len(results) > MAX_RESULTS
     if not merged:
         return None
@@ -369,7 +379,6 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
             ],
             total=_count_rows(declarations),
         )
-    quality = _mapping(merged.get("quality_score"))
     if quality:
         dimensions = _mapping(quality.get("dimensions"))
         issues = [

@@ -326,12 +326,12 @@ def test_score_is_report_only_and_separate_from_bundled_skill_scores(tmp_path):
     root = low_scoring_plugin(tmp_path)
     results = run_public_plugin_validation(root, checks="schema,quality", min_score=60)
     schema_only = run_public_plugin_validation(root, checks="schema")
-    block = results[0].metadata["plugin"]["quality_score"]
+    block = results[0].metadata["plugin_quality"]
     assert block["grade"] in {"D", "F"} and block["error_rules"] == ["hooks_file_unwrapped"]
     assert block["min_score"] == 60 and block["meets_min_score"] is (block["overall_score"] >= 60)
     # Nothing but the score block differs from a run without the quality check.
     assert all(result.passed and not result.gate_failures for result in results)
-    assert "quality_score" not in schema_only[0].metadata["plugin"]
+    assert not any("plugin_quality" in result.metadata for result in schema_only)
     assert [(f.check_name, f.severity) for f in results[0].findings] == [
         (f.check_name, f.severity) for f in schema_only[0].findings
     ]
@@ -370,7 +370,7 @@ def test_score_is_report_only_and_separate_from_bundled_skill_scores(tmp_path):
 
 def test_score_is_shown_in_the_static_plugin_section_and_the_tier1_panel(tmp_path):
     results = run_public_plugin_validation(low_scoring_plugin(tmp_path), checks="schema,quality")
-    block = results[0].metadata["plugin"]["quality_score"]
+    block = results[0].metadata["plugin_quality"]
     payload = project_plugin_static(results).payload()
     section = next(section for section in payload["sections"] if section["key"] == "quality_score")
     assert section["title"] == "Plugin quality score (report-only)"
@@ -385,3 +385,19 @@ def test_score_is_shown_in_the_static_plugin_section_and_the_tier1_panel(tmp_pat
     assert "".join(text for text, _style in row.segments) == (
         f"{block['grade']}  {block['overall_score']:.1f} / 100  plugin's own parts, report-only"
     )
+
+
+def test_validate_exits_zero_for_a_low_scoring_plugin_and_reports_the_score(tmp_path):
+    root, reports = low_scoring_plugin(tmp_path / "plugin"), tmp_path / "reports"
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text("correctness:\n  hooks_file_unwrapped:\n    points: 100\n")
+    command = ["validate", str(root), "--tiers", "1", "--checks", "schema,quality", "-r", "json,markdown"]
+    result = CliRunner().invoke(cli, [*command, "-o", str(reports), "--plugin-quality-config", str(config)])
+    assert result.exit_code == 0, result.output
+    report = json.loads(next(reports.glob("*.json")).read_text())
+    assert report["overall_passed"] is True
+    quality = report["plugin_quality"]
+    assert quality["grade"] == "F" and quality["meets_min_score"] is False and quality["gating"] == "report_only"
+    assert quality["dimensions"]["correctness"]["score"] == 0.0 and quality["config"]["source"] == "custom"
+    assert "Plugin quality score (report-only)" in json.dumps(report["plugin_static"])
+    assert "### Plugin quality score (report-only)" in next(reports.glob("*.md")).read_text()

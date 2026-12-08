@@ -31,6 +31,7 @@ from skillevaluator.plugin_formats import manifest_identity
 from skillevaluator.plugin_quality_config import load_plugin_quality_config_with_provenance
 from skillevaluator.utils.secure_fs import SecurePathError
 from skillevaluator.validators.quality_score import _contains_any_term, _contains_canonical_heading
+from skillevaluator.validators.url_policy import report_text
 
 if TYPE_CHECKING:
     from skillevaluator.plugin_inventory import PluginInventory
@@ -87,7 +88,7 @@ class PluginQualityScorer:
         data = manifest.parse_for_audit() or {}
         name = _text(manifest_identity(manifest.manifest_type, data))
         result = PluginQualityScoreResult(
-            plugin_name=name, manifest=manifest.manifest_filename, manifest_type=manifest.manifest_type
+            plugin_name=report_text(name, 80), manifest=manifest.manifest_filename, manifest_type=manifest.manifest_type
         )
         claude = manifest.manifest_type == PLUGIN_CONTAINED_MANIFEST_TYPE
         entry: dict[str, Any] = {}
@@ -148,7 +149,7 @@ class PluginQualityScorer:
         if refused:
             self._deduct(result, "manifest_invalid", _listed(refused))
         if any(f.metadata.get("field") in {"name", "id"} and f.severity not in _BLOCKING for f in schema):
-            self._deduct(result, "name_format", f"'{name}'")
+            self._deduct(result, "name_format", f"'{report_text(name, 80)}'")
         for rule_id, check in (
             ("component_path_missing", "plugin_component_path_missing"),
             ("component_path_outside_root", "plugin_component_path_escape"),
@@ -184,7 +185,7 @@ class PluginQualityScorer:
 
     def _component_rules(self, result: PluginQualityScoreResult, inventory: PluginInventory) -> None:
         missing = [
-            f"{member.type} '{member.name}'"
+            f"{member.type} '{report_text(member.name, 60)}'"
             for member in inventory.selected_components
             if member.type in {"agent", "command"}
             and not member.problem
@@ -214,7 +215,7 @@ class PluginQualityScorer:
         except (SecurePathError, OSError):
             return
         if not _contains_canonical_heading(text, self.config["reliability"]["readme_limitations_missing"]["headings"]):
-            self._deduct(result, "readme_limitations_missing", markdown.name)
+            self._deduct(result, "readme_limitations_missing", report_text(markdown.name, 60))
 
     def _hook_rules(self, result: PluginQualityScoreResult, inventory: PluginInventory) -> None:
         manifest = inventory.selected_manifest.manifest_filename
@@ -230,11 +231,11 @@ class PluginQualityScorer:
             if member.path.endswith("#hooks"):
                 continue
             if member.path != manifest and member.config and "hooks" not in member.config:
-                unwrapped.add(member.path)
+                unwrapped.add(report_text(member.path, 120))
             for event, group, matcher, index, handler in iter_hook_handlers(member.config):
                 if not isinstance(handler, dict):
                     continue
-                where = f"{member.name}#{event}[{group}].hooks[{index}]"
+                where = report_text(f"{member.name}#{event}[{group}].hooks[{index}]", 120)
                 if handler.get("type") == "command":
                     if _relative_run_paths(_command_text(handler)):
                         relative.add(where)

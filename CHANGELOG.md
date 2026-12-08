@@ -52,14 +52,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- The Tier 3 verifier retries a judge reply that is cut off, either because the
-  connection closes before the body is complete or because a reply with no
-  declared length ends inside its JSON, within `SKILL_EVAL_LLM_MAX_RETRIES` and
-  the judge's time budget. Under `LLM_JUDGE_RETRY_POLICY=strict` it counts as
-  one retried request. Such a reply used to fail the judge at once and leave
-  its condition unscored. The verifier also reads at most 2 MiB of a judge
-  reply, failing the judge without a retry on a longer one, and cuts an error
-  body at 2 MiB.
+- The Tier 3 verifier retries a judge reply that is cut off on its HTTP
+  providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
+  connection closes before the declared length or the chunked body is complete,
+  the status line cannot be read, or a reply with no declared length ends
+  inside its JSON (in a string or an escape, in `true`, `false`, `null`, or a
+  number, or before the closing brace). The retry stays within
+  `SKILL_EVAL_LLM_MAX_RETRIES` and the judge's time budget, and counts as one
+  retried request under `LLM_JUDGE_RETRY_POLICY=strict`. Such a reply used to
+  fail the judge at once and leave its condition unscored. A service that does
+  not answer in HTTP, such as another program on a mistyped port, is now
+  retried like a connection error before the judge fails. These calls also
+  read at most 2 MiB of a reply, failing the judge without a retry on a longer
+  one, and cut an error body at 2 MiB. Bedrock and the RAGAS scorer use their
+  own clients and are unchanged.
+- The Tier 3 verifier keeps the text of a 400 or 422 reply after it checks the
+  reply for a rejected response schema. A judge call that sends a response
+  schema now shows the provider's message instead of `HTTP 400: Bad Request`,
+  and an "invalid model" or "model not found" answer moves it to the next
+  configured fallback model, as it already did for a call without a schema.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of

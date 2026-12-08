@@ -9,6 +9,8 @@ import contextlib
 import http.client
 import importlib.util
 import io
+import json
+import re
 import socket
 import socketserver
 import ssl
@@ -243,7 +245,7 @@ def _raw_loopback(replies: list[bytes]):
 
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         server.daemon_threads = True
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         worker.start()
         try:
             yield urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/", data=b"{}"), seen
@@ -252,23 +254,65 @@ def _raw_loopback(replies: list[bytes]):
             worker.join(timeout=5)
 
 
+def _close_delimited(body: bytes) -> tuple[bytes, str]:
+    """A reply that declares no length and a body that stops where the connection closed.
+
+    The error text is IncompleteRead's, then the JSON parser's own message for the body.
+    """
+    with pytest.raises(ValueError) as parsed:
+        json.loads(body)
+    return CLOSE_DELIMITED + body, rf"IncompleteRead\({len(body)} bytes read\): {re.escape(str(parsed.value))}"
+
+
+def _short(read: int, expected: int) -> str:
+    return rf"IncompleteRead\({read} bytes read, {expected} more expected\)"
+
+
 CUT_OFF_REPLIES = {
-    "short-of-content-length": _length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY)),
-    "complete-json-short-of-content-length": _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 8),
-    "chunk-short-of-its-size": _chunked(JUDGE_REPLY[:20], len(JUDGE_REPLY)),
-    "chunked-without-the-last-chunk": _chunked(JUDGE_REPLY[:20], finish=False),
-    "reset-mid-body": _Reset(_length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY))),
-    "json-cut-in-a-string": CLOSE_DELIMITED + JUDGE_REPLY[:20],
-    "json-cut-between-tokens": CLOSE_DELIMITED + b'{"choices": [',
-    "json-cut-in-a-character": CLOSE_DELIMITED + '{"choices": "\u00e9'.encode()[:-1],
-    "empty-body": CLOSE_DELIMITED,
-    "unreadable-status-line": b"not http\r\n\r\n",
+    "short-of-content-length": (
+        _length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY)),
+        _short(20, len(JUDGE_REPLY) - 20),
+    ),
+    "complete-json-short-of-content-length": (
+        _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 8),
+        _short(len(JUDGE_REPLY), 8),
+    ),
+    "complete-json-one-byte-short-of-content-length": (
+        _length_framed(JUDGE_REPLY, len(JUDGE_REPLY) + 1),
+        _short(len(JUDGE_REPLY), 1),
+    ),
+    "chunk-short-of-its-size": (_chunked(JUDGE_REPLY[:20], len(JUDGE_REPLY)), r"IncompleteRead\(0 bytes read\)"),
+    "chunked-without-the-last-chunk": (_chunked(JUDGE_REPLY[:20], finish=False), r"IncompleteRead\(20 bytes read\)"),
+    "reset-mid-body": (
+        _Reset(_length_framed(JUDGE_REPLY[:20], len(JUDGE_REPLY))),
+        rf"Connection reset|{_short(20, len(JUDGE_REPLY) - 20)}",
+    ),
+    "json-cut-in-a-string": _close_delimited(JUDGE_REPLY[:20]),
+    "json-cut-between-tokens": _close_delimited(b'{"choices": ['),
+    "json-cut-in-a-character": _close_delimited('{"choices": "\u00e9'.encode()[:-1]),
+    # Each shorter start of null, true and false; the longest start of each has its own row below.
+    **{
+        f"json-cut-after-{cut}": _close_delimited(b'{"choices": [], "refusal": ' + cut.encode())
+        for cut in ("n", "nu", "t", "tr", "f", "fa", "fal")
+    },
+    "json-cut-in-null": _close_delimited(b'{"choices": [], "refusal": nul'),
+    "json-cut-in-true": _close_delimited(b'{"choices": [], "done": tru'),
+    "json-cut-in-false": _close_delimited(b'{"choices": [], "done": fals'),
+    "json-cut-after-a-minus": _close_delimited(b'{"choices": [], "cost": -'),
+    "json-cut-after-a-decimal-point": _close_delimited(b'{"choices": [], "cost": 12.'),
+    "json-cut-in-an-exponent": _close_delimited(b'{"choices": [], "cost": 1.5e'),
+    "json-cut-after-an-exponent-sign": _close_delimited(b'{"choices": [], "cost": 1e-'),
+    "json-cut-after-a-backslash-u": _close_delimited(b'{"choices": "\\u'),
+    "json-cut-in-a-unicode-escape": _close_delimited(b'{"choices": "\\u0aF'),
+    "json-cut-after-a-whole-unicode-escape": _close_delimited(b'{"choices": "\\u00e9'),
+    "empty-body": _close_delimited(b""),
+    "unreadable-status-line": (b"not http\r\n\r\n", "not http"),
 }
 
 
 @pytest.mark.parametrize("persistent", [False, True], ids=["recovers", "persists"])
-@pytest.mark.parametrize("cut_off", CUT_OFF_REPLIES.values(), ids=list(CUT_OFF_REPLIES))
-def test_verifier_retries_a_judge_reply_that_is_cut_off(monkeypatch, cut_off, persistent) -> None:
+@pytest.mark.parametrize(("cut_off", "error_text"), CUT_OFF_REPLIES.values(), ids=list(CUT_OFF_REPLIES))
+def test_verifier_retries_a_judge_reply_that_is_cut_off(monkeypatch, cut_off, error_text, persistent) -> None:
     monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_BASE_DELAY", "0")
     monkeypatch.setenv("SKILL_EVAL_LLM_RETRY_MAX_DELAY", "0")
     monkeypatch.setenv("SKILL_EVAL_LLM_MAX_RETRIES", "2")
@@ -277,7 +321,8 @@ def test_verifier_retries_a_judge_reply_that_is_cut_off(monkeypatch, cut_off, pe
     module = _template()
     with _raw_loopback([cut_off] if persistent else [cut_off, _length_framed(JUDGE_REPLY)]) as (request, seen):
         if persistent:
-            with pytest.raises((http.client.IncompleteRead, http.client.BadStatusLine, ConnectionResetError)):
+            failure = (http.client.IncompleteRead, http.client.BadStatusLine, ConnectionResetError)
+            with pytest.raises(failure, match=error_text):
                 module._urlopen_with_retry(request, timeout=10)
         else:
             assert module._urlopen_with_retry(request, timeout=10) == JUDGE_REPLY
@@ -300,6 +345,14 @@ MALFORMED = {
     "not-json": b"<html>Bad Gateway</html>",
     "invalid-utf8": b'{"a": "\xff"}',
     "control-character": b'{"a": "x\ny"}',
+    # Only JSON's own whitespace may follow the document: these are not cut off, whatever they look like.
+    "extra-data-then-a-no-break-space": b'{"a": 1}\xc2\xa0',
+    "extra-data-then-a-form-feed": b'{"a": 1}\x0c',
+    # A syntax error before the end is reported even when the text ends in the start of a literal.
+    "extra-data-then-a-literal-start": b'{"a": 1} t',
+    "error-before-a-literal-start": b'{"a": }, "b": nu',
+    "literal-start-inside-the-document": b'{"a": nul}',
+    "decimal-point-without-a-digit": b'{"a": .',
 }
 # A framed reply that ends inside its JSON is whole; only a close-delimited one can look cut off.
 ENDS_INSIDE_ITS_JSON = {"unterminated-string": b'{"a": "x", "b": "y}', "empty": b""}
@@ -328,7 +381,7 @@ def test_verifier_sends_one_request_for_a_reply_a_retry_cannot_fix(monkeypatch, 
         if isinstance(outcome, bytes):
             assert module._urlopen_with_retry(request, timeout=10) == outcome
         else:
-            with pytest.raises(outcome):
+            with pytest.raises(outcome, match="longer than" if outcome is ValueError else None):
                 module._urlopen_with_retry(request, timeout=10)
     assert len(seen) == 1
 
@@ -374,4 +427,5 @@ def test_verifier_cuts_an_error_body_at_the_cap_even_after_the_judge_deadline(mo
     error, stream = failed(b"y" * 300)
     module._is_schema_unsupported_http_error(error)
     assert stream.tell() == 101
-    assert error.fp.getvalue() == b"y" * 100
+    assert module._http_error_body(error) == "y" * 100
+    assert stream.tell() == 101

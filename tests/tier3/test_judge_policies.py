@@ -440,18 +440,24 @@ OPENAI_MODEL_NOT_FOUND = (
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("code", "body", "schema"),
     [
-        OPENAI_MODEL_NOT_FOUND,
-        b'{"error":{"message":"The model `family/primary` does not exist.","type":"invalid_request_error"}}',
-        b'{"type":"error","error":{"type":"not_found_error","message":"model: family/primary"}}',
+        (404, OPENAI_MODEL_NOT_FOUND, None),
+        (
+            404,
+            b'{"error":{"message":"The model `family/primary` does not exist.","type":"invalid_request_error"}}',
+            None,
+        ),
+        (404, b'{"type":"error","error":{"type":"not_found_error","message":"model: family/primary"}}', None),
+        # A 400 with a response_schema is read first to see whether the schema was rejected; its text must survive.
+        (400, b'{"error":{"message":"Invalid model name"}}', {"type": "object"}),
     ],
 )
-def test_strict_missing_model_moves_to_the_explicit_list_without_a_retry(verifier, monkeypatch, body):
+def test_strict_missing_model_moves_to_the_explicit_list_without_a_retry(verifier, monkeypatch, code, body, schema):
     strict(monkeypatch)
-    requested = replay(verifier, monkeypatch, [http_error(404, body), completion("judged")])
+    requested = replay(verifier, monkeypatch, [http_error(code, body), completion("judged")])
 
-    assert verifier.call_public_llm("prompt") == ("judged", None)
+    assert verifier.call_public_llm("prompt", response_schema=schema) == ("judged", None)
     assert requested == [PRIMARY, "family/backup"]
 
 

@@ -291,16 +291,32 @@ the case is judged and scored normally.
 - **Transient failures.** HTTP 408, 429, and every 5xx response except 501 and
   505 are retried, including 520–524 proxy errors and 529 overload responses.
   Connection errors, timeouts, and Bedrock throttling or service-unavailable
-  errors are also retried with jittered exponential backoff, and so is a
-  reply that is cut off: the connection closes before the declared length or
-  the chunked body is complete, or a reply that declares no length stops
-  before its JSON does. Any other malformed reply, including one that arrives
-  in full with a JSON syntax error, is not retried. The verifier reads at most
-  2 MiB (2,097,152 bytes) of a reply: a longer one fails the judge without a
-  retry. TLS certificate verification failures are terminal, including when
-  an SDK wraps them as a generic connection or service-unavailable error. A
-  `Retry-After` header, in seconds or as an HTTP date, sets the wait; a value
+  errors are also retried with jittered exponential backoff. On the HTTP
+  providers a status line that cannot be read is retried too. A service that
+  does not answer in HTTP, such as another program on a mistyped port, gives
+  exactly that, so such an endpoint is retried like a connection error before
+  the judge fails. TLS certificate verification failures are terminal, including
+  when an SDK wraps them as a generic connection or service-unavailable error.
+  A `Retry-After` header, in seconds or as an HTTP date, sets the wait; a value
   above the maximum retry delay fails immediately instead of stalling.
+- **Cut-off and oversized replies.** On the HTTP providers (`openai`,
+  `openai-compatible`, `nv_build`, and `anthropic`, including a Vertex AI
+  OpenAPI endpoint), a reply that is cut off is retried like a connection
+  error: the connection closes before the declared length or the chunked body
+  is complete, the status line cannot be read, or a reply that declares no
+  length ends while its JSON is still open. For a reply with no declared
+  length that means the text stops inside a string or a `\uXXXX` escape,
+  inside `true`, `false`, or `null`, after a `-`, a decimal point, or an
+  exponent mark, inside a multi-byte character, or anywhere else the JSON
+  needs more. A cut inside the non-standard `NaN` or `Infinity` is not
+  recognized. A complete reply with no declared length that ends in one of
+  those shapes cannot be told from a cut one, so it is retried too. Any other
+  malformed reply, including one that arrives in full with a JSON syntax
+  error, is not retried. These calls read at most 2 MiB (2,097,152 bytes) of a
+  reply and cut an error body at the same size; a longer reply fails the judge
+  without a retry. Bedrock (boto3), the RAGAS scorer, and the Vertex
+  credential lookup use their own clients, which have neither the cut-off
+  retry nor the size limit.
 - **Time budget.** Each judge has its own wall-time budget (180 seconds by
   default) inside the generated task's 600-second verifier timeout, which
   leaves time to write failure artifacts. Requests are cut off at the

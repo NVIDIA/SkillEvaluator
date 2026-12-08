@@ -28,7 +28,6 @@ import contextlib
 import hashlib
 import http.client
 import importlib.util
-import io
 import ipaddress
 import json
 import logging
@@ -1947,6 +1946,24 @@ def _read_capped_body(response, *, stop_at_deadline=False):
     return bytes(body)
 
 
+# The tail of a reply that stopped inside a literal, a number or a \uXXXX escape. Python reports such a syntax
+# error where the fragment starts, before the end of the text, and a cut can leave only a prefix of the token.
+_CUT_TOKEN_AT_END = re.compile(
+    r"(?:t(?:r(?:ue?)?)?|f(?:a(?:l(?:se?)?)?)?|n(?:u(?:ll?)?)?|-|(?<=\d)(?:\.|[eE][+-]?)|\\u[0-9a-fA-F]{0,4})\Z"
+)
+
+
+class IncompleteJson(http.client.IncompleteRead):
+    """An IncompleteRead for a reply with no declared length whose JSON stops early.
+
+    The text adds the parser's message to IncompleteRead's own, so a gateway that sends such a
+    body every time shows what is wrong with it and not only a dropped connection.
+    """
+
+    def __str__(self):
+        return f"IncompleteRead({len(self.partial)} bytes read): {self.__cause__}"
+
+
 def _reject_cut_off_json(body):
     """Raise IncompleteRead when *body* is JSON that stops before its document ends.
 
@@ -1957,11 +1974,17 @@ def _reject_cut_off_json(body):
         json.loads(body)
     except ValueError as error:
         if isinstance(error, json.JSONDecodeError):
-            cut_off = error.pos >= len(error.doc.rstrip()) or error.msg.startswith("Unterminated string")
+            token = _CUT_TOKEN_AT_END.search(error.doc, max(0, len(error.doc) - 12))
+            cut_off = (
+                # Only JSON's own whitespace: str.rstrip() also drops NBSP, U+2028 and other characters JSON rejects.
+                error.pos >= len(error.doc.rstrip(" \t\n\r"))
+                or error.msg.startswith("Unterminated string")
+                or (token is not None and error.pos >= token.start() and not error.msg.startswith("Extra data"))
+            )
         else:
             cut_off = isinstance(error, UnicodeDecodeError) and error.reason == "unexpected end of data"
         if cut_off:
-            raise http.client.IncompleteRead(body) from error
+            raise IncompleteJson(body) from error
 
 
 def _urlopen_with_retry(request, timeout=90):
@@ -2078,13 +2101,7 @@ def _is_schema_unsupported_http_error(error):
     """Determine whether an HTTP error indicates structured output schema is unsupported."""
     if getattr(error, "code", None) not in {400, 422}:
         return False
-    body_text = ""
-    try:
-        body_bytes = _read_capped_body(error)[:_JUDGE_BODY_MAX_BYTES]
-        error.fp = io.BytesIO(body_bytes)
-        body_text = body_bytes.decode("utf-8", "replace")
-    except Exception:
-        pass
+    body_text = _http_error_body(error)  # reads the body once and keeps it for the error text that follows
     error_param = None
     try:
         body = json.loads(body_text)

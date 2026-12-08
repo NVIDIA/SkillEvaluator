@@ -103,6 +103,10 @@ def watch_loop(
             stale &= current_groups.keys()
             gone = [root for root in known if root not in current_groups]
             known = [root for root in known if root in current_groups]
+            # A skill discovered again after a gone line owes a check even if
+            # its files match the baseline: regrouping hands a nested skill
+            # back the stamps its enclosing skill kept while it was away.
+            stale.update(root for root in roots if root not in previous_roots and root not in known)
             ready: list[Path] = []
             for root in roots:
                 files = current_groups.get(root, {})

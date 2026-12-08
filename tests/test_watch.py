@@ -822,3 +822,34 @@ def test_a_skill_restored_with_its_pending_edit_still_waits_a_quiet_poll(
     # poll 3 the skill is back with the same files, which is a new change to
     # debounce, not the old pending edit settling: it reruns on poll 4.
     assert runs == [(0, "alpha")] * len(CHECKS) + [(4, "alpha")] * len(CHECKS)
+
+
+def test_a_nested_manifest_moved_out_and_back_unchanged_is_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # While the nested manifest is away, the nested files fall under the
+    # enclosing skill, whose baseline still holds their original stamps. The
+    # restored skill matches that baseline, yet it printed a gone line, so it
+    # must be checked again.
+    outer = _write_skill(tmp_path, "outer")
+    inner = _write_skill(outer, "inner")
+    manifest = inner / "SKILL.md"
+    away = tmp_path.parent / f"{tmp_path.name}-inner-SKILL.md"
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            manifest.rename(away)
+        if phase["n"] == 2:
+            away.rename(manifest)
+
+    console = _Capture()
+    code = watch_loop([outer], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=4)
+
+    assert code == 0
+    assert console.lines.count(_gone(inner)) == 1
+    gone_at = console.lines.index(_gone(inner))
+    assert "PASS  inner  schema" in console.lines[gone_at + 1 :]

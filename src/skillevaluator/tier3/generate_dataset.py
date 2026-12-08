@@ -402,6 +402,17 @@ def _template_negative_question(skill: dict[str, Any], eval_hints: dict[str, lis
     return None
 
 
+_SECTION_WORDS = r"question|prompt|query|scenario|behavio|expectation|criteria|negative|off.skill|counterexample"
+_SECTION_CUES = (
+    r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
+    r"off.skill|counterexamples?)\b"
+)
+_NOTES_HEADING = re.compile(
+    rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
+    rf"(?!\s*(?:[-\u2013\u2014:;&/,+]|and\b)\s*{_SECTION_CUES})"
+)
+
+
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
     """Extract structured hints from developer eval guidance for template-based generation.
 
@@ -418,15 +429,15 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
         stripped = line.strip()
         lower = stripped.lower()
         if lower.startswith("## ") or lower.startswith("# "):
-            heading = lower.lstrip("# ").strip()
-            if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
-                current_section = "negatives"
-            elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
-                current_section = "questions"
-            elif any(k in heading for k in ("behavior", "expectation", "criteria")):
-                current_section = "behaviors"
-            else:
-                current_section = "notes"
+            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", lower.lstrip("# ")).strip()
+            current_section = "notes"
+            if not _NOTES_HEADING.search(heading):
+                if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
+                    current_section = "negatives"
+                elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
+                    current_section = "questions"
+                elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
+                    current_section = "behaviors"
             continue
         if stripped.startswith("- ") or stripped.startswith("* "):
             hints[current_section].append(stripped.lstrip("-* ").strip())

@@ -914,6 +914,34 @@ def test_finding_annotations_preserve_trailing_spaces_in_tracked_paths(tmp_path:
     assert sorted(warnings) == ["skills/text-analyzer/guide.txt", "skills/text-analyzer/guide.txt "]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not support whitespace-only filenames")
+@pytest.mark.parametrize("filename", [" ", "  ", "\t", ""])
+def test_finding_annotations_keep_whitespace_only_paths(tmp_path: Path, filename: str) -> None:
+    skill = tmp_path / "alpha"
+    skill.mkdir()
+    (skill / "SKILL.md").touch()
+    if filename:
+        (skill / filename).touch()
+
+    result = ValidationResult(validator_name="QUALITY")
+    result.add_finding(
+        Finding(
+            category="QUALITY",
+            severity=Severity.HIGH,
+            check_name="spacing",
+            message="issue",
+            file_path=filename,
+            line_number=2,
+        )
+    )
+
+    text = GitHubReporter(workspace_root=tmp_path, scan_root=skill).render(result)
+    finding = next(line for line in _commands(text) if "title=QUALITY/spacing" in line)
+    properties = _runner_properties(finding)
+    assert properties["file"] == f"alpha/{filename or 'SKILL.md'}"
+    assert properties.get("line") == ("2" if filename else None)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="creating a directory symlink needs privileges on Windows")
 @pytest.mark.parametrize("workers", [1, 2])
 @pytest.mark.parametrize("target", ["outside/external-skill", "repo/source"])

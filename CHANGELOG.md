@@ -99,6 +99,11 @@ All notable changes to SkillEvaluator are documented in this file.
   two or more fenced case arrays, even identical ones, is now treated as
   ambiguous instead of using the first one, so it falls back like any other
   unusable reply. A reply with no single clear JSON value still fails as before.
+- `create-eval-dataset` template generation reads an EVAL.md heading whose
+  subject is notes, such as `## Prompt notes`, `## Scenario notes` or
+  `## Notes on prompts`, as notes instead of questions or behaviors, so a note
+  no longer becomes the eval prompt or an assertion. It also reads
+  `## Behaviours` as behaviors, so those lines stay assertions.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of
@@ -296,6 +301,17 @@ All notable changes to SkillEvaluator are documented in this file.
   property, or a property with a null `description`. It stopped with a
   traceback instead, so no operations were listed. A boolean schema is listed
   as `"schema": true` or `"schema": false`, as for parameters.
+- The api-caller reference skill's `parse_openapi.py` lists a spec whose
+  `info` or `paths` is `null` or not an object, and an operation whose
+  `parameters` is `null` or not a list, or whose `requestBody` or body
+  `properties` is a string or a list. Each stopped the run with a traceback.
+  Such `info` reads as missing, such `paths` as no operations, operation
+  `parameters` as none (path-level parameters still apply), a `requestBody`
+  as no body, and `properties` as a schema without properties. Non-object
+  items in a `parameters` list are skipped. A spec that is not a JSON object
+  now exits with the usual `Invalid input` error, and a Swagger 2.0 `schemes`
+  list holding a list or an object is treated like one with no HTTP or HTTPS
+  scheme.
 - The Markdown report's Passed count and result headings follow each result's
   status. A completed Tier 3 run with a FAIL verdict, or a graded result with a
   confirmed failure, is no longer counted as both passed and failed or headed
@@ -304,6 +320,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
+- JUnit reports preserve leading and trailing whitespace in filenames. JUnit
+  and GitHub annotations now point to the correct file and line when a name
+  consists only of whitespace.
 
 ## 1.4.0 - 2026-12-02
 

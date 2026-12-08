@@ -39,6 +39,12 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- Report an advisory Tier 3 power plan beside the paired-case lift interval:
+  the minimum lift the run's paired cases could detect and the case count a
+  target lift would need at the observed spread. It is written to
+  `statistics.json` under `power_planning` and shown as the "Power Analysis
+  (advisory)" table. Scores, verdicts and gates are unchanged.
+
 ### Changed
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding
@@ -70,10 +76,21 @@ All notable changes to SkillEvaluator are documented in this file.
   `<redacted>` between two `␟` characters, with a third inside the label
   for a shortest value of 8 to 10 characters. The `_harbor-jobs/` directory
   kept by `--harbor-keep-jobs` is not masked.
+- `create-eval-dataset` keeps model-written cases when the reply uses any
+  code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
+  prose, including after an unrelated fenced example. Generation no longer
+  falls back to template cases for these replies, and `--refine` no longer
+  template-refines every case while reporting an LLM refinement. A reply with
+  two or more fenced case arrays, even identical ones, is now treated as
+  ambiguous instead of using the first one, so it falls back like any other
+  unusable reply. A reply with no single clear JSON value still fails as before.
 - `tier3 validate-grader` reports a Wilson 95% interval that contains an
   observed rate of 0 or 1. Floating-point rounding could leave a lower bound
   such as `5.6e-17` above a rate of 0, or an upper bound of
   `0.9999999999999999` below a rate of 1, in `grader-validation.json`.
+- Attribute salvaged Tier 3 behavior scores to the model that supplied the
+  recovered verdicts, so a later unusable reply cannot change mixed-judge
+  exclusions from skill lift comparisons.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
@@ -160,6 +177,12 @@ All notable changes to SkillEvaluator are documented in this file.
 - NeMo Gym rollout ingestion reads JSONL incrementally instead of retaining
   whole-file text copies alongside parsed rows. A row beyond the JSON decoder
   nesting limit is reported as unreadable while healthy rows remain available.
+- The api-caller reference skill's `call_api.py` fills OpenAPI path parameters
+  from JSON `--params` in the OpenAPI `simple` style: booleans as `true`/`false`
+  and a list joined with commas (`a,b`). They went out as Python values, so
+  `{"id": true}` requested `/items/True`. A `null`, empty-list or object path
+  value is now an input error instead of `/items/None`, and so is a value that
+  encodes to an empty segment, such as `""` or `[""]`, which gave `/items/`.
 - The Bedrock provider sends no `temperature` when the model is an application
   inference profile ARN, which names no model. Claude Opus 5.5 behind such a
   profile rejected every request with HTTP 400.

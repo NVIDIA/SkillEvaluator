@@ -39,6 +39,12 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- Add a shields.io badge report with `-r badge`. The run writes
+  `<basename>.badge.json` with the quality score and grade, or `passed` /
+  `failed` / `incomplete` when the run has no score, or `not run` when every
+  check was skipped or not applicable. A failed run is red and an incomplete
+  scan or a run with nothing checked is light grey.
+  [Reports](docs/reports.mdx#badge)
 - Report an advisory Tier 3 power plan beside the paired-case lift interval:
   the minimum lift the run's paired cases could detect and the case count a
   target lift would need at the observed spread. It is written to

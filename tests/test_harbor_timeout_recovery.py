@@ -445,6 +445,8 @@ def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path, error_ty
     assert data["execution_status"] == ("failed" if refused else "succeeded")
     assert data["agents"]["opencode"]["overall_with_skill"] == (None if refused else 1.0)
     assert data["scored_attempts"] == 1
+    # The runner asks the same question of the same trials, so it agrees with the collector.
+    assert harbor_timeout_job_recovered(failed, passed, passed=True) is not refused
 
 
 def launch_after_failed_attempt(

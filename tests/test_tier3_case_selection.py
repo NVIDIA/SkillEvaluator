@@ -632,6 +632,26 @@ def test_read_rerun_source_validates_skill_name_and_records_traceable_metadata(t
     }
 
 
+def test_read_rerun_source_matches_the_canonical_publication_target_name(tmp_path: Path) -> None:
+    # A run started through a differently cased path on a case-insensitive
+    # filesystem records that spelling at top level and the canonical entry
+    # name in publication_target; the canonical name is the one compared.
+    run = _write_run(
+        tmp_path,
+        "20260101_120000",
+        {"opencode": _agent({"case-001": {"passed": False, "attempts": [{"passed": False}]}})},
+        expected=["case-001"],
+    )
+    payload = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    payload["skill_name"] = "FIVE-SKILL"
+    payload["publication_target"] = {"skill_name": "five-skill"}
+    (run / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    assert case_selection.read_rerun_source(run, None, expected_skill_name="five-skill").failed_ids == ["case-001"]
+    with pytest.raises(ValueError, match=r"for skill 'five-skill', not 'other-skill'"):
+        case_selection.read_rerun_source(run, None, expected_skill_name="other-skill")
+
+
 @pytest.mark.parametrize(
     "recorded",
     ["x" * 20_000, "run\nid", "[click](https://example.com)", " ", "", 42],

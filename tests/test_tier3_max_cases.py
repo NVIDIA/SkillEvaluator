@@ -519,6 +519,25 @@ def test_rerun_failed_refuses_source_run_for_different_skill(monkeypatch: pytest
     assert captured["pairs"] == []
 
 
+def test_rerun_failed_compares_the_canonical_skill_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The skill path may be typed with a different case than its directory
+    # entry; the rerun check uses the canonical publication name either way.
+    source = _write_retained_run(
+        tmp_path / "results",
+        {"opencode": _prior_cases(failed=True), "codex": _prior_cases(failed=False)},
+        skill_name="DEMO",
+    )
+    payload = json.loads((source / "result.json").read_text(encoding="utf-8"))
+    payload["publication_target"] = {"skill_name": "Canonical-Demo"}
+    (source / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr("skillevaluator.publication_identity.publication_target_name", lambda _path: "Canonical-Demo")
+
+    result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
+
+    assert not result.get("error")
+    _assert_selected(result, captured, ["case-001", "case-004"])
+
+
 def test_rerun_failed_reports_dataset_drift_and_removed_failed_cases(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

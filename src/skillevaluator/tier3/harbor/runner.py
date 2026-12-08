@@ -6798,7 +6798,13 @@ def _run_harbor_eval_impl(
                 )
             elif requested_rerun is not None:
                 source = resolve_retained_run(run_dir.parent, requested_rerun, exclude=run_dir)
-                source_info = read_rerun_source(source, agents, expected_skill_name=publication_name)
+                from skillevaluator.publication_identity import publication_target_name
+
+                source_info = read_rerun_source(
+                    source,
+                    agents,
+                    expected_skill_name=publication_target_name(publication_source) or publication_name,
+                )
                 matched = set(
                     match_case_ids(
                         source_info.failed_ids,

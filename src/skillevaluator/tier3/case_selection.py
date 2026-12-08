@@ -247,13 +247,16 @@ def _expected_case_ids(result: Mapping[str, Any]) -> list[str]:
 
 
 def _recorded_skill_name(result: Mapping[str, Any]) -> str | None:
-    raw = result.get("skill_name")
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
+    # The publication target holds the canonical directory entry name; the
+    # top-level skill_name keeps the spelling the path was typed with, which
+    # differs by case on case-insensitive filesystems.
     target = result.get("publication_target")
     nested = target.get("skill_name") if isinstance(target, Mapping) else None
     if isinstance(nested, str) and nested.strip():
         return nested.strip()
+    raw = result.get("skill_name")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
     return None
 
 

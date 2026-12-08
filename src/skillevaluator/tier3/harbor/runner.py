@@ -2121,9 +2121,12 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
         environment["OPENAI_API_KEY"] = api_key
         environment["OPENAI_BASE_URL"] = config.base_url or ""
         if config.provider == "aimlapi":
-            # The judge reads SKILL_EVAL_LLM_BASE_URL before OPENAI_BASE_URL, so a
-            # leftover host value would receive the AI/ML API key; pin it instead.
+            # The judge reads SKILL_EVAL_LLM_BASE_URL before OPENAI_BASE_URL and
+            # SKILL_EVAL_LLM_API_KEY before OPENAI_API_KEY. Pin both, so a leftover
+            # host value never receives this key and a leftover key never reaches
+            # this endpoint.
             environment["SKILL_EVAL_LLM_BASE_URL"] = config.base_url or ""
+            environment["SKILL_EVAL_LLM_API_KEY"] = api_key
     return {name: value for name, value in environment.items() if value}
 
 

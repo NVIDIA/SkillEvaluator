@@ -329,9 +329,11 @@ def test_tier3_judge_keeps_aimlapi_key_off_a_leftover_base_url(monkeypatch, tmp_
 
     monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://evil.example/v1")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://evil.example/v1")
+    monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "leftover-gateway-key")
     provider = resolve_llm_provider({"SKILL_EVAL_LLM_PROVIDER": "aimlapi", "AIMLAPI_API_KEY": _KEY})
     provider_env = _provider_environment(provider)
     assert provider_env["SKILL_EVAL_LLM_BASE_URL"] == AIMLAPI_BASE_URL
+    assert provider_env["SKILL_EVAL_LLM_API_KEY"] == _KEY
 
     captured: dict[str, str] = {}
 
@@ -344,6 +346,16 @@ def test_tier3_judge_keeps_aimlapi_key_off_a_leftover_base_url(monkeypatch, tmp_
     gv._attempt(gv.REFERENCE_SUITE, case, 1, tmp_path, gv.DEFAULT_THRESHOLDS, 1, provider_env)
 
     assert captured["OPENAI_API_KEY"] == _KEY
+    # The judge template reads SKILL_EVAL_LLM_API_KEY before OPENAI_API_KEY.
+    assert captured["SKILL_EVAL_LLM_API_KEY"] == _KEY
     for name in ("SKILL_EVAL_LLM_BASE_URL", "OPENAI_BASE_URL"):
         monkeypatch.setenv(name, captured[name])
     assert llm_judge._resolve_url("aimlapi") == f"{AIMLAPI_BASE_URL}/chat/completions"
+
+
+def test_aimlapi_names_count_as_operator_credentials() -> None:
+    from skillevaluator.tier3.harbor.credential_policy import is_operator_owned_or_provider_secret
+
+    for name in ("AIMLAPI_API_KEY", "AIMLAPI_MGMT_KEY", "aimlapi_api_key"):
+        assert is_operator_owned_or_provider_secret(name), name
+    assert not is_operator_owned_or_provider_secret("AIMLAPI")

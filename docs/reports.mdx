@@ -958,22 +958,39 @@ completed run directly:
   masked in the files under `trials/<trial>/` (including the judge text in
   `reward.json` and the error text in `failure.json`), in each arm's
   `summary.json` and in the run's `result.json`, and so in the reports built
-  from them. A run credential has eight or more characters and is the value of
-  a variable whose name contains `api_key`, `access_key`, `auth`, `credential`,
-  `password` or `secret` (`-` or nothing may replace `_`; any case) or `token`
-  not followed by `s`; of one named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`
-  (the names stay readable); of the provider's API key; or the user, the
-  password, the `user:password` pair or all of a URL with credentials. A value
-  is also found in the forms JSON writes it in, with or without `\u` escapes.
-  It is masked wherever it appears, so ordinary text that equals a run
-  credential is masked too. Not matched are shorter values, placeholder keys such as `anything`, JSON
-  numbers and object keys (a failed judge's metric names excepted), and
-  URL-encoded, base64 or line-wrapped values; `NAME=value` lines keep their
-  key-shape masking. The marker is `<redacted>` between two `␟` characters,
-  with a third inside the label (`<redact␟ed>`) for a shortest value of 8 to 10
-  characters. A reused baseline arm keeps the `reward.json`, `trajectory.json`
-  and `result.json` of the earlier run as they were; they are not masked again.
-  `_harbor-jobs/` (`--harbor-keep-jobs`) is not masked.
+  from them. A run credential has eight or more characters and is the
+  provider's API key; the value of a variable named in
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` (the names stay readable); or, from a
+  variable passed to Harbor, the value of one whose name contains `api_key`,
+  `access_key`, `auth`, `credential`, `password` or `secret` (`-` or nothing
+  may replace `_`; any case) or `token` not followed by `s`, or the user, the
+  password, the `user:password` pair or all of a URL with credentials that a
+  value holds.
+
+  A variable is passed to Harbor when it is a `harbor.runtime_env` entry,
+  carries the provider's credentials, or is a host variable that Harbor's
+  environment mode takes, such as the proxy variables and, in Docker mode,
+  `DOCKER_AUTH_CONFIG`. A credential that your shell exports without passing it
+  to Harbor, such as `GITHUB_TOKEN`, is not masked unless it is named in
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`. A NeMo Gym run masks the same files
+  with the values that its runner protects, when they have eight or more
+  characters: the judge's and the policy's credentials and every
+  `harbor.runtime_env` value, whatever its name. Its `rollouts.jsonl` under
+  `_nemo-gym/` is kept as Gym wrote it.
+
+  A value is also found in the forms JSON writes it in, with or without `\u`
+  escapes. It is masked wherever it appears, so ordinary text that equals a run
+  credential is masked too. An object key that holds a value is masked in a
+  trial's `result.json` and `config.json`, and keys that then read alike are
+  numbered (`#2`, `#3`) so that no entry is dropped; a trajectory drops such an
+  entry instead. Not matched are shorter values, placeholder keys such as
+  `anything`, JSON numbers, object keys in other files (a failed judge's metric
+  names excepted), and URL-encoded, base64 or line-wrapped values; `NAME=value`
+  lines keep their key-shape masking. The marker is `<redacted>` between two
+  `␟` characters, with a third inside the label (`<redact␟ed>`) for a shortest
+  value of 8 to 10 characters. A reused baseline arm keeps the `reward.json`,
+  `trajectory.json` and `result.json` of the earlier run as they were; they are
+  not masked again. `_harbor-jobs/` (`--harbor-keep-jobs`) is not masked.
 - **`<agent>/baseline_timeout_tolerance.json`** — written only for an agent
   kept scored by `--tolerate-baseline-timeouts`: the baseline attempts that hit
   the agent execution timeout. `result.json` carries the same record as

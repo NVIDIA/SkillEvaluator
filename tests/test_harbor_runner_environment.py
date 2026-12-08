@@ -1248,11 +1248,16 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     monkeypatch.setenv("SKILL_EVAL_JUDGE_CHARACTER_FACTS", "1")
     # The cookbook's setup: two credentials approved by name (SERVICE_KEY has no credential word in its name) and
     # a plain setting, all passed through runtime_env.
-    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN,SERVICE_KEY")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN,SERVICE_KEY,SHELL_APPROVED_KEY")
+    monkeypatch.setenv("SHELL_APPROVED_KEY", "shell-key-aaaabbbb-6666")  # approved by name, passed by no entry
     monkeypatch.setenv("SERVICE_API_TOKEN", "svc-token-aaaabbbb")
     monkeypatch.setenv("SERVICE_KEY", "svc-key-aaaabbbb")
     monkeypatch.setenv("PLAIN_SETTING", "plain-setting-aaaa")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxyuser:proxy-pass-1111@proxy.example.com:3128")  # not approved by name
+    # Credential names that the shell exports and nothing passes to Harbor, beside one that Docker mode passes.
+    monkeypatch.setenv("MY_DB_PASSWORD", "db-pass-aaaabbbb-4444")
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-pat-aaaabbbbcccc-3333")
+    monkeypatch.setenv("DOCKER_AUTH_CONFIG", "dck-auth-aaaabbbb-2222")
     runtime_env = {
         "SERVICE_API_TOKEN": "${SERVICE_API_TOKEN}",
         "SERVICE_KEY": "Bearer ${SERVICE_KEY}",  # the value the agent sees is not the variable's own
@@ -1387,8 +1392,20 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     masked_values = set(collected["secret_values"])
     assert {"svc-token-aaaabbbb", "svc-key-aaaabbbb", "Bearer svc-key-aaaabbbb", "provider-key"} <= masked_values
     assert "proxy-pass-1111" in masked_values  # a credential in the agent's environment that nobody approved by name
+    # A credential-named variable counts only when it is passed to Harbor: DOCKER_AUTH_CONFIG is, in Docker mode,
+    # and the two that the shell alone exports are not.
+    assert "dck-auth-aaaabbbb-2222" in masked_values
+    assert not {"db-pass-aaaabbbb-4444", "gh-pat-aaaabbbbcccc-3333"} & masked_values
+    # A variable approved by name counts, wherever it is exported.
+    assert "shell-key-aaaabbbb-6666" in masked_values
     assert (
-        not {"plain-setting-aaaa", "SERVICE_API_TOKEN", "SERVICE_KEY", "SERVICE_API_TOKEN,SERVICE_KEY"} & masked_values
+        not {
+            "plain-setting-aaaa",
+            "SERVICE_API_TOKEN",
+            "SERVICE_KEY",
+            "SERVICE_API_TOKEN,SERVICE_KEY,SHELL_APPROVED_KEY",
+        }
+        & masked_values
     )
     log = "SERVICE_API_TOKEN is set\ndebug: SERVICE_API_TOKEN=svc-live-aaabbbcccdddeee (first)\nused svc-key-aaaabbbb\n"
     copy = collector._redacted_artifact_text(tmp_path / "trial.log", log, masked_values)

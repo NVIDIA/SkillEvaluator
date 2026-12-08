@@ -460,6 +460,48 @@ def test_new_file_in_a_nested_skill_rechecks_the_enclosing_skill(
     assert rerun == ["outer"] * len(CHECKS) + ["helpers"] * len(CHECKS)
 
 
+def test_nested_edit_rechecks_an_enclosing_skill_whose_own_change_reverts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A temporary file in ``outer`` keeps it settling while a lasting file
+    # lands in ``outer/helpers``. Removing the temporary file returns the
+    # outer files to their baseline, but the helpers file still changes
+    # the outer verdict, so ``outer`` must rerun once it is quiet.
+    outer = _write_skill(tmp_path, "outer")
+    helpers = _write_skill(outer, "helpers")
+    scratch = outer / "scratch.tmp"
+    runs: list[tuple[int, str]] = []
+    phase = {"n": 0}
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        runs.append((phase["n"], root.name))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            (helpers / "__init__.py").write_text("", encoding="utf-8")
+        if phase["n"] <= 3:
+            scratch.write_text("x" * phase["n"], encoding="utf-8")
+        if phase["n"] == 4:
+            scratch.unlink()
+
+    code = watch_loop([tmp_path], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=8)
+
+    assert code == 0
+    rerun = runs[len(CHECKS) * 2 :]
+    helpers_polls = {poll for poll, name in rerun if name == "helpers"}
+    outer_polls = {poll for poll, name in rerun if name == "outer"}
+    assert helpers_polls == {2}
+    # Outer reruns once, after the poll that saw it back at baseline.
+    assert outer_polls == {5}
+    assert [name for _poll, name in rerun].count("outer") == len(CHECKS)
+
+
 def test_watch_output_matches_precommit_unwrapped_on_narrow_console(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

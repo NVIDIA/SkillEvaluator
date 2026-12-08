@@ -81,6 +81,9 @@ def watch_loop(
         # longer discovered gets a single ``gone`` line instead of silence.
         known = list(checked)
         pending: dict[Path, Stamps] = {}
+        # Enclosing skills a nested rerun skipped while their own files were
+        # settling. They owe a check even if their files return to baseline.
+        stale: set[Path] = set()
         _, after = _scan(watch_paths)
         _advance(baseline, pending, checked, after)
         cycles = 0
@@ -93,18 +96,19 @@ def watch_loop(
                 # Only a discovered or lost skill moves files between roots.
                 baseline = _group(_flatten(baseline), roots)
             pending = {root: files for root, files in pending.items() if root in current_groups}
+            stale &= current_groups.keys()
             gone = [root for root in known if root not in current_groups]
             known = [root for root in known if root in current_groups]
             ready: list[Path] = []
             for root in roots:
                 files = current_groups.get(root, {})
-                if files == baseline.get(root, {}):
+                if files == baseline.get(root, {}) and root not in stale:
                     pending.pop(root, None)
                 elif pending.get(root) != files:
                     pending[root] = files
                 else:
                     ready.append(root)
-            ready = _with_enclosing(ready, roots, pending)
+            ready = _with_enclosing(ready, roots, pending, stale)
             # Files outside every root, including those of a skill that
             # disappeared, are never checked; keep the baseline current.
             baseline[None] = current_groups.get(None, {})
@@ -113,6 +117,7 @@ def watch_loop(
             for root in ready:
                 baseline[root] = current_groups.get(root, {})
                 pending.pop(root, None)
+                stale.discard(root)
             checked = _run_checks(ready, gone=gone, min_score=min_score, console=console)
             known = [root for root in known if root not in ready] + checked
             if checked:
@@ -127,21 +132,25 @@ def _with_enclosing(
     ready: Sequence[Path],
     roots: Sequence[Path],
     pending: dict[Path, Stamps],
+    stale: set[Path],
 ) -> list[Path]:
     """Add every skill that encloses a ready skill, in *roots* order.
 
     An edit belongs to the deepest skill, but an enclosing skill's checks
     read the nested files too (the quality validator walks its whole tree),
     so its verdict can change as well. An enclosing skill whose own files
-    are still settling waits for its own quiet poll.
+    are still settling waits for its own quiet poll and is added to *stale*,
+    so it still reruns then even if its own files return to their baseline.
     """
     if not ready:
         return []
     ready_set = set(ready)
     for root in roots:
-        if root in ready_set or root in pending:
+        if root in ready_set or not any(root in inner.parents for inner in ready):
             continue
-        if any(root in inner.parents for inner in ready):
+        if root in pending:
+            stale.add(root)
+        else:
             ready_set.add(root)
     return [root for root in roots if root in ready_set]
 

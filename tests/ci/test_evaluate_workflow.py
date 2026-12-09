@@ -341,11 +341,12 @@ def _prepare_sarif(reports, output):
     )
 
 
-def _run_sarif_step_with_local_docker(tmp_path, **environment):
+def _run_sarif_step_with_local_docker(tmp_path, docker=None, **environment):
     binary = tmp_path / "docker"
     # The last argument is the incomplete policy the step passes to its script.
     binary.write_text(
-        "#!/bin/sh\nfor policy; do :; done\n"
+        docker
+        or "#!/bin/sh\nfor policy; do :; done\n"
         'exec "$TEST_PYTHON" - "$RUNNER_TEMP/skill-reports" "$RUNNER_TEMP/skill-sarif" "$policy"\n'
     )
     binary.chmod(0o755)
@@ -795,6 +796,10 @@ def test_incomplete_or_invalid_full_scans_do_not_publish(tmp_path, case):
 
 
 REPORTING = {"ENFORCEMENT_MODE": "advisory", "INCOMPLETE": "report"}
+UPLOAD_SKIPPED = (
+    "Code Scanning upload skipped: 1 of 2 skills have an incomplete scan. "
+    "incomplete=report keeps the job green, but an incomplete full scan is never published to Code Scanning."
+)
 REPORTED = {"mode": "advisory", "downgraded": False, "incomplete": "report", "incomplete_reported": True}
 
 
@@ -832,13 +837,57 @@ def test_reported_incomplete_scan_skips_the_upload_without_failing_the_job(tmp_p
 
     assert result.returncode == 0, result.stderr
     (warning,) = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
-    assert warning == (
-        "::warning title=Code Scanning::Code Scanning upload skipped: 1 of 2 skills have an incomplete scan. "
-        "incomplete=report keeps the job green, but an incomplete full scan is never published to Code Scanning."
-    )
+    assert warning == f"::warning title=Code Scanning::{UPLOAD_SKIPPED}"
+    # The run page says so too: a step shows no more than ten warnings.
+    assert (tmp_path / "step-summary").read_text() == f"{UPLOAD_SKIPPED}\n"
     # Nothing is prepared, so the upload step does not run.
     assert not (tmp_path / "github-output").exists()
     assert not (tmp_path / "skill-sarif/catalog.sarif.json").exists()
+
+
+def test_reported_incomplete_scan_does_not_upload_a_catalog_left_by_an_earlier_run(tmp_path):
+    _reported_incomplete_evidence(tmp_path)
+    leftover = tmp_path / "skill-sarif"
+    leftover.mkdir()
+    (leftover / "catalog.sarif.json").write_text(json.dumps(_sarif_document("earlier-run")))
+    (leftover / "warnings.md").write_text("A warning of the earlier run.\n")
+
+    result = _run_sarif_step_with_local_docker(tmp_path, **REPORTING)
+
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "github-output").exists()
+    assert not (leftover / "catalog.sarif.json").exists()
+    assert (tmp_path / "step-summary").read_text() == f"{UPLOAD_SKIPPED}\n"
+
+
+def test_complete_scan_is_uploaded_after_an_earlier_run_skipped_the_upload(tmp_path):
+    reports, _, _ = _sarif_evidence(tmp_path)
+    reports.rename(tmp_path / "skill-reports")
+    leftover = tmp_path / "skill-sarif"
+    leftover.mkdir()
+    (leftover / "upload-skipped.md").write_text(f"{UPLOAD_SKIPPED}\n")
+
+    result = _run_sarif_step_with_local_docker(tmp_path, **REPORTING)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "github-output").read_text() == "ready=true\n"
+    assert not (tmp_path / "step-summary").exists()
+    merged = json.loads((leftover / "catalog.sarif.json").read_text())
+    assert [rule["id"] for rule in merged["runs"][0]["tool"]["driver"]["rules"]] == ["rule-1", "rule-2"]
+
+
+def test_sarif_step_fails_when_its_script_prepares_nothing(tmp_path):
+    _reported_incomplete_evidence(tmp_path)
+    (tmp_path / "skill-sarif").mkdir()
+    (tmp_path / "skill-sarif/catalog.sarif.json").write_text(json.dumps(_sarif_document("earlier-run")))
+
+    # The script neither skipped the upload nor wrote a catalog.
+    result = _run_sarif_step_with_local_docker(tmp_path, docker="#!/bin/sh\nexit 0\n", **REPORTING)
+
+    assert result.returncode == 1
+    assert "::error::Code Scanning upload skipped: no SARIF was prepared." in result.stdout
+    assert not (tmp_path / "github-output").exists()
+    assert not (tmp_path / "step-summary").exists()
 
 
 @pytest.mark.parametrize(

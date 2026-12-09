@@ -295,6 +295,9 @@ jobs:
           if [ "$ENFORCEMENT_MODE" = advisory ] && [ "$INCOMPLETE" = report ] && [ "$SCAN_EXIT_CODE" = 0 ]; then
             incomplete_policy=report
           fi
+          # Start from an empty directory: a file left there by an earlier run
+          # must never be uploaded or read as the outcome of this one.
+          rm -rf "$RUNNER_TEMP/skill-sarif"
           mkdir -p "$RUNNER_TEMP/skill-sarif"
           docker run --rm -i --user "$(id -u):$(id -g)" \
             --read-only --tmpfs /tmp:rw,nosuid,noexec,size=1g \
@@ -377,12 +380,14 @@ jobs:
                       raise ValueError("one or more skills did not complete")
                   # The scan reported these skills as incomplete without failing the job.
                   # Their results would replace a complete baseline, so publish nothing.
-                  print(
-                      f"::warning title=Code Scanning::Code Scanning upload skipped: {incomplete} of {len(rows)} "
+                  skipped = (
+                      f"Code Scanning upload skipped: {incomplete} of {len(rows)} "
                       "skills have an incomplete scan. incomplete=report keeps the job green, but an "
-                      "incomplete full scan is never published to Code Scanning.",
-                      flush=True,
+                      "incomplete full scan is never published to Code Scanning."
                   )
+                  # The step reads this file as the skip decision and adds it to the step summary.
+                  (output / "upload-skipped.md").write_text(f"{skipped}\n", encoding="utf-8")
+                  print(f"::warning title=Code Scanning::{skipped}", flush=True)
                   raise SystemExit(0)
               documents = []
               for row in rows:
@@ -452,9 +457,15 @@ jobs:
           except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
               raise SystemExit(f"Code Scanning upload skipped: missing, malformed, or incomplete scan evidence ({exc}).")
           PY
-          if [ ! -f "$RUNNER_TEMP/skill-sarif/catalog.sarif.json" ]; then
-            # A reported incomplete scan: the warning above explains the skipped upload.
+          if [ -f "$RUNNER_TEMP/skill-sarif/upload-skipped.md" ]; then
+            # A reported incomplete scan. Keep the reason on the run page too, where
+            # it stays visible when the annotation limit hides the warning above.
+            cat "$RUNNER_TEMP/skill-sarif/upload-skipped.md" >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          if [ ! -s "$RUNNER_TEMP/skill-sarif/catalog.sarif.json" ]; then
+            echo "::error::Code Scanning upload skipped: no SARIF was prepared."
+            exit 1
           fi
           if [ -s "$RUNNER_TEMP/skill-sarif/warnings.md" ]; then
             cat "$RUNNER_TEMP/skill-sarif/warnings.md" >> "$GITHUB_STEP_SUMMARY"

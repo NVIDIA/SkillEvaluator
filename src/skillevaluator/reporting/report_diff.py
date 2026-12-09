@@ -482,8 +482,8 @@ def _checkout_rewrite(
     votes wins; a tie, or no votes, means no rewrite, so a finding that moved
     between two other files stays new in one and fixed in the other.
     """
-    base_root = _slashed(_text(base_report.get("target_path"))) or ""
-    new_root = _slashed(_text(new_report.get("target_path"))) or ""
+    base_root = _report_target(base_report)
+    new_root = _report_target(new_report)
     base_paths = {path for path in (_split_label(item.file_path)[1] for item in base) if _is_absolute(path)}
     new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
     if _is_absolute(base_root) and _is_absolute(new_root):
@@ -704,13 +704,7 @@ def _split_label(path: str | None) -> tuple[str, str | None]:
     """
     if path is None:
         return "", None
-    # Walk the labels with an index so a path with many labels stays linear.
-    end = 0
-    while path.startswith("[", end):
-        close = path.find("] ", end)
-        if close < 0:
-            break
-        end = close + 2
+    end = _label_end(path)
     rest = _slashed(path[end:])
     if end and _is_absolute(rest):
         return path[:end], rest
@@ -732,6 +726,47 @@ def _slashed(path: str | None) -> str | None:
     if path is None or _WINDOWS_PATH_RE.match(path) is None:
         return path
     return path.replace("\\", "/")
+
+
+def _report_target(report: dict[str, Any]) -> str:
+    """A report's ``target_path`` with ``/`` separators when it is Windows syntax.
+
+    An absolute Windows target carries a drive or share. A relative one such as
+    ``skills\\alpha`` (``tier1`` records ``str(skill_path)``) does not, so it is
+    read as Windows syntax when any finding path of the same report is.
+    """
+    target = _text(report.get("target_path"))
+    if not target:
+        return ""
+    if _WINDOWS_PATH_RE.match(target) or ("\\" in target and _has_windows_path(report)):
+        return target.replace("\\", "/")
+    return target
+
+
+def _has_windows_path(report: dict[str, Any]) -> bool:
+    """Whether any finding path in the report, after its labels, is a Windows path."""
+    for group in _list(report.get("finding_groups")):
+        if not isinstance(group, dict):
+            continue
+        for raw in _list(group.get("occurrences")):
+            path = raw.get("file_path") if isinstance(raw, dict) else None
+            if isinstance(path, str) and _WINDOWS_PATH_RE.match(path[_label_end(path) :]):
+                return True
+    return False
+
+
+def _label_end(path: str) -> int:
+    """Where the text after any leading catalog member labels starts.
+
+    Walks the labels with an index so a path with many labels stays linear.
+    """
+    end = 0
+    while path.startswith("[", end):
+        close = path.find("] ", end)
+        if close < 0:
+            break
+        end = close + 2
+    return end
 
 
 def _is_absolute(path: str | None) -> bool:
@@ -889,7 +924,7 @@ def _index_occurrences(
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
     covered_severities, result_group_severities, result_contributors = _result_severities(report, other_coverage)
     stages = _stage_names(report)
-    target = _slashed(_text(report.get("target_path"))) or ""
+    target = _report_target(report)
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
     validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
     for group in report["finding_groups"]:

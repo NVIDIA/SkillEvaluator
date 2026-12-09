@@ -942,6 +942,41 @@ def test_windows_paths_still_use_backslash_separators() -> None:
     assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
 
 
+@pytest.mark.parametrize(
+    ("base_root", "new_root"),
+    [
+        ("C:\\work\\base", "C:\\work\\new"),
+        ("\\\\server\\share\\base", "\\\\server\\share\\new"),
+    ],
+)
+@pytest.mark.parametrize("label", ["", "[my-skill] "])
+def test_windows_relative_target_path_locates_the_checkout_prefix(base_root: str, new_root: str, label: str) -> None:
+    """``tier1`` on Windows records ``skills\\my-skill`` for a two-part relative target."""
+
+    def scan(root: str, target: str = "skills\\my-skill") -> dict:
+        document = _document([_stable_at(f"{label}{root}\\skills\\my-skill\\scripts\\run.py", 3)])
+        document["target_path"] = target
+        return document
+
+    diff = diff_reports(scan(base_root), scan(new_root))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
+
+    moved = diff_reports(scan(base_root), scan(new_root, "skills\\other-skill"))
+    assert (len(moved.new), len(moved.fixed), moved.unchanged_count) == (1, 1, 0)
+
+
+def test_posix_relative_target_path_keeps_a_literal_backslash() -> None:
+    """A backslash in a POSIX report's relative target is part of the folder name."""
+
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(f"{root}/skills/my-skill/scripts/run.py", 3)])
+        document["target_path"] = "skills\\my-skill"
+        return document
+
+    diff = diff_reports(scan("/work/base"), scan("/work/new"))
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 1, 0)
+
+
 @pytest.mark.parametrize("target", ["skills/my-skill", "https://github.com/org/repo/tree/main/skills/my-skill"])
 def test_shared_relative_target_path_locates_the_checkout_prefix(target: str) -> None:
     def scan(root: str) -> dict:

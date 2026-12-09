@@ -292,6 +292,7 @@ def _scan_directory(
     folder is a change.
     """
     stack: list[tuple[Path, Path | None]] = [(watch.resolve(), None)]
+    visited: list[tuple[Path, Path]] = []
     while stack:
         folder, inherited = stack.pop()
         try:
@@ -319,12 +320,16 @@ def _scan_directory(
                 seen.add(root)
                 roots.append(root)
             groups.setdefault(root, {})[entry.path] = (metadata.st_mtime_ns, metadata.st_size)
-        if root is not None and root in seen:
-            # Stamped from its own visit, so the folder sits under the same
-            # root ``_owning_root`` gives it (a nested skill folder is its own).
-            groups[root][str(folder)] = FOLDER_STAMP
+        if root is not None:
+            visited.append((root, folder))
         # Reversed onto the stack so folders are visited in sorted order.
         stack.extend((folder / name, root) for name in sorted(subfolders, reverse=True))
+    # Stamped after the walk, so a folder visited before its root's first
+    # regular file still counts. Each folder keeps the root of its own visit,
+    # the root ``_owning_root`` gives it (a nested skill folder is its own).
+    for root, folder in visited:
+        if root in seen:
+            groups[root][str(folder)] = FOLDER_STAMP
 
 
 def _entry_is_file(entry: os.DirEntry[str]) -> bool:

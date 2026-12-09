@@ -237,6 +237,29 @@ def test_creating_or_removing_an_empty_folder_reruns_the_skill(tmp_path: Path, m
     assert rerun == [(2, "alpha")] * len(CHECKS) + [(4, "alpha")] * len(CHECKS)
 
 
+def test_folder_visited_before_the_first_file_of_its_skill_is_stamped(tmp_path: Path) -> None:
+    # With a linked manifest the skill folder holds no regular file, so the
+    # root is first reported from ``scripts/run.py``; ``assets/`` sorts before
+    # it and must still be stamped.
+    skill = tmp_path / "skills" / "alpha"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "scripts" / "run.py").write_text("print('hi')\n", encoding="utf-8")
+    (skill / "assets").mkdir()
+    manifest = tmp_path / "SKILL.md"
+    manifest.write_text(_SKILL_MD.format(name="alpha"), encoding="utf-8")
+    try:
+        (skill / "SKILL.md").symlink_to(manifest)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    roots, groups = watch_module._scan([tmp_path / "skills"])
+
+    root = skill.resolve()
+    assert roots == [root]
+    assert groups[root][str(root / "assets")] == watch_module.FOLDER_STAMP
+    assert groups[root][str(root)] == watch_module.FOLDER_STAMP
+
+
 def test_watch_loop_stops_after_max_cycles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skill = _write_skill(tmp_path, "alpha")
     monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check([]))

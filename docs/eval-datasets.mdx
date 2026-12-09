@@ -456,10 +456,14 @@ It writes no dataset, and an existing `evals/evals.json` is left as it was. The
 same applies to LLM refinement (`--refine` or trace grounding). A refinement
 reply that returns only some of the cases is still used: the cases it left out
 get template-based updates and `review.status: needs_review`, as they do
-without the flag. Results from a trajectory collection that finished before the
-failure are kept. `--require-llm` cannot be combined with `--no-llm`; that is a
-usage error and exits `2`. From Python, set `require_llm=True` on
-`DatasetOptions`; the failure is raised as `DatasetGenerationError`.
+without the flag. A returned case with no prompt or no refined expectation
+counts as left out. A case from an existing dataset keeps its prompt and its
+routing fields (`expected_skill`, `expected_script`, `acceptable_skills`),
+whatever the reply returns for them. Results from a trajectory collection that
+finished before the failure are kept. `--require-llm` cannot be combined with
+`--no-llm`; that is a usage error and exits `2`. From Python, set
+`require_llm=True` on `DatasetOptions`; the failure is raised as
+`DatasetGenerationError`.
 
 You don't have to generate a dataset up front at all: `validate PATH`,
 `tier3 PATH`, or `tier3 evaluate PATH --autopilot` creates exactly

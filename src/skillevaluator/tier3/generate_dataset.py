@@ -78,6 +78,7 @@ _INTERACTIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _FINAL_RESPONSE_BEHAVIOR = "The agent's final response directly addresses the user's request"
+_ROUTING_FIELDS = ("expected_skill", "expected_script", "acceptable_skills", "acceptable_alternates")
 
 
 def _to_agentskills_dataset(
@@ -111,12 +112,7 @@ def _to_agentskills_dataset(
         # SkillEvaluator-specific fields remain as optional metadata so existing scoring
         # keeps route/script expectations while the authored shape matches
         # agentskills.io.
-        for key in (
-            "expected_skill",
-            "expected_script",
-            "acceptable_skills",
-            "acceptable_alternates",
-        ):
+        for key in _ROUTING_FIELDS:
             if key in case:
                 entry[key] = case[key]
         if isinstance(case.get("review"), dict):
@@ -1501,6 +1497,13 @@ Return ONLY the refined JSON array. No other text."""
                 refined_cases.append(fallback)
                 continue
             is_authored = authored_case_ids is None or authored.get("id") in authored_case_ids
+            if require_llm and is_authored:
+                # The reply refines expectations only, so it cannot rewrite or drop an authored prompt or routing field.
+                case["question"] = authored["question"]
+                for field in _ROUTING_FIELDS:
+                    case.pop(field, None)
+                    if field in authored:
+                        case[field] = authored[field]
             original_behaviors = authored.get("expected_behavior") if is_authored else []
             original_behaviors = original_behaviors if isinstance(original_behaviors, list) else []
             behaviors = case.get("expected_behavior")

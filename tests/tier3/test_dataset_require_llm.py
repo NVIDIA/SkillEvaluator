@@ -42,6 +42,13 @@ _RUNS = {
     "auto-trace": (["--refine"], 1, "refinement"),
     "explicit-trace": (["--grounding", "trace"], 1, "refinement"),
 }
+# Each wrapper sends the reply down a different parser path: the whole reply, one fenced block, several, or prose.
+_WRAPPERS = {
+    "bare": "CASES",
+    "fenced": "```json\nCASES\n```",
+    "two-fences": "```json\nCASES\n```\nAgain:\n```json\nCASES\n```",
+    "prose": "Here are the cases: CASES Done.",
+}
 
 
 def _skill(tmp_path, monkeypatch, authored=0):
@@ -168,16 +175,48 @@ def test_require_llm_writes_llm_cases_when_the_reply_is_usable(tmp_path, monkeyp
     ids=["id-only", "blank-question", "invalid-behaviors"],
 )
 @pytest.mark.parametrize("args", [["--grounding", "trace"], ["--refine"]], ids=["explicit-trace", "auto-trace"])
-def test_require_llm_rejects_unusable_matching_cases(tmp_path, monkeypatch, reply, args):
+@pytest.mark.parametrize("wrapper", _WRAPPERS)
+def test_require_llm_rejects_unusable_matching_cases(tmp_path, monkeypatch, reply, args, wrapper):
     skill, _output = _skill(tmp_path, monkeypatch, authored=1)
     before = _paths(skill)
-    _llm(monkeypatch, json.dumps([reply]))
+    _llm(monkeypatch, _WRAPPERS[wrapper].replace("CASES", json.dumps([reply])))
 
     result = _run(skill, *args, "--require-llm")
 
     assert result.exit_code == 1
     assert _ERROR.format("refinement", _INVALID) in result.output
     assert _paths(skill) == before
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [{}, {"expected_skill": None, "expected_script": "scripts/close.py", "acceptable_alternates": ["close-books"]}],
+    ids=["omitted", "changed"],
+)
+@pytest.mark.parametrize("args", [["--grounding", "trace"], ["--refine"]], ids=["explicit-trace", "auto-trace"])
+def test_require_llm_keeps_the_authored_prompt_and_routing_fields(tmp_path, monkeypatch, args, returned):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1)
+    routing = {
+        "expected_skill": "sample-skill",
+        "expected_script": "scripts/reconcile.py",
+        "acceptable_skills": ["ledger"],
+    }
+    authored = json.loads(output.read_text(encoding="utf-8"))
+    authored["evals"][0].update(routing)
+    output.write_text(json.dumps(authored), encoding="utf-8")
+    # The reply rewrites the authored prompt, "Reconcile", and leaves out, changes or adds routing fields.
+    refined = {key: value for key, value in _CASE.items() if key not in routing}
+    _llm(monkeypatch, json.dumps([refined | returned]))
+
+    result = _run(skill, *args, "--require-llm")
+
+    assert result.exit_code == 0, result.output
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    case = dataset["evals"][0]
+    assert dataset["generation"]["mode"] == "llm"
+    assert _CASE["expected_behavior"][0] in case["assertions"]  # The reply's refinement is still used.
+    refined_fields = ("id", "expected_output", "assertions", "review")
+    assert {key: case[key] for key in case if key not in refined_fields} == {"prompt": "Reconcile", **routing}
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["agentskills", "legacy"])
@@ -213,8 +252,11 @@ def test_non_strict_refinement_retains_fallback_for_malformed_reply(tmp_path, mo
 
 @pytest.mark.parametrize("authored", [0, 1], ids=["new-dataset", "existing-dataset"])
 @pytest.mark.parametrize("valid_trajectory", [True, False], ids=["invalid-llm-reply", "invalid-collected-trace"])
+@pytest.mark.parametrize(
+    "args", [["--grounding", "skill", "--refine"], ["--grounding", "trace"]], ids=["refine", "trace"]
+)
 def test_require_llm_refinement_failure_after_collection_restores_the_dataset(
-    tmp_path, monkeypatch, authored, valid_trajectory
+    tmp_path, monkeypatch, authored, valid_trajectory, args
 ):
     skill, output = _skill(tmp_path, monkeypatch, authored)
     monkeypatch.undo()  # No retained trace here: this run collects one.
@@ -229,16 +271,18 @@ def test_require_llm_refinement_failure_after_collection_restores_the_dataset(
         "skillevaluator.tier3.harbor.runner.run_harbor_eval",
         lambda **_kwargs: staged.append(output.read_bytes()) or {"agents": {}},
     )
-    _llm(monkeypatch, _REPLY, "Sorry, I cannot produce that.")
+    # Trace grounding refines an existing dataset's cases as authored; every other run generates its cases first.
+    generated = not authored or "--refine" in args
+    _llm(monkeypatch, *([_REPLY] if generated else []), "Sorry, I cannot produce that.")
 
-    result = _run(skill, "--grounding", "skill", "--refine", "--require-llm")
+    result = _run(skill, *args, "--require-llm")
 
     assert result.exit_code == 1
     if valid_trajectory:
         assert _ERROR.format("refinement", _INVALID) in result.output
     else:
         assert "Cannot refine case sample-skill-001: its trajectory has no usable agent steps." in result.output
-    assert _CASE["question"].encode() in staged[0]  # Collection replaced the dataset before refinement failed.
+    assert staged[0] != (before and before[0])  # Collection replaced the dataset before refinement failed.
     assert _paths(skill, mtime=False).get("evals/evals.json") == before
 
 

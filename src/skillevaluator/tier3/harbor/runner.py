@@ -123,6 +123,7 @@ from skillevaluator.tier3.harbor.collector import (
     _exact_artifact_values,
     _mask_exact_values,
     _score_definition_for_policy,
+    _with_json_forms,
     collect_harbor_results,
     harbor_job_passed,
     harbor_timeout_job_recovered,
@@ -6198,7 +6199,7 @@ def _run_harbor_eval_impl(
     runtime_secret_values.update(
         selected_provider.api_key for selected_provider, _labels in probe_targets.values() if selected_provider.api_key
     )
-    reporter.set_secret_values(runtime_secret_values)
+    reporter.set_secret_values(_with_json_forms(runtime_secret_values))
 
     with ThreadPoolExecutor(max_workers=min(len(probe_targets), 4)) as probe_pool:
         probe_futures = {

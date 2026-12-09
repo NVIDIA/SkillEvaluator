@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -22,6 +24,7 @@ from skillevaluator.provider_config import ProviderConfig, ProviderConfiguration
 from skillevaluator.tier3.harbor import collector, runner, runtime_preflight
 from skillevaluator.tier3.harbor.adapter import _verifier_env_vars
 from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS, LEGACY_SCORE_POLICY
+from skillevaluator.tier3.harbor.progress import PlainProgressReporter
 from skillevaluator.tier3_environments import HARBOR_NATIVE_ENV_MODES
 
 
@@ -1253,7 +1256,8 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     monkeypatch.setenv("SERVICE_API_TOKEN", "svc-token-aaaabbbb")
     monkeypatch.setenv("SERVICE_KEY", "svc-key-aaaabbbb")
     monkeypatch.setenv("PLAIN_SETTING", "plain-setting-aaaa")
-    monkeypatch.setenv("HTTPS_PROXY", "http://proxyuser:proxy-pass-1111@proxy.example.com:3128")  # not approved by name
+    proxy_password = "proxy-pass-1111"
+    monkeypatch.setenv("HTTPS_PROXY", f"http://proxyproxy:{proxy_password}@pp.test:80")  # not approved by name
     # Credential names that the shell exports and nothing passes to Harbor, beside one that Docker mode passes.
     monkeypatch.setenv("MY_DB_PASSWORD", "db-pass-aaaabbbb-4444")
     monkeypatch.setenv("GITHUB_TOKEN", "gh-pat-aaaabbbbcccc-3333")
@@ -1391,7 +1395,7 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     # names (that variable lists names, and masking those would hide the key-shape masking of `NAME=value`).
     masked_values = set(collected["secret_values"])
     assert {"svc-token-aaaabbbb", "svc-key-aaaabbbb", "Bearer svc-key-aaaabbbb", "provider-key"} <= masked_values
-    assert "proxy-pass-1111" in masked_values  # a credential in the agent's environment that nobody approved by name
+    assert proxy_password in masked_values  # a credential in the agent's environment that nobody approved by name
     # A credential-named variable counts only when it is passed to Harbor: DOCKER_AUTH_CONFIG is, in Docker mode,
     # and the two that the shell alone exports are not.
     assert "dck-auth-aaaabbbb-2222" in masked_values
@@ -1437,15 +1441,30 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     }
 
 
-_APPROVED_WRAPPED, _APPROVED_SHELL_ONLY = "svc-key-aaaabbbb-7777", "shell-key-aaaabbbb-6666"
+_APPROVED_WRAPPED, _APPROVED_SHELL_ONLY = "svc-key-aaaabbbb-7777", 'shell"key\\ü-aaaabbbb-6666'
 _APPROVED_NAMES = "SERVICE_KEY,SHELL_APPROVED_KEY"  # names, not credentials
+# The failure quotes both values, and the shell-only one (a quote, a backslash and a non-ASCII character) as it is
+# and in the two forms JSON writes it in, with and without \u escapes.
+_QUOTED_VALUES = [
+    _APPROVED_WRAPPED,
+    _APPROVED_SHELL_ONLY,
+    json.dumps(_APPROVED_SHELL_ONLY)[1:-1],
+    json.dumps(_APPROVED_SHELL_ONLY, ensure_ascii=False)[1:-1],
+]
+_QUOTING_FAILURE = f"{_APPROVED_NAMES} approved; request failed with {' and '.join(_QUOTED_VALUES)}"
+_MARKER = re.compile(r"\u241f?<[^>]*>\u241f?")  # a masked value, with or without the separators around the label
 
 
-def _stage_failing_harbor_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, str]:
-    """Stage a skill whose Harbor process and runtime preflight fail with text that quotes two approved values.
+def _stage_failing_harbor_run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    failure: str = _QUOTING_FAILURE,
+    runtime_env: dict[str, str] | None = None,
+) -> Path:
+    """Stage a skill whose Harbor process and runtime preflight fail with ``failure``; return the skill.
 
     Only task generation, the model probe, the preflight and the Harbor process are replaced, so the real launcher
-    builds the launch error. Returns the skill and the failure text.
+    builds the launch error and the real preflight masking runs on the preflight's text.
     """
     skill = tmp_path / "demo"
     (skill / "evals").mkdir(parents=True)
@@ -1454,14 +1473,18 @@ def _stage_failing_harbor_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     # The entry wraps SERVICE_KEY as "Bearer <value>", so its bare value is no entry; SHELL_APPROVED_KEY is in none.
     monkeypatch.setenv("SERVICE_KEY", _APPROVED_WRAPPED)
     monkeypatch.setenv("SHELL_APPROVED_KEY", _APPROVED_SHELL_ONLY)
-    config = {"harbor": {"task_source": "evals_json", "runtime_env": {"SERVICE_KEY": "Bearer ${SERVICE_KEY}"}}}
+    entries = {"SERVICE_KEY": "Bearer ${SERVICE_KEY}", **(runtime_env or {})}
+    config = {"harbor": {"task_source": "evals_json", "runtime_env": entries}}
 
     def emit_tasks(_skill_path, tasks_dir, **_kwargs):
         task = tasks_dir / "case-001"
         task.mkdir(parents=True)
         return [task]
 
-    failure = f"{_APPROVED_NAMES} approved; request failed with {_APPROVED_WRAPPED} and {_APPROVED_SHELL_ONLY}"
+    def preflight(*, agent, model, run_env, **_kwargs):
+        detail = runtime_preflight._redact_detail(failure, run_env)
+        return runtime_preflight.PreflightResult(False, agent, model, detail, "job")
+
     monkeypatch.setattr(runner, "resolve_llm_provider", _provider)
     monkeypatch.setattr(runner, "load_evals_config", lambda _path: (config, None))
     monkeypatch.setattr(runner, "find_evals_file", lambda _path: skill / "evals" / "evals.json")
@@ -1473,11 +1496,7 @@ def _stage_failing_harbor_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         "_run_bounded_harbor_process",
         lambda *_args, **_kwargs: runner._BoundedHarborProcessResult(1, failure, False),
     )
-    monkeypatch.setattr(
-        runtime_preflight,
-        "run_agent_runtime_preflight",
-        lambda *, agent, model, **_kwargs: runtime_preflight.PreflightResult(False, agent, model, failure, "job"),
-    )
+    monkeypatch.setattr(runtime_preflight, "run_agent_runtime_preflight", preflight)
     monkeypatch.setattr(
         runtime_preflight,
         "probe_model",
@@ -1485,7 +1504,7 @@ def _stage_failing_harbor_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
             True, selected_provider.provider, selected_provider.model, "available"
         ),
     )
-    return skill, failure
+    return skill
 
 
 @pytest.mark.parametrize(
@@ -1502,7 +1521,9 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
     error_prefix: str,
     files: set[str],
 ) -> None:
-    skill, _failure = _stage_failing_harbor_run(monkeypatch, tmp_path)
+    skill = _stage_failing_harbor_run(monkeypatch, tmp_path)
+    console = io.StringIO()
+    reporter = PlainProgressReporter(stream=console, refresh_interval=3600)
     result = runner.run_harbor_eval(
         skill,
         ["opencode"],
@@ -1513,24 +1534,60 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
         output_dir=tmp_path / "results",
         env_mode="docker",
         agent_runtime_preflight=stage == "runtime preflight",
+        progress_reporter=reporter,
     )
+    reporter.close()
 
     run_dir = Path(result["run_dir"])
     assert result["execution_status"] == "failed"
-    # Every file the run writes, and the returned result, hold neither value.
+    # Every file the run writes, the returned result and the console hold none of the values, in any of their forms.
     texts = {
         str(path.relative_to(run_dir)): path.read_text(encoding="utf-8")
         for path in run_dir.rglob("*")
         if path.is_file() and path.suffix in {".json", ".html", ".md", ".txt", ".log"}
     }
     texts["returned result"] = json.dumps(result, default=str)
+    texts["console"] = console.getvalue()
     assert files <= {Path(name).name for name in texts}
-    assert [name for name, text in texts.items() if _APPROVED_WRAPPED in text or _APPROVED_SHELL_ONLY in text] == []
-    # The error that the result lists keeps its text, and each masked value reads as the marker.
+    assert [name for name, text in texts.items() if any(value in text for value in _QUOTED_VALUES)] == []
+    # The error that the result lists keeps its words. The launcher and the preflight mask every value of the
+    # environment they give Harbor, the variable that lists the names among them, so the names read as the marker.
     (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
-    assert error.startswith(error_prefix) and " approved; request failed with " in error
-    assert error.count("<redact") >= 2
+    quoted = " and ".join(["<M>"] * len(_QUOTED_VALUES))
+    assert _MARKER.sub("<M>", error) == f"{error_prefix}<M> approved; request failed with {quoted}"
     persisted = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert persisted["execution_errors"] == result["execution_errors"]
+
+
+def test_run_harbor_eval_masks_short_values_in_the_launch_error_by_whether_harbor_receives_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Harbor receives the runtime_env values, which its launcher masks from four characters on. A value that only the
+    # shell holds needs eight, as in the collected copies.
+    failure = "four=wxyz; three=abc; seven=pq-r567; eight=pq-r5678"
+    skill = _stage_failing_harbor_run(
+        monkeypatch, tmp_path, failure, {"FOUR_NOTE": "${FOUR_NOTE}", "THREE_NOTE": "${THREE_NOTE}"}
+    )
+    monkeypatch.setenv("FOUR_NOTE", "wxyz")
+    monkeypatch.setenv("THREE_NOTE", "abc")
+    monkeypatch.setenv("SEVEN_KEY", "pq-r567")
+    monkeypatch.setenv("EIGHT_KEY", "pq-r5678")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", f"{_APPROVED_NAMES},SEVEN_KEY,EIGHT_KEY")
+    result = runner.run_harbor_eval(
+        skill,
+        ["opencode"],
+        skip_baseline=True,
+        n_attempts=1,
+        n_concurrent=1,
+        max_agents=1,
+        output_dir=tmp_path / "results",
+        env_mode="docker",
+        agent_runtime_preflight=False,
+    )
+
+    (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
+    assert _MARKER.sub("<M>", error).endswith("four=<M>; three=abc; seven=pq-r567; eight=<M>")
+    persisted = json.loads((Path(result["run_dir"]) / "result.json").read_text(encoding="utf-8"))
     assert persisted["execution_errors"] == result["execution_errors"]
 
 
@@ -1539,7 +1596,7 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_of_a_private
 ) -> None:
     from types import SimpleNamespace
 
-    skill, _failure = _stage_failing_harbor_run(monkeypatch, tmp_path)
+    skill = _stage_failing_harbor_run(monkeypatch, tmp_path)
     # The arm's launch error reaches the result through the plan, not through the list of the run's launch errors.
     plan = SimpleNamespace(
         configure_agent_routes=lambda _routes: None,
@@ -1569,10 +1626,40 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_of_a_private
 
     ((variant, arm_error),) = plan.launch_errors["opencode"].items()
     assert variant == "sumofparts"
-    # The text that quoted the two values keeps its words, and each value reads as the marker.
-    _, _, quoted = arm_error.partition("request failed with ")
-    assert quoted.count("<redact") == 2 and " and " in quoted, arm_error
-    assert _APPROVED_WRAPPED not in arm_error and _APPROVED_SHELL_ONLY not in arm_error
+    # The text that quoted the values keeps its words, and each value in each form reads as the marker.
+    quoted = " and ".join(["<M>"] * len(_QUOTED_VALUES))
+    assert _MARKER.sub("<M>", arm_error) == f"<M> approved; request failed with {quoted}"
+
+
+def test_run_harbor_eval_keeps_the_text_of_an_unexpected_worker_error_out_of_the_run_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    skill = _stage_failing_harbor_run(monkeypatch, tmp_path)
+
+    def crash(**_kwargs):
+        raise RuntimeError(_QUOTING_FAILURE)
+
+    monkeypatch.setattr(runner, "_run_agent_pair", crash)
+    # The error is raised as it is; the command prints its text, and no file of the run holds it.
+    with pytest.raises(RuntimeError, match="request failed with"):
+        runner.run_harbor_eval(
+            skill,
+            ["opencode"],
+            skip_baseline=True,
+            n_attempts=1,
+            n_concurrent=1,
+            max_agents=1,
+            output_dir=tmp_path / "results",
+            env_mode="docker",
+            agent_runtime_preflight=False,
+        )
+
+    held = [
+        path
+        for path in (tmp_path / "results").rglob("*")
+        if path.is_file() and any(value in path.read_text(encoding="utf-8") for value in _QUOTED_VALUES)
+    ]
+    assert held == []
 
 
 @pytest.mark.parametrize("grading_mode", ["default", "default_plus_custom"])

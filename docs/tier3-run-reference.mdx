@@ -267,9 +267,9 @@ with its own type. **Attempt Details** shows it as
 `tier3 evaluate` prints it as an attempt typed by Harbor as a transient
 provider or network failure, not as a timeout.
 
-A provider failure on the first model call leaves the verifier no trajectory,
-so it fails every metric by default and records `security` 0 with the error
-`No trajectory or reconstructible agent log` in
+A provider failure on the first model call of an OpenCode or Codex run leaves
+the verifier no trajectory, so it fails every metric by default and records
+`security` 0 with the error `No trajectory or reconstructible agent log` in
 `verifier/skill_evaluator_reward.json`. That zero is not a finding, and a later
 passing attempt recovers the failed one, when all of these hold:
 
@@ -291,27 +291,32 @@ a 0 beside a trajectory with steps or another error, or a 0 beside a log the
 verifier does not convert that holds anything but failure reports. The accepted
 limit is a log of a format the verifier converts (Claude Code, Codex or
 OpenCode) that holds a tool call its converter skips, such as a Codex command
-that started and never completed: it leaves no trajectory, so it counts as
-nothing to scan.
+that started and never completed, or that the verifier could not read: it
+leaves no trajectory, so it counts as nothing to scan.
 
 An error in the failed attempt's agent log, such as `API Error: 429`, does not
 keep it failing, because a later attempt passed. The agent logs are
 `claude-code.txt`, `codex.txt`, `opencode.txt`, `hermes.txt` and `pi.txt`, in
 `agent/` or in the trial directory. Every line of them that holds a failure
-marker is read, and a reason that names a lasting problem still fails the arm
-wherever it is, with that reason as the error: `AuthenticationError`,
-`Unauthorized`, `invalid_api_key`, a missing API key, `model_not_found`,
-`NotFoundError`, `insufficient_quota`, `exceeded your current quota`,
-`credit balance is too low`, `Payment Required`, or a bare status of 401, 402,
-403, 404 or 405. A reason starts at the line's failure marker and is cut to
-600 characters, so text before it, such as a `duration_ms` of 401 in a JSON event
-or a number before `API Error:`, is not part of it. A bare number inside it
-counts, so `API Error: 429 rate limit exceeded; took 401 ms` still fails the
-arm. `ResourceExhausted` is not a lasting reason: Google APIs and gRPC use that
-status name for per-minute limits as well as for exhausted quotas. A line that
-names a lasting reason but holds no failure marker is not read, and neither is
-a log that cannot be read or is larger than 5 MiB. A recovered timeout whose
-agent log shows a provider error also still fails the arm.
+marker is read, after the failure that a startup trajectory records, if any. A
+reason that names a lasting problem still fails the arm, with that reason as the
+error: `AuthenticationError`, `Unauthorized`, `invalid_api_key`, a missing API
+key, `model_not_found`, `NotFoundError`, `insufficient_quota`,
+`exceeded your current quota`, `credit balance is too low`, `Payment Required`,
+or a bare status of 401, 402, 403, 404 or 405 (a whole number, so `40300` is not
+one). `ResourceExhausted` is not a lasting reason: Google APIs and gRPC use that
+status name for per-minute limits as well as for exhausted quotas.
+
+A reason starts at the first failure marker of its line, taking the markers in
+the order the evaluator checks them, and is cut to 600 characters. Text before
+that marker, such as a `duration_ms` of 401 in a JSON event or a number before
+`API Error:`, is not read. A JSON event gives its first string value that holds a
+marker. A bare number inside the reason counts, so
+`API Error: 429 rate limit exceeded; took 401 ms` still fails the arm, and so
+does a count that happens to read 401 to 405: the check fails closed. A line that
+names a lasting reason but holds no failure marker is not read, and neither is a
+log that cannot be read or is larger than 5 MiB. A recovered timeout whose agent
+log shows a provider error also still fails the arm.
 
 Harbor picks one of these four types by matching the output of the failed agent
 command against patterns such as `rate limit`, `Connection refused` and

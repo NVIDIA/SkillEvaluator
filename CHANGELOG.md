@@ -80,10 +80,10 @@ All notable changes to SkillEvaluator are documented in this file.
   reports. A tool call that a converter for Claude Code, Codex or OpenCode
   skips, such as a Codex command that started and never completed, counts as
   nothing to scan. Every agent log line that holds a failure marker is read,
-  and a recovered attempt whose agent log reason names an authentication,
-  missing-key, model, quota or billing problem, or a bare status of 401 to 405,
-  still fails the agent, with that reason as its error; `ResourceExhausted`
-  stays transient. The HTML **Attempt Details** row reads
+  after the failure a startup trajectory records, and a recovered attempt whose
+  agent log reason names an authentication, missing-key, model, quota or billing
+  problem, or a bare status of 401 to 405, still fails the agent, with that
+  reason as its error; `ResourceExhausted` stays transient. The HTML **Attempt Details** row reads
   `A1: transient failure, recovered`, and the reports count it as a failed
   attempt, not a timeout. `tier3 evaluate` and the Attempt Details hint and
   tooltips say that Harbor typed it as a transient provider or network

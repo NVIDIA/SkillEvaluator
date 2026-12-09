@@ -398,6 +398,10 @@ PROVIDER_ERROR_LOGS += [
     ),
     rate_limited("took 401 ms. API Error: 429 rate limit", "API Error: 429", False, "plain-401-before-the-marker"),
     rate_limited("API Error: 429 rate limit; took 401 ms", "API Error: 429", True, "plain-401-after-the-marker"),
+    # A status is a whole number: 401 to 405 inside a longer number or an identifier is not one.
+    rate_limited("API Error: 429 rate limit; limit 40300", "API Error: 429", False, "403-inside-a-longer-number"),
+    rate_limited("API Error: 429 rate limit; used 39402", "API Error: 429", False, "402-ending-a-longer-number"),
+    rate_limited("API Error: 429 rate limit; req_011CT402abc", "API Error: 429", False, "402-inside-a-request-id"),
 ]
 
 
@@ -436,6 +440,18 @@ def test_a_lasting_cause_in_a_later_agent_log_keeps_the_arm_failed(tmp_path):
     result = collect(tmp_path, failed, passed)
     [runtime] = result["agents"]["opencode"]["agent_runtime_failures"]["with_skill"]
     assert runtime["reason"].startswith("AuthenticationError") and result["execution_status"] == "failed"
+
+
+def test_a_startup_trajectory_reason_does_not_hide_a_lasting_cause_in_the_agent_logs(tmp_path):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError")
+    passed = native_attempt(tmp_path / "attempts", 2)
+    startup = {"steps": [{"step_id": 1, "source": "agent", "message": "API Error: 429 rate limit exceeded"}]}
+    write_agent_log(failed, "trajectory.json", json.dumps(startup))
+    write_agent_log(failed, "opencode.txt", "AuthenticationError: credentials rejected")
+    result = collect(tmp_path, failed, passed)
+    [runtime] = result["agents"]["opencode"]["agent_runtime_failures"]["with_skill"]
+    assert runtime["reason"].startswith("AuthenticationError"), runtime
+    assert result["execution_status"] == "failed"
 
 
 def test_recovered_transient_failure_does_not_hide_another_attempts_provider_error(tmp_path):

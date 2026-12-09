@@ -941,19 +941,21 @@ def _agent_log_runtime_failures(
 ) -> Iterator[str]:
     """Yield the failure reasons of a trial's startup trajectory and agent logs.
 
-    A startup trajectory's reason ends the lookup. Each log line that holds a failure marker gives one
-    reason, from its first marker, cut to 600 characters.
+    A startup trajectory's reason comes first and the agent logs are read after it. Each log line that
+    holds a failure marker gives one reason, from the first marker in ``_AGENT_RUNTIME_FAILURE_PATTERNS``
+    order that the line holds (text before that marker is not read), cut to 600 characters.
     """
     if trajectory_startup_failed is not False:
+        startup_reason = ""
         for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
             if trajectory_path.exists():
-                reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
-                if reason:
-                    yield reason
-                    return
-        if trajectory_startup_failed:
-            yield "NeMo Gym agent failed to start"
-            return
+                startup_reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
+                if startup_reason:
+                    break
+        if not startup_reason and trajectory_startup_failed:
+            startup_reason = "NeMo Gym agent failed to start"
+        if startup_reason:
+            yield startup_reason
 
     for path in (
         trial_dir / "agent" / "claude-code.txt",

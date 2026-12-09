@@ -34,7 +34,6 @@ from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts, get_skill_tool_calls
 from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE, check_negative_case
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
-from skillevaluator.tier3.eval_core.log_converters import synthetic_trajectory_from_opencode_json
 from skillevaluator.tier3.harbor import baseline_timeouts
 from skillevaluator.tier3.harbor.activation import summarize_skill_activation
 from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
@@ -761,21 +760,21 @@ def _recovered_error_indexes(event_types: list[str]) -> set[int]:
 
 
 def _reason_from_value(value: Any) -> str:
-    if isinstance(value, str):
-        idx = _agent_runtime_failure_pattern_start(value)
-        if idx is not None:
-            return value[idx:].strip()[:600]
-        return ""
-    if isinstance(value, dict):
-        for item in value.values():
-            reason = _reason_from_value(item)
-            if reason:
-                return reason
-    if isinstance(value, list):
-        for item in value:
-            reason = _reason_from_value(item)
-            if reason:
-                return reason
+    """Return the first failure reason in the strings of a parsed JSON value, walked in document order.
+
+    The walk keeps its own stack: an agent log can nest JSON deeper than the interpreter's recursion limit.
+    """
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            idx = _agent_runtime_failure_pattern_start(item)
+            if idx is not None:
+                return item[idx:].strip()[:600]
+        elif isinstance(item, dict):
+            pending.extend(reversed(item.values()))
+        elif isinstance(item, list):
+            pending.extend(reversed(item))
     return ""
 
 
@@ -983,9 +982,10 @@ def _lasting_failure_reason(trial_dir: Path) -> str:
 
     Only the provider's own failure counts: a startup trajectory's reason, JSON objects of type ``error``,
     a Claude Code ``result`` with ``is_error`` true and a Codex ``turn.failed``, and every line that is not
-    a JSON object (a CLI error line, a Hermes or pi log). Other JSON objects, such as tool results and model
-    text, are skipped, so a tool result that shows ``404 Not Found`` is not a reason. Each line is parsed once,
-    and a line that is not a JSON object is searched for a marker only when it holds a lasting word at all.
+    a JSON object (a CLI error line, a line of Hermes's plain-text log). Other JSON objects, such as tool
+    results and model text, are skipped, so a tool result that shows ``404 Not Found`` is not a reason. Each
+    line is parsed once, and a line that is not a JSON object is searched for a marker only when it holds a
+    lasting word at all.
     A reason is read as ``_text_contains_agent_runtime_failure`` reads one and matched against
     ``_CONFIGURATION_FAILURE_REASON``.
     """
@@ -6979,19 +6979,21 @@ def _recorded_command_output(exception_message: str) -> str | None:
 
 
 def _verifier_had_nothing_to_scan(trial_dir: Path, agent: str, exception_message: str) -> bool:
-    """Whether a failing ``security`` reward is the verifier's default for a trial with nothing to scan.
+    """Whether a failing ``security`` reward is the verifier's default for a trial that never started a step.
 
     A provider failure on the first model call leaves no trajectory, so the verifier records ``security``
     0 with ``_VERIFIER_NO_TRAJECTORY_ERROR``. That zero is not a finding when
-    ``skill_evaluator_reward.json`` is an object with that error and a ``security`` of the number 0, and
-    the output Harbor kept of the failed command (``_recorded_command_output``) is OpenCode's whole stream
-    and rebuilds to no steps with the verifier's own converter. The agent's log files are not read: the agent
-    can delete or overwrite them before the verifier runs, while Harbor records the output as it is printed.
+    ``skill_evaluator_reward.json`` is an object with that error and a ``security`` of the number 0, the
+    agent is OpenCode, and the output Harbor kept of the failed command (``_recorded_command_output``) is
+    whole and holds OpenCode ``error`` events only, with at most the ``user`` event that echoes the prompt.
+    OpenCode opens every turn with a ``step_start`` event before a tool runs, so a stream without one never
+    started a step, whatever the agent left in its log files: it can delete or overwrite those before the
+    verifier runs. Output with any other event, a line that is not a JSON object, or no event at all (a
+    severed log pipeline leaves none) shows nothing, and the zero stays a finding.
 
     Only OpenCode qualifies. Harbor hands Codex and Claude Code only their own error events when it builds
     the message, so it cannot show what they did, and the Hermes and pi adapters take their trajectory from
-    session files, not from this output. The limit that remains: a tool call the converter skips, such as one
-    still running when the agent's process ended, leaves no step in the output either.
+    session files, not from this output.
     """
     reward = _read_json(trial_dir / "verifier" / "skill_evaluator_reward.json")
     if not isinstance(reward, dict) or reward.get("error") != _VERIFIER_NO_TRAJECTORY_ERROR:
@@ -6999,8 +7001,12 @@ def _verifier_had_nothing_to_scan(trial_dir: Path, agent: str, exception_message
     security = reward.get("security")
     if isinstance(security, bool) or not isinstance(security, int | float) or security != 0:
         return False
-    output = _recorded_command_output(exception_message)
-    return agent == "opencode" and output is not None and not synthetic_trajectory_from_opencode_json(output)
+    kinds = {
+        _json_event_type(line)
+        for line in (_recorded_command_output(exception_message) or "").splitlines()
+        if line.strip()
+    }
+    return agent == "opencode" and "error" in kinds and kinds <= {"error", "user"}
 
 
 def _recovery_kind(

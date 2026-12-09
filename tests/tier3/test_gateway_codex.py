@@ -156,6 +156,19 @@ def test_selected_codex_launcher_preserves_provider_model_contract(
     assert launch_env.get("OPENAI_BASE_URL") == base_url
 
 
+@pytest.mark.parametrize("mode", ["docker", "local"])
+@pytest.mark.parametrize(
+    ("model", "high"),
+    [(None, True), ("openai/openai/gpt-6.1-sol", True), ("gpt-5.4-mini", True), ("Qwen/Qwen3.8-27B", False)],
+)
+def test_codex_sends_high_reasoning_effort_only_to_gpt_5_and_gpt_6(mode, model, high):
+    command = runner.build_harbor_run_command(
+        dataset_path="/tmp/dataset", agent="codex", job_name="effort", env_mode=mode, model=model
+    )
+    agent_kwargs = [command[index + 1] for index, value in enumerate(command) if value == "--ak"]
+    assert ('reasoning_effort="high"' in agent_kwargs) is high
+
+
 @pytest.mark.parametrize("model", ["azure/openai/gpt-5.6-sol", "gpt-5.6-sol"])
 def test_gateway_codex_preserves_model_and_prompt(monkeypatch, tmp_path, model):
     commands = []

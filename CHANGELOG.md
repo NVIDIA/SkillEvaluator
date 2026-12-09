@@ -489,6 +489,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- Tier 3 runs Codex with `reasoning_effort=high` only for GPT-5 and GPT-6
+  models. Other models, such as Qwen behind an OpenAI-compatible gateway, run
+  at Codex's default effort. A model that rejects `high` failed every trial
+  before the agent started, so no attempt was scored.
 
 ### Documentation
 

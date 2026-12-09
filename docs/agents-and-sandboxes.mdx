@@ -91,7 +91,7 @@ with Hermes and pi available as explicit experimental options:
 | Agent | Notes |
 | --- | --- |
 | `claude-code` | Anthropic's Claude Code CLI. `claude` is an accepted alias. Harbor installs Claude Code 2.1.292. Claude 5.5 and later models run with `reasoning_effort=medium`; older models keep Claude Code's default effort. |
-| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
+| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs GPT-5 and GPT-6 models with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases; other models, which can reject `high`, run at Codex's default. |
 | `opencode` | The OpenCode CLI. Harbor installs OpenCode 1.19.5. |
 | `hermes` | Experimental. Hermes v2026.9.24, Docker with NVIDIA Build only; no OpenRouter fallback. |
 | `pi` | Experimental, available from GitHub source. pi Coding Agent 1.6.0 for local mode and Harbor environments. |

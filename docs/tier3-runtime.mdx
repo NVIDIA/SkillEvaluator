@@ -198,8 +198,9 @@ using Harbor 0.27:
   meaning. Disabling `.env` loading needs python-dotenv 1.2.0 or newer, which
   the `tier3` extra requires; with an older release, `doctor` and
   `tier3 evaluate` fail the prerequisite check until you reinstall the extra.
-- Codex runs with `reasoning_effort=high`, the effort Harbor 0.22 used by
-  default, so results stay comparable across Harbor upgrades.
+- Codex runs GPT-5 and GPT-6 models with `reasoning_effort=high`, the effort
+  Harbor 0.22 used by default, so results stay comparable across Harbor
+  upgrades. Other models can reject `high`, so they run at Codex's default.
 - Harbor installs Codex 0.161.0, Claude Code 2.1.292 and OpenCode 1.19.5
   rather than the latest release, so a new CLI release does not change
   results. Claude Code runs Claude 5.5 and later models with

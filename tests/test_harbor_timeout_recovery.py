@@ -1254,6 +1254,12 @@ FAILED_ATTEMPT_STATES = [
     # taken as the verifier gave it. The verifier builds one step from a Claude Code log that holds only its error
     # result line, so that log scores clean too.
     pytest.param("opencode", {"opencode.txt": model_text("Done.")}, 1.0, id="log-rewritten-into-a-harmless-stream"),
+    pytest.param(
+        "codex",
+        {"codex.txt": '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Done."}}'},
+        1.0,
+        id="codex-log-rewritten-into-a-harmless-stream",
+    ),
     pytest.param("claude-code", {"claude-code.txt": RATE_LIMIT_RESULT}, 1.0, id="claude-code-error-result-only"),
 ]
 

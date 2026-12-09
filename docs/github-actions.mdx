@@ -278,10 +278,11 @@ error, 10 warning, and 10 notice annotations per step; see
       run of that scanner on the same skill returned a report;
     - a scanner report that contradicts itself or the scanner's exit code;
     - an incomplete LLM stage when `llm: true`;
-    - an unpinned, URL, local-path or included requirement in a
-      `requirements*.txt` file or in `pyproject.toml`. pip-audit is never
-      given that requirement, so no report accounts for it, even when the
-      other requirements of the skill are pinned and audited;
+    - an unpinned, URL, local-path or included requirement in
+      `requirements*.txt`. For `pyproject.toml`, this includes URL and
+      local-path dependencies and any dependency that applies to the scanner
+      platform without an exact version pin. A report covering other
+      dependencies does not account for these gaps.
     - an evaluator error, the scan time limit, or missing or malformed evidence.
 
     The adapter makes this decision from the structured result fields.

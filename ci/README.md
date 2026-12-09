@@ -95,11 +95,11 @@ start, crashed or timed out still fails the job, even if another invocation
 for the same skill returned a report. So do a scanner report that contradicts
 itself or the scanner's exit code, an incomplete LLM stage with `llm: true`,
 an evaluator error, the scan time limit, and missing or contradictory report
-evidence. An unpinned, URL, local-path or included requirement in a
-`requirements*.txt` file or in `pyproject.toml` fails the job as well:
-pip-audit is never given that requirement, so no report accounts for it, even
-when the other requirements of the skill are pinned and audited. Diagnostic
-text never decides this.
+evidence. Unpinned, URL, local-path and included requirements in
+`requirements*.txt` also fail the job. In `pyproject.toml`, URL and local-path
+dependencies are unsupported, and dependencies that apply to the scanner
+platform must have exact version pins. A report covering the other dependencies
+does not account for these gaps. Diagnostic text never decides this.
 
 With `upload-sarif` enabled, an incomplete full scan is never published to Code
 Scanning. When the run reported the incomplete scan, the upload is skipped with

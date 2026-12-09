@@ -32,9 +32,9 @@ All notable changes to SkillEvaluator are documented in this file.
   and the run emits a workflow warning naming the skills.
   A scanner that did not start, crashed or timed out still blocks, even when
   another run of it on the same skill returned a report. So do an incomplete
-  LLM stage, a requirement that pip-audit is never given because it has no
-  exact pin, also beside pinned and audited ones, evaluator errors, the scan
-  time limit and missing or contradictory evidence.
+  LLM stage, a missing exact version pin for a dependency in audit scope, evaluator
+  errors, the scan time limit and missing or contradictory evidence. A report
+  covering other dependencies does not account for an unpinned requirement.
   With `upload-sarif`, a reported incomplete full scan skips the Code Scanning
   upload with a warning; it is never published. `incomplete: report` with
   `enforcement-mode: strict`, or an unknown value, is a configuration error.

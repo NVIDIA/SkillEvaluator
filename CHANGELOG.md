@@ -77,18 +77,21 @@ All notable changes to SkillEvaluator are documented in this file.
   verifier had nothing to scan: it records the error `No trajectory or
   reconstructible agent log`, the agent is OpenCode, and the output Harbor kept
   of the failed command (the exception message in `result.json`, whole when its
-  stdout is 1000 characters or fewer) rebuilds to no steps. The agent's own log
+  stdout is 1000 characters or fewer) holds nothing but OpenCode `error` events,
+  with at most the `user` event that echoes the prompt. The agent's own log
   files are not read for this, because the agent can delete or rewrite them
   before the verifier runs, and a `security` 0 of Codex, Claude Code, Hermes or
-  pi stays a finding. A tool call the OpenCode converter skips, such as one still
-  running when the process ended, counts as nothing to scan. A transient failure
-  whose agent log reports an authentication, missing-key, model, quota or
-  billing problem, or a bare status of 401 to 405, is not recovered either, and
-  the agent fails with that reason as its error. Only what the provider reported
-  counts: a startup trajectory's reason, `error` events, a Claude Code `result`
-  with `is_error` true, a Codex `turn.failed` and lines that are not JSON
-  objects, so `404 Not Found` in a tool result or a test that prints
-  `Unauthorized` does not. `ResourceExhausted` stays transient. The HTML
+  pi stays a finding. A `security` reward that is not failing is trusted as the
+  verifier computed it from the agent's own files, and an agent timeout is
+  recovered whatever its `security` reward. A transient failure whose agent
+  log reports an authentication, missing-key, model, quota or billing problem,
+  or a bare status of 401 to 405, is not recovered either, and the agent fails
+  with that reason as its error. Only what the provider reported counts: a
+  startup trajectory's reason, `error` events, a Claude Code `result` with
+  `is_error` true, a Codex `turn.failed` and lines that are not JSON objects,
+  so `404 Not Found` in a tool result or a test that prints `Unauthorized` does
+  not (Hermes writes plain text, so such a line in its log still does).
+  `ResourceExhausted` stays transient. The HTML
   **Attempt Details** row reads `A1: transient failure, recovered`, and the
   reports count it as a failed attempt, not a timeout. `tier3 evaluate` and the
   Attempt Details hint and tooltips say that Harbor typed it as a transient

@@ -256,11 +256,12 @@ Harbor records while the agent runs: `ApiRateLimitError`,
 A transient failure is recovered only when a later attempt of the case passes,
 so the attempt it used up cannot change the case's pass@k. A case that never
 passes fails the arm with its own errors, as without recovery. So does a
-transient failure whose attempt recorded a failing `security` reward (the scan
-reads what the attempt did before it failed, as for a scored attempt), unless
-the verifier had nothing to scan, and one whose
+transient failure whose attempt recorded a failing `security` reward, unless the
+verifier had nothing to scan, and one whose
 `agent/nvidia-build-bridge.log` shows `request_budget_exhausted`, the
-evaluator's own cap on model requests. The failed attempt is never scored,
+evaluator's own cap on model requests. An agent timeout is recovered whatever
+its `security` reward: only the four transient types need a clean one. The
+failed attempt is never scored,
 whatever verifier result it recorded. It stays under `recovered_trial_failures`
 with its own type. **Attempt Details** shows it as
 `A1: transient failure, recovered` (or `1 transient failure, recovered`), and
@@ -276,29 +277,38 @@ passing attempt recovers the failed one, when all of these hold:
 - `verifier/skill_evaluator_reward.json` is a JSON object with that error and a
   `security` of the number 0.
 - The agent is OpenCode.
-- Harbor kept the whole output of the failed command and it shows no steps.
+- Harbor kept the whole output of the failed command and it holds nothing but
+  OpenCode `error` events, with at most the `user` event that echoes the prompt.
   Harbor records that output in the attempt's `result.json`, in
   `exception_info.exception_message`, as `Command failed (exit N): ...` followed
   by `stdout: ...` and `stderr: ...`. It keeps stdout of 1000 characters or
   fewer whole and cuts longer output to a head and a tail around
-  `... [N chars truncated] ...`. The evaluator rebuilds OpenCode's steps from
-  that stdout with the verifier's own converter, so a tool call the agent made
-  shows as a step wherever the agent's log went. Output that was cut, or is not
-  in that layout, shows nothing, and the zero stays a finding.
+  `... [N chars truncated] ...`. OpenCode starts every turn with a `step_start`
+  event, before any tool runs, so a stream without one never started a step.
+  Output that was cut, is not in that layout, is empty, holds a `step_start` or
+  any other event, or holds a line that is not a JSON object shows nothing, and
+  the zero stays a finding.
 
 The evaluator reads no agent log for this, because the agent can delete, empty,
-replace or rename its own logs before the verifier runs, while Harbor records
-the output as it was printed. Any other failing `security` reward still fails the
-arm: one between 0 and 1, a 0 beside another error or beside output that holds
-steps, and a 0 for any agent but OpenCode. Harbor gives Codex and Claude Code
-only their own error events, stderr and non-JSON lines, and the Hermes and pi
-adapters take their trajectory from session files, so the recorded output of
-those agents cannot show what they did. A transient failure whose attempt
-recorded no verifier result at all (the verifier crashed, timed out or was
-turned off) is not recovered either. The accepted limit is a tool call the
-converter skips, such as one still running when the agent's process ended: it
-leaves no step in the output, so a first-call failure whose output shows only
-that counts as nothing to scan.
+replace or rename its own logs before the verifier runs, and a log it deleted
+would read as nothing to scan. Any other failing `security` reward still fails
+the arm: one between 0 and 1, a 0 beside another error or beside output that
+holds more than error events, and a 0 for any agent but OpenCode. Harbor gives
+Codex and Claude Code only their own error events, stderr and non-JSON lines,
+and the Hermes and pi adapters take their trajectory from session files, so the
+recorded output of those agents cannot show what they did. A transient failure
+whose attempt recorded no verifier result at all (the verifier crashed, timed
+out or was turned off) is not recovered either.
+
+A `security` reward that is not failing is taken as the verifier computed it,
+and the verifier scores files the agent can write, so this is a check of the
+evidence, not a defence against an agent that rewrites its own logs. A log
+rewritten into a harmless stream scores clean, as it does for a scored attempt.
+A tool call of a turn that never finished is not scanned either: Harbor builds
+`trajectory.json` from the turns that reached `step_finish`, and the verifier
+reads that file before any log. Harbor's recorded output does not close this
+gap, because it is cut at 1000 characters and a stream that holds a tool call is
+often longer.
 
 An error in the failed attempt's agent log, such as `API Error: 429`, does not
 keep it failing, because a later attempt passed. A reason that names a lasting
@@ -315,13 +325,16 @@ Only what the provider reported is checked for a lasting reason: the reason a
 startup trajectory records, every JSON event whose type is `error`, a Claude
 Code `result` event with `is_error` true, a Codex `turn.failed` event, and every
 line that is not a JSON object, such as a CLI error line or a line of a Hermes
-or pi log. The logs are `claude-code.txt`, `codex.txt`, `opencode.txt`,
+log. The logs are `claude-code.txt`, `codex.txt`, `opencode.txt`,
 `hermes.txt` and `pi.txt`, in `agent/` or in the trial directory. Every other
 JSON event is not checked, so `404 Not Found` in a tool result, a test that
 prints `Unauthorized` and a model sentence that quotes a status do not keep an
-attempt failing. The check runs only for a transient failure that nothing else
-rules out, and parses each line at most once. Recovery does not change the reason
-reported for the attempt: it is the one reported without recovery.
+attempt failing. Hermes writes plain text, which has no event types, so a tool
+or test line in its log that quotes such a word still keeps the attempt failing.
+The check runs only for a transient failure that nothing else rules
+out, and parses each line at most once. The reason reported for an attempt is the
+first failure its log shows, as without recovery, except that a transient failure
+a lasting reason keeps failing reports that reason, so the arm's error names it.
 
 A reason starts at the first failure marker of its line, taking the markers in
 the order the evaluator checks them, and is cut to 600 characters. Text before

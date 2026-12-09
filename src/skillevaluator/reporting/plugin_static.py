@@ -294,7 +294,9 @@ def _recorded_quality(score: dict | None) -> str | None:
         recorded = json.dumps(score, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     except (TypeError, ValueError):
         return None
-    return recorded if len(recorded.encode("utf-8")) <= MAX_OUTPUT_BYTES else None
+    # Text of the plugin can hold a lone surrogate, which is not UTF-8; replace it as the reporters do.
+    encoded = recorded.encode("utf-8", errors="replace")
+    return encoded.decode("utf-8") if len(encoded) <= MAX_OUTPUT_BYTES else None
 
 
 def plugin_quality_score(results: list[ValidationResult]) -> dict | None:

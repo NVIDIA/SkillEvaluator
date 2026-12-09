@@ -576,6 +576,32 @@ def test_private_metadata_is_read_once_per_result_for_the_six_outputs():
     assert [result.metadata.reads for result in results] == [1, 1, 1, 1]
 
 
+@pytest.mark.parametrize(
+    ("message", "recorded"),
+    [("Hook event Post\ud800ToolUse", "Hook event Post?ToolUse"), ("x" * (300 * 1024), None)],
+    ids=["lone-surrogate", "over-the-output-bound"],
+)
+def test_plugin_quality_score_with_text_that_is_not_utf8_or_too_long_does_not_stop_the_report(message, recorded):
+    issue = {"rule": "hook_event_unknown", "severity": "info", "deduction": 5, "message": message}
+    score = {
+        "overall_score": 98.2,
+        "grade": "A",
+        "dimensions": {"correctness": {"score": 95.0, "weight": 0.35, "issues": [issue]}},
+        "not_applicable": [],
+    }
+    results = bundle()
+    results[-1].metadata["plugin_quality"] = score
+
+    report = json.loads(renderers().render_plugin_static_reports(results, reporters=reporters())["json"])
+
+    assert "plugin_static" in report
+    if recorded is None:
+        # A score block past the output bound is left out; the rest of the report is written.
+        assert "plugin_quality" not in report
+    else:
+        assert report["plugin_quality"]["dimensions"]["correctness"]["issues"][0]["message"] == recorded
+
+
 def test_plugin_quality_score_reaches_the_json_report_from_the_one_projection():
     class CountedMetadata(dict):
         reads = 0

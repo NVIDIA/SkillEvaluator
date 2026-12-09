@@ -1250,6 +1250,10 @@ def summarize_tier1(
     if user_skipped:
         names = ", ".join(dict.fromkeys(_short_name(r.validator_name) for r in user_skipped))
         rows.append(TierRow("skipped", [(names, MUTED), ("  with --skip, not checked", FAINT)]))
+    # The skills a failed check's folder walk did not reach, on a row the capped "what to fix" list cannot hide.
+    for stop in (item for r in broken for item in traversal_stop_fixes(r, _short_name(r.validator_name))):
+        rows.append(TierRow("unchecked", [(f"{stop.where} {stop.problem}", TEXT)], fit="wrap"))
+        rows += [TierRow("", [("→ ", AMBER), (action, MUTED)], fit="wrap") for action in stop.actions]
     if not_applicable:
         # A check key names every member of that check, so use it only when no other member ran; otherwise
         # the row would list a check that the ticker marks as passed or failed.
@@ -1324,11 +1328,7 @@ def summarize_tier1(
         rows.append(
             TierRow("quality", [(grade, f"bold {grade_style(grade, status=status)}"), (f"  {score:.1f} / 100", TEXT)])
         )
-    items = []
-    for r in broken:
-        # The skills a stopped folder walk left unchecked follow the check's first item, within the cap.
-        own = _tier1_fixes(r)
-        items += [*own[:1], *traversal_stop_fixes(r, _short_name(r.validator_name)), *own[1:]]
+    items = [item for r in broken for item in _tier1_fixes(r)]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]
     setup_diagnostics = []

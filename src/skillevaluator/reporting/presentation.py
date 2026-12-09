@@ -36,8 +36,8 @@ _CONTINUE_HINT = " Use --continue-on-failure to check every skill."
 def traversal_stop_fixes(result: ValidationResult, where: str) -> list[FixItem]:
     """Name the skills a failed check did not reach when its folder walk stopped at a CRITICAL finding.
 
-    The check's own item shows only that finding. A check that a policy left incomplete shows this
-    error in its incomplete item instead.
+    The check's own "what to fix" item shows only that finding. A check that a policy left incomplete
+    quotes this error in its incomplete item instead.
     """
     if "catalog traversal" not in result.incomplete_scans:
         return []

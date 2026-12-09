@@ -140,11 +140,11 @@ All notable changes to SkillEvaluator are documented in this file.
   installed-skill collection under `.claude/skills`, that stops at a CRITICAL
   finding without `--continue-on-failure` now names the skills it did not
   check in an error, the first five and then a count. `validate` suggests
-  `--continue-on-failure`, and its default console lists those skills right
-  after the finding. The stop records `catalog traversal` in
-  `incomplete_scans`, as for `security-scan` and `pii-scan`, so a `--policy`
-  that lowers that finding no longer lets the run pass with those skills
-  unchecked.
+  `--continue-on-failure`, and when that check fails, its default console
+  names those skills on an `unchecked` row of the Tier 1 box. The stop
+  records `catalog traversal` in `incomplete_scans`, as for `security-scan`
+  and `pii-scan`, so a `--policy` that lowers that finding no longer lets the
+  run pass with those skills unchecked.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

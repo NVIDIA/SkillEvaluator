@@ -389,15 +389,17 @@ class TestValidatorBase:
         assert result.independent_errors() == ([stop] if stopped else [])
         assert result.incomplete_scans == (["catalog traversal"] if stopped else [])
         assert result.gate_failures == []
-        # The default console lists the unchecked skill after the finding, and the flag only where it exists.
+        # The default console names the unchecked skill on its own row, with the flag only where it exists.
         shown = ["".join(text for text, _ in row.segments) for row in summarize_tier1([result])[1]]
-        assert ("stopped in skill-a; 1 more skill(s) not checked: skill-b." in shown) is stopped
+        assert ("check stopped in skill-a; 1 more skill(s) not checked: skill-b." in shown) is stopped
         assert ("→ check every skill: --continue-on-failure" in shown) is (stopped and continue_on_failure is False)
         # A policy that lowers the CRITICAL leaves the unchecked skill failing the result, and names it.
         (overlaid,) = apply_policy([result], ValidationPolicy(severity_overrides={"SECURITY.*": Severity.LOW}))
         assert overlaid.passed is not stopped
         assert overlaid.status == ("incomplete" if stopped else "passed")
         assert overlaid.errors == ([stop] if stopped else [])
+        # Its "incomplete" item then quotes the whole error, so the row is not repeated.
+        assert all(row.label != "unchecked" for row in summarize_tier1([overlaid])[1])
 
     @pytest.mark.parametrize(
         ("members", "critical", "stop"),
@@ -436,16 +438,15 @@ class TestValidatorBase:
         def validate_single(path):
             result = ValidationResult()
             if path.relative_to(root).as_posix() == critical:
-                for number in (1, 2, 3):
-                    result.add_structured_finding(
-                        Finding(
-                            category="SECURITY",
-                            severity=Severity.CRITICAL,
-                            check_name="configuration",
-                            message=f"Critical {number}",
-                            file_path="SKILL.md",
-                        )
+                result.add_structured_finding(
+                    Finding(
+                        category="SECURITY",
+                        severity=Severity.CRITICAL,
+                        check_name="configuration",
+                        message="Critical",
+                        file_path="SKILL.md",
                     )
+                )
             return result
 
         result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
@@ -453,9 +454,13 @@ class TestValidatorBase:
         assert not result.passed
         assert result.independent_errors() == ([stop] if stop else [])
         assert result.incomplete_scans == (["catalog traversal"] if stop else [])
-        # The default console shows the unchecked skills second, so the three-item cap cannot hide them.
-        numbered = {row.glyph: "".join(text for text, _ in row.segments) for row in summarize_tier1([result])[1]}
-        assert numbered["2"] == ("stopped in " + stop.split(" in ", 1)[1] if stop else "Critical 2")
+        # The default console names them on their own row, even when an earlier check fills "what to fix".
+        busy = ValidationResult(validator_name="Security Scan")
+        for number in (1, 2, 3):
+            busy.add_finding(Finding("SECURITY", Severity.HIGH, "busy", str(number), file_path="SKILL.md"))
+        rows = summarize_tier1([busy, result])[1]
+        unchecked = ["".join(text for text, _ in row.segments) for row in rows if row.label == "unchecked"]
+        assert unchecked == (["check stopped in " + stop.split(" in ", 1)[1]] if stop else [])
 
     @pytest.mark.parametrize("failing_neighbor", [False, True])
     def test_validate_folder_or_skill_keeps_advisories_of_passing_skills(self, tmp_path, failing_neighbor):

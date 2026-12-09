@@ -2140,7 +2140,7 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
     monkeypatch.setenv("CORP_VALUE", masked["alias"])  # the entry ALIAS_SETTING takes it; the shell has no such name
     monkeypatch.setenv(MODEL_API_KEY_ENV, masked["policy"])
     monkeypatch.setenv("UV_INDEX_PRIVATE_PASSWORD", masked["uv index"])
-    monkeypatch.setenv("HTTPS_PROXY", f"http://proxyuser:{masked['proxy password']}@proxy.example.com:3128")
+    monkeypatch.setenv("HTTPS_PROXY", f"http://proxyproxy:{masked['proxy password']}@pp.test:80")
     monkeypatch.setenv("PLAIN_SETTING", plain)
     monkeypatch.setenv("TARGET_CASE", "calc-001")  # an ordinary setting that equals the id of the case
     launches = iter([masked["first launch"], masked["second launch"]])
@@ -2346,9 +2346,14 @@ def test_gym_run_masks_approved_values_in_the_failure_text_of_a_failed_rollout(
     assert len(kept) == 4 and all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
 
 
+def _json_forms(value: str) -> list[str]:
+    """Return ``value`` and the two forms JSON writes it in, with and without ``\\u`` escapes."""
+    return [value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]]
+
+
 @pytest.mark.parametrize(
     "approved_value",
-    ['quo"te\\slash-ünï-12345678', "-----BEGIN KEY-----\nabcdefgh12345678\n-----END KEY-----"],
+    ['q"uo\\te-ü-aaaabbbb-1111', "-----BEGIN KEY-----\naaaabbbb11112222\n-----END KEY-----"],
     ids=["quote, backslash and non-ASCII", "multi-line key"],
 )
 def test_gym_run_masks_json_forms_and_short_values_in_the_failure_text_of_a_failed_rollout(
@@ -2362,7 +2367,7 @@ def test_gym_run_masks_json_forms_and_short_values_in_the_failure_text_of_a_fail
     monkeypatch.setenv("SHORT_APPROVED_KEY", short_approved)
     monkeypatch.setenv("ORDINARY_NOTE", short_ordinary)
     # The text quotes the value as it is, and in the two forms JSON writes it in (with and without \u escapes).
-    forms = [approved_value, json.dumps(approved_value)[1:-1], json.dumps(approved_value, ensure_ascii=False)[1:-1]]
+    forms = _json_forms(approved_value)
     failure = f"raw={forms[0]} ascii={forms[1]} utf8={forms[2]}; approved {short_approved}; note {short_ordinary}; on"
     _replay_gym_failures(monkeypatch, lambda _env: failure)
     result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
@@ -2386,6 +2391,57 @@ def test_gym_run_masks_json_forms_and_short_values_in_the_failure_text_of_a_fail
     ]
     for log in run_dir.glob("_nemo-gym/*/gym.log"):
         assert log.read_text(encoding="utf-8").rstrip().endswith("; on"), log
+
+
+@pytest.mark.parametrize("stage", ["credential refresh", "launch", "cleanup"])
+def test_gym_run_masks_launch_credentials_and_their_json_forms_in_the_text_of_a_failed_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    from skillevaluator.tier3.nemo_gym import runner
+
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    # What a launch holds beside the judge's key: the policy key, host variables that Gym takes in Docker mode and
+    # the provider token minted for the launch. The values hold a quote, a backslash and a non-ASCII character,
+    # or JSON text, so that the forms JSON writes them in differ from the values.
+    policy, token = 'q"uo\\te-ü-aaaabbbb-1111', 'tok"en\\ü-aaaabbbbcccc'
+    docker_auth = '{"a":{"b":{"auth":"aaaabbbb"}}}'
+    proxy_user, proxy_password = "proxyuser", "proxy-pass-1111"
+    monkeypatch.setenv(MODEL_API_KEY_ENV, policy)
+    monkeypatch.setenv("DOCKER_AUTH_CONFIG", docker_auth)
+    monkeypatch.setenv("HTTPS_PROXY", f"http://{proxy_user}:{proxy_password}@pp.test:80")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_KEY")  # a name, which stays readable
+    values = [policy, docker_auth, proxy_user, proxy_password, f"{proxy_user}:{proxy_password}"]
+    if stage != "credential refresh":
+        values.append(token)  # the token exists only once the refresh has succeeded
+    forms = list(dict.fromkeys(form for value in values for form in _json_forms(value)))
+    failure = f"SERVICE_KEY approved; failed with {', '.join(forms)}; mode on"
+    masked = f"SERVICE_KEY approved; failed with {', '.join(['<redacted>'] * len(forms))}; mode on"
+
+    def refresh(credentials, *, policy_uses_provider_key, timeout_s):
+        if stage == "credential refresh":
+            raise RuntimeError(failure)
+        return {**credentials, "OPENAI_API_KEY": token}, timeout_s
+
+    def launch(command, **_kwargs):
+        raise (runner.GymLaunchError if stage == "launch" else runner.GymCleanupError)(failure)
+
+    monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
+    monkeypatch.setattr(runner, "_run_gym", launch)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+
+    published_texts = _published_gym_texts(Path(result["run_dir"]), result)
+    assert {"result.json", "report.html", "summary.json"} <= {Path(name).name for name in published_texts}
+    leaked = [name for name, text in published_texts.items() if any(form in text for form in forms)]
+    assert leaked == []
+    # The text keeps its words, and so do the names. The warning of a run that could not be stopped holds it too.
+    errors = [error.partition(": ")[2] for error in result["execution_errors"] if error.startswith("codex ")]
+    prefix = {
+        "credential refresh": "Vertex AI ADC credentials could not be refreshed: ",
+        "launch": "gym eval run could not start: ",
+        "cleanup": "",
+    }[stage]
+    assert [error for error in errors if masked in error] == [prefix + masked] * (1 if stage == "cleanup" else 2)
+    assert (masked in result.get("warnings", [])) == (stage == "cleanup")
 
 
 @pytest.mark.parametrize("multiline", [False, True])

@@ -1237,10 +1237,13 @@ def run_nemo_gym_eval(
                     continue
                 arm_errors: list[str] = []
                 launch_env: dict[str, str] = {}
-                # The credential of an earlier launch is in the set, and a short value stays out, as above. The set also
-                # holds each value in the forms JSON writes it in, which a failed rollout's text may quote.
+                # The credential of an earlier launch is in the set, and a short value stays out, as above. So are the
+                # values a launch holds before its provider token is minted (the policy key and the host variables
+                # Gym takes), which a failed credential refresh may quote. The set also holds each value in the forms
+                # JSON writes it in, which a failed rollout's text may quote.
                 secrets = _with_json_forms(
                     secret_values_from_environment(judge_process_env)
+                    | _credential_values(gym_launch_environment({**judge_process_env, MODEL_API_KEY_ENV: api_key}))
                     | runtime_secret_values
                     | {value for value in collected_secret_values if len(value) >= MIN_EXACT_SECRET_CHARS}
                 )
@@ -1359,7 +1362,8 @@ def run_nemo_gym_eval(
             _merge_launch_execution_errors(results, launch_errors)
         if cleanup_error is not None:
             # Also a warning: the summary shows warnings even when it folds failure details behind --verbose.
-            results.setdefault("warnings", []).append(str(cleanup_error))
+            # ``secrets`` is the last arm's set, which holds the credential of every launch before it.
+            results.setdefault("warnings", []).append(redact_progress_detail(cleanup_error, secret_values=secrets))
         reporter.emit(ProgressEvent(stage="collection", state="complete", detail="NeMo Gym results collected"))
 
         # The same completion contract as a Harbor run, so result discovery (`view`, compare) finds Gym runs.

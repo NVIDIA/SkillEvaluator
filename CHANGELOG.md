@@ -553,9 +553,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that
   Bandit rates MEDIUM with MEDIUM or HIGH confidence, such as `B301` for
-  `pickle.loads`, fails the check, but once an overlay changed any finding of the
-  check it became a warning and the run passed, even when the changed finding
-  came from another skill of a folder whose skills are checked together.
+  `pickle.loads`, fails the check, but once an overlay changed any finding of
+  the check it became a warning and the run passed.
   Lowering that finding itself to `low` still makes it advisory, as does
   lowering a finding that Bandit rates HIGH to `medium`. Setting a finding
   that Bandit already rates MEDIUM to `medium` changes nothing, also under

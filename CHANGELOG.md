@@ -81,32 +81,42 @@ All notable changes to SkillEvaluator are documented in this file.
   Gym receives (the judge's and the policy's credentials, the
   `harbor.runtime_env` entries and the host variables Gym takes) in place of
   those passed to Harbor. Where its runner writes text itself it masks those
-  values and every other `harbor.runtime_env` value of four or more characters
+  values, in the forms JSON writes them in too, and every other
+  `harbor.runtime_env` value, when they have four or more characters
   (`gym.log`, the failure text of a trial, the launch errors that `result.json`
   lists under `execution_errors` and the reports show, the trajectories and a
-  step's `test-stdout.txt`), but not such an ordinary value in the judge text of
-  `reward.json` or of a trial's `result.json`. Apart from `gym.log`, what Gym
+  step's `test-stdout.txt`), but not such an ordinary value, nor a value of four
+  to seven characters, in the judge text of `reward.json` or of a trial's
+  `result.json`. Apart from `gym.log`, what Gym
   writes under `_nemo-gym/` is kept as Gym wrote it: `rollouts.jsonl`,
   `rollouts_failures.jsonl` and the verifier files that Gym leaves there
   (`reward.json`, `skill_evaluator_reward.json`, `test-stdout.txt` and
   `trajectory.json`) hold every value as written. An
   object key that holds such a value is masked in a trial's `result.json` and
   `config.json`; keys that then read alike are numbered (`#2`, `#3`) so that no
-  entry is dropped, and a trajectory drops such an entry. Shorter values,
-  placeholder keys such as `anything`, JSON numbers, object keys in other files
-  (a custom metric name is not masked; a failed judge's metric names are), and
-  URL-encoded, base64 or line-wrapped values are not matched. Failure and
+  entry is dropped, and a trajectory drops such an entry. Shorter values (see
+  below for four to seven characters), placeholder keys such as `anything`,
+  JSON numbers, object keys in other files (a custom metric name is not masked;
+  a failed judge's metric names are), and URL-encoded, base64 or line-wrapped
+  values are not matched. Failure and
   exception text is masked before it is cut to its size limit, and the recorded
   results path is left as written. The marker is `<redacted>` between two `␟`
   characters, with a third inside the label for a shortest value of 8 to 10
   characters; the Gym runner's own masking marks failure text with a plain
   `<redacted>` and splits the label further when its shortest value has four or
-  five characters. The names in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` stay
-  readable in every text above except the launch errors of a failed Harbor job
-  or agent runtime preflight, where the runner masks every value of the
-  environment it gives Harbor, this variable's among them. The `_harbor-jobs/`
-  directory kept by `--harbor-keep-jobs` is not masked, and a reused baseline
-  arm keeps the files of the earlier run as they were.
+  five characters. A value of four to seven characters is masked in the text
+  that the Gym runner writes, and in Harbor's own failure text (the launch
+  error of a failed Harbor job that quotes Harbor's output or its process
+  failure, and the failure of an agent runtime preflight) when it is a value
+  that Harbor receives; it is not matched elsewhere, and a value that only the
+  shell holds needs eight characters in Harbor's failure text. A value of fewer
+  than four characters is not matched in any text. The names in
+  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` stay readable in every text above except
+  Harbor's own failure text, where the launcher and the preflight mask every
+  value of the environment they give Harbor, this variable's among them; the
+  other launch errors, such as a failed credential refresh, keep the names. The
+  `_harbor-jobs/` directory kept by `--harbor-keep-jobs` is not masked, and a
+  reused baseline arm keeps the files of the earlier run as they were.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

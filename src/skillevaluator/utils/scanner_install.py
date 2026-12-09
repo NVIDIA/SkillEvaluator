@@ -53,6 +53,11 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 _MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 
+# Why a download that arrived is not used. The release it came from is not the pinned one,
+# so installing that release by hand would skip the check that just failed.
+REJECTED_DOWNLOAD_REASONS = ("download failed checksum verification", "download exceeded the size limit")
+
+
 class _InstallError(Exception):
     pass
 
@@ -74,10 +79,11 @@ def _download_verified(url: str, sha256: str, name: str) -> bytes:
         reason = getattr(exc, "reason", exc)
         detail = getattr(reason, "strerror", None) or str(reason)
         raise _InstallError(f"couldn't download {name} ({detail.lower()})") from exc
+    checksum_failed, too_large = REJECTED_DOWNLOAD_REASONS
     if len(payload) > _MAX_DOWNLOAD_BYTES:
-        raise _InstallError(f"{name} download exceeded the size limit")
+        raise _InstallError(f"{name} {too_large}")
     if hashlib.sha256(payload).hexdigest() != sha256:
-        raise _InstallError(f"{name} download failed checksum verification")
+        raise _InstallError(f"{name} {checksum_failed}")
     return payload
 
 

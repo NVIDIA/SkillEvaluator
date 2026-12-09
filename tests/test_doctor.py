@@ -194,8 +194,7 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     [
         ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
         ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
-        ("SkillSpector", "SkillSpector 2.13.7 download failed checksum verification"),
-        ("Gitleaks", "Gitleaks 8.30.0 download exceeded the size limit"),
+        ("SkillSpector", "couldn't save SkillSpector 2.13.7 (permission denied)"),
     ],
 )
 def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
@@ -212,6 +211,57 @@ def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeyp
     other = "Gitleaks" if label == "SkillSpector" else "SkillSpector"
     assert rows[other][0] == "pass"
     assert readiness.doctor(tier="1", checks="security,code") == 1
+
+
+@pytest.mark.parametrize(
+    ("label", "error"),
+    [
+        ("SkillSpector", "SkillSpector 2.13.7 download failed checksum verification"),
+        ("Gitleaks", "Gitleaks 8.30.0 download failed checksum verification"),
+        ("SkillSpector", "SkillSpector 2.13.7 download exceeded the size limit"),
+        ("Gitleaks", "Gitleaks 8.30.0 download exceeded the size limit"),
+    ],
+)
+def test_tier1_rejected_download_names_no_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
+    """A manual install would fetch the release that was just rejected, without the check."""
+    tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
+
+    status, detail = _rows(tier="1", checks="security,code")[label]
+
+    assert status == "fail"
+    assert detail == f"{error}. Do not install it by hand: the download is not the pinned release. Try again later"
+    assert "Install with" not in detail
+    assert tools[label].get_install_hint() not in detail
+    assert readiness.doctor(tier="1", checks="security,code") == 1
+
+
+def test_rejected_download_reasons_are_the_installer_messages(monkeypatch) -> None:
+    """The readiness row recognizes a rejected download by the installer's own wording."""
+    from skillevaluator.utils import scanner_install
+
+    class Response:
+        def __init__(self, payload: bytes) -> None:
+            self.payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def read(self, limit: int) -> bytes:
+            return self.payload[:limit]
+
+    payloads = iter([b"not the pinned release", b"x" * (scanner_install._MAX_DOWNLOAD_BYTES + 1)])
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", lambda *_args, **_kwargs: Response(next(payloads)))
+
+    messages = []
+    for _ in range(2):
+        with pytest.raises(scanner_install._InstallError) as raised:
+            scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
+        messages.append(str(raised.value))
+
+    assert messages == [f"Scanner 1.0 {reason}" for reason in scanner_install.REJECTED_DOWNLOAD_REASONS]
 
 
 def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:

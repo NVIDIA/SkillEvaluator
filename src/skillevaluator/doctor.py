@@ -81,7 +81,13 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     if result.error_message:
         detail = result.error_message
         if result.managed_install_failed:
-            detail = f"{detail}. {tool.get_install_hint()}"
+            from skillevaluator.utils.scanner_install import REJECTED_DOWNLOAD_REASONS
+
+            if any(reason in detail for reason in REJECTED_DOWNLOAD_REASONS):
+                # The manual install fetches the same release without this check.
+                detail = f"{detail}. Do not install it by hand: the download is not the pinned release. Try again later"
+            else:
+                detail = f"{detail}. {tool.get_install_hint()}"
         return (label, "fail", detail)
     location = tool.path
     if tool.resolution_source.startswith("override:"):

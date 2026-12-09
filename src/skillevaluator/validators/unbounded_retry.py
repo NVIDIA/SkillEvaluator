@@ -16,6 +16,7 @@ from bisect import bisect_left, bisect_right
 from typing import NamedTuple
 from unicodedata import normalize
 
+from skillevaluator.utils.redaction import redact_printable_text
 from skillevaluator.validators.markdown import markdown_prose
 
 # Quoted text is an example or something to say, not an instruction. The pairs are straight
@@ -54,6 +55,10 @@ _MAX_ABBREVIATION_CHARS = 3
 _STATEMENT_BREAK_RE = re.compile(r"[;\uff1b\u2014]|\s[-\u2013]+\s")
 # A comma (also U+FF0C) starts a new clause. Only a negation that opens its own clause reaches across it.
 _CLAUSE_BREAK_RE = re.compile(rf"{_STATEMENT_BREAK_RE.pattern}|[,\uff0c]")
+# A finding quotes the first instruction, cut to this many characters, and names at most this
+# many further lines.
+_EXCERPT_CHARS = 80
+_MAX_OTHER_LINES = 3
 # An action is paired with an unbounded term that follows it within this many characters.
 _MAX_ACTION_TO_TERM_CHARS = 200
 # An unbounded term may come before its action only when they are next to each other, as in
@@ -265,3 +270,21 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
         line = first_line + bisect_left(line_breaks[1], sentence.offset + span[0])
         found.append(UnboundedRetry(line, " ".join(sentence.text[span[0] : span[1]].split())))
     return found
+
+
+def describe_unbounded_retries(found: list[UnboundedRetry]) -> str:
+    """Describe the instructions for a finding message.
+
+    The first one is quoted on one line, with terminal controls removed and credentials
+    masked, and named with its line. The lines of the others follow.
+    """
+    first = found[0]
+    excerpt = redact_printable_text(first.text, max_len=_EXCERPT_CHARS, max_input_chars=_EXCERPT_CHARS * 4)
+    description = f'"{excerpt}" on line {first.line}'
+    other_lines = sorted({instruction.line for instruction in found} - {first.line})
+    if other_lines:
+        shown = ", ".join(str(line) for line in other_lines[:_MAX_OTHER_LINES])
+        more = len(other_lines) - _MAX_OTHER_LINES
+        description += f" (also {'line' if len(other_lines) == 1 else 'lines'} {shown}"
+        description += f" and {more} more)" if more > 0 else ")"
+    return description

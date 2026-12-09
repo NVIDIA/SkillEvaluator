@@ -152,6 +152,14 @@ def find_operation(spec: dict, operation_id: str) -> tuple:
     return None, None, None
 
 
+def _encode_path_value(key: str, value: object) -> str:
+    """Percent-encode a path parameter in OpenAPI simple style: JSON scalars, lists joined with commas."""
+    items = value if isinstance(value, list) else [value]
+    if not items or any(item is None or isinstance(item, (list, dict)) for item in items):
+        raise ValueError(f"Path parameter '{key}' must be a string, number, boolean or a non-empty list of them")
+    return ",".join(quote(item if isinstance(item, str) else json.dumps(item), safe="") for item in items)
+
+
 def build_url_from_spec(
     spec: dict,
     path: str,
@@ -184,10 +192,12 @@ def build_url_from_spec(
     for key, value in params.items():
         placeholder = "{" + key + "}"
         if placeholder in url_path:
-            path_value = str(value)
+            path_value = _encode_path_value(key, value)
+            if not path_value:
+                raise ValueError(f"Path parameter '{key}' must not be empty")
             if path_value in {".", ".."}:
                 raise ValueError(f"Path parameter '{key}' must not be '.' or '..'")
-            url_path = url_path.replace(placeholder, quote(path_value, safe=""))
+            url_path = url_path.replace(placeholder, path_value)
         else:
             query_params[key] = value
 

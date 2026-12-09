@@ -113,6 +113,10 @@ predicted loading behavior. To run the same static compatibility assessment
 on its own, use `skillevaluator harness-check ./candidate-plugin --harness claude-code`.
 [Supported manifests and policy options](/skills/skillevaluator/tier1-reference#content-types)
 
+[Plugin static checks](/skills/skillevaluator/tier1-reference#plugin-static-checks) lists what Tier 1 flags in
+hooks, agents, commands, settings and MCP declarations, how it classifies declared dependencies, and what each
+report section shows.
+
 Tier 1 can verify a member skill's literal, single-line `${CLAUDE_PLUGIN_ROOT}`
 Markdown links when a complete static scan or confirmed LLM scan of the plugin
 root lists the exact staged destination. Every caveat must have matching source

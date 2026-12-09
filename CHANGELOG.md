@@ -229,11 +229,6 @@ All notable changes to SkillEvaluator are documented in this file.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
-- The text-analyzer reference skill counts a word in curly or low (`„` `‚`)
-  quotes, guillemets or Markdown `*` emphasis as the word itself in its top
-  words. Only ASCII quotes and brackets were stripped, so `yes` in curly
-  quotes or guillemets, or written `**yes**`, was counted apart from `yes`.
-  Asterisks are stripped only in matching pairs, so `*args` keeps its own.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI
@@ -299,6 +294,11 @@ All notable changes to SkillEvaluator are documented in this file.
   keeps quality results for healthy members of the same directory. Unreadable
   members, including manifests that disappear after discovery, fail validation
   without receiving a numeric quality score.
+- The text-analyzer reference skill counts a word in curly or low (`„` `‚`)
+  quotes, guillemets or Markdown `*` emphasis as the word itself in its top
+  words. Only ASCII quotes and brackets were stripped, so `yes` in curly
+  quotes or guillemets, or written `**yes**`, was counted apart from `yes`.
+  Asterisks are stripped only in matching pairs, so `*args` keeps its own.
 - Parallel catalog validation records worker exceptions, abrupt worker exits,
   and rejected jobs as failed members in the catalog summary. Completed
   members keep their reports, and the command still fails the validation gate.

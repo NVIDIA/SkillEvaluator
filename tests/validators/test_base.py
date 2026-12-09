@@ -379,7 +379,10 @@ class TestValidatorBase:
         assert seen == visited
         assert not result.passed
         stopped = visited == ["skill-a"]
-        stop = "Stopped at a finding the check raised as CRITICAL in skill-a; 1 more skill(s) not checked: skill-b."
+        stop = (
+            "Catalog traversal stopped at a finding the check raised as CRITICAL in skill-a; "
+            "1 more skill(s) not checked: skill-b."
+        )
         if continue_on_failure is False:
             stop += " Use --continue-on-failure to check every skill."
         assert result.independent_errors() == ([stop] if stopped else [])
@@ -397,15 +400,22 @@ class TestValidatorBase:
             pytest.param(
                 [f"skill-{n}" for n in range(1, 9)],
                 "skill-1",
-                "Stopped at a finding the check raised as CRITICAL in skill-1; 7 more skill(s) not checked: "
-                "skill-2, skill-3, skill-4, skill-5, skill-6 and 2 more.",
+                "Catalog traversal stopped at a finding the check raised as CRITICAL in skill-1; 7 more skill(s) "
+                "not checked: skill-2, skill-3, skill-4, skill-5, skill-6 and 2 more.",
                 id="five-names-and-the-rest-counted",
+            ),
+            pytest.param(
+                [f"skill-{n}" for n in range(1, 7)],
+                "skill-1",
+                "Catalog traversal stopped at a finding the check raised as CRITICAL in skill-1; 5 more skill(s) "
+                "not checked: skill-2, skill-3, skill-4, skill-5, skill-6.",
+                id="five-names-and-no-count",
             ),
             pytest.param(["skill-a", "skill-b", "skill-c"], "skill-c", None, id="stop-at-the-last-skill"),
             pytest.param(
                 ["one/skill", "two/skill"],
                 "one/skill",
-                "Stopped at a finding the check raised as CRITICAL in one/skill; "
+                "Catalog traversal stopped at a finding the check raised as CRITICAL in one/skill; "
                 "1 more skill(s) not checked: two/skill.",
                 id="same-folder-name",
             ),

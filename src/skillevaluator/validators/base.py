@@ -627,14 +627,15 @@ class ValidatorBase(ABC):
                 # The stop reads severities before a policy or LLM verification
                 # changes them. The skills it leaves unchecked make the scan
                 # incomplete, which still fails the result when that finding is
-                # later lowered, and the error that names them is kept.
+                # later lowered, and the error that names them is kept. It starts
+                # with the scan's name, which reporters match to attach it.
                 result.mark_scan_incomplete("catalog traversal")
                 unchecked = [labels[later] for later in skill_dirs[index + 1 :]]
                 shown = ", ".join(unchecked[:5]) + (f" and {len(unchecked) - 5} more" if len(unchecked) > 5 else "")
                 offers_flag = _CONTINUE_ON_FAILURE.get() is False
                 hint = " Use --continue-on-failure to check every skill." if offers_flag else ""
                 result.add_error(
-                    f"Stopped at a finding the check raised as CRITICAL in {skill_name}; "
+                    f"Catalog traversal stopped at a finding the check raised as CRITICAL in {skill_name}; "
                     f"{len(unchecked)} more skill(s) not checked: {shown}.{hint}"
                 )
                 return result

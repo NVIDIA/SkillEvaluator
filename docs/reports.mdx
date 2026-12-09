@@ -1056,12 +1056,13 @@ How many characters a value needs depends on the text:
 
 Harbor's failure text is the launch error of a failed Harbor job that quotes
 Harbor's output or its process failure, and the failure of an agent runtime
-preflight. A value of fewer than four characters is not matched in any text, so
-an approved flag such as `on` stays readable. The user and the password of a URL
-with credentials are the exception: the launch error of a Harbor job and the
-text that the Gym runner writes mask them at any length. A failure or launch
-error masks one as a whole word (`bob` but not `bobby`); `gym.log`, the
-trajectories and `test-stdout.txt` mask it anywhere in a word.
+preflight. A value of fewer than four characters is not matched in any text, the
+progress and console text included, so an approved flag such as `on` stays
+readable. The user and the password of a URL with credentials are the exception:
+Harbor's failure text and the text that the Gym runner writes mask them at any
+length. A failure or launch error masks one as a whole word (`bob` but not
+`bobby`); `gym.log`, the trajectories and `test-stdout.txt` mask it anywhere in a
+word.
 
 The marker is `<redacted>` between two `␟` characters. When the shortest masked
 value has fewer than 11 characters, further `␟` characters cut the label into
@@ -1069,21 +1070,25 @@ pieces one character shorter than that value, so that the marker cannot contain 
 masked value: `␟<redact␟ed>␟` for 8 characters, `␟<re␟dac␟ted␟>␟` for 4. Text
 that goes through the progress redactor reads a plain `<redacted>`: the failure
 text of a Gym trial, the launch errors of a Gym run, and what Harbor's launcher
-and preflight mask in their own text (the names below among it), so a Harbor
-launch error can show both shapes.
+and preflight mask in their own text, so a Harbor launch error can show both
+shapes.
 
 The names in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` stay readable in every text
-above except Harbor's failure text: the launcher and the preflight mask every
-value of the environment they give Harbor, and that includes this variable, so
-the names read as `<redacted>` there. The other launch errors, such as a failed
-credential refresh, keep the names readable.
+above: the Harbor launcher, the preflight and the Gym runner leave that variable
+out of what they mask, so a `NAME=value` in their text keeps its key-shape
+masking even when no variable holds the value.
 
 #### What is not masked
 
-- Shorter values (see the table), placeholder keys such as `anything`, JSON
-  numbers, object keys in other files (a custom metric name is not masked; a
-  failed judge's metric names are), and URL-encoded, base64 or line-wrapped
-  values.
+- Shorter values (see the table), JSON numbers, object keys in other files (a
+  custom metric name is not masked; a failed judge's metric names are), and
+  URL-encoded, base64 or line-wrapped values.
+- A placeholder key (`anything`, `password`, `changeme`, `not-needed` and
+  `lm-studio`) in the collected copies, where it reads as an ordinary word. The
+  text that the runners write masks one that is a run value, so a policy key
+  `EMPTY` or `anything` reads `<redacted>` in `gym.log` and in the launch errors
+  of a Gym run, and a provider key `lm-studio` in the launch error of a Harbor
+  job.
 - A value that was JSON-escaped twice, such as a JSON document inside a JSON
   string. Only one level of escaping is matched.
 - The paths that `result.json` and the reports record, such as `run_dir` and
@@ -1096,11 +1101,12 @@ credential refresh, keep the names readable.
   job: it is raised as it is, so the command prints its text unmasked, and no
   file of the run holds it.
 
-In the text that the Gym runner writes, a value of four to seven characters is
-erased wherever it occurs, inside longer words and paths too: an approved
-`true` turns `untrue` into `un<redacted>`. Approve credentials only, and give a
-flag a value of fewer than four characters (`on`, `1`) or keep it out of
-`harbor.runtime_env` and `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
+In the text that the Gym runner writes and in Harbor's failure text, a value of
+four to seven characters that the run passes is erased wherever it occurs, inside
+longer words and paths too: an approved `true` turns `untrue` into
+`un<redacted>`. Approve credentials only, and give a flag a value of fewer than
+four characters (`on`, `1`) or keep it out of `harbor.runtime_env` and
+`SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
 
 ## Reading a live-eval report
 

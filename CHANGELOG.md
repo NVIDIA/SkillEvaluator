@@ -66,11 +66,12 @@ All notable changes to SkillEvaluator are documented in this file.
   variable named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, or, from a variable
   passed to Harbor, a credential-named value or the credentials of a URL. It is
   matched as written and in the forms JSON writes it in. A NeMo Gym run does the
-  same for the variables Gym receives, and its runner masks them, with every
-  `harbor.runtime_env` value, from four characters on in the text it writes, so
-  a value such as `true` erases words there. Shorter values, values escaped
-  twice and the paths that `result.json` records are not matched, and an
-  unexpected Harbor worker error is printed unmasked. See
+  same for the variables Gym receives. The text that Harbor's launcher and
+  preflight and the Gym runner write masks every value of four or more
+  characters that the run passes, so a value such as `true` erases words there.
+  Shorter values, placeholder keys in the collected copies, values escaped twice
+  and the paths that `result.json` records are not matched, and an unexpected
+  Harbor worker error is printed unmasked. See
   [Masked run values](docs/reports.mdx#masked-run-values) for the exact list,
   the lengths and the other limits.
 - `create-eval-dataset` keeps model-written cases when the reply uses any

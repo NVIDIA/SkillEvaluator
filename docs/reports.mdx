@@ -2241,6 +2241,20 @@ another model.
 Exit codes and a ready-made JSON gating recipe live in
 [Gate Your CI](/skills/skillevaluator/ci-integration).
 
+## Compare two reports
+
+`report-diff` reads two JSON reports from `-r json` and lists findings the second run introduced, findings it fixed, and the quality-score change for each skill scored in both, including each skill in a catalog (`results[].quality_all`). Catalog scores pair on each entry's `collection_skill_path` when both reports record it, and by skill name otherwise.
+
+```bash
+skillevaluator report-diff before.json after.json --fail-on-new --min-severity high
+```
+
+With `--fail-on-new`, a new finding at or above `--min-severity` (default `low`) exits 1. The finding message is part of its identity. If a measurement in the message changes, the old finding appears as fixed and the updated finding appears as new. Severity increases at a matched location appear in the JSON `changed` list and can be gated on separately.
+
+An unreadable, invalid, or incomplete report exits 2. With `--fail-on-new`, the command also exits 2 if the reports have no comparable validator coverage. Different report versions, quality configuration digests, or skill names can produce a warning and the comparison continues.
+
+The [command reference](/skills/skillevaluator/cli-reference#report-diff) describes how paths and validator coverage affect matching.
+
 ## Next steps
 
 <CardGroup cols={2}>

@@ -20,6 +20,8 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- Tier 3 can run chosen eval cases with repeatable `--case` patterns (shell-style globs such as `api-*`) or `harbor.cases`, and can rerun the with-skill cases the selected agents failed, errored on, or left unscored in a retained run with `--rerun-failed RUN` (a run id, a path, or `latest`). The run records `case_selection.policy` as `by_id` or `rerun_failed`, with `selected_ids` and, for a rerun, a traceable `source_run` (`run_id`, `run_dir`, and recorded `dataset_digest`). Partial runs are labeled in the Tier 3 CLI summary, `tier3-benchmark.md`, Markdown, and HTML reports, stay publication-incomplete the same way `--max-cases` does, and `harbor.cases` is rejected by CI preflight alongside `harbor.max_cases`. `--case`, `--rerun-failed`, and `--max-cases` are mutually exclusive, and any of them overrides `harbor.cases` and `harbor.max_cases`.
+
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
   retain child skills' parent-plugin loading prerequisites, and expose assessed,
@@ -46,6 +48,32 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- `report-diff BASE NEW` compares two JSON reports and lists findings a change
+  introduced, findings it fixed, unchanged findings whose severity rose
+  (`changed` in `--json` and `Severity raised` in text), and per-skill quality
+  score movement. `--fail-on-new` exits 1 only for new findings at or above
+  `--min-severity` (default `low`); raised severities stay out of `new` and do
+  not fail `--fail-on-new`, so CI can gate on `changed` in the JSON.
+  `--json PATH` writes the diff. Unreadable,
+  non-report, or incomplete input (an unfinished scan, a failed rubric run, a
+  live Tier 3 run that did not finish, a result rated incomplete, or quality
+  without a score) exits 2. With `--fail-on-new` it also exits 2 when no
+  validator ran in both reports, since no finding could be compared.
+  Findings from validator stages that only one report ran are excluded from
+  `new` and `fixed` with a warning. That includes SkillSpector LLM enrichment
+  (`SECURITY+llm`) when comparing an enriched scan with a static-only scan.
+  A version or quality configuration digest mismatch, or disjoint skill name
+  lists, warns and continues. A finding whose line moved stays unchanged.
+  Changing a measurement in its message counts as one fixed and one new
+  finding. Findings pair across checkouts when the reports identify the same
+  location relative to their scanned targets. Single-file scans can pair files
+  with the same basename from different directories.
+  [Command reference](docs/cli-reference.mdx#report-diff)
+- Catalog `quality-check` JSON records each member's folder relative to the
+  scanned root as `results[].quality_all[].collection_skill_path`.
+  `report-diff` pairs catalog quality scores on that path when both reports
+  record it, so a member whose label gains a parent folder still compares, and
+  falls back to pairing by skill name for older reports.
 - Add a shields.io badge report with `-r badge`. The run writes
   `<basename>.badge.json` with the quality score and grade, or `passed` /
   `failed` / `incomplete` when the run has no score, or `not run` when every
@@ -68,6 +96,38 @@ All notable changes to SkillEvaluator are documented in this file.
   the SkillEvaluator evaluation jobs. After you update the pin, your other
   jobs use the project's clone depth and dotenv behavior again; set
   `GIT_DEPTH: 0` on any job that needs full history.
+
+- Catalog `quality-check` JSON lists members that could not be scored (for
+  example, frontmatter over the YAML limits or an unreadable manifest) in
+  `results[].quality_unscored`, by folder path under the scanned root. Their
+  status stays `failed`. `report-diff` refuses such a report with exit 2
+  instead of listing that member's earlier quality findings as fixed, as it
+  already does for a single-skill report whose quality result has no score.
+- `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
+  `lint-scripts` on one skill folder list that skill once in the JSON `skills`
+  and `contributors` arrays, under its folder name, also when the run reports
+  no finding. A clean single-skill run used to write `[]` for `pii-scan`, one
+  entry named `skillspector` for `security-scan`, and one entry named `lint`
+  for `lint-scripts` on a skill without scripts. Their JSON `target_path` is
+  now the resolved absolute scan root instead of `null`, so `report-diff` pairs
+  their reports across checkout directories.
+- `security-scan` and `pii-scan` on a folder still stop at the first member
+  with a CRITICAL finding, but when members remain unscanned the report now
+  records `catalog traversal` in `incomplete_scans` and its JSON
+  `publication_status` is `incomplete` instead of `fail`. `report-diff`
+  refuses such a report with exit 2 instead of comparing only the members
+  scanned before the stop. A stop at the last member leaves the report
+  complete. While a CRITICAL finding remains, compare reports from each skill
+  scanned on its own, or from `validate` on the folder, which writes one
+  report per member.
+- In a folder report, a finding of a member that fails now records the
+  member's folder as `metadata.collection_skill_path`, as a passing member's
+  advisory finding already did, and `occurrence_id` includes that path when a
+  finding records it. The `occurrence_id` of every folder-report finding that
+  records the path, from a failing or a passing member, therefore changes once
+  from earlier reports; `finding_id` does not. `report-diff` pairs them
+  across the change, but a tool that stores occurrence IDs from earlier folder
+  reports will see these locations as new.
 
 - The Tier 3 feedback chat marks its instructions and run evidence for
   Anthropic prompt caching on the native endpoint. When the repeated text

@@ -82,6 +82,18 @@ def pytest_configure(config: pytest.Config) -> None:
     raise pytest.UsageError(f"--skillevaluator needs pytest>={minimum} (found {pytest.__version__}).")
 
 
+_SCAN_RESULTS = pytest.StashKey[dict[Path, tuple[list[Path], list[str]]]]() if _SUPPORTED else None
+
+
+def _scan_path(config: pytest.Config, path: Path) -> tuple[list[Path], list[str]]:
+    from skillevaluator.testing import scan_skill_path
+
+    cache = config.stash.setdefault(_SCAN_RESULTS, {})
+    if path not in cache:
+        cache[path] = scan_skill_path(path, config.rootpath)
+    return cache[path]
+
+
 def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
     """Return enabled skill paths, or None when the plugin stays inert."""
     cli = config.getoption("skillevaluator")
@@ -104,9 +116,7 @@ def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
         raise pytest.UsageError(f"--skillevaluator: path not found: {', '.join(missing)}")
     # Checked here, before collection runs, so pytest reports a usage error
     # (exit 4) like a missing path, not an interrupted collection (exit 2).
-    from skillevaluator.testing import skill_roots_from_paths
-
-    empty = [str(path) for path in selected if not skill_roots_from_paths([path], cwd=config.rootpath)]
+    empty = [str(path) for path in selected if not _scan_path(config, path)[0]]
     if empty:
         raise pytest.UsageError(f"--skillevaluator: no skills found under {', '.join(empty)}")
     return selected
@@ -251,12 +261,15 @@ class SkillCheckCollector(pytest.Collector):
         self.rootdir = rootdir
 
     def collect(self) -> Iterable[SkillCheckItem]:
-        from skillevaluator.testing import skill_manifest, skill_roots_from_paths, skipped_skills
+        from skillevaluator.testing import skill_manifest
 
         roots: list[Path] = []
         seen: set[object] = set()
+        skipped: dict[str, None] = {}
         for path in self.paths:
-            for root in skill_roots_from_paths([path], cwd=self.rootdir):
+            path_roots, lines = _scan_path(self.config, path)
+            skipped.update(dict.fromkeys(lines))
+            for root in path_roots:
                 # Two spellings of one stored directory (``skills/alpha`` and
                 # ``skills/ALPHA`` on a case-insensitive filesystem) are one skill.
                 identity = _directory_identity(root)
@@ -266,7 +279,7 @@ class SkillCheckCollector(pytest.Collector):
                 # Whichever spelling comes first, the item and the checks use
                 # the stored one, so ``skills/ALPHA`` alone still reads ``alpha``.
                 roots.append(_stored_spelling(root))
-        for line in skipped_skills(self.paths, cwd=self.rootdir):
+        for line in skipped:
             # A skipped skill must not read as a passed one.
             warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)
         names = _item_names(roots, self.rootdir)

@@ -28,6 +28,7 @@ All notable changes to SkillEvaluator are documented in this file.
   enabled. Pytest is not a SkillEvaluator dependency. The checks need pytest
   7.2 or newer; on an older pytest, ordinary runs are unchanged and enabling
   the checks is a usage error.
+  Discovery scans each selected directory once and stops searching an artifact folder at its first skill.
   See [Pytest](docs/repository-integration.mdx#pytest).
 - Add `discoverability.name_too_short` to the `--quality-config` file. It sets
   `points`, `message`, `suggestion` and `min_chars` for the check that a skill's

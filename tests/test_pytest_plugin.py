@@ -699,3 +699,31 @@ def test_external_fixture_directory_resolves_like_its_manifest(tmp_path: Path) -
 
     assert skill_roots_from_paths([fixture / "SKILL.md"], cwd=rootdir) == [outer.resolve()]
     assert skill_roots_from_paths([fixture], cwd=rootdir) == [outer.resolve()]
+
+
+def test_collection_reuses_scan_and_bounds_artifact_search(pytester: pytest.Pytester, monkeypatch) -> None:
+    from skillevaluator import testing
+
+    selected = pytester.path / "skills"
+    _write_skill(selected, "alpha")
+    artifact = _write_skill(selected, "evals")
+    untouched = artifact / "nested"
+    untouched.mkdir()
+    scans = []
+    scan = testing._scan_manifests
+    iterdir = Path.iterdir
+
+    def count_scan(path):
+        scans.append(path)
+        return scan(path)
+
+    def guard_iterdir(path):
+        assert path != untouched
+        return iterdir(path)
+
+    monkeypatch.setattr(testing, "_scan_manifests", count_scan)
+    monkeypatch.setattr(Path, "iterdir", guard_iterdir)
+    result = pytester.runpytest_inprocess(*_PLUGIN, f"--skillevaluator={selected}", "--collect-only")
+    assert result.ret == 0
+    result.stdout.fnmatch_lines(["*skills under a folder named 'evals' are not checked*"])
+    assert scans == [selected]

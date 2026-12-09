@@ -81,8 +81,7 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
             continue  # the linked skill is checked through its real path
         skipped.append(f"{target}: linked skill not followed in a directory scan; pass the link path to check it")
     for folder in sorted(excluded, key=lambda path: path.as_posix()):
-        manifests = _scan_manifests(folder)[0]
-        if _has_skill_manifest(folder) or manifests:
+        if _contains_manifest(folder):
             skipped.append(
                 f"{folder}: skills under a folder named {folder.name!r} are not checked; "
                 "the hooks and folder-mode validation skip that name too"
@@ -97,9 +96,23 @@ def _resolved(path: Path) -> Path:
         return path
 
 
-def _manifests_under(directory: Path) -> list[Path]:
-    """Return skill manifests under *directory*, skipping excluded and linked dirs."""
-    return _scan_manifests(directory)[0]
+def _contains_manifest(directory: Path) -> bool:
+    pending = [directory]
+    while pending:
+        try:
+            for entry in pending.pop().iterdir():
+                try:
+                    if is_link_or_reparse(entry):
+                        continue
+                    if entry.name in SKILL_MANIFEST_VARIANTS and entry.is_file():
+                        return True
+                    if entry.name not in SCAN_EXCLUDED_DIRS and entry.is_dir():
+                        pending.append(entry)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return False
 
 
 def _existing_target(path: Path) -> Path:
@@ -217,7 +230,7 @@ def nearest_skill_root(path: str | Path, *, cwd: Path | None = None) -> Path | N
     return skill_root_for(candidate, cwd=own)
 
 
-def _roots_for_path(raw: str | Path, cwd: Path) -> list[Path]:
+def scan_skill_path(raw: str | Path, cwd: Path) -> tuple[list[Path], list[str]]:
     candidate = Path(raw)
     if not candidate.is_absolute():
         candidate = cwd / candidate
@@ -230,13 +243,13 @@ def _roots_for_path(raw: str | Path, cwd: Path) -> list[Path]:
     # nearest_skill_root so a nested ``.git`` project boundary and the
     # fixture-folder exclusions apply the same way whether the caller named
     # a directory or its manifest, inside *cwd* or outside it.
-    targets = _manifests_under(candidate) if is_dir else []
+    targets, skipped = _scan_manifests(candidate) if is_dir else ([], [])
     roots: list[Path] = []
     for target in targets or [candidate]:
         root = nearest_skill_root(target, cwd=cwd)
         if root is not None and root not in roots:
             roots.append(root)
-    return roots
+    return roots, skipped
 
 
 def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Path]:
@@ -253,7 +266,7 @@ def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Pa
     """
     roots: list[Path] = []
     for raw in paths:
-        roots.extend(root for root in _roots_for_path(raw, cwd) if root not in roots)
+        roots.extend(root for root in scan_skill_path(raw, cwd)[0] if root not in roots)
     return roots
 
 
@@ -267,16 +280,7 @@ def skipped_skills(paths: Sequence[str | Path], *, cwd: Path) -> list[str]:
     """
     lines: list[str] = []
     for raw in paths:
-        candidate = Path(raw)
-        if not candidate.is_absolute():
-            candidate = cwd / candidate
-        candidate = _existing_target(candidate)
-        try:
-            is_dir = candidate.is_dir()
-        except OSError:
-            continue
-        if is_dir:
-            lines.extend(line for line in _scan_manifests(candidate)[1] if line not in lines)
+        lines.extend(line for line in scan_skill_path(raw, cwd)[1] if line not in lines)
     return lines
 
 

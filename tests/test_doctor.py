@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import httpx
@@ -148,10 +149,15 @@ def agent_clis(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     def which(name: str, path: str | None = None) -> str:
         lookups.append(name)
-        return f"/agent-clis/{name}"
+        return _agent_cli_path(name)
 
     monkeypatch.setattr(security.shutil, "which", which)
     return lookups
+
+
+def _agent_cli_path(name: str) -> str:
+    # Absolute on every platform, as an installed CLI resolves.
+    return str(Path("/agent-clis", name).absolute())
 
 
 @pytest.mark.parametrize(("provider", "binary"), [("claude_cli", "claude"), ("opencode_cli", "opencode")])
@@ -165,7 +171,7 @@ def test_tier1_reports_a_local_cli_provider_without_claiming_a_login(
     status, detail = _rows(tier="1", checks="security")["SkillSpector LLM provider"]
     assert status == "pass"
     assert detail == (
-        f"{provider}: {binary} at /agent-clis/{binary}; uses that CLI's own login (not checked here), "
+        f"{provider}: {binary} at {_agent_cli_path(binary)}; uses that CLI's own login (not checked here), "
         "no API key is forwarded"
     )
     assert set(agent_clis) == {binary}
@@ -185,6 +191,37 @@ def test_tier1_warns_when_the_local_cli_is_not_installed(scanners, agent_clis, m
         "warn",
         "claude_cli: claude not found on PATH; --llm security analysis cannot run",
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="installs a POSIX executable")
+@pytest.mark.parametrize("entry", ["bin", ""], ids=["relative", "empty"])
+def test_tier1_warns_when_the_local_cli_resolves_inside_the_current_directory(
+    scanners, monkeypatch, tmp_path, entry
+) -> None:
+    """A skill opened in the shell could supply that CLI, so the scan would not use it either."""
+    for name in _CI_ENV:
+        monkeypatch.delenv(name, raising=False)
+    installed = tmp_path / "installed"
+    for directory in (tmp_path / "skill" / entry, installed):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "claude").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (directory / "claude").chmod(0o755)
+    monkeypatch.chdir(tmp_path / "skill")
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    monkeypatch.setenv("PATH", os.pathsep.join([entry, str(installed)]))
+
+    assert readiness.doctor(tier="1", checks="security") == 0
+    assert _rows(tier="1", checks="security")["SkillSpector LLM provider"] == (
+        "warn",
+        "claude_cli: the claude on PATH resolves through a relative PATH entry or the current directory "
+        "and is not used; --llm security analysis cannot run",
+    )
+
+    # The same installation, reached through an absolute entry only, is accepted.
+    monkeypatch.setenv("PATH", str(installed))
+    status, detail = _rows(tier="1", checks="security")["SkillSpector LLM provider"]
+    assert status == "pass"
+    assert f"claude at {installed / 'claude'};" in detail
 
 
 def test_tier1_warns_that_a_local_cli_provider_is_refused_in_ci(scanners, agent_clis, monkeypatch) -> None:

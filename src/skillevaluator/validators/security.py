@@ -813,6 +813,11 @@ def _ci_environment_marker(environ: Mapping[str, str] | None = None) -> str | No
     return None
 
 
+# Why an agent CLI that PATH resolves is not used. Each completes "the <cli> on PATH ...".
+_CLI_BINARY_NOT_ABSOLUTE = "resolves through a relative PATH entry or the current directory"
+_CLI_BINARY_IN_SCANNED_TREE = "is inside the directory being scanned"
+
+
 @dataclass(frozen=True)
 class _SkillSpectorCliProviderStatus:
     """The local CLI provider ``SKILLSPECTOR_PROVIDER`` names and whether it can run here."""
@@ -821,28 +826,58 @@ class _SkillSpectorCliProviderStatus:
     binary: str
     login_command: str
     ci_marker: str | None
+    # The CLI on PATH when SkillSpector may start it, else ``None``.
     binary_path: str | None
+    # Why the CLI on PATH is not used; ``None`` when it is usable or absent.
+    binary_issue: str | None = None
+
+
+def _locate_agent_cli(
+    binary: str, search_path: str | None, scanned_roots: Iterable[Path]
+) -> tuple[str | None, str | None]:
+    """Return the agent CLI on *search_path* that SkillSpector may start, or why the one found is not used.
+
+    SkillSpector executes the CLI it finds on PATH, and the skill under review
+    is untrusted. A CLI that resolves relative to the caller's directory, or
+    that lies inside a scanned directory, could be one the skill supplies, so
+    it counts as not found. The first covers a relative or empty PATH entry
+    and the current directory, which the lookup searches first on Windows.
+    """
+    found = shutil.which(binary, path=search_path)
+    if found is None:
+        return None, None
+    if not Path(found).is_absolute():
+        return None, _CLI_BINARY_NOT_ABSOLUTE
+    if _inside_scanned_tree(found, scanned_roots):
+        return None, _CLI_BINARY_IN_SCANNED_TREE
+    return found, None
 
 
 def _skillspector_cli_provider_status(
     environ: Mapping[str, str] | None = None,
+    *,
+    scanned_roots: Iterable[Path] = (),
 ) -> _SkillSpectorCliProviderStatus | None:
     """Describe the selected local CLI provider, or ``None`` when another provider is selected.
 
     Only the binary is located. Its login is not probed: that would start the
     agent CLI, and SkillSpector checks the login itself when the stage runs.
+    *scanned_roots* are the directories under review; a caller without a scan
+    passes none.
     """
     source = os.environ if environ is None else environ
     provider = source.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
     spec = _SKILLSPECTOR_CLI_PROVIDERS.get(provider)
     if spec is None:
         return None
+    binary_path, binary_issue = _locate_agent_cli(spec.binary, source.get("PATH"), scanned_roots)
     return _SkillSpectorCliProviderStatus(
         provider=provider,
         binary=spec.binary,
         login_command=spec.login_command,
         ci_marker=_ci_environment_marker(source),
-        binary_path=shutil.which(spec.binary, path=source.get("PATH")),
+        binary_path=binary_path,
+        binary_issue=binary_issue,
     )
 
 
@@ -855,6 +890,13 @@ def _skillspector_cli_provider_refusal(status: _SkillSpectorCliProviderStatus | 
             f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER={status.provider} runs on a local "
             f"{status.binary} login and is refused in CI ({status.ci_marker} is set). "
             "Use an API-key provider in CI, or rerun without --llm."
+        )
+    if status.binary_issue is not None:
+        return (
+            f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER={status.provider} needs the "
+            f"{status.binary} CLI, but the {status.binary} on PATH {status.binary_issue}. A CLI that the "
+            f"skill under review could supply is not used. Put a {status.binary} installed elsewhere first "
+            "on PATH through an absolute entry, or use an API-key provider."
         )
     if status.binary_path is None:
         return (
@@ -4087,7 +4129,9 @@ class SecurityValidator(ValidatorBase):
             result.metadata["skillspector_reasoning_effort"] = child_env.get("SKILLSPECTOR_REASONING_EFFORT")
             if provider_id is not None:
                 result.metadata["skillspector_provider_id"] = provider_id
-            cli_provider = _skillspector_cli_provider_status()
+            cli_provider = _skillspector_cli_provider_status(
+                scanned_roots=self._scanned_roots(scan_root, original_root)
+            )
             refusal = _skillspector_cli_provider_refusal(cli_provider)
             if refusal is not None:
                 # SkillSpector is not started; the static stage's findings are kept.

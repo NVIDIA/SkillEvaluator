@@ -123,6 +123,14 @@ def _skillspector_cli_provider_row() -> Row | None:
             f"{cli.provider} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set); "
             "--llm needs an API-key provider here",
         )
+    if cli.binary_issue is not None:
+        # No scan is known here, so only a CLI that resolves relative to this directory is caught.
+        return (
+            label,
+            "warn",
+            f"{cli.provider}: the {cli.binary} on PATH {cli.binary_issue} and is not used; "
+            "--llm security analysis cannot run",
+        )
     if cli.binary_path is None:
         return (label, "warn", f"{cli.provider}: {cli.binary} not found on PATH; --llm security analysis cannot run")
     return (

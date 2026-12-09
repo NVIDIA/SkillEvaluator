@@ -3,6 +3,7 @@
 
 import io
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -497,7 +498,9 @@ def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypa
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
-    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: "/agent-clis/claude")
+    # Absolute on every platform, as an installed CLI resolves.
+    installed = str(Path("/agent-clis/claude").absolute())
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: installed)
     security = _security_without_llm()
     security.metadata["incomplete_scans"] = ["skillspector-llm"]
 
@@ -515,6 +518,18 @@ def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypa
         "security LLM review didn't run: the claude CLI for SKILLSPECTOR_PROVIDER=claude_cli is not on PATH"
     )
     assert item.actions == ["install claude, then log in with: claude auth login", "or rerun without --llm"]
+
+    # Windows searches the current directory first; a hit there is relative.
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: f".{os.sep}claude.EXE")
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: the claude on PATH for SKILLSPECTOR_PROVIDER=claude_cli resolves "
+        "through a relative PATH entry or the current directory and is not used"
+    )
+    assert item.actions == [
+        "put a claude installed elsewhere first on PATH through an absolute entry",
+        "or rerun without --llm",
+    ]
 
     monkeypatch.setenv("GITLAB_CI", "true")
     item = _llm_fix([security])

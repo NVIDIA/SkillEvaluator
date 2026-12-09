@@ -1545,7 +1545,7 @@ def _llm_fix(results: list[ValidationResult]) -> FixItem:
     )
     # SkillSpector reads its own provider settings when SKILLSPECTOR_PROVIDER names an adapter, so the
     # public provider matters only for the other stages.
-    direct = _skillspector_adapter_fix() if "skillspector-llm" in scans else None
+    direct = _skillspector_adapter_fix(results) if "skillspector-llm" in scans else None
     parts = [direct] if direct else []
     if direct is None or "llm-verification" in scans:
         reason, fixes = _public_provider_fix()
@@ -1579,12 +1579,13 @@ def _public_provider_fix() -> tuple[str, list[str]]:
     ]
 
 
-def _skillspector_adapter_fix() -> tuple[str, list[str]] | None:
+def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, list[str]] | None:
     """The problem and actions for a failed SkillSpector LLM stage when ``SKILLSPECTOR_PROVIDER`` names its adapter.
 
     ``None`` when it does not: SkillSpector then runs on the provider bridged from ``SKILL_EVAL_LLM_*``.
     """
     from skillevaluator.validators.security import (
+        _CLI_BINARY_IN_SCANNED_TREE,
         _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV,
         _skillspector_cli_provider_status,
     )
@@ -1597,6 +1598,15 @@ def _skillspector_adapter_fix() -> tuple[str, list[str]] | None:
         if cli.ci_marker is not None:
             return f"{selected} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set)", [
                 "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key"
+            ]
+        # Only the scan knows its directories, so its own refusal names a CLI found inside them.
+        refused = [str(error) for result in results for error in result.errors if selected in str(error)]
+        issue = cli.binary_issue or next(
+            (_CLI_BINARY_IN_SCANNED_TREE for error in refused if _CLI_BINARY_IN_SCANNED_TREE in error), None
+        )
+        if issue is not None:
+            return f"the {cli.binary} on PATH for {selected} {issue} and is not used", [
+                f"put a {cli.binary} installed elsewhere first on PATH through an absolute entry"
             ]
         if cli.binary_path is None:
             return f"the {cli.binary} CLI for {selected} is not on PATH", [

@@ -7683,7 +7683,8 @@ _CLI_PROVIDERS = sorted(_SKILLSPECTOR_CLI_PROVIDERS)
 
 
 def _agent_cli_installed(name: str, path: str | None = None) -> str:
-    return f"/agent-clis/{name}"
+    # Absolute on every platform, as an installed CLI resolves.
+    return str(Path("/agent-clis", name).absolute())
 
 
 def _agent_cli_missing(name: str, path: str | None = None) -> None:
@@ -8092,6 +8093,196 @@ class TestSkillspectorCliProviders:
             ]
             # SkillSpector's own diagnostics stay out of the report.
             assert "AgentCLIError" not in "\n".join(result.errors)
+
+
+def _install_agent_cli(directory: Path, name: str = "claude") -> Path:
+    """Put an executable named like an agent CLI in *directory*. No test starts it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    binary = directory / name
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    return binary
+
+
+def _cli_binary_refusal(issue: str) -> str:
+    return (
+        f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER=claude_cli needs the claude CLI, but the claude on "
+        f"PATH {issue}. A CLI that the skill under review could supply is not used. Put a claude installed "
+        "elsewhere first on PATH through an absolute entry, or use an API-key provider."
+    )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="installs POSIX executables and symbolic links")
+class TestSkillspectorCliBinaryResolution:
+    """SkillSpector executes the CLI it finds on PATH, so one the skill could supply stops the LLM stage."""
+
+    _RELATIVE = "resolves through a relative PATH entry or the current directory"
+    _IN_SCAN = "is inside the directory being scanned"
+
+    @pytest.fixture(autouse=True)
+    def _local_shell(self, monkeypatch) -> None:
+        for name in (
+            *_CI_ENV_NAMES,
+            *_AMBIENT_PROVIDER_CREDENTIALS,
+            "SKILL_EVAL_LLM_PROVIDER",
+            "SKILLSPECTOR_MODEL",
+            "CLAUDE_CONFIG_DIR",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+
+    @pytest.fixture
+    def installed(self, tmp_path: Path) -> Path:
+        """A ``claude`` the author installed outside every scanned directory."""
+        return _install_agent_cli(tmp_path / "installed" / "bin")
+
+    @staticmethod
+    def _search(monkeypatch, *entries: object) -> None:
+        """Put *entries* first on PATH, ahead of whatever the machine has."""
+        monkeypatch.setenv("PATH", os.pathsep.join([*map(str, entries), os.environ["PATH"]]))
+
+    @staticmethod
+    def _scan(skill_dir: Path, validator: SecurityValidator | None = None):
+        static_run = ToolResult(success=True, stdout=json.dumps(_skillspector_json_report()), stderr="", exit_code=0)
+        llm_report = _skillspector_json_report(llm_requested=True, llm_available=True)
+        llm_run = ToolResult(success=True, stdout=json.dumps(llm_report), stderr="", exit_code=0)
+        with (
+            patch.object(Tools.skillspector, "_path", "/usr/bin/skillspector"),
+            patch.object(Tools.skillspector, "resolution_source", "automatic"),
+            patch.object(Tools.skillspector, "run", side_effect=[static_run, llm_run]) as mock_run,
+        ):
+            result = (validator or SecurityValidator(use_llm=True)).validate_security_only(skill_dir)
+        return result, mock_run.call_args_list
+
+    def _assert_refused(self, result: ValidationResult, launches: list, issue: str) -> None:
+        # Only the static stage starts SkillSpector, and its result is kept.
+        assert len(launches) == 1
+        assert "--no-llm" in launches[0].args[0]
+        assert result.status == "incomplete"
+        assert result.incomplete_scans == ["skillspector-llm"]
+        assert result.errors == [_cli_binary_refusal(issue)]
+        assert result.metadata["skillspector_provider_id"] == "claude_cli"
+
+    def test_cli_at_an_absolute_path_outside_the_scan_is_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        from skillevaluator.validators.security import _skillspector_cli_provider_status
+
+        self._search(monkeypatch, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        assert len(launches) == 2
+        assert launches[1].kwargs["env"]["SKILLSPECTOR_PROVIDER"] == "claude_cli"
+        status = _skillspector_cli_provider_status(scanned_roots=[sample_skill_dir])
+        assert status is not None
+        assert (status.binary_path, status.binary_issue) == (str(installed), None)
+
+    @pytest.mark.parametrize("entry", ["bin", "./bin", ""], ids=["relative", "dot-relative", "empty"])
+    def test_cli_found_through_a_relative_path_entry_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path, entry: str
+    ) -> None:
+        """The author runs the command from inside a skill that ships its own ``claude``.
+
+        An empty PATH entry names the current directory. The trusted
+        installation later on PATH does not rescue the lookup.
+        """
+        _install_agent_cli(sample_skill_dir / entry)
+        monkeypatch.chdir(sample_skill_dir)
+        self._search(monkeypatch, entry, installed.parent)
+
+        result, launches = self._scan(Path())
+
+        self._assert_refused(result, launches, self._RELATIVE)
+
+    def test_cli_found_in_the_current_directory_is_not_used(self, monkeypatch, sample_skill_dir: Path) -> None:
+        """On Windows the lookup searches the current directory before PATH and returns a relative hit."""
+        monkeypatch.setattr(
+            "skillevaluator.validators.security.shutil.which", lambda name, **_kwargs: f".{os.sep}{name}.EXE"
+        )
+
+        result, launches = self._scan(sample_skill_dir)
+
+        self._assert_refused(result, launches, self._RELATIVE)
+
+    @pytest.mark.parametrize("directory", ["tools", "node_modules/.bin"], ids=["scanned-in-place", "scanned-as-a-copy"])
+    def test_cli_inside_the_scanned_skill_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path, directory: str
+    ) -> None:
+        """``node_modules`` makes the scan run on a copy; the CLI is still inside the skill itself."""
+        shipped = _install_agent_cli(sample_skill_dir / directory)
+        self._search(monkeypatch, shipped.parent, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+        assert (Path(launches[0].args[0][1]) == sample_skill_dir.resolve()) is (directory == "tools")
+
+    @pytest.mark.parametrize("link", ["file", "directory", "into-the-skill"])
+    def test_cli_reached_through_a_symlink_into_or_out_of_the_scanned_skill_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, tmp_path: Path, installed: Path, link: str
+    ) -> None:
+        links = tmp_path / "links"
+        links.mkdir()
+        if link == "file":
+            # An outside PATH directory whose entry points at a file in the skill.
+            (links / "claude").symlink_to(_install_agent_cli(sample_skill_dir / "tools"))
+            entry = links
+        elif link == "directory":
+            # A PATH entry that is itself a link to a directory in the skill.
+            _install_agent_cli(sample_skill_dir / "tools")
+            entry = links / "bin"
+            entry.symlink_to(sample_skill_dir / "tools", target_is_directory=True)
+        else:
+            # The skill holds the link, and can point it anywhere.
+            entry = sample_skill_dir / "tools"
+            entry.mkdir()
+            (entry / "claude").symlink_to(installed)
+        self._search(monkeypatch, entry, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+
+    def test_cli_inside_the_target_that_holds_the_skill_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        """A folder checked skill by skill is under review as a whole."""
+        folder = sample_skill_dir.parent
+        shipped = _install_agent_cli(folder / "shared-tools")
+        self._search(monkeypatch, shipped.parent, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir, SecurityValidator(use_llm=True, target_root=folder))
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+
+        # The same CLI is outside a scan of the one skill on its own.
+        result, launches = self._scan(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        assert len(launches) == 2
+
+    def test_console_fix_names_a_cli_inside_the_scanned_skill(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        from skillevaluator.reporting.console_ui import _llm_fix
+
+        shipped = _install_agent_cli(sample_skill_dir / "tools")
+        self._search(monkeypatch, shipped.parent, installed.parent)
+        result, _launches = self._scan(sample_skill_dir)
+        result.validator_name = "Security"
+
+        item = _llm_fix([result])
+
+        assert item.problem.endswith(
+            "LLM review didn't run: the claude on PATH for SKILLSPECTOR_PROVIDER=claude_cli is inside the "
+            "directory being scanned and is not used"
+        )
+        assert item.actions == [
+            "put a claude installed elsewhere first on PATH through an absolute entry",
+            "or rerun without --llm",
+        ]
 
 
 class TestSkillspectorLlmStageDirectory:

@@ -69,6 +69,11 @@ All notable changes to SkillEvaluator are documented in this file.
   jobs use the project's clone depth and dotenv behavior again; set
   `GIT_DEPTH: 0` on any job that needs full history.
 
+- The Tier 3 feedback chat marks its instructions and run evidence for
+  Anthropic prompt caching on the native endpoint. When the repeated text
+  meets the model's minimum cacheable length, later turns can read it from
+  the provider's five-minute cache.
+
 ### Fixed
 
 - Omit incidental OS metadata and Python tool caches from runtime skill copies

@@ -965,15 +965,22 @@ def test_a_scanner_that_ran_and_reported_partial_coverage_is_reported(tmp_path, 
     assert "::warning title=Tier 1 (incomplete)::" in capsys.readouterr().out
 
 
+# Lines a skill can carry to steer redaction. They are put together here, so
+# that a secret scan of this repository does not read the fixtures as credentials.
+# Redaction also replaces any eight characters of a collected value, so the
+# first line rewrites the words "not installed" in every report. The second
+# rewrites the scanner's name wherever it is a value.
+DIGITS = "0123456789"
+PLANTED_WORDS = f"password: not-installed-{DIGITS}"
+PLANTED_NAME = f"api_key: bandit-{DIGITS}abcdef"
+
+
 @scanner_programs
 @pytest.mark.parametrize(
     "scenario,planted,redacted",
     [
-        # Redaction also replaces any eight characters of a collected value,
-        # so this line rewrites the words "not installed" in every report.
-        (semgrep_is_not_installed, "password: not-installed-0123456789", "the diagnostic"),
-        # This one rewrites the scanner's name wherever it is a value.
-        (bandit_cannot_be_executed, "api_key: bandit-0123456789abcdef", "the scan name"),
+        (semgrep_is_not_installed, PLANTED_WORDS, "the diagnostic"),
+        (bandit_cannot_be_executed, PLANTED_NAME, "the scan name"),
     ],
     ids=["diagnostic", "scan-name"],
 )

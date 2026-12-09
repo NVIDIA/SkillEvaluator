@@ -1476,7 +1476,7 @@ def test_markdown_reconciliation_table_lists_the_most_severe_findings_first() ->
     critical = next(
         finding
         for finding in (
-            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", "config.py", 4)
+            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", "config  fixture.py", 4)
             for index in range(1000)
         )
         if sum(low.finding_id < finding.finding_id for low in lows) >= 10
@@ -1495,7 +1495,7 @@ def test_markdown_reconciliation_table_lists_the_most_severe_findings_first() ->
     # The critical row is outside the per-validator detail cap, so keep its
     # source location with the summary row that still displays the finding.
     assert rows[0].startswith(
-        f"| `{critical.finding_id}` | CRITICAL | {critical.message}<br><code>config.py:4</code> |"
+        f"| `{critical.finding_id}` | CRITICAL | {critical.message}<br><code>config  fixture.py:4</code> |"
     )
     assert "*3 more unique findings*" in table
     # Machine output stays ordered by finding_id.

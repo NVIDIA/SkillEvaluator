@@ -334,7 +334,7 @@ class MarkdownReporter(ReporterBase):
                         (item for item in group["occurrences"] if item["file_path"] and item["line_number"]), None
                     )
                     if located is not None:
-                        location = _markdown_untrusted_table_cell(f"{located['file_path']}:{located['line_number']}")
+                        location = _markdown_table_cell(f"{located['file_path']}:{located['line_number']}")
                         message += f"<br><code>{location}</code>"
                 lines.append(
                     f"| `{group['finding_id']}` "

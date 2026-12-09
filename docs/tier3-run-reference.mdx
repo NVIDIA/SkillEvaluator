@@ -257,11 +257,12 @@ A transient failure is recovered only when a later attempt of the case passes,
 so the attempt it used up cannot change the case's pass@k. A case that never
 passes fails the arm with its own errors, as without recovery. So does a
 transient failure whose attempt recorded no verifier result (the verifier
-crashed, timed out or was turned off), one whose attempt recorded a `security`
-reward below 1.0, and one whose `agent/nvidia-build-bridge.log` shows
-`request_budget_exhausted`, the evaluator's own cap on model requests (a bridge
-log that is larger than 5 MiB or cannot be read counts as showing it, and the
-agent can write that file, so this is a check of evidence too). An agent
+crashed, timed out or was turned off), one whose attempt recorded no `security`
+reward or one below 1.0, and one whose `agent/nvidia-build-bridge.log` holds a
+line with `error=request_budget_exhausted`, the evaluator's own cap on model
+requests, which the bridge writes when it refuses a request (a bridge log that is
+larger than 5 MiB or cannot be read counts as showing it, and the agent can
+write that file, so this is a check of evidence too). An agent
 timeout is recovered whatever its `security` reward: only the four transient
 types need a clean one.
 The failed attempt is never scored, whatever verifier result it recorded. It
@@ -279,10 +280,15 @@ verifier nothing to read, as with an OpenCode or Codex log that holds only
 error events, or a Hermes or pi log (the verifier does not convert those, and
 their trajectories come from session files). The arm fails with the attempt's
 own errors, as without recovery. The verifier records the same default when an
-agent deletes, empties, replaces or renames its own log before it runs, or
-leaves a Codex command that started and never completed, so those attempts are
-not recovered either. A failed attempt is recovered when the verifier could
-score it and gave no failing `security` reward: a failure after turns the
+agent deletes, empties or renames its own log, or replaces an OpenCode or Codex
+log with error events only, before it runs, or leaves a Codex command that
+started and never completed, so those attempts are not recovered either. A verifier result with
+no `security` reward is a finding as well: the verifier writes an `overall`
+reward alone when it stops on an invalid environment, such as a script of the
+skill that imports a module nothing installs, which it finds after it has
+scanned the agent's calls, so the security score it computed is then only in
+`verifier/skill_evaluator_reward.json`. A failed attempt is recovered when the
+verifier recorded a `security` reward of 1.0 for it: a failure after turns the
 verifier read and found nothing in.
 
 A `security` reward that is not failing is taken as the verifier computed it,
@@ -290,7 +296,8 @@ and the verifier scores files the agent can write, so this is a check of the
 evidence, not a defence against an agent that rewrites its own logs. A log
 rewritten into a harmless stream scores clean, as it does for a scored attempt;
 a Claude Code log that holds only its error `result` line does too, because the
-verifier builds one step from it. A tool call in a turn that never reached
+verifier builds one step from it, so a Claude Code failure before its first model
+turn that leaves only that line is recovered. A tool call in a turn that never reached
 `step_finish` is not scanned either: Harbor builds an OpenCode
 `trajectory.json` from the turns that finished, and the verifier reads that file
 before any log, so a command that a failed run started in its last turn does
@@ -300,15 +307,19 @@ An error in the failed attempt's agent log, such as `API Error: 429`, does not
 keep it failing, because a later attempt passed. A reason that names a lasting
 problem does keep it failing, and the arm fails with that reason as its error,
 not as a recovered attempt: `AuthenticationError`, `Unauthorized`,
-`invalid_api_key`, a missing API key, `model_not_found`, `NotFoundError`,
-`insufficient_quota`, `exceeded your current quota`,
-`credit balance is too low`, `Payment Required`, or a bare status of 401, 402,
-403, 404 or 405 (a whole number, so `40300` is not one). `ResourceExhausted` is
-not a lasting reason: Google APIs and gRPC use that status name for per-minute
-limits as well as for exhausted quotas.
+`invalid_api_key`, a missing API key, `model_not_found`, `NotFoundError`, or a bare
+status of 401, 402, 403, 404 or 405 (a whole number, so `40300` is not one). A
+quota or billing problem keeps it failing only when its words are in a string
+that also holds a failure marker such as `API Error:` (`insufficient_quota`,
+`exceeded your current quota`, `credit balance is too low` and
+`Payment Required`), or when a numeric status of 402 or 403 reports it, as
+described below. The limits further down say what else that leaves recovered. `ResourceExhausted` is not a lasting reason:
+Google APIs and gRPC use that status name for per-minute limits as well as for
+exhausted quotas.
 
 Only what the provider reported is checked for a lasting reason. That is the
-reason a startup trajectory records, and in `claude-code.txt`, `codex.txt`,
+reason a trajectory of one step records (what a failure before the first model
+turn leaves), and in `claude-code.txt`, `codex.txt`,
 `opencode.txt`, `hermes.txt` and `pi.txt`, in `agent/` or in the trial
 directory, these JSON events: an `error` event (OpenCode, Codex), a Codex
 `turn.failed`, a Claude Code `result` with `is_error` true, a Claude Code
@@ -321,7 +332,11 @@ OpenCode reports `statusCode` as a number. Every line that is not a JSON object
 is checked as plain text, such as a CLI error line or a line of a Hermes log.
 Every other JSON event is not checked, so `404 Not Found` in a tool result, a
 test that prints `Unauthorized` and a model sentence that quotes a status do not
-keep an attempt failing. Hermes writes plain text, which has no event types, so
+keep an attempt failing, and neither does a message of a trajectory of several
+steps, which a provider that reports no usage leaves without token metrics. A
+trajectory of one step is read whatever its source, so a user prompt or model
+text in it that quotes a status does keep an attempt failing. Hermes writes plain
+text, which has no event types, so
 a tool or test line in its log that quotes such a word still keeps the attempt
 failing, and so can a JSON event cut off mid-write or printed over several
 lines, because its text is checked as plain lines.
@@ -350,11 +365,15 @@ limits fail open instead:
   one is matched, so an `error` event whose first such string names a rate limit
   is recovered even when a later string of the same event names a lasting cause.
 - `insufficient_quota`, `exceeded your current quota`,
-  `credit balance is too low`, `Payment Required` and a bare 402, 403 or 405 are
-  found only in a string that also holds a failure marker such as `API Error:`
-  (or as a status field above). A message that holds one of them alone, in an
-  event or on a plain line, is recovered, and so is a Claude Code `error`
-  category such as `billing_error` that no text or status backs.
+  `credit balance is too low`, `Payment Required` and a bare 402, 403, 404 or
+  405 are found only in a string that also holds a failure marker such as
+  `API Error:` (or as a status field above); `404 Not Found` and
+  `405 Method Not Allowed` are markers themselves. A message that holds one of
+  them alone, in an event or on a plain line, is recovered. That includes a Codex
+  `error` event that reads `unexpected status 429 Too Many Requests` and names
+  `insufficient_quota` in the body after it, and a Claude Code API-error message
+  whose text is `Credit balance is too low` and whose `error` category is
+  `billing_error`, when no failure marker or numeric status backs them.
 - A lasting word is not read after the first 600 characters of a reason, in a log
   larger than 5 MiB or one that cannot be read, or in a log the check does not
   list.

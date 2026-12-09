@@ -82,30 +82,37 @@ All notable changes to SkillEvaluator are documented in this file.
 
   A transient failure is not recovered, and the agent fails with its own
   errors, when the case never passes; when the failed attempt recorded no
-  verifier result; when it recorded a `security` reward below 1.0, a finding
-  that includes the 0 the verifier records for an attempt with no trajectory
-  and no agent log it can rebuild one from (a failure before the first model
-  turn that leaves it nothing to read, an agent that deleted, emptied or
-  replaced its own log); or when its
-  `agent/nvidia-build-bridge.log` shows `request_budget_exhausted`, the
+  verifier result; when it recorded no `security` reward or one below 1.0, a
+  finding that includes the 0 the verifier records for an attempt with no
+  trajectory and no agent log it can rebuild one from (a failure before the
+  first model turn that leaves it nothing to read, an agent that deleted,
+  emptied or renamed its own log or replaced an OpenCode or Codex log with
+  error events only) and the
+  missing reward of a verifier that stopped on an invalid environment, such as a
+  skill script that imports a module nothing installs; or when its
+  `agent/nvidia-build-bridge.log` holds `error=request_budget_exhausted`, the
   evaluator's own cap on model requests, which Harbor also types as a rate
-  limit. A `security` reward that is not failing is taken as the verifier
-  computed it from files the agent can write, and a tool call in an OpenCode
-  turn that never finished is not in the trajectory it scans. A transient
-  failure is also not recovered when the agent log reports an authentication,
-  missing-key, model, quota or billing problem, or a status of 401 to 405, and
-  the agent fails with that reason as its error. Only what the provider reported counts:
-  a startup trajectory's reason, the `error`, Codex `turn.failed`, Claude Code
+  limit. A `security` reward of 1.0 is taken as the verifier computed it from
+  files the agent can write (a Claude Code log that holds only its error line
+  scores it), and a tool call in an OpenCode turn that never finished is not in
+  the trajectory it scans. A transient failure is also not recovered when the
+  agent log reports an authentication, missing-key or model problem or a status
+  of 401 to 405, or a quota or billing problem in a string that also holds a
+  failure marker such as `API Error:`, and the agent fails with that reason as
+  its error. Only what the provider reported counts:
+  the reason of a one-step startup trajectory, the `error`, Codex `turn.failed`, Claude Code
   `result` with `is_error` true, flagged API-error and `api_retry` events and a
   Pi message that stopped with an error, in `claude-code.txt`, `codex.txt`,
   `opencode.txt`, `hermes.txt` and `pi.txt`, and every line that is not a JSON
   object. `404 Not Found` in a tool result or a test that prints
   `Unauthorized` does not count (a Hermes log is plain text, so such a line in
   it does). Harbor's own exception message is not read. These limits fail
-  open: a lasting word is found only in a string that also holds a failure
-  marker (or in a numeric status field), the first such string of an event is
-  the only one read, a reason is cut to 600 characters, a log over 5 MiB is not
-  read, and `ResourceExhausted` stays transient. Every other failure
+  open: a quota or billing word (`insufficient_quota`, `credit balance is too
+  low`, `Payment Required`) or a bare 402 to 405 is found only in a string that
+  also holds a failure marker (or in a numeric status field), so a quota message
+  without one is recovered; the first such string of an event is the only one
+  read, a reason is cut to 600 characters, a log over 5 MiB is not read, and
+  `ResourceExhausted` stays transient. Every other failure
   (non-zero agent exit, authentication, model, usage-limit, setup or verifier
   errors) and every run without `--stop-on-pass` still fails, and a baseline
   with a recovered transient failure beside agent timeouts is still not

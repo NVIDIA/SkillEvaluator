@@ -152,6 +152,7 @@ class TestBanditStructuredFindings:
 
         assert result.passed is (not errors)
         assert result.errors == errors
+        assert [finding.metadata.get("fail_on_medium") for finding in result.findings] == [True, None]
 
     @patch.object(Tools.bandit, "_path", "/usr/bin/bandit")
     @patch.object(Tools.bandit, "run")

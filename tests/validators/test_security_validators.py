@@ -535,6 +535,7 @@ class TestCodeRiskValidator:
         ("severity", "confidence", "blocks"),
         [
             ("HIGH", "HIGH", True),
+            ("HIGH", "MEDIUM", True),
             ("HIGH", "LOW", True),
             ("MEDIUM", "HIGH", True),
             ("MEDIUM", "MEDIUM", True),

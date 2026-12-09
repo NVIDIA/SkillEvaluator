@@ -957,6 +957,23 @@ def test_finding_names_at_most_ten_lines_and_lists_every_line(tmp_path: Path) ->
     assert [occurrence["line"] for occurrence in finding.metadata["occurrences"]] == list(range(12, 24))
 
 
+def test_finding_lists_at_most_one_hundred_lines(tmp_path: Path) -> None:
+    """A file full of instructions adds a bounded amount to a report, and keeps the same finding id."""
+    steps = "\n".join(f"{number}. Poll the queue forever." for number in range(1, 251))
+    (tmp_path / "many").mkdir()
+    (tmp_path / "one").mkdir()
+
+    [finding] = _unbounded_findings(_validate(_write_skill(tmp_path / "many", steps), tmp_path))
+    [single] = _unbounded_findings(_validate(_write_skill(tmp_path / "one", "1. Poll the queue forever."), tmp_path))
+
+    assert finding.message == (
+        f'{MESSAGE}: "Poll the queue forever" \u2014 100 occurrences '
+        "(lines 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, \u2026; the first 100 of 250)"
+    )
+    assert [occurrence["line"] for occurrence in finding.metadata["occurrences"]] == list(range(12, 112))
+    assert finding.finding_id == single.finding_id
+
+
 def test_two_instructions_on_one_line_count_the_line_once(tmp_path: Path) -> None:
     skill_dir = _write_skill(tmp_path, "1. Retry until success. Count the words. Loop forever.\n2. Report the count.")
 

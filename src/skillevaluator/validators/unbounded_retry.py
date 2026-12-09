@@ -73,10 +73,12 @@ _SUBJECT_CLAUSE_BREAK_RE = re.compile(rf"{_CLAUSE_BREAK_RE.pattern}|[:\uff1a]")
 _OBLIGATION_RE = re.compile(
     r"(?<!\w)(?:must|should|shall|(?:needs?|ha(?:s|ve)|is|are|required|expected)\s+to)(?!\w)", re.IGNORECASE
 )
-# A finding quotes the first instruction, cut to this many characters, and names at most this
-# many of the lines that hold an instruction.
+# A finding quotes the first instruction, cut to this many characters. Its message names at
+# most ``_MAX_LISTED_LINES`` of the lines that hold an instruction and its metadata lists at
+# most ``_MAX_OCCURRENCES`` of them, so a file full of instructions cannot inflate a report.
 _EXCERPT_CHARS = 80
 _MAX_LISTED_LINES = 10
+_MAX_OCCURRENCES = 100
 # An action is paired with an unbounded term that follows it within this many characters.
 _MAX_ACTION_TO_TERM_CHARS = 200
 # An unbounded term may come before its action only when they are next to each other, as in
@@ -359,8 +361,11 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
 
 
 def unbounded_retry_lines(found: list[UnboundedRetry]) -> list[int]:
-    """Return each line that holds an instruction once, in document order."""
-    return sorted({instruction.line for instruction in found})
+    """Return the lines a finding lists: each line that holds an instruction, once, in document order.
+
+    At most the first ``_MAX_OCCURRENCES`` lines are returned.
+    """
+    return sorted({instruction.line for instruction in found})[:_MAX_OCCURRENCES]
 
 
 def describe_unbounded_retries(found: list[UnboundedRetry]) -> str:
@@ -372,6 +377,8 @@ def describe_unbounded_retries(found: list[UnboundedRetry]) -> str:
     Instructions on several lines add a count and the lines in the form the PII check uses
     for a value it finds more than once, ``— 3 occurrences (lines 12, 15, 22)``, which
     ``Finding`` leaves out of the id when the finding's metadata lists those occurrences.
+    The count is the number of lines the finding lists. When more lines hold an
+    instruction, the text ends with ``; the first 100 of 250)``.
     """
     excerpt = redact_printable_text(found[0].text, max_len=_EXCERPT_CHARS, max_input_chars=_EXCERPT_CHARS * 4)
     description = f'"{excerpt}"'
@@ -380,5 +387,8 @@ def describe_unbounded_retries(found: list[UnboundedRetry]) -> str:
         shown = ", ".join(str(line) for line in lines[:_MAX_LISTED_LINES])
         if len(lines) > _MAX_LISTED_LINES:
             shown += ", \u2026"
+        every_line = len({instruction.line for instruction in found})
+        if every_line > len(lines):
+            shown += f"; the first {len(lines)} of {every_line}"
         description += f" \u2014 {len(lines)} occurrences (lines {shown})"
     return description

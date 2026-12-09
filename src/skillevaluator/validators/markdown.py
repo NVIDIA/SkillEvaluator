@@ -15,7 +15,7 @@ from unicodedata import category, normalize
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import backtick, html_inline
+from markdown_it.rules_inline import backtick, html_inline, image, link
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
 
@@ -75,6 +75,37 @@ def _backtick_with_line_breaks(state: StateInline, silent: bool) -> bool:
 
 
 _MARKDOWN_PARSER.inline.ruler.at("backticks", _backtick_with_line_breaks)
+
+
+def _prose_line_breaks(token: Token) -> int:
+    if token.type in {"softbreak", "hardbreak"}:
+        return 1
+    if token.type == "html_inline":
+        return token.content.count("\n")
+    return token.meta.get("line_breaks", 0)
+
+
+def _link_with_line_breaks(state: StateInline, silent: bool) -> bool:
+    """Keep the physical newlines after the rendered link label."""
+    start, pushed = state.pos, len(state.tokens)
+    matched = link(state, silent)
+    if matched and not silent:
+        visible_breaks = sum(_prose_line_breaks(token) for token in state.tokens[pushed:-1])
+        state.tokens[-1].meta["line_breaks"] = state.src.count("\n", start, state.pos) - visible_breaks
+    return matched
+
+
+def _image_with_line_breaks(state: StateInline, silent: bool) -> bool:
+    """Keep the physical newlines inside the omitted image syntax."""
+    start = state.pos
+    matched = image(state, silent)
+    if matched and not silent:
+        state.tokens[-1].meta["line_breaks"] = state.src.count("\n", start, state.pos)
+    return matched
+
+
+_MARKDOWN_PARSER.inline.ruler.at("link", _link_with_line_breaks)
+_MARKDOWN_PARSER.inline.ruler.at("image", _image_with_line_breaks)
 
 
 def normalized_local_path(href: str, *, allow_directory: bool = False, reject_anchors: bool = False) -> str | None:
@@ -356,6 +387,8 @@ class MarkdownProse(NamedTuple):
     """The 1-based line of the file on which the paragraph starts."""
     list_items: tuple[int, ...]
     """One id for each list item the paragraph is inside, outermost first."""
+    section: int = 0
+    """The heading boundary active for this paragraph."""
 
 
 def _prose_text(inline: Token) -> str:
@@ -363,15 +396,12 @@ def _prose_text(inline: Token) -> str:
     parts: list[str] = []
     for child in inline.children or []:
         if child.type == "text":
-            parts.append(child.content)
-        elif child.type in {"softbreak", "hardbreak"}:
-            parts.append("\n")
-        elif child.type == "code_inline":
-            parts.append(" " + "\n" * child.meta.get("line_breaks", 0))
-        elif child.type in {"html_inline", "image"}:
-            parts.append(" " + "\n" * child.content.count("\n"))
-        elif child.type == "link_open":
-            parts.append("\n" * str(child.attrGet("title") or "").count("\n"))
+            # Decoded character references can introduce display-only line breaks.
+            parts.append(child.content.replace("\n", " ").replace("\r", " "))
+        elif child.type in {"code_inline", "html_inline", "image"}:
+            parts.append(" " + "\n" * _prose_line_breaks(child))
+        elif child.type in {"softbreak", "hardbreak", "link_close"}:
+            parts.append("\n" * _prose_line_breaks(child))
     return "".join(parts)
 
 
@@ -389,14 +419,23 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
 
     prose: list[MarkdownProse] = []
     list_items: list[int] = []
+    sections = [0]
+    next_section = 0
     tokens = _MARKDOWN_PARSER.parse(content)
     for index, token in enumerate(tokens):
-        if token.type == "list_item_open":
-            list_items.append(index)
-        elif token.type == "list_item_close":
-            list_items.pop()
+        if token.type in {"list_item_open", "blockquote_open"}:
+            sections.append(sections[-1])
+            if token.type == "list_item_open":
+                list_items.append(index)
+        elif token.type in {"list_item_close", "blockquote_close"}:
+            sections.pop()
+            if token.type == "list_item_close":
+                list_items.pop()
+        elif token.type == "heading_open":
+            next_section += 1
+            sections[-1] = next_section
         elif token.type == "inline" and token.map and tokens[index - 1].type == "paragraph_open":
-            prose.append(MarkdownProse(_prose_text(token), first_line + token.map[0], tuple(list_items)))
+            prose.append(MarkdownProse(_prose_text(token), first_line + token.map[0], tuple(list_items), sections[-1]))
     return prose
 
 

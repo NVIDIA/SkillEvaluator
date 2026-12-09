@@ -307,6 +307,36 @@ def test_unbounded_instructions_are_found(markdown: str, expected: list[tuple[in
             [(3, "retry until success")],
             id="line-break-inside-image-text",
         ),
+        pytest.param(
+            "Use the prefix &#10; in the output. Retry until success.",
+            [(1, "Retry until success")],
+            id="entity-does-not-advance-the-source-line",
+        ),
+        pytest.param(
+            "See [the guide](guide.md 'details&#10;more'). Retry until success.",
+            [(1, "Retry until success")],
+            id="entity-in-link-title-does-not-advance-the-source-line",
+        ),
+        pytest.param(
+            "See [the guide](\nguide.md). Retry until success.",
+            [(2, "Retry until success")],
+            id="line-break-before-link-destination",
+        ),
+        pytest.param(
+            "[Retry until success](guide.md 'details\nmore').",
+            [(1, "Retry until success")],
+            id="line-break-in-link-title-comes-after-label",
+        ),
+        pytest.param(
+            "See ![the diagram](\ndiagram.png). Retry until success.",
+            [(2, "Retry until success")],
+            id="line-break-before-image-destination",
+        ),
+        pytest.param(
+            "See [the guide][guide]. Retry until success.\n\n[guide]: guide.md 'details\nmore'",
+            [(1, "Retry until success")],
+            id="separate-reference-title-does-not-advance-the-source-line",
+        ),
         pytest.param("Send the request.  \nRetry until success.", [(2, "Retry until success")], id="hard-line-break"),
         pytest.param(
             "---\nname: x\ndescription: y\n---\n\n# Title\n\n- Read the file.\n- Retry until success.\n",
@@ -329,6 +359,10 @@ def test_reported_line_is_the_line_of_the_instruction(markdown: str, expected: l
             id="bound-in-another-section",
         ),
         pytest.param("- Retry until success.\n- Stop after three failed attempts.\n", id="bound-in-the-next-list-item"),
+        pytest.param(
+            "1. Retry until success.\n\n   ## Release checks\n\n   Stop after three failed attempts.\n",
+            id="bound-under-a-heading-in-the-same-list-item",
+        ),
         pytest.param(
             "Retry until success.\n\nStop after three failed attempts.\n", id="bound-in-the-next-top-level-paragraph"
         ),
@@ -388,6 +422,10 @@ def test_a_negation_of_something_else_does_not_hide_the_instruction(markdown: st
         pytest.param("Retry until success\n(at most 3 attempts).", id="bound-on-the-wrapped-line"),
         pytest.param(
             "- Retry until success.\n\n  Stop after three failed attempts.\n", id="next-paragraph-of-the-item"
+        ),
+        pytest.param(
+            "1. Retry until success.\n\n   > ## Editorial note\n\n   Stop after three failed attempts.",
+            id="nested-quote-heading-keeps-outer-section",
         ),
         pytest.param("- Retry until success.\n  - Stop after three failed attempts.\n", id="first-nested-item"),
         pytest.param("| 1 | Retry until success | at most 3 times |", id="next-table-cell"),

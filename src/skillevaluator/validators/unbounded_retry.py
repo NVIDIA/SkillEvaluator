@@ -88,6 +88,7 @@ class _Sentence(NamedTuple):
     paragraph: int
     offset: int
     list_items: tuple[int, ...]
+    section: int
 
 
 def _blank(match: re.Match[str]) -> str:
@@ -245,7 +246,8 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
         text = _QUOTED_RE.sub(_blank, text).replace(_CURLY_APOSTROPHE, "'")
         paragraphs.append((text, prose.line))
         sentences.extend(
-            _Sentence(text[start:end], paragraph, start, prose.list_items) for start, end in _sentence_spans(text)
+            _Sentence(text[start:end], paragraph, start, prose.list_items, prose.section)
+            for start, end in _sentence_spans(text)
         )
 
     found: list[UnboundedRetry] = []
@@ -257,6 +259,7 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
         following = sentences[index + 1] if index + 1 < len(sentences) else None
         if (
             following is not None
+            and following.section == sentence.section
             and (
                 following.paragraph == sentence.paragraph
                 or (sentence.list_items and sentence.list_items[-1] in following.list_items)

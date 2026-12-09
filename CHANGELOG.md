@@ -253,6 +253,12 @@ All notable changes to SkillEvaluator are documented in this file.
   and leaves out `null` values, both for `--url` and for an OpenAPI
   operation's query string. They went out as Python values, `True`, `None` and
   `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
+- The api-caller reference skill's `call_api.py` decodes a response body that
+  is not valid UTF-8 with the charset its `Content-Type` declares. It only
+  tried UTF-8, so an HTTP 200 reply declared `charset=ISO-8859-1` with a
+  non-ASCII character was reported as a failure with a decode error and no
+  body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
+  decoded as UTF-8 whatever charset it declares.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.

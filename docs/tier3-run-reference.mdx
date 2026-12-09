@@ -256,59 +256,45 @@ Harbor records while the agent runs: `ApiRateLimitError`,
 A transient failure is recovered only when a later attempt of the case passes,
 so the attempt it used up cannot change the case's pass@k. A case that never
 passes fails the arm with its own errors, as without recovery. So does a
-transient failure whose attempt recorded a failing `security` reward, unless the
-verifier had nothing to scan, and one whose
-`agent/nvidia-build-bridge.log` shows `request_budget_exhausted`, the
-evaluator's own cap on model requests. An agent timeout is recovered whatever
-its `security` reward: only the four transient types need a clean one. The
-failed attempt is never scored,
-whatever verifier result it recorded. It stays under `recovered_trial_failures`
-with its own type. **Attempt Details** shows it as
-`A1: transient failure, recovered` (or `1 transient failure, recovered`), and
-`tier3 evaluate` prints it as an attempt typed by Harbor as a transient
-provider or network failure, not as a timeout.
+transient failure whose attempt recorded no verifier result (the verifier
+crashed, timed out or was turned off), one whose attempt recorded a `security`
+reward below 1.0, and one whose `agent/nvidia-build-bridge.log` shows
+`request_budget_exhausted`, the evaluator's own cap on model requests (a bridge
+log that is larger than 5 MiB or cannot be read counts as showing it, and the
+agent can write that file, so this is a check of evidence too). An agent
+timeout is recovered whatever its `security` reward: only the four transient
+types need a clean one.
+The failed attempt is never scored, whatever verifier result it recorded. It
+stays under `recovered_trial_failures` with its own type. **Attempt Details**
+shows it as `A1: transient failure, recovered` (or `1 transient failure,
+recovered`), and `tier3 evaluate` prints it as an attempt typed by Harbor as a
+transient provider or network failure, not as a timeout.
 
-A provider failure on the first model call of an OpenCode run leaves the
-verifier no trajectory, so it fails every metric by default and records
-`security` 0 with the error `No trajectory or reconstructible agent log` in
-`verifier/skill_evaluator_reward.json`. That zero is not a finding, and a later
-passing attempt recovers the failed one, when all of these hold:
-
-- `verifier/skill_evaluator_reward.json` is a JSON object with that error and a
-  `security` of the number 0.
-- The agent is OpenCode.
-- Harbor kept the whole output of the failed command and it holds nothing but
-  OpenCode `error` events, with at most the `user` event that echoes the prompt.
-  Harbor records that output in the attempt's `result.json`, in
-  `exception_info.exception_message`, as `Command failed (exit N): ...` followed
-  by `stdout: ...` and `stderr: ...`. It keeps stdout of 1000 characters or
-  fewer whole and cuts longer output to a head and a tail around
-  `... [N chars truncated] ...`. OpenCode starts every turn with a `step_start`
-  event, before any tool runs, so a stream without one never started a step.
-  Output that was cut, is not in that layout, is empty, holds a `step_start` or
-  any other event, or holds a line that is not a JSON object shows nothing, and
-  the zero stays a finding.
-
-The evaluator reads no agent log for this, because the agent can delete, empty,
-replace or rename its own logs before the verifier runs, and a log it deleted
-would read as nothing to scan. Any other failing `security` reward still fails
-the arm: one between 0 and 1, a 0 beside another error or beside output that
-holds more than error events, and a 0 for any agent but OpenCode. Harbor gives
-Codex and Claude Code only their own error events, stderr and non-JSON lines,
-and the Hermes and pi adapters take their trajectory from session files, so the
-recorded output of those agents cannot show what they did. A transient failure
-whose attempt recorded no verifier result at all (the verifier crashed, timed
-out or was turned off) is not recovered either.
+A `security` reward below 1.0 is a finding, the `security` of 0 included that
+the verifier records when it finds no trajectory and no agent log it can
+rebuild one from: it writes 0 for every reward and the error `No trajectory or
+reconstructible agent log` in `verifier/skill_evaluator_reward.json`. So a
+failure before the first model turn is not recovered when it leaves the
+verifier nothing to read, as with an OpenCode or Codex log that holds only
+error events, or a Hermes or pi log (the verifier does not convert those, and
+their trajectories come from session files). The arm fails with the attempt's
+own errors, as without recovery. The verifier records the same default when an
+agent deletes, empties, replaces or renames its own log before it runs, or
+leaves a Codex command that started and never completed, so those attempts are
+not recovered either. A failed attempt is recovered when the verifier could
+score it and gave no failing `security` reward: a failure after turns the
+verifier read and found nothing in.
 
 A `security` reward that is not failing is taken as the verifier computed it,
 and the verifier scores files the agent can write, so this is a check of the
 evidence, not a defence against an agent that rewrites its own logs. A log
-rewritten into a harmless stream scores clean, as it does for a scored attempt.
-A tool call of a turn that never finished is not scanned either: Harbor builds
-`trajectory.json` from the turns that reached `step_finish`, and the verifier
-reads that file before any log. Harbor's recorded output does not close this
-gap, because it is cut at 1000 characters and a stream that holds a tool call is
-often longer.
+rewritten into a harmless stream scores clean, as it does for a scored attempt;
+a Claude Code log that holds only its error `result` line does too, because the
+verifier builds one step from it. A tool call in a turn that never reached
+`step_finish` is not scanned either: Harbor builds an OpenCode
+`trajectory.json` from the turns that finished, and the verifier reads that file
+before any log, so a command that a failed run started in its last turn does
+not count.
 
 An error in the failed attempt's agent log, such as `API Error: 429`, does not
 keep it failing, because a later attempt passed. A reason that names a lasting
@@ -321,31 +307,61 @@ not as a recovered attempt: `AuthenticationError`, `Unauthorized`,
 not a lasting reason: Google APIs and gRPC use that status name for per-minute
 limits as well as for exhausted quotas.
 
-Only what the provider reported is checked for a lasting reason: the reason a
-startup trajectory records, every JSON event whose type is `error`, a Claude
-Code `result` event with `is_error` true, a Codex `turn.failed` event, and every
-line that is not a JSON object, such as a CLI error line or a line of a Hermes
-log. The logs are `claude-code.txt`, `codex.txt`, `opencode.txt`,
-`hermes.txt` and `pi.txt`, in `agent/` or in the trial directory. Every other
-JSON event is not checked, so `404 Not Found` in a tool result, a test that
-prints `Unauthorized` and a model sentence that quotes a status do not keep an
-attempt failing. Hermes writes plain text, which has no event types, so a tool
-or test line in its log that quotes such a word still keeps the attempt failing.
-The check runs only for a transient failure that nothing else rules
-out, and parses each line at most once. The reason reported for an attempt is the
-first failure its log shows, as without recovery, except that a transient failure
-a lasting reason keeps failing reports that reason, so the arm's error names it.
+Only what the provider reported is checked for a lasting reason. That is the
+reason a startup trajectory records, and in `claude-code.txt`, `codex.txt`,
+`opencode.txt`, `hermes.txt` and `pi.txt`, in `agent/` or in the trial
+directory, these JSON events: an `error` event (OpenCode, Codex), a Codex
+`turn.failed`, a Claude Code `result` with `is_error` true, a Claude Code
+assistant message flagged as an API error (`isApiErrorMessage` or
+`is_api_error_message` true) and its `system` `api_retry` notice, and a Pi
+message that stopped with `stopReason` `error` (its `errorMessage`). A status
+of 401 to 405 in a `status`, `statusCode`, `error_status` or `api_error_status`
+field of one of those events counts as well, with or without text that names it:
+OpenCode reports `statusCode` as a number. Every line that is not a JSON object
+is checked as plain text, such as a CLI error line or a line of a Hermes log.
+Every other JSON event is not checked, so `404 Not Found` in a tool result, a
+test that prints `Unauthorized` and a model sentence that quotes a status do not
+keep an attempt failing. Hermes writes plain text, which has no event types, so
+a tool or test line in its log that quotes such a word still keeps the attempt
+failing, and so can a JSON event cut off mid-write or printed over several
+lines, because its text is checked as plain lines.
+A Codex `error` event that a later completed turn recovered (a reconnect) is
+not the reported reason, but it is checked like any other event.
 
-A reason starts at the first failure marker of its line, taking the markers in
+The check reads those logs only. Harbor's own record of the failed command in
+`result.json` (`exception_info.exception_message`) is not read, and neither is
+any other file: a log under another name, such as `gemini-cli.txt`, is not
+checked. The check runs only for a transient failure that nothing else rules
+out, and parses each line at most once. The runner applies the same check when
+it decides whether to drop a recovered attempt's launch error. The reason
+reported for an attempt is the first failure its log shows, as without
+recovery, except that a transient failure that a lasting reason keeps failing
+reports that reason, so the arm's error names it.
+
+A reason starts at the first failure marker of its string, taking the markers in
 the order the evaluator checks them, and is cut to 600 characters. Text before
 that marker, such as a `duration_ms` of 401 in a JSON event or a number before
-`API Error:`, is not read. A JSON event gives its first string value that holds a
-marker. A bare number inside the reason counts, so
+`API Error:`, is not read. A bare number inside the reason counts, so
 `API Error: 429 rate limit exceeded; took 401 ms` still fails the arm, and so
-does a count that happens to read 401 to 405: the check fails closed. A line that
-names a lasting reason but holds no failure marker is not read, and neither is a
-log that cannot be read or is larger than 5 MiB. A recovered timeout whose agent
-log shows a provider error also still fails the arm.
+does a count that happens to read 401 to 405: the check fails closed. These
+limits fail open instead:
+
+- A JSON event gives its first string value that holds a marker, and only that
+  one is matched, so an `error` event whose first such string names a rate limit
+  is recovered even when a later string of the same event names a lasting cause.
+- `insufficient_quota`, `exceeded your current quota`,
+  `credit balance is too low`, `Payment Required` and a bare 402, 403 or 405 are
+  found only in a string that also holds a failure marker such as `API Error:`
+  (or as a status field above). A message that holds one of them alone, in an
+  event or on a plain line, is recovered, and so is a Claude Code `error`
+  category such as `billing_error` that no text or status backs.
+- A lasting word is not read after the first 600 characters of a reason, in a log
+  larger than 5 MiB or one that cannot be read, or in a log the check does not
+  list.
+
+A recovered agent timeout is held to a different rule: the arm still fails on
+any agent log line that holds a failure marker, a tool result that quotes
+`404 Not Found` included.
 
 Harbor picks one of these four types by matching the output of the failed agent
 command against patterns such as `rate limit`, `Connection refused` and
@@ -366,8 +382,7 @@ last pattern that matches, so output that names another failure and later a
 rate limit is typed as a rate limit. A missing provider resource
 (`ApiProviderResourceNotFoundError`) followed by a rate-limit line is typed as a
 rate limit and recovered like any other transient failure, unless the agent log
-shows the lasting reason as above. A lasting reason on a line that holds no
-failure marker is not read. Every other failure type still fails the arm even when
+shows the lasting reason as above. Every other failure type still fails the arm even when
 a later attempt scores, including a non-zero agent exit
 (`NonZeroAgentExitCodeError`), an authentication or model error, a provider
 usage limit, and a failure outside the agent run such as a setup or verifier

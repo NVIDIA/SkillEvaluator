@@ -82,6 +82,8 @@ def main():
     group.add_argument("--file", help="Path to a text file to analyze")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     args = parser.parse_args()
+    if args.file == "":
+        parser.error("argument --file: expected a file path")
 
     if args.file:
         path = Path(args.file)

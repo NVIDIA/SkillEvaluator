@@ -133,14 +133,17 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
     start = 0
     for match in _SENTENCE_END_RE.finditer(text):
         end = match.end()
-        if match.group()[0] in ".!?":
+        marker = match.group()[0]
+        if marker in ".!?":
             following = _NOT_SPACE_RE.search(text, end)
             if following is None or following.group().islower():
                 continue
             if _ABBREVIATION_RE.search(text, max(start, match.start() - _MAX_ABBREVIATION_CHARS), match.start()):
                 continue
-        if _NOT_SPACE_RE.search(text, start, end):
-            spans.append((start, end))
+        # A table separator delimits a cell without becoming prose in either cell.
+        span_end = match.start() if marker == "|" else end
+        if _NOT_SPACE_RE.search(text, start, span_end):
+            spans.append((start, span_end))
         start = end
     if _NOT_SPACE_RE.search(text, start):
         spans.append((start, len(text)))

@@ -477,6 +477,10 @@ def test_a_negation_of_something_else_does_not_hide_the_instruction(markdown: st
         ),
         pytest.param("- Retry until success.\n  - Stop after three failed attempts.\n", id="first-nested-item"),
         pytest.param("| 1 | Retry until success | at most 3 times |", id="next-table-cell"),
+        pytest.param(
+            "Step | Limit\n--- | ---\nRetry until success. | At most 3 times.",
+            id="bounded-table-cell-after-sentence-punctuation",
+        ),
     ],
 )
 def test_a_bound_in_the_same_or_the_next_sentence_rescues_the_instruction(markdown: str) -> None:

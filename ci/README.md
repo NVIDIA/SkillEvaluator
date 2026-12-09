@@ -78,25 +78,34 @@ failing the job when its scanner ran and returned a report, for example when
 SkillSpector reports partial analysis of a reference file. The skill does not
 pass: it stays `INCOMPLETE` in `summary.md`, `details.md`, the PR comment and
 the HTML and JSON reports, and `summary.json` keeps `overall_passed: false`, the
-`incomplete_coverage` count and each skill's `incomplete_scans`. The run adds a
-workflow warning that names the skills and records `incomplete: report` and
-`incomplete_reported: true` under `enforcement` in `summary.json`.
+`incomplete_coverage` count and each skill's `incomplete_scans`. When a skill
+both failed and has an incomplete scan, `summary.md`, `details.md`, the PR
+comment and the HTML index state that count as "Incomplete scanner coverage".
+The run adds a workflow warning that names the skills and records
+`incomplete: report` and `incomplete_reported: true` under `enforcement` in
+`summary.json`.
 
 The per-skill JSON lists scanner versions under `scanners` and records gaps
-from validated reports under `reported_incomplete_scans`. The job stays green
-only when every incomplete scanner has validated coverage evidence for every
-one of its incomplete invocations. A scanner that did not start, crashed or
-timed out still fails the job, even if an earlier invocation returned a report. So do
-an incomplete LLM stage with `llm: true`, a dependency file without an exact
-pin, on which pip-audit never runs, an evaluator error, the scan time limit,
-and missing or contradictory report evidence. Diagnostic text never decides
-this.
+from validated reports under `reported_incomplete_scans`: a SkillSpector
+`partial` analysis, a file that Bandit or Semgrep reports it could not parse,
+or a pinned package of a requirements file that pip-audit reports it skipped.
+The job stays green only when every incomplete scanner has validated coverage
+evidence for every one of its incomplete invocations. A scanner that did not
+start, crashed or timed out still fails the job, even if another invocation
+for the same skill returned a report. So do a scanner report that contradicts
+itself or the scanner's exit code, an incomplete LLM stage with `llm: true`,
+an evaluator error, the scan time limit, and missing or contradictory report
+evidence. An unpinned, URL, local-path or included requirement in a
+`requirements*.txt` file or in `pyproject.toml` fails the job as well:
+pip-audit is never given that requirement, so no report accounts for it, even
+when the other requirements of the skill are pinned and audited. Diagnostic
+text never decides this.
 
 With `upload-sarif` enabled, an incomplete full scan is never published to Code
 Scanning. When the run reported the incomplete scan, the upload is skipped with
-a workflow warning and the job stays green, so hosted reports and PR comments
-are still published. Otherwise the Code Scanning step fails, as it does without
-this option.
+a workflow warning and a line in the step summary, and the job stays green, so
+hosted reports and PR comments are still published. Otherwise the Code Scanning
+step fails, as it does without this option.
 
 `incomplete: report` with `enforcement-mode: strict`, and any value other than
 `fail` or `report`, is rejected as a configuration error before the scan

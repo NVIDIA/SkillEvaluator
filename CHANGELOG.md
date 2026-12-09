@@ -30,9 +30,11 @@ All notable changes to SkillEvaluator are documented in this file.
   report, such as a SkillSpector `partial` analysis. The skill stays
   `INCOMPLETE` in the step summary, PR comment, reports and `summary.json`,
   and the run emits a workflow warning naming the skills.
-  A scanner that did not start, crashed or timed out still blocks, as do an
-  incomplete LLM stage, a dependency file without an exact pin to audit,
-  evaluator errors, the scan time limit and missing or contradictory evidence.
+  A scanner that did not start, crashed or timed out still blocks, even when
+  another run of it on the same skill returned a report. So do an incomplete
+  LLM stage, a requirement that pip-audit is never given because it has no
+  exact pin, also beside pinned and audited ones, evaluator errors, the scan
+  time limit and missing or contradictory evidence.
   With `upload-sarif`, a reported incomplete full scan skips the Code Scanning
   upload with a warning; it is never published. `incomplete: report` with
   `enforcement-mode: strict`, or an unknown value, is a configuration error.
@@ -43,7 +45,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - JSON reports list `pip-audit` under a check's `scanners` once it has returned
   a report. Bandit, Semgrep and Gitleaks are now listed only after their report
-  could be read, not after a crash.
+  could be read, not after a crash. A check also lists under
+  `reported_incomplete_scans` each incomplete scan whose gaps all come from the
+  scanner's own validated report; the field is omitted when there is none.
 
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.

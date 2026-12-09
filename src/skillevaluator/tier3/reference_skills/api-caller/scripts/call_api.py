@@ -234,7 +234,11 @@ def main():
 
     # If using direct URL with params, add them to the query, before any #fragment
     if url and params and not args.spec:
-        url = join_url_path(url, "", query=_encode_query(params))
+        try:
+            url = join_url_path(url, "", query=_encode_query(params))
+        except ValueError as exc:
+            _print_json({"success": False, "error": f"Invalid input: {exc}"}, file=sys.stderr)
+            sys.exit(1)
 
     # If using OpenAPI spec
     if args.spec and args.operation:

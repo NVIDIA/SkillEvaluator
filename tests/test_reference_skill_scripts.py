@@ -179,6 +179,9 @@ def test_task_line_breaks_survive_persistence(
     [
         ("call_api", ("--url", "https://example.invalid", "--headers", "not-json"), "Invalid input"),
         ("call_api", (), "No URL provided"),
+        ("call_api", ("--url", "http://[::1/items", "--params", '{"limit": 5}'), "Invalid input: Invalid IPv6 URL"),
+        ("call_api", ("--url", "http://[::1/items", "--params", '{"limit": null}'), "Invalid input: Invalid IPv6 URL"),
+        ("call_api", ("--url", "http://[not-an-ip]/items", "--params", '{"limit": 5}'), "Invalid input"),
         ("parse_openapi", (), "Usage:"),
         ("tasks", ("add",), "Error: Content is required"),
         ("tasks", ("add", "--content", " \n "), "Error: Content is required"),
@@ -292,8 +295,14 @@ def test_call_api_keeps_caller_content_type_for_json_bodies(
 )
 @pytest.mark.parametrize(
     ("existing_query", "fragment"),
-    [("", ""), ("page=1", ""), ("", "#top"), ("page=1", "#top")],
-    ids=["bare-url", "url-with-query", "url-with-fragment", "url-with-query-and-fragment"],
+    [("", ""), ("page=1", ""), ("", "#top"), ("page=1", "#top"), ("", "#a?b")],
+    ids=[
+        "bare-url",
+        "url-with-query",
+        "url-with-fragment",
+        "url-with-query-and-fragment",
+        "url-with-question-mark-in-fragment",
+    ],
 )
 def test_call_api_encodes_json_query_values(
     params: dict[str, object],

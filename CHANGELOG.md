@@ -64,6 +64,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 3 verifier retries a judge reply that is cut off on its HTTP
+  providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
+  connection closes before the declared length or the chunked body is complete,
+  the status line cannot be read, or a reply with no declared length ends
+  inside its JSON (in a string or an escape, in `true`, `false`, `null`, or a
+  number, or before the closing brace). The retry stays within
+  `SKILL_EVAL_LLM_MAX_RETRIES` and the judge's time budget, and counts as one
+  retried request under `LLM_JUDGE_RETRY_POLICY=strict`. Such a reply used to
+  fail the judge at once and leave its condition unscored. A service that does
+  not answer in HTTP, such as another program on a mistyped port, is now
+  retried like a connection error before the judge fails. These calls also
+  read at most 2 MiB of a reply, failing the judge without a retry on a longer
+  one, and cut an error body at 2 MiB. Bedrock and the RAGAS scorer use their
+  own clients and are unchanged.
+- The Tier 3 verifier keeps the text of a 400 or 422 reply after it checks the
+  reply for a rejected response schema. A judge call that sends a response
+  schema now shows the provider's message instead of `HTTP 400: Bad Request`,
+  and an "invalid model" or "model not found" answer moves it to the next
+  configured fallback model, as it already did for a call without a schema.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer
@@ -72,6 +91,52 @@ All notable changes to SkillEvaluator are documented in this file.
   two or more fenced case arrays, even identical ones, is now treated as
   ambiguous instead of using the first one, so it falls back like any other
   unusable reply. A reply with no single clear JSON value still fails as before.
+- The Tier 1 PII check reads `.csv` and `.tsv` files in any letter case
+  (`A.CSV`), which it skipped, so a skill that bundles a contact list of emails
+  or phone numbers could pass. A row that starts with `#` or `//` is scanned.
+  Only the card and phone checks read the header (the first record): a
+  card-shaped or phone-shaped number is not reported when every column that
+  holds it has a header with a timestamp or digest word and no payment word
+  (`timestamp_utc`, `epoch`, `sha256sum`), so epoch-microsecond timestamps under
+  such a header are not reported as card numbers. The word counts inside a
+  longer one, so `hashtag` and `unix_user` are such headers too. Other headers,
+  such as `id`, `ts` or `time_us`, are not recognized. A header is not used for
+  a quoted field that spans lines, a row of another width or over 65,536
+  characters, a file with one column unless its header is a single word, or the
+  rows after the first blank row. A header cell that holds `;`, `|` or a tab,
+  also when it is quoted, is not read as a timestamp or digest word in a `.csv`
+  or a `.tsv`, and neither is a cell that holds a comma in a `.tsv`, because the
+  cell shows a table in another delimiter. A comma in a `.tsv` header is a
+  trade-off: `Timestamp (UTC, microseconds)` is not a timestamp header there, so
+  a card number or phone number under it is reported; write it without the comma
+  or accept the values with `--pii-waivers`. A table in any other delimiter,
+  such as a colon or spaces, reads as one column, whose header counts only as a
+  single word. In a `.csv`, when a name in its header holds a comma
+  (`Last, First:Timestamp:Account`), it reads as two columns, and a number under
+  the timestamp or digest word is not reported; so is one under a label that the
+  comma in a name of a table split on `;`, `|` or a tab leaves in a cell of its
+  own (`Account;Name, Timestamp`). In a `.tsv` those headers read as one column,
+  so such a number is reported. A payment word such as `card` counts also inside
+  a longer word (`creditcard_hash`), and `cc` and `pan` count as whole words
+  (`panHash`). In a row whose columns are known, a phrase such as `https://`,
+  `Copyright` or `example` hides a value only when it is in the same cell, and a
+  match that joins tab-separated cells is read cell by cell: four adjacent
+  four-digit cells of a `.tsv` are not read as a card number, and a card or
+  phone number in its own cell is reported also next to a cell of digits, but
+  one written across cells is not found (a `.txt` file reports it). A row whose
+  columns are not known is read as one line. A signed fraction such as `+0.3741`
+  is not a phone number; `+3477` and `+1.2345` are still reported. A skill that
+  ships a table of numbers under an unrecognized header can fail Tier 1; accept
+  a reviewed value with `--pii-waivers`, which covers one value at one place.
+- The Tier 1 PII check reads a row of many decimal columns, such as an embedding
+  matrix, in time proportional to its length, in any scanned file type, also
+  when the row, the two lines before it or the file name hold a soft cue such as
+  `location` or `address`. The cue rules decide which rows are reported as GPS
+  coordinates, however long they take to scan, so an embedding table whose text
+  column says `office` or `address` can have GPS findings in the rows with those
+  words and in the two rows after them, unless the row holds a phrase or label
+  that the GPS check excepts, such as `version`, `Timestamp`, `vector` or
+  `scale`.
 - `create-eval-dataset` template generation reads an EVAL.md heading whose
   subject is notes, such as `## Prompt notes`, `## Scenario notes` or
   `## Notes on prompts`, as notes instead of questions or behaviors, so a note
@@ -307,6 +372,21 @@ All notable changes to SkillEvaluator are documented in this file.
   lowering a finding that Bandit rates HIGH to `medium`. Each Bandit finding
   records Bandit's confidence as `bandit_confidence` in its metadata, and a
   MEDIUM finding that fails the check also records `fail_on_medium: true`.
+
+### Documentation
+
+- The CI guide says how to require that a tier ran: `validate --tiers 1,2`
+  without an embedding provider exits `0` with Tier 2 skipped, even with
+  `--block-on-dedup`, and that a check of the saved reports cannot show that
+  Tier 3 executed, which takes `--block-on-agent-eval`. The Tier 2 pages list
+  which checks `validate` runs for a skill, a folder of skills and a bundle.
+  The Tier 3 pages explain the four Harbor timeouts, the judge time budget and
+  where Harbor stages its tasks and jobs. The Metrics Reference says where
+  `token_efficiency` is written, and the agent pages name the default agent for
+  every provider. The Tier 1 reference describes the code-integrity rules and
+  the "Plugin static checks" section, and the custom-grader pages list all 22
+  reserved metric names and point benchmark conversion at the bundled
+  `create-custom-grader` skill.
 
 ## 1.4.0 - 2026-12-02
 

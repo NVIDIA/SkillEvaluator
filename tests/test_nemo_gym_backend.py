@@ -2418,8 +2418,7 @@ def test_gym_run_masks_launch_credentials_and_their_json_forms_in_the_text_of_a_
     if stage != "credential refresh":
         values.append(token)  # the token exists only once the refresh has succeeded
     forms = list(dict.fromkeys(form for value in values for form in _json_forms(value)))
-    short = [short_user, short_password, f"{short_user}:{short_password}"]
-    quoted = [*forms, *short]
+    quoted = [*forms, short_user, short_password, f"{short_user}:{short_password}"]
     failure = f"SERVICE_KEY approved; failed with {', '.join(quoted)}; mode on; {short_user}x"
     masked = f"SERVICE_KEY approved; failed with {', '.join(['<redacted>'] * len(quoted))}; mode on; {short_user}x"
 
@@ -2438,9 +2437,8 @@ def test_gym_run_masks_launch_credentials_and_their_json_forms_in_the_text_of_a_
     result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1, progress_reporter=reporter)
     reporter.close()
 
-    published_texts = _published_gym_texts(Path(result["run_dir"]), result)
+    published_texts = {**_published_gym_texts(Path(result["run_dir"]), result), "console": console.getvalue()}
     assert {"result.json", "report.html", "summary.json"} <= {Path(name).name for name in published_texts}
-    published_texts["console"] = console.getvalue()
     leaked = [name for name, text in published_texts.items() if any(form in text for form in forms)]
     assert leaked == []
     # The text keeps its words, and so do the names. The warning of a run that could not be stopped holds it too.

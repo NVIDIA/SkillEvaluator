@@ -1457,7 +1457,6 @@ _QUOTING_FAILURE = (
     f"request failed with {' and '.join(_QUOTED_VALUES)}"
 )
 _MARKER = re.compile(r"\u241f?<[^>]*>\u241f?")  # a masked value, with or without the separators around the label
-# The failure as the result shows it: each value in each form reads as the marker, the names and the words stay.
 _SHOWN = (
     f"{_APPROVED_NAMES} approved; debug: SERVICE_API_TOKEN=<M>; "
     f"request failed with {' and '.join(['<M>'] * len(_QUOTED_VALUES))}"
@@ -1566,8 +1565,7 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
     assert [
         name for name, text in texts.items() if any(value in text for value in (*_QUOTED_VALUES, _UNKNOWN_VALUE))
     ] == []
-    # The error that the result lists keeps its words. The launcher and the preflight leave the variable that lists
-    # the names out of what they mask, so the names stay readable and `NAME=value` keeps its key-shape mask.
+    # The launcher and the preflight leave the names out of what they mask, so `NAME=value` keeps its key-shape mask.
     (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
     assert _MARKER.sub("<M>", error) == f"{error_prefix}{_SHOWN}"
     persisted = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))

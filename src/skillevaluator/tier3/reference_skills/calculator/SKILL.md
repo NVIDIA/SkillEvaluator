@@ -59,6 +59,7 @@ For conversions:
 - Unit conversions are limited to: celsius/fahrenheit, miles/km, kg/lbs, meters/feet.
 - Arithmetic results are limited to 1000 decimal digits for whole-number math, and to the floating-point range (about 1.8e308) when a division or a decimal number is involved; larger, infinite, or non-real arithmetic results return an error. These limits apply to intermediate values as well as the final result, so an expression with a small final value can still be rejected: `10**1000 - 10**1000` returns `Error: result is too large` because each power has 1001 digits.
 - Conversions and percentages work in floating point: a number or result beyond about 1.8e308 returns an error.
+- A decimal result of 1e16 or more prints every digit only when it is exact (`2**64 / 2` gives `Result: 9223372036854775808`). When a decimal number or a division rounded it, it prints in exponent form with at most 17 significant digits: `1e23` gives `Result: 1e+23` and `12345678901234567890 / 10` gives `Result: 1.2345678901234568e+18`.
 
 ## Troubleshooting
 

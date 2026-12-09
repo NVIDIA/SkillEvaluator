@@ -771,13 +771,21 @@ def _skillspector_operator_env(environ: Mapping[str, str]) -> dict[str, str]:
 
 
 def _skillspector_absolute_path_env(child_env: Mapping[str, str]) -> dict[str, str]:
-    """Return *child_env* with relative path-valued variables resolved against the current directory."""
+    """Return *child_env* with relative path-valued variables resolved against the current directory.
+
+    A value that starts with ``~`` or holds ``$`` is left alone: its reader
+    expands it (the AWS SDK does for its config and credentials files), and a
+    directory prefix would break that.
+    """
     resolved = dict(child_env)
     for name in _SKILLSPECTOR_PATH_ENV_NAMES & resolved.keys():
         # OpenSSL reads SSL_CERT_DIR as a list of directories.
         parts = resolved[name].split(os.pathsep) if name == "SSL_CERT_DIR" else [resolved[name]]
         resolved[name] = os.pathsep.join(
-            part if not part or Path(part).is_absolute() else str(Path.cwd() / part) for part in parts
+            part
+            if not part or Path(part).is_absolute() or part.startswith("~") or "$" in part
+            else str(Path.cwd() / part)
+            for part in parts
         )
     return resolved
 
@@ -794,18 +802,62 @@ def _skillspector_uv_data_env(child_env: Mapping[str, str], cwd: Path) -> dict[s
     uv = Tools.skillspector.path
     if uv is None:
         return {}
+    if not Path(uv).is_absolute():
+        # The query runs in *cwd*, so name uv from here, as the scanner launch does.
+        uv = str(Path.cwd() / uv)
     without = {name: value for name, value in child_env.items() if name != "XDG_DATA_HOME"}
     return skillspector_uv_directory_env(uv, without, cwd)
 
 
-def _inside_scanned_tree(path: str | Path, roots: Iterable[Path], *, include_self: bool = False) -> bool:
-    """Whether *path*, as named or with symbolic links resolved, lies inside one of *roots*.
+_MAX_SYMLINK_HOPS = 64
 
-    A path that cannot be resolved counts as inside, so the caller fails closed.
+
+def _symlink_hops(path: Path) -> list[Path]:
+    """Return each symbolic link the absolute *path* passes through, then where it ends.
+
+    Raises ``OSError`` when a link cannot be read and ``RuntimeError`` when the
+    chain does not end.
+    """
+    hops: list[Path] = []
+    current = Path(path.anchor)
+    pending = list(path.parts[1:])
+    followed = 0
+    while pending:
+        part = pending.pop(0)
+        if part == os.curdir:
+            continue
+        if part == os.pardir:
+            current = current.parent
+            continue
+        candidate = current / part
+        if not candidate.is_symlink():
+            current = candidate
+            continue
+        followed += 1
+        if followed > _MAX_SYMLINK_HOPS:
+            raise RuntimeError(f"too many symbolic links in {path}")
+        hops.append(candidate)
+        target = candidate.readlink()
+        if target.is_absolute():
+            current = Path(target.anchor)
+            pending = [*target.parts[1:], *pending]
+        else:
+            pending = [*target.parts, *pending]
+    hops.append(current)
+    return hops
+
+
+def _inside_scanned_tree(path: str | Path, roots: Iterable[Path], *, include_self: bool = False) -> bool:
+    """Whether *path* lies inside one of *roots*: as named, resolved, or at any link on the way.
+
+    A link that sits in a scanned tree decides where the path ends, even when
+    it ends outside. A path that cannot be resolved counts as inside, so the
+    caller fails closed.
     """
     roots = tuple(roots)
     try:
-        locations = dict.fromkeys((Path(path).absolute(), Path(path).resolve()))
+        named = Path(path).absolute()
+        locations = dict.fromkeys((named, *_symlink_hops(named), named.resolve()))
     except (OSError, RuntimeError):
         return True
     for location in locations:
@@ -4113,9 +4165,14 @@ class SecurityValidator(ValidatorBase):
                 staged.cleanup()
 
     def _scanned_roots(self, scan_root: Path, original_root: Path | None) -> list[Path]:
-        """The directories under review: the scanned tree, its original and the target they belong to."""
+        """The directories under review: the scanned tree, its original and the target they belong to.
+
+        A scan of one file reviews the directory that holds it: whoever wrote
+        the file could have written its neighbours.
+        """
         roots = (scan_root, original_root, self.target_root, self._scan_target_root, self.skillspector_reference_root)
-        return [root for root in dict.fromkeys(roots) if root is not None]
+        directories = (root if root.is_dir() else root.parent for root in roots if root is not None)
+        return list(dict.fromkeys(directories))
 
     def _run_skillspector_once(
         self,
@@ -4160,10 +4217,12 @@ class SecurityValidator(ValidatorBase):
         timeout = _skillspector_timeout_seconds()
         result.metadata["skillspector_timeout_seconds"] = timeout
         if use_llm:
-            # The LLM providers act on the text of an untrusted skill, and an
-            # agent CLI reads project settings from the directory it starts
-            # in. The stage therefore never starts in the caller's directory,
-            # which is often the scanned skill or a repository that holds it.
+            # The LLM providers act on the text of an untrusted skill.
+            # SkillSpector starts each model call in a directory of its own,
+            # but it checks the agent CLI's login and looks the CLI up from
+            # the directory SkillSpector itself starts in. The stage therefore
+            # never starts in the caller's directory, which is often the
+            # scanned skill or a repository that holds it.
             try:
                 workdir = tempfile.TemporaryDirectory(prefix="skillspector-llm-", ignore_cleanup_errors=True)
             except OSError as exc:

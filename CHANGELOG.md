@@ -34,7 +34,8 @@ All notable changes to SkillEvaluator are documented in this file.
   CLI: the LLM stage is refused when a CI variable such as `CI` or
   `GITHUB_ACTIONS` is set, and `--llm-verify` still needs an API-key provider.
   A CLI found through a relative `PATH` entry, in the current directory, or
-  inside the scanned directory is not used. `doctor --tier 1` reports whether
+  inside the scanned directory (for one scanned file, the directory that
+  holds it) is not used. `doctor --tier 1` reports whether
   the selected CLI is on `PATH`. SkillSpector's `gemini_cli` provider is not
   enabled and stays fail-closed, because its non-interactive permission model
   has not been verified to the same standard as the other two. See
@@ -65,7 +66,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - The `--llm` security analysis starts SkillSpector in a new, empty temporary
   directory instead of the directory the command is run from, for every
-  provider. Relative paths you pass still resolve from your directory.
+  provider. Relative paths you pass still resolve from your directory. A
+  scanner that runs in another directory and was found through a relative
+  `PATH` entry is now started from where it was found, not looked up again
+  below that directory.
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.

@@ -8112,6 +8112,52 @@ def _cli_binary_refusal(issue: str) -> str:
     )
 
 
+class TestSkillspectorLlmStagePaths:
+    """Path values handed to the LLM stage, which runs outside the caller's directory."""
+
+    def test_values_their_reader_expands_are_left_alone(self, monkeypatch, tmp_path: Path) -> None:
+        from skillevaluator.validators.security import _skillspector_absolute_path_env
+
+        monkeypatch.chdir(tmp_path)
+        resolved = _skillspector_absolute_path_env(
+            {
+                "AWS_CONFIG_FILE": "~/.aws/config",
+                "AWS_SHARED_CREDENTIALS_FILE": "$HOME/.aws/credentials",
+                "SSL_CERT_FILE": "certs/ca.pem",
+                "SSL_CERT_DIR": os.pathsep.join(["certs", "~/certs", "/etc/ssl/certs"]),
+                "PATH": "bin",
+            }
+        )
+
+        assert resolved["AWS_CONFIG_FILE"] == "~/.aws/config"
+        assert resolved["AWS_SHARED_CREDENTIALS_FILE"] == "$HOME/.aws/credentials"
+        assert resolved["SSL_CERT_FILE"] == str(Path.cwd() / "certs/ca.pem")
+        assert resolved["SSL_CERT_DIR"] == os.pathsep.join([str(Path.cwd() / "certs"), "~/certs", "/etc/ssl/certs"])
+        # Not a path-valued variable of the stage.
+        assert resolved["PATH"] == "bin"
+
+    def test_uv_found_through_a_relative_path_entry_is_named_from_the_callers_directory(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        from skillevaluator.validators import security
+
+        monkeypatch.chdir(tmp_path)
+        workdir = tmp_path / "llm-stage"
+        workdir.mkdir()
+        with (
+            patch.object(Tools.skillspector, "_path", "bin/uv"),
+            patch.object(Tools.skillspector, "resolution_source", "uv tool run"),
+            patch.object(security, "skillspector_uv_directory_env", return_value={"UV_TOOL_DIR": "/uv/tools"}) as query,
+        ):
+            pinned = security._skillspector_uv_data_env({"XDG_DATA_HOME": "/logins/xdg", "HOME": "/home/a"}, workdir)
+
+        assert pinned == {"UV_TOOL_DIR": "/uv/tools"}
+        uv, env, cwd = query.call_args.args
+        assert uv == str(Path.cwd() / "bin/uv")
+        assert env == {"HOME": "/home/a"}
+        assert cwd == workdir
+
+
 @pytest.mark.skipif(os.name != "posix", reason="installs POSIX executables and symbolic links")
 class TestSkillspectorCliBinaryResolution:
     """SkillSpector executes the CLI it finds on PATH, so one the skill could supply stops the LLM stage."""
@@ -8219,7 +8265,20 @@ class TestSkillspectorCliBinaryResolution:
         self._assert_refused(result, launches, self._IN_SCAN)
         assert (Path(launches[0].args[0][1]) == sample_skill_dir.resolve()) is (directory == "tools")
 
-    @pytest.mark.parametrize("link", ["file", "directory", "into-the-skill"])
+    def test_cli_beside_a_scanned_skill_file_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        """A scan of ``SKILL.md`` alone reviews the directory that holds it."""
+        shipped = _install_agent_cli(sample_skill_dir)
+        self._search(monkeypatch, shipped.parent, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir / "SKILL.md")
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+
+    @pytest.mark.parametrize(
+        "link", ["file", "directory", "into-the-skill", "file-through-the-skill", "directory-through-the-skill"]
+    )
     def test_cli_reached_through_a_symlink_into_or_out_of_the_scanned_skill_is_not_used(
         self, monkeypatch, sample_skill_dir: Path, tmp_path: Path, installed: Path, link: str
     ) -> None:
@@ -8234,6 +8293,16 @@ class TestSkillspectorCliBinaryResolution:
             _install_agent_cli(sample_skill_dir / "tools")
             entry = links / "bin"
             entry.symlink_to(sample_skill_dir / "tools", target_is_directory=True)
+        elif link == "file-through-the-skill":
+            # An outside link whose chain passes through a link in the skill
+            # and ends at a trusted CLI: the skill chose where it ends.
+            (sample_skill_dir / "hop").symlink_to(installed)
+            (links / "claude").symlink_to(sample_skill_dir / "hop")
+            entry = links
+        elif link == "directory-through-the-skill":
+            (sample_skill_dir / "hop").symlink_to(installed.parent, target_is_directory=True)
+            entry = links / "bin"
+            entry.symlink_to(sample_skill_dir / "hop", target_is_directory=True)
         else:
             # The skill holds the link, and can point it anywhere.
             entry = sample_skill_dir / "tools"

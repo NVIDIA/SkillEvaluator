@@ -410,6 +410,7 @@ def test_min_score_outside_0_to_100_is_a_usage_error(pytester: pytest.Pytester, 
 
 
 def test_duplicate_skill_directory_names_get_distinct_ids(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\n")
     _write_skill(pytester.path / "a", "demo")
     _write_skill(pytester.path / "b", "demo")
 

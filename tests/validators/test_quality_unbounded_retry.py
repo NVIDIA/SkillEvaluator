@@ -149,7 +149,7 @@ def test_issue_hazard_rows_are_reported_when_the_rule_is_enabled(tmp_path: Path,
     result = _validate(skill_dir, tmp_path)
 
     [finding] = _unbounded_findings(result)
-    assert finding.message == f'{MESSAGE}: "{quoted}" on line {INSTRUCTION_LINE}'
+    assert finding.message == f'{MESSAGE}: "{quoted}"'
     assert finding.suggestion == SUGGESTION
     assert finding.line_number == INSTRUCTION_LINE
     assert finding.check_name == "quality_reliability"
@@ -215,7 +215,7 @@ def test_enabled_rule_changes_only_the_reliability_score(tmp_path: Path) -> None
         "issues": [
             {
                 "severity": "info",
-                "message": f'{MESSAGE}: "Retry until success" on line {INSTRUCTION_LINE}',
+                "message": f'{MESSAGE}: "Retry until success"',
                 "suggestion": SUGGESTION,
                 "deduction": 5,
                 "line_number": INSTRUCTION_LINE,
@@ -759,27 +759,82 @@ def test_several_instructions_give_one_finding_and_one_deduction(tmp_path: Path)
     result = _validate(skill_dir, tmp_path)
 
     [finding] = _unbounded_findings(result)
-    assert finding.message == f'{MESSAGE}: "Retry until success" on line 12 (also line 14)'
+    assert finding.message == f'{MESSAGE}: "Retry until success" \u2014 2 occurrences (lines 12, 14)'
     assert finding.line_number == 12
+    manifest = str(skill_dir / "SKILL.md")
+    assert finding.metadata == {
+        "dimension": "reliability",
+        "deduction": 5,
+        "occurrences": [{"file": manifest, "line": 12}, {"file": manifest, "line": 14}],
+    }
     assert _reliability(result)["score"] == 95.0
     assert _reliability(result)["issues_count"] == 1
 
 
-def test_finding_names_at_most_three_further_lines(tmp_path: Path) -> None:
-    steps = "\n".join(f"{number}. Poll the queue forever." for number in range(1, 7))
+def test_finding_names_at_most_ten_lines_and_lists_every_line(tmp_path: Path) -> None:
+    steps = "\n".join(f"{number}. Poll the queue forever." for number in range(1, 13))
     skill_dir = _write_skill(tmp_path, steps)
 
     [finding] = _unbounded_findings(_validate(skill_dir, tmp_path))
 
-    assert finding.message == f'{MESSAGE}: "Poll the queue forever" on line 12 (also lines 13, 14, 15 and 2 more)'
+    assert finding.message == (
+        f'{MESSAGE}: "Poll the queue forever" \u2014 12 occurrences '
+        "(lines 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, \u2026)"
+    )
+    assert [occurrence["line"] for occurrence in finding.metadata["occurrences"]] == list(range(12, 24))
 
 
-def test_two_instructions_on_one_line_name_the_line_once(tmp_path: Path) -> None:
+def test_two_instructions_on_one_line_count_the_line_once(tmp_path: Path) -> None:
     skill_dir = _write_skill(tmp_path, "1. Retry until success. Count the words. Loop forever.\n2. Report the count.")
 
     [finding] = _unbounded_findings(_validate(skill_dir, tmp_path))
 
-    assert finding.message == f'{MESSAGE}: "Retry until success" on line 12'
+    assert finding.message == f'{MESSAGE}: "Retry until success"'
+    assert finding.line_number == 12
+    assert "occurrences" not in finding.metadata
+
+
+@pytest.mark.parametrize(
+    "instructions",
+    [
+        pytest.param("1. Retry until success.\n2. Count the words.", id="one-line"),
+        pytest.param("1. Retry until success.\n2. Count the words.\n3. Loop forever.", id="several-lines"),
+    ],
+)
+def test_finding_id_is_the_same_when_only_the_lines_move(tmp_path: Path, instructions: str) -> None:
+    """A paragraph added above the instruction moves its line and nothing else."""
+    (tmp_path / "before").mkdir()
+    (tmp_path / "after").mkdir()
+    before_dir = _write_skill(tmp_path / "before", instructions)
+    after_dir = _write_skill(tmp_path / "after", instructions)
+    manifest = after_dir / "SKILL.md"
+    moved = manifest.read_text(encoding="utf-8").replace(
+        "## Instructions\n", "A note for the reader.\n\nAnother note.\n\n## Instructions\n"
+    )
+    manifest.write_text(moved, encoding="utf-8")
+
+    [before] = _unbounded_findings(_validate(before_dir, tmp_path))
+    [after] = _unbounded_findings(_validate(after_dir, tmp_path))
+
+    assert (before.line_number, after.line_number) == (12, 16)
+    assert before.finding_id == after.finding_id
+    # The place is part of the occurrence, so that id does change.
+    assert before.occurrence_id != after.occurrence_id
+    # A second instruction changes the line list, not the id either.
+    if "occurrences" in before.metadata:
+        [single] = _unbounded_findings(
+            _validate(_write_skill(tmp_path, "1. Retry until success.\n2. Count the words."), tmp_path)
+        )
+        assert single.finding_id == before.finding_id
+
+
+def test_finding_id_changes_with_the_quoted_instruction(tmp_path: Path) -> None:
+    (tmp_path / "retry").mkdir()
+    (tmp_path / "loop").mkdir()
+    [retry] = _unbounded_findings(_validate(_write_skill(tmp_path / "retry", "1. Retry until success."), tmp_path))
+    [loop] = _unbounded_findings(_validate(_write_skill(tmp_path / "loop", "1. Loop forever."), tmp_path))
+
+    assert retry.finding_id != loop.finding_id
 
 
 def test_quoted_instruction_is_a_bounded_single_line(tmp_path: Path) -> None:
@@ -788,7 +843,7 @@ def test_quoted_instruction_is_a_bounded_single_line(tmp_path: Path) -> None:
 
     [finding] = _unbounded_findings(_validate(skill_dir, tmp_path))
 
-    quoted = finding.message.removeprefix(f'{MESSAGE}: "').removesuffix('" on line 12')
+    quoted = finding.message.removeprefix(f'{MESSAGE}: "').removesuffix('"')
     assert quoted.startswith("Retry the upload of the very large archive")
     assert quoted.endswith("...<truncated>")
     assert len(quoted) == 80
@@ -804,7 +859,7 @@ def test_quoted_instruction_has_no_terminal_controls_or_credentials(tmp_path: Pa
 
     [finding] = _unbounded_findings(_validate(skill_dir, tmp_path))
 
-    assert finding.message == f'{MESSAGE}: "Retry the call with token=<redacted> until success" on line 12'
+    assert finding.message == f'{MESSAGE}: "Retry the call with token=<redacted> until success"'
 
 
 def test_folder_run_reports_each_skill_separately(tmp_path: Path) -> None:
@@ -859,8 +914,12 @@ def test_custom_terms_replace_the_packaged_list(tmp_path: Path) -> None:
     packaged = _unbounded_findings(_validate(skill_dir, tmp_path))
     custom = _unbounded_findings(_validate(skill_dir, tmp_path, _config(terms='["until the tests pass"]')))
 
-    assert [finding.message for finding in packaged] == [f'{MESSAGE}: "Retry until success" on line 12']
-    assert [finding.message for finding in custom] == [f'{MESSAGE}: "Repeat until the tests pass" on line 13']
+    assert [(finding.message, finding.line_number) for finding in packaged] == [
+        (f'{MESSAGE}: "Retry until success"', 12)
+    ]
+    assert [(finding.message, finding.line_number) for finding in custom] == [
+        (f'{MESSAGE}: "Repeat until the tests pass"', 13)
+    ]
 
 
 def test_custom_actions_bounds_and_negations_replace_the_packaged_lists(tmp_path: Path) -> None:
@@ -873,16 +932,16 @@ def test_custom_actions_bounds_and_negations_replace_the_packaged_lists(tmp_path
         "5. Never retry forever.",
     )
 
-    def lines(config: str) -> list[str]:
-        return [
-            finding.message.split(" on ", 1)[1]
-            for finding in _unbounded_findings(_validate(skill_dir, tmp_path, config))
-        ]
+    def lines(config: str) -> list[int]:
+        [finding] = _unbounded_findings(_validate(skill_dir, tmp_path, config))
+        listed = [occurrence["line"] for occurrence in finding.metadata.get("occurrences", [])]
+        assert finding.line_number == (listed[0] if listed else finding.line_number)
+        return listed or [finding.line_number]
 
-    assert lines(ENABLED) == ["line 14 (also line 15)"]
-    assert lines(_config(actions="[refetch]")) == ["line 12"]
-    assert lines(_config(bounds="[tuesdays]")) == ["line 13 (also line 15)"]
-    assert lines(_config(negations="[hopefully]")) == ["line 14 (also line 16)"]
+    assert lines(ENABLED) == [14, 15]
+    assert lines(_config(actions="[refetch]")) == [12]
+    assert lines(_config(bounds="[tuesdays]")) == [13, 15]
+    assert lines(_config(negations="[hopefully]")) == [14, 16]
 
 
 def test_custom_message_suggestion_and_points_are_used(tmp_path: Path) -> None:
@@ -895,7 +954,8 @@ def test_custom_message_suggestion_and_points_are_used(tmp_path: Path) -> None:
     result = _validate(skill_dir, tmp_path, config)
 
     [finding] = [finding for finding in result.findings if finding.message.startswith("Open-ended loop")]
-    assert finding.message == f'Open-ended loop: "Continue indefinitely" on line {INSTRUCTION_LINE}'
+    assert finding.message == 'Open-ended loop: "Continue indefinitely"'
+    assert finding.line_number == INSTRUCTION_LINE
     assert finding.suggestion == "Add a stop condition"
     assert _reliability(result)["score"] == 97.5
 
@@ -934,12 +994,50 @@ def test_quality_check_reports_the_rule_only_with_a_custom_quality_config(
 
     assert not any(finding["message"].startswith(MESSAGE) for finding in packaged)
     [reported] = [finding for finding in custom if finding["message"].startswith(MESSAGE)]
-    assert reported["message"] == f'{MESSAGE}: "Retry until success" on line {INSTRUCTION_LINE}'
+    assert reported["message"] == f'{MESSAGE}: "Retry until success"'
     assert reported["severity"] == "low"
     assert reported["line_number"] == INSTRUCTION_LINE
     assert reported["suggestion"] == SUGGESTION
     # Every other finding is the same with and without the rule.
     assert [finding for finding in custom if finding is not reported] == packaged
+
+
+def test_every_report_format_shows_the_lines_of_the_instructions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lines are no longer in the finding's identity, and every report still shows them."""
+    _write_skill(tmp_path, "1. Retry until success.\n2. Count the words.\n3. Loop forever.")
+    (tmp_path / "quality.yaml").write_text(ENABLED, encoding="utf-8")
+    private_state = tmp_path / "private-state"
+    private_state.mkdir(mode=0o700)
+    monkeypatch.setenv("SKILLEVALUATOR_OUTPUT_PROVENANCE_KEY_FILE", str(private_state / "key"))
+    monkeypatch.chdir(tmp_path)
+
+    formats = "cli,json,markdown,html,sarif,junit"
+    result = CliRunner().invoke(
+        cli, ["quality-check", "word-count", "--quality-config", "quality.yaml", "--output-dir", "out", "-r", formats]
+    )
+
+    assert result.exit_code == 0, result.output
+    first_line, all_lines = "SKILL.md:12", "2 occurrences (lines 12, 14)"
+    reports = {
+        # The terminal wraps long lines, so compare without the whitespace.
+        "terminal": "".join(result.output.split()),
+        "markdown": (tmp_path / "out" / "skillevaluator-quality.md").read_text(encoding="utf-8"),
+        "html": (tmp_path / "out" / "skillevaluator-quality.html").read_text(encoding="utf-8"),
+        "junit": (tmp_path / "out" / "skillevaluator-quality.junit.xml").read_text(encoding="utf-8"),
+    }
+    for name, text in reports.items():
+        assert first_line in text, name
+        assert (all_lines.replace(" ", "") if name == "terminal" else all_lines) in text, name
+    sarif = json.loads((tmp_path / "out" / "skillevaluator-quality.sarif.json").read_text(encoding="utf-8"))
+    [reported] = [item for item in sarif["runs"][0]["results"] if item["message"]["text"].startswith(MESSAGE)]
+    assert reported["message"]["text"].endswith(all_lines)
+    assert reported["locations"][0]["physicalLocation"]["region"]["startLine"] == 12
+    report = json.loads((tmp_path / "out" / "skillevaluator-quality.json").read_text(encoding="utf-8"))
+    [finding] = [item for entry in report["results"] for item in entry["findings"] if MESSAGE in item["message"]]
+    assert finding["line_number"] == 12
+    assert [occurrence["line"] for occurrence in finding["metadata"]["occurrences"]] == [12, 14]
 
 
 # ---------------------------------------------------------------------------

@@ -57,6 +57,7 @@ from skillevaluator.validators.unbounded_retry import (
     UnboundedRetryPatterns,
     describe_unbounded_retries,
     find_unbounded_retries,
+    unbounded_retry_lines,
 )
 
 logger = get_logger(__name__)
@@ -553,6 +554,11 @@ class QualityScoreValidator(ValidatorBase):
         # Convert quality issues into SkillEvaluator Findings
         for qi in qs.all_issues:
             sev_map = {"error": Severity.HIGH, "warning": Severity.MEDIUM, "info": Severity.LOW}
+            metadata: dict = {"dimension": qi.dimension, "deduction": qi.deduction}
+            if len(qi.occurrence_lines) > 1:
+                # The form in which the PII check lists the places of one finding: reports give
+                # each place its own occurrence id, and the finding id leaves all of them out.
+                metadata["occurrences"] = [{"file": str(manifest), "line": line} for line in qi.occurrence_lines]
             result.add_finding(
                 Finding(
                     category="QUALITY",
@@ -562,7 +568,7 @@ class QualityScoreValidator(ValidatorBase):
                     file_path=str(manifest),
                     line_number=qi.line_number,
                     suggestion=qi.suggestion,
-                    metadata={"dimension": qi.dimension, "deduction": qi.deduction},
+                    metadata=metadata,
                 )
             )
 
@@ -928,6 +934,7 @@ class QualityScoreValidator(ValidatorBase):
                     f"{unbounded['message']}: {describe_unbounded_retries(found)}",
                     unbounded["suggestion"],
                     line_number=found[0].line,
+                    occurrence_lines=unbounded_retry_lines(found),
                 )
 
     @staticmethod

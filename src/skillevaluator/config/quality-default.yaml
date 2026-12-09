@@ -87,7 +87,8 @@ error_handling:
   # or the sentence, or the next sentence of the same paragraph or list item, contains one of the
   # bounds. Frontmatter, headings, code and quoted text are not read. All four lists match whole
   # words or phrases in any case. One finding is reported per skill: it appends the first
-  # instruction and its line number to the message, and names the lines of any others.
+  # instruction to the message and points at its line. When instructions are on several lines,
+  # the message also names those lines.
   unbounded_retry:
     points: 0
     message: "Unbounded retry or loop instruction"

@@ -63,7 +63,7 @@ def _swagger2_base_url(spec: dict, spec_url: str | None, *, operation: dict | No
     schemes = [] if raw_schemes is None else raw_schemes
     if not isinstance(schemes, list):
         raise ValueError("Swagger 2.0 schemes must be a list")
-    http_schemes = [scheme for scheme in schemes if scheme in {"http", "https"}]
+    http_schemes = [scheme for scheme in schemes if scheme in ("http", "https")]
     if schemes and not http_schemes:
         raise ValueError("Swagger 2.0 spec declares no HTTP or HTTPS scheme")
     if origin and origin.scheme in http_schemes:

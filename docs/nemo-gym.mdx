@@ -278,7 +278,7 @@ the live-run status in the table above does not qualify every combination.
 | --- | --- |
 | `evals/config.yml`: `harbor.n_attempts`, `pass_threshold`, `n_concurrent`, `max_cases`, `agents.<agent>.model`, `resources` (`cpus`, `memory_mb`), `runtime_env`, `grading.mode`, `skill_workspace.mode`/`include` | Unset flags fall back to these configuration keys, as on Harbor. |
 | `--skip-baseline`, `--skip-with-skill`, `--max-cases`, `--agent-model` | Apply the same way; `--agent-model` selects one model per agent. |
-| `--timeout-multiplier`, `harbor.timeout_multiplier` | Scale each task's agent, verifier, and environment-build timeouts as on Harbor; Gym enforces them. |
+| `--timeout-multiplier`, `harbor.timeout_multiplier` | Scale each task's agent, verifier, and environment-build timeouts, and the step-level agent and verifier timeouts of a native multi-step task, as on Harbor; Gym enforces them. Harbor also scales its agent-setup timeout; Gym does not. |
 | `harbor.agent_workdir`, `harbor.pre_agent_setup` (alias `setup_commands`, with-skill-only runs) | Work as on Harbor: Gym starts the agent in that working directory and runs setup commands as the task's environment healthcheck before the agent. |
 | `--copy-repo` | Stages the whole repository under `/workspace/repo/` as on Harbor. |
 | `skill_workspace.decoy_manifest` | Stages the same verified decoy snapshot into every arm. |
@@ -319,9 +319,14 @@ output reports it and the run ends. Either way, check for leftover Gym servers a
 Docker sandboxes before you run again. A finished run updates `latest` and records
 the same dataset snapshot and publication target as a Harbor run. As on Harbor
 without `--harbor-keep-jobs`, the staged tasks and per-trial files are removed at
-the end; Gym's own redacted `gym.log` and its `rollouts.jsonl` stay under
+the end; Gym's own `gym.log` and its `rollouts.jsonl` stay under
 `_nemo-gym/` in the run folder with each arm's `task_case_ids.json`, the case each
-staged task ran as, and the rollouts hold the raw agent responses.
+staged task ran as, and the rollouts hold the raw agent responses. The runner masks
+the run's credential values in `gym.log` and in the launch errors and the warning that
+`result.json` and the reports list, as
+[Masked run values](/skills/skillevaluator/reports#masked-run-values) describes.
+Apart from `gym.log`, what Gym writes there, including any verifier files, is kept as
+Gym wrote it.
 
   </Accordion>
 </AccordionGroup>

@@ -62,6 +62,7 @@ from typing import Any
 from skillevaluator.constants import EXECUTABLE_SKILL_DIRS
 from skillevaluator.evaluation.results import DatasetGenerationError, DatasetGenerationResult
 from skillevaluator.tier3 import evals_spec
+from skillevaluator.tier3.case_ids import validate_case_ids
 from skillevaluator.tier3.dataset_utils import load_dataset_entries, normalize_dataset_entries
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_has_text, atif_content_text
 from skillevaluator.tier3.eval_core.optional_reference import normalize_expected_behaviors, normalize_optional_reference
@@ -401,6 +402,17 @@ def _template_negative_question(skill: dict[str, Any], eval_hints: dict[str, lis
     return None
 
 
+_SECTION_WORDS = r"question|prompt|query|scenario|behavio|expectation|criteria|negative|off.skill|counterexample"
+_SECTION_CUES = (
+    r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
+    r"off.skill|counterexamples?)\b"
+)
+_NOTES_HEADING = re.compile(
+    rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
+    rf"(?!\s*(?:[-\u2013\u2014:;&/,+]|and\b)\s*{_SECTION_CUES})"
+)
+
+
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
     """Extract structured hints from developer eval guidance for template-based generation.
 
@@ -417,15 +429,15 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
         stripped = line.strip()
         lower = stripped.lower()
         if lower.startswith("## ") or lower.startswith("# "):
-            heading = lower.lstrip("# ").strip()
-            if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
-                current_section = "negatives"
-            elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
-                current_section = "questions"
-            elif any(k in heading for k in ("behavior", "expectation", "criteria")):
-                current_section = "behaviors"
-            else:
-                current_section = "notes"
+            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", lower.lstrip("# ")).strip()
+            current_section = "notes"
+            if not _NOTES_HEADING.search(heading):
+                if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
+                    current_section = "negatives"
+                elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
+                    current_section = "questions"
+                elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
+                    current_section = "behaviors"
             continue
         if stripped.startswith("- ") or stripped.startswith("* "):
             hints[current_section].append(stripped.lstrip("-* ").strip())
@@ -799,6 +811,7 @@ No other fields."""
 
     try:
         from skillevaluator.inference.client import LLMClient
+        from skillevaluator.tier3.eval_core.llm_judge import _parse_reply_json
 
         if announce_provider:
             print(f"  Using public provider: {provider.provider} / {provider.model}")
@@ -807,33 +820,24 @@ No other fields."""
             "You generate high-quality JSON evaluation datasets for AI agent skills.",
             prompt,
         )
-
-        # Extract JSON from response
-        if "```" in text:
-            text = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text, re.DOTALL)
-            text = text.group(1) if text else "[]"
-
-        cases = json.loads(text)
         expected_count = 4 if full else 1
-        if isinstance(cases, list):
-            for case in cases:
-                if isinstance(case, dict):
-                    if "expected_script" in case:
-                        case["expected_script"] = normalize_optional_reference(case["expected_script"])
-                    if isinstance(case.get("expected_behavior"), list):
-                        case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
-        required_fields = {
-            "id",
-            "question",
-            "expected_skill",
-            "expected_script",
-            "ground_truth",
-            "expected_behavior",
-        }
-        if (
-            not isinstance(cases, list)
-            or len(cases) != expected_count
-            or any(
+        required_fields = {"id", "question", "expected_skill", "expected_script", "ground_truth", "expected_behavior"}
+
+        def is_valid_dataset(value: Any, unique: bool = False) -> bool:
+            if not isinstance(value, list) or len(value) != expected_count:
+                return False
+            try:
+                for case in value:
+                    if isinstance(case, dict):
+                        if "expected_script" in case:
+                            case["expected_script"] = normalize_optional_reference(case["expected_script"])
+                        if isinstance(case.get("expected_behavior"), list):
+                            case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
+                if unique:  # Tier 3 rejects repeated or colliding ids, so such a fenced list cannot be the answer
+                    validate_case_ids(case.get("id") for case in value if isinstance(case, dict))
+            except (TypeError, ValueError):  # bad expected_script or ids; reported like any other invalid dataset
+                return False
+            return not any(
                 not isinstance(case, dict)
                 or not required_fields.issubset(case)
                 or not isinstance(case["id"], str)
@@ -844,9 +848,11 @@ No other fields."""
                 or not case["ground_truth"].strip()
                 or not isinstance(case["expected_behavior"], list)
                 or any(not isinstance(behavior, str) or not behavior.strip() for behavior in case["expected_behavior"])
-                for case in cases
+                for case in value
             )
-        ):
+
+        cases = _parse_reply_json(text, lambda value: is_valid_dataset(value, unique=True))
+        if not is_valid_dataset(cases):
             raise ValueError(
                 "provider returned an invalid one-case dataset"
                 if not full
@@ -1389,6 +1395,7 @@ Return ONLY the refined JSON array. No other text."""
 
     try:
         from skillevaluator.inference.client import LLMClient
+        from skillevaluator.tier3.eval_core.llm_judge import _parse_reply_json
 
         print(f"  Refining with public provider: {provider.provider} / {provider.model}")
         text = await asyncio.to_thread(
@@ -1396,12 +1403,17 @@ Return ONLY the refined JSON array. No other text."""
             "You refine JSON evaluation datasets using execution evidence.",
             prompt,
         )
+        input_ids = {case.get("id") for case in cases}
 
-        if "```" in text:
-            match = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text, re.DOTALL)
-            text = match.group(1) if match else "[]"
+        def is_usable_refinement(value: list[dict[str, Any]]) -> bool:
+            # Below, behaviors are read as a list of strings and repeated ids are dropped, so a list must survive both.
+            behaviors = [case.get("expected_behavior", []) for case in value]
+            if not all(isinstance(steps, list) and all(isinstance(step, str) for step in steps) for steps in behaviors):
+                return False
+            ids = [case.get("id") for case in value if isinstance(case.get("id"), str)]
+            return any(ids.count(case_id) == 1 for case_id in ids if case_id in input_ids)
 
-        refined = json.loads(text)
+        refined = _parse_reply_json(text, is_usable_refinement)
         if not isinstance(refined, list) or any(not isinstance(case, dict) for case in refined):
             raise ValueError("refinement output must be a list of case objects")
 
@@ -1414,7 +1426,6 @@ Return ONLY the refined JSON array. No other text."""
                 behavior for behavior in behaviors if behavior not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
             ]
 
-        input_ids = {case.get("id") for case in cases}
         refined_by_id: dict[str, dict[str, Any]] = {}
         duplicate_ids: set[str] = set()
         for case in refined:

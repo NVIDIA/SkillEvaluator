@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import ssl
@@ -340,13 +341,26 @@ def test_strict_availability_moves_on_only_after_one_retry(verifier, monkeypatch
     assert requested == [PRIMARY, PRIMARY, "family/backup"]
 
 
-def test_strict_connection_failure_moves_on_after_one_retry(verifier, monkeypatch):
+@pytest.mark.parametrize("recovers", [True, False], ids=["recovers", "moves-on"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda: urllib.error.URLError(ConnectionRefusedError("connection refused")),
+        lambda: http.client.IncompleteRead(b'{"choices"', 40),
+        lambda: http.client.BadStatusLine("HTTP/1.1 429 content filter"),
+        lambda: io.BytesIO(b'{"choices": [{"mess'),
+        lambda: ConnectionResetError("Connection reset by peer"),
+    ],
+    ids=["connection-refused", "incomplete-read", "bad-status-line", "json-cut-off", "connection-reset"],
+)
+def test_strict_connection_failure_moves_on_after_one_retry(verifier, monkeypatch, failure, recovers):
+    """A cut-off reply or an unreadable status line is a connection failure: one retry, then the next model."""
     strict(monkeypatch)
-    refused = urllib.error.URLError(ConnectionRefusedError("connection refused"))
-    requested = replay(verifier, monkeypatch, [refused, refused, completion("judged")])
+    outcomes = [failure(), completion("judged")] if recovers else [failure(), failure(), completion("judged")]
+    requested = replay(verifier, monkeypatch, outcomes)
 
     assert verifier.call_public_llm("prompt") == ("judged", None)
-    assert requested == [PRIMARY, PRIMARY, "family/backup"]
+    assert requested == ([PRIMARY, PRIMARY] if recovers else [PRIMARY, PRIMARY, "family/backup"])
 
 
 def test_strict_certificate_failure_ends_the_judge(verifier, monkeypatch):
@@ -419,18 +433,25 @@ OPENAI_MODEL_NOT_FOUND = (
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("code", "body", "schema"),
     [
-        OPENAI_MODEL_NOT_FOUND,
-        b'{"error":{"message":"The model `family/primary` does not exist.","type":"invalid_request_error"}}',
-        b'{"type":"error","error":{"type":"not_found_error","message":"model: family/primary"}}',
+        (404, OPENAI_MODEL_NOT_FOUND, None),
+        (
+            404,
+            b'{"error":{"message":"The model `family/primary` does not exist.","type":"invalid_request_error"}}',
+            None,
+        ),
+        (404, b'{"type":"error","error":{"type":"not_found_error","message":"model: family/primary"}}', None),
+        # A 400 or 422 with a response_schema is read to see whether the schema was rejected; its text must survive.
+        (400, b'{"error":{"message":"Invalid model name"}}', {"type": "object"}),
+        (422, b'{"error":{"message":"Invalid model name"}}', {"type": "object"}),
     ],
 )
-def test_strict_missing_model_moves_to_the_explicit_list_without_a_retry(verifier, monkeypatch, body):
+def test_strict_missing_model_moves_to_the_explicit_list_without_a_retry(verifier, monkeypatch, code, body, schema):
     strict(monkeypatch)
-    requested = replay(verifier, monkeypatch, [http_error(404, body), completion("judged")])
+    requested = replay(verifier, monkeypatch, [http_error(code, body), completion("judged")])
 
-    assert verifier.call_public_llm("prompt") == ("judged", None)
+    assert verifier.call_public_llm("prompt", response_schema=schema) == ("judged", None)
     assert requested == [PRIMARY, "family/backup"]
 
 
@@ -639,6 +660,28 @@ def test_strict_candidates_share_the_judge_time_budget(verifier, monkeypatch):
 
     assert content is None and "time budget exhausted" in error
     assert requested == [PRIMARY, PRIMARY]
+
+
+def test_reply_reading_stops_at_the_judge_deadline(verifier, monkeypatch):
+    clock = verifier.time
+    reads = []
+
+    class TricklingReply(io.BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            clock.now += 60
+            return b" "
+
+    monkeypatch.setattr(verifier, "_JUDGE_BODY_MAX_BYTES", 1000)
+    requests = replay(verifier, monkeypatch, [TricklingReply(), completion("judged")])
+    token = verifier._ACTIVE_JUDGE_DEADLINE.set(100.0)
+    try:
+        content, error = verifier.call_public_llm("prompt")
+    finally:
+        verifier._ACTIVE_JUDGE_DEADLINE.reset(token)
+
+    assert content is None and "time budget exhausted" in error
+    assert (len(reads), len(requests), clock.sleeps) == (2, 1, [])
 
 
 def test_strict_retry_after_never_waits_past_the_judge_budget(verifier, monkeypatch):

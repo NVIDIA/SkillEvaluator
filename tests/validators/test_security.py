@@ -7884,7 +7884,7 @@ class TestSkillspectorCliProviders:
             {"provider_id": "claude_cli", "provenance": provenance, "local_cli_provider": True}
         ]
         tier1 = HTMLReporter(include_timestamp=False).render_all([result])
-        assert "<td>claude_cli (local CLI login, no API key)</td>" in tier1
+        assert "<td>claude_cli (local CLI login, no API key forwarded)</td>" in tier1
 
     @pytest.mark.parametrize(
         "provider",
@@ -8016,7 +8016,7 @@ class TestSkillspectorCliProviders:
         assert result.metadata["skillspector_provider_id"] == "opencode_cli"
         tier1 = HTMLReporter(include_timestamp=False).render_all([result])
         assert "<td>opencode_cli (configured local CLI provider)</td>" in tier1
-        assert "local CLI login, no API key" not in tier1
+        assert "local CLI login" not in tier1
 
     def test_cli_binary_is_looked_up_on_the_path_skillspector_receives(self, monkeypatch) -> None:
         lookups: list[tuple[str, str | None]] = []

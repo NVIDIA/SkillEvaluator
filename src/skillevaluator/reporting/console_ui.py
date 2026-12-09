@@ -1593,7 +1593,7 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
     adapter = os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
     cli = _skillspector_cli_provider_status()
     if cli is not None:
-        # A local CLI provider has no key to export: name the CLI and its login instead.
+        # SkillEvaluator forwards no key to a local CLI provider: name the CLI and its login instead.
         selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
         if cli.ci_marker is not None:
             return f"{selected} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set)", [

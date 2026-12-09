@@ -170,9 +170,14 @@ def test_tier1_reports_a_local_cli_provider_without_claiming_a_login(
 
     status, detail = _rows(tier="1", checks="security")["SkillSpector LLM provider"]
     assert status == "pass"
+    # The row never claims an OpenCode version that SkillSpector accepts.
+    unchecked = {
+        "claude_cli": "not checked here",
+        "opencode_cli": "login and OpenCode version not checked here; SkillSpector accepts only releases it has verified",
+    }[provider]
     assert detail == (
-        f"{provider}: {binary} at {_agent_cli_path(binary)}; uses that CLI's own login (not checked here), "
-        "no API key is forwarded"
+        f"{provider}: {binary} at {_agent_cli_path(binary)}; uses that CLI's own login ({unchecked}), "
+        "no API key is forwarded by SkillEvaluator"
     )
     assert set(agent_clis) == {binary}
     # The agent CLI is located, never started: only the scanner's version probe runs.

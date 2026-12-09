@@ -2061,7 +2061,7 @@
                             {% for analyzer in provenance.analyzers %}
                             {% set source_revision = analyzer.analyzer_revision.source_revision %}
                             <tr>
-                                <td>{{ record.provider_id or 'not recorded' }}{% if record.local_cli_provider %}{% if provenance.provider.effective_adapter == record.provider_id %} (local CLI login, no API key){% else %} (configured local CLI provider){% endif %}{% endif %}</td>
+                                <td>{{ record.provider_id or 'not recorded' }}{% if record.local_cli_provider %}{% if provenance.provider.effective_adapter == record.provider_id %} (local CLI login, no API key forwarded){% else %} (configured local CLI provider){% endif %}{% endif %}</td>
                                 <td>{{ provenance.provider.effective_adapter }}</td>
                                 <td>{{ analyzer.analyzer_id }}</td>
                                 <td><code>{{ analyzer.model }}</code></td>

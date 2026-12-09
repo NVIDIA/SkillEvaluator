@@ -429,7 +429,7 @@ SkillSpector sends its own structured-output requests, so it has its own default
 
 Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping) or a local CLI provider; anything else fails closed and the subprocess receives no credential.
 
-The local CLI providers (`claude_cli` and `opencode_cli`) run the analysis through an agent CLI you are already logged in to, with no API key and no credential forwarded. They are for local use on your own account: SkillEvaluator never selects one on its own and refuses them in CI, where an API-key provider belongs. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
+The local CLI providers (`claude_cli` and `opencode_cli`) run the analysis through an agent CLI you are already logged in to. No API key or other credential is forwarded by SkillEvaluator, and the LLM stage runs outside the scanned directory. They are for local use on your own account and on skills you are evaluating yourself: SkillEvaluator never selects one on its own and refuses them in CI, where an API-key provider belongs. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
 
 ## Troubleshooting
 

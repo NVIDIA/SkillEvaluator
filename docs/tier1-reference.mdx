@@ -111,7 +111,7 @@ for skills. Its Tier 1 LLM checks still run only when requested.
 
   HTML, Markdown, and terminal reports show the recorded verification verdict, confidence, and reasoning beside each finding, together with its reported severity.
 
-  On your own machine, the `--llm` security analysis can run without an API key: set `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`, and SkillSpector calls the agent CLI you are logged in to. These providers are refused in CI, and `--llm-verify` still needs an API-key provider. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
+  On your own machine, the `--llm` security analysis can run on an agent CLI login: set `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`, and SkillSpector calls the agent CLI you are logged in to. No API key is forwarded by SkillEvaluator. These providers are refused in CI, and `--llm-verify` still needs an API-key provider. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
 </Steps>
 
 Direct `tier1 PATH` and `tier1 validate PATH` print the terminal report and
@@ -495,11 +495,13 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
       When `SKILLSPECTOR_PROVIDER` selects a
       [local CLI provider](/skills/skillevaluator/environment-variables#local-cli-providers),
       the field records the requested adapter (`claude_cli` or
-      `opencode_cli`), including when CI refuses the stage or the CLI is missing.
+      `opencode_cli`), including when the stage does not start because CI
+      refuses it or the CLI is missing or not used.
       A valid provenance record shows which adapter SkillSpector reported.
-      The local CLI adapter uses its own login without a forwarded API key.
+      The local CLI adapter uses its own login; no API key is forwarded by
+      SkillEvaluator.
 
-    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab, and labels the requested CLI provider as configured. With matching provenance it shows `(local CLI login, no API key)`. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
+    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab, and labels the requested CLI provider as configured. With matching provenance it shows `(local CLI login, no API key forwarded)`. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
 
     SkillSpector 2.11.1 and later tags an exact read-only `/etc/passwd` bind mount, such as `docker run -v /etc/passwd:/etc/passwd:ro` or the Podman, `--volume`, and quoted forms, as likely benign but still reports it as a HIGH Credential Access (PE3) finding. SkillEvaluator ignores that finding only when SkillSpector tagged it benign and every `/etc/passwd` on the reported source line is the source or target of such a mount. Writable or implicit-mode mounts, other source or target paths, and reads such as `cat /etc/passwd` still block.
 
@@ -1313,6 +1315,12 @@ Tier 1 checks always gate the exit code inside `validate`. Tier 2 gates when it 
       as `CI` or `GITHUB_ACTIONS` is set. Use an API-key provider there.
     - `skillspector-llm did not run: ... was not found on PATH`: install the
       CLI and log in.
+    - `skillspector-llm did not run: ... resolves through a relative PATH entry
+      or the current directory` or `... is inside the directory being scanned`:
+      the skill under review could supply that CLI, so it is not used. Put
+      your own installation first on `PATH` through an absolute entry.
+    - `skillspector-llm did not run: the temporary directory is inside the
+      directory being scanned`: point `TMPDIR` at a directory outside it.
     - `skillspector-llm failed with unexpected exit code 2`, followed by advice
       to check the login: the CLI call failed. The usual causes are a
       logged-out CLI (`claude auth login` or `opencode auth login`), a

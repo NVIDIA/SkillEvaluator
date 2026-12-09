@@ -106,9 +106,10 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
 def _skillspector_cli_provider_row() -> Row | None:
     """Report a local CLI provider selected for the ``--llm`` security stage.
 
-    Only the CLI binary is located. Its login is not probed, so a pass never
-    claims a verified credential. The static scan does not use the provider,
-    so a CLI that cannot run here is a warning, not a failure.
+    Only the CLI binary is located. It is not started, so a pass claims
+    neither a verified login nor a CLI version that SkillSpector accepts. The
+    static scan does not use the provider, so a CLI that cannot run here is a
+    warning, not a failure.
     """
     from skillevaluator.validators.security import _skillspector_cli_provider_status
 
@@ -133,11 +134,15 @@ def _skillspector_cli_provider_row() -> Row | None:
         )
     if cli.binary_path is None:
         return (label, "warn", f"{cli.provider}: {cli.binary} not found on PATH; --llm security analysis cannot run")
+    unchecked = "not checked here"
+    if cli.provider == "opencode_cli":
+        # SkillSpector checks the OpenCode version itself when the stage runs.
+        unchecked = "login and OpenCode version not checked here; SkillSpector accepts only releases it has verified"
     return (
         label,
         "pass",
-        f"{cli.provider}: {cli.binary} at {cli.binary_path}; uses that CLI's own login (not checked here), "
-        "no API key is forwarded",
+        f"{cli.provider}: {cli.binary} at {cli.binary_path}; uses that CLI's own login ({unchecked}), "
+        "no API key is forwarded by SkillEvaluator",
     )
 
 

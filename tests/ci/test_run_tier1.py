@@ -462,7 +462,10 @@ def test_reported_incomplete_scans_stay_incomplete_in_every_output(tmp_path, cap
     details = (reports / "details.md").read_text()
     assert "**Tier 1 scan result: INCOMPLETE**" in details
     assert "| skills/a | INCOMPLETE |" in details
-    assert "Incomplete" in (reports / "index.html").read_text()
+    index = (reports / "index.html").read_text()
+    assert "Incomplete" in index
+    # The incomplete count already says how many skills have an incomplete scan.
+    assert "Incomplete scanner coverage" not in details + index
 
 
 def test_incomplete_scans_past_the_comment_table_are_still_named_and_counted(tmp_path, capsys):
@@ -501,6 +504,60 @@ def test_incomplete_scans_past_the_comment_table_are_still_named_and_counted(tmp
     assert "skills/s06" not in table.split("more skills are listed")[0]
     assert "3 more skills are listed in the full report." in table
     assert "**Incomplete scans among them:** 2 (skills/s06, skills/s08)." in table
+
+
+def test_every_view_counts_the_same_incomplete_scanner_coverage(tmp_path, capsys):
+    workspace = tmp_path / "workspace"
+    for index in range(1, 10):
+        skill(workspace, f"skills/s{index:02d}")
+    # Five skills are incomplete, two failed and have an incomplete scan as
+    # well, one failed on its findings alone and one passed.
+    responses = [
+        *[(1, payload(False, "incomplete", ["skillspector"], findings=0))] * 5,
+        *[(1, payload(False, "incomplete", ["semgrep"]))] * 2,
+        (1, payload(False, "failed")),
+        (0, payload()),
+    ]
+    reports = tmp_path / "reports"
+    result = runner.run(
+        workspace,
+        reports,
+        {"SKILL_PATHS": "skills", "LLM_ENABLED": "false", "GITHUB_ACTIONS": "true"},
+        execute=fake_cli(responses, []),
+        enforcement_mode="advisory",
+        incomplete="report",
+    )
+    assert result == 0
+    summary = json.loads((reports / "summary.json").read_text())
+    assert (summary["failed"], summary["incomplete"]) == (8, 5)
+
+    def counted(pattern, text):
+        found = re.search(pattern, text)
+        return tuple(map(int, found.groups())) if found else None
+
+    coverage = {
+        "summary.json": (summary["incomplete_coverage"], summary["total"]),
+        "warning": counted(r"Tier 1 scans are INCOMPLETE for (\d+) of (\d+) skills", capsys.readouterr().out),
+    }
+    for name in ("summary.md", "pr-comment.md", "details.md"):
+        text = (reports / name).read_text()
+        # The two skills that also failed are counted as failed here.
+        assert "9 skills · 1 passed · 3 failed · 5 incomplete" in text
+        coverage[name] = counted(r"\*\*Incomplete scanner coverage:\*\* (\d+) of (\d+) skills\.", text)
+    index = (reports / "index.html").read_text()
+    coverage["index.html"] = counted(
+        r"<strong>Incomplete scanner coverage</strong> &nbsp; (\d+) of (\d+) skills<", index
+    )
+    assert set(coverage.values()) == {(7, 9)}, coverage
+
+    # Each table that lists the two skills shows both that they failed and the incomplete scan.
+    details = (reports / "details.md").read_text()
+    rows = {name: re.search(rf'<tr id="skill-{name}">.*?</tr>', index).group() for name in ("006", "007", "008")}
+    for name in ("006", "007"):
+        assert f"| skills/s{name[1:]} | FAIL (incomplete scan) |" in details
+        assert 'Changes required</span> <span class="muted">incomplete scan</span>' in rows[name]
+    assert "| skills/s08 | FAIL |" in details
+    assert "incomplete scan" not in rows["008"]
 
 
 def test_the_comment_table_counts_the_incomplete_scans_it_cannot_name(tmp_path):

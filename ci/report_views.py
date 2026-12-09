@@ -326,6 +326,26 @@ def incomplete_reported(summary: dict) -> bool:
     return _dict(summary.get("enforcement")).get("incomplete_reported") is True
 
 
+def has_incomplete_scan(row: dict) -> bool:
+    """Whether a summary row records an incomplete scan, as the workflow warning counts it."""
+    return bool(row.get("incomplete_scans")) or row.get("overall_status") == "incomplete"
+
+
+def incomplete_coverage(rows: list[dict], outcomes: list[str]) -> int | None:
+    """Count the skills with an incomplete scan when the displayed counts do not show them all.
+
+    A skill with findings and an incomplete scan is displayed as failed, so
+    the incomplete count leaves it out. Every view then states the number of
+    skills with incomplete scanner coverage on its own, as the workflow
+    warning and ``incomplete_coverage`` in ``summary.json`` do. None means
+    that the incomplete count already is that number.
+    """
+    partial = [has_incomplete_scan(row) for row in rows]
+    if any(flag and outcome != "INCOMPLETE" for flag, outcome in zip(partial, outcomes, strict=True)):
+        return sum(partial)
+    return None
+
+
 def is_noop_summary(summary: dict) -> bool:
     """Recognize only a complete, neutral Git changed-selection receipt."""
     if (
@@ -557,12 +577,10 @@ def _compact_summary(
     )
     # A skill with findings and an incomplete scan is counted as failed above.
     # Count incomplete scanner coverage on its own, as the workflow warning does.
-    partial = [
-        bool(model["row"].get("incomplete_scans")) or model["row"].get("overall_status") == "incomplete"
-        for model in models
-    ]
-    if any(flag and outcome != "INCOMPLETE" for flag, outcome in zip(partial, outcomes, strict=True)):
-        lines.append(f"**Incomplete scanner coverage:** {sum(partial)} of {len(models)} {noun}.")
+    partial = [has_incomplete_scan(model["row"]) for model in models]
+    coverage = incomplete_coverage([model["row"] for model in models], outcomes)
+    if coverage is not None:
+        lines.append(f"**Incomplete scanner coverage:** {coverage} of {len(models)} {noun}.")
     if incomplete_reported(summary):
         # The check is green by request; say so next to the counts that are not.
         lines.append(INCOMPLETE_REPORTED_NOTE)
@@ -701,6 +719,8 @@ def render_reports(
     displayed = {key: sum(model["skill_status"] == key for model in models) for key in ("PASS", "FAIL", "INCOMPLETE")}
     overview = f"{len(models)} skills · {displayed['PASS']} passed · {displayed['FAIL']} failed · {displayed['INCOMPLETE']} incomplete"
     counts = f"Errors: {_text(summary.get('total_errors'))} · Warnings: {_text(summary.get('total_warnings'))}"
+    # The same count as in the step summary and the PR comment, for the same skills.
+    coverage = incomplete_coverage([model["row"] for model in models], [model["skill_status"] for model in models])
     hosted = f"{report_url.rstrip('/')}/index.html" if report_url else None
     navigation = ([("Open full report", hosted)] if hosted else []) + (
         [("Workflow run and logs", run_url)] if run_url else []
@@ -710,6 +730,7 @@ def render_reports(
         "# SkillEvaluator evaluation report",
         f"**Tier 1 scan result: {_md(status)}**",
         _md(overview),
+        *([] if coverage is None else [f"**Incomplete scanner coverage:** {coverage} of {len(models)} skills."]),
         _md(counts),
         *([INCOMPLETE_REPORTED_NOTE] if incomplete_reported(summary) else []),
         "## Evaluation scope",
@@ -765,6 +786,9 @@ def render_reports(
         quality = model["quality"][0] if len(model["quality"]) == 1 else {}
         score, grade = _score(quality.get("overall_score")), _text(quality.get("grade"))
         errors, warnings = data.get("total_errors"), data.get("total_warnings")
+        if skill_status == "FAIL" and row.get("incomplete_scans"):
+            # The skill failed and a scan of it is incomplete; show both, as the PR comment does.
+            skill_status = "FAIL (incomplete scan)"
         markdown.append(f"| {_md(skill)} | {skill_status} | {score} | {_md(grade)} | {_md(errors)} | {_md(warnings)} |")
     details = _Budget(markdown, DETAIL_LIMIT, footer)
     for model in models:

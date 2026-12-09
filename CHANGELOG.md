@@ -64,6 +64,41 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Tier 3 verifier retries a judge reply that is cut off on its HTTP
+  providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
+  connection closes before the declared length or the chunked body is complete,
+  the status line cannot be read, or a reply with no declared length ends
+  inside its JSON (in a string or an escape, in `true`, `false`, `null`, or a
+  number, or before the closing brace). The retry stays within
+  `SKILL_EVAL_LLM_MAX_RETRIES` and the judge's time budget, and counts as one
+  retried request under `LLM_JUDGE_RETRY_POLICY=strict`. Such a reply used to
+  fail the judge at once and leave its condition unscored. A service that does
+  not answer in HTTP, such as another program on a mistyped port, is now
+  retried like a connection error before the judge fails. These calls also
+  read at most 2 MiB of a reply, failing the judge without a retry on a longer
+  one, and cut an error body at 2 MiB. Bedrock and the RAGAS scorer use their
+  own clients and are unchanged.
+- The Tier 3 verifier keeps the text of a 400 or 422 reply after it checks the
+  reply for a rejected response schema. A judge call that sends a response
+  schema now shows the provider's message instead of `HTTP 400: Bad Request`,
+  and an "invalid model" or "model not found" answer moves it to the next
+  configured fallback model, as it already did for a call without a schema.
+- Tier 3 masks the exact value of a run credential, even one that matches no
+  known key shape, in the files a run keeps: the trial copies, each arm's
+  `summary.json` and `result.json` (with the launch errors in
+  `execution_errors`), and so the reports built from them. A run credential has
+  eight or more characters and is the provider's API key, the value of a
+  variable named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, or, from a variable
+  passed to Harbor, a credential-named value or the credentials of a URL. It is
+  matched as written and in the forms JSON writes it in. A NeMo Gym run does the
+  same for the variables Gym receives. The text that Harbor's launcher and
+  preflight and the Gym runner write masks every value of four or more
+  characters that the run passes, so a value such as `true` erases words there.
+  Shorter values, placeholder keys in the collected copies, values escaped twice
+  and the paths that `result.json` records are not matched, and an unexpected
+  Harbor worker error is printed unmasked. See
+  [Masked run values](docs/reports.mdx#masked-run-values) for the exact list,
+  the lengths and the other limits.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer
@@ -72,6 +107,52 @@ All notable changes to SkillEvaluator are documented in this file.
   two or more fenced case arrays, even identical ones, is now treated as
   ambiguous instead of using the first one, so it falls back like any other
   unusable reply. A reply with no single clear JSON value still fails as before.
+- The Tier 1 PII check reads `.csv` and `.tsv` files in any letter case
+  (`A.CSV`), which it skipped, so a skill that bundles a contact list of emails
+  or phone numbers could pass. A row that starts with `#` or `//` is scanned.
+  Only the card and phone checks read the header (the first record): a
+  card-shaped or phone-shaped number is not reported when every column that
+  holds it has a header with a timestamp or digest word and no payment word
+  (`timestamp_utc`, `epoch`, `sha256sum`), so epoch-microsecond timestamps under
+  such a header are not reported as card numbers. The word counts inside a
+  longer one, so `hashtag` and `unix_user` are such headers too. Other headers,
+  such as `id`, `ts` or `time_us`, are not recognized. A header is not used for
+  a quoted field that spans lines, a row of another width or over 65,536
+  characters, a file with one column unless its header is a single word, or the
+  rows after the first blank row. A header cell that holds `;`, `|` or a tab,
+  also when it is quoted, is not read as a timestamp or digest word in a `.csv`
+  or a `.tsv`, and neither is a cell that holds a comma in a `.tsv`, because the
+  cell shows a table in another delimiter. A comma in a `.tsv` header is a
+  trade-off: `Timestamp (UTC, microseconds)` is not a timestamp header there, so
+  a card number or phone number under it is reported; write it without the comma
+  or accept the values with `--pii-waivers`. A table in any other delimiter,
+  such as a colon or spaces, reads as one column, whose header counts only as a
+  single word. In a `.csv`, when a name in its header holds a comma
+  (`Last, First:Timestamp:Account`), it reads as two columns, and a number under
+  the timestamp or digest word is not reported; so is one under a label that the
+  comma in a name of a table split on `;`, `|` or a tab leaves in a cell of its
+  own (`Account;Name, Timestamp`). In a `.tsv` those headers read as one column,
+  so such a number is reported. A payment word such as `card` counts also inside
+  a longer word (`creditcard_hash`), and `cc` and `pan` count as whole words
+  (`panHash`). In a row whose columns are known, a phrase such as `https://`,
+  `Copyright` or `example` hides a value only when it is in the same cell, and a
+  match that joins tab-separated cells is read cell by cell: four adjacent
+  four-digit cells of a `.tsv` are not read as a card number, and a card or
+  phone number in its own cell is reported also next to a cell of digits, but
+  one written across cells is not found (a `.txt` file reports it). A row whose
+  columns are not known is read as one line. A signed fraction such as `+0.3741`
+  is not a phone number; `+3477` and `+1.2345` are still reported. A skill that
+  ships a table of numbers under an unrecognized header can fail Tier 1; accept
+  a reviewed value with `--pii-waivers`, which covers one value at one place.
+- The Tier 1 PII check reads a row of many decimal columns, such as an embedding
+  matrix, in time proportional to its length, in any scanned file type, also
+  when the row, the two lines before it or the file name hold a soft cue such as
+  `location` or `address`. The cue rules decide which rows are reported as GPS
+  coordinates, however long they take to scan, so an embedding table whose text
+  column says `office` or `address` can have GPS findings in the rows with those
+  words and in the two rows after them, unless the row holds a phrase or label
+  that the GPS check excepts, such as `version`, `Timestamp`, `vector` or
+  `scale`.
 - `create-eval-dataset` template generation reads an EVAL.md heading whose
   subject is notes, such as `## Prompt notes`, `## Scenario notes` or
   `## Notes on prompts`, as notes instead of questions or behaviors, so a note
@@ -84,6 +165,67 @@ All notable changes to SkillEvaluator are documented in this file.
 - Attribute salvaged Tier 3 behavior scores to the model that supplied the
   recovered verdicts, so a later unusable reply cannot change mixed-judge
   exclusions from skill lift comparisons.
+- With `--stop-on-pass`, a Tier 3 attempt that failed with a rate limit, a
+  provider overload, a closed provider connection or a network failure
+  (`ApiRateLimitError`, `ApiOverloadedError`, `ApiConnectionClosedError` or
+  `NetworkConnectionError`) no longer fails its agent when a later attempt of
+  the same case passes, even when its agent log shows the provider error
+  (such as `API Error: 429`). An agent timeout was already recovered this way
+  by any later scored attempt, and a recovered timeout whose agent log shows a
+  failure marker still fails. Before, the agent's with-skill score was
+  withheld and the run failed even though the retry had run and scored. The
+  failed attempt is never scored and stays in `recovered_trial_failures` under
+  its own type. The HTML **Attempt Details** row reads `A1: transient failure,
+  recovered`, the reports count it as a failed attempt, not a timeout, and
+  `tier3 evaluate` says that Harbor typed it as a transient provider or network
+  failure. Harbor picks these types by matching the failed command's output
+  (the whole event stream for OpenCode, only the error events plus stderr and
+  non-JSON lines for Codex and Claude Code), so an agent command that exits
+  non-zero after output that matches one of the patterns, such as
+  `Connection refused` in a tool result, is recovered like a provider failure.
+  A recovered attempt uses one of the case's planned attempts, so the pass
+  condition keeps it from changing the case's pass@k, but the overall score and
+  its lift count scored attempts only.
+
+  A transient failure is not recovered, and the agent fails with its own
+  errors, when the case never passes; when the failed attempt recorded no
+  verifier result; when it recorded no `security` reward or one below 1.0, a
+  finding that includes the 0 the verifier records for an attempt with no
+  trajectory and no agent log it can rebuild one from (a failure before the
+  first model turn that leaves it nothing to read, an agent that deleted,
+  emptied or renamed its own log or replaced an OpenCode or Codex log with
+  error events only) and the missing reward of a verifier that stopped on an
+  invalid environment, such as a skill script that imports a module nothing
+  installs; or when its
+  `agent/nvidia-build-bridge.log` holds `error=request_budget_exhausted`, the
+  evaluator's own cap on model requests, which Harbor also types as a rate
+  limit. A `security` reward of 1.0 is taken as the verifier computed it from
+  files the agent can write (a Claude Code log that holds only its error line
+  scores it), and a tool call in an OpenCode turn that never finished is not in
+  the trajectory it scans. A transient failure is also not recovered when the
+  agent log reports an authentication, missing-key or model problem or a status
+  of 401 to 405, or a quota or billing problem in a string that also holds a
+  failure marker such as `API Error:`, and the agent fails with that reason as
+  its error. Only what the provider reported counts: the reason of a one-step
+  startup trajectory, the `error`, Codex `turn.failed`, Claude Code `result`
+  with `is_error` true, flagged API-error and `api_retry` events and a Pi
+  message that stopped with an error, in `claude-code.txt`, `codex.txt`,
+  `opencode.txt`, `hermes.txt` and `pi.txt`, and every line that is not a JSON
+  object. `404 Not Found` in a tool result or a test that prints
+  `Unauthorized` does not count (a Hermes log is plain text, so such a line in
+  it does). Harbor's own exception message is not read. These limits fail
+  open: a quota or billing word (`insufficient_quota`, `credit balance is too
+  low`, `Payment Required`) or a bare 402 to 405 is found only in a string that
+  also holds a failure marker (or in a numeric status field), so a quota message
+  without one is recovered; the first such string of an event is the only one
+  read, a reason is cut to 600 characters, a log over 5 MiB is not read, and
+  `ResourceExhausted` stays transient. Every other failure
+  (non-zero agent exit, authentication, model, usage-limit, setup or verifier
+  errors) and every run without `--stop-on-pass` still fails, and a baseline
+  with a recovered transient failure beside agent timeouts is still not
+  tolerated by `--tolerate-baseline-timeouts`. An agent log line of JSON nested
+  deeper than Python's recursion limit no longer aborts collection with
+  `RecursionError`.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
@@ -293,12 +435,33 @@ All notable changes to SkillEvaluator are documented in this file.
   confirmed failure, is no longer counted as both passed and failed or headed
   with ✅, and an INCONCLUSIVE Tier 3 run counts as incomplete instead of
   passed.
+- The body under each Markdown result heading follows the result's status too.
+  A result that is stored as passed but whose verdict, gate or blocking finding
+  fails it no longer lists its checks as `[OK]` or its findings as non-blocking;
+  it shows its errors and findings table, without the error and warning counts
+  it stored while it passed, and the line on referenced artifacts SkillSpector
+  could not completely inspect.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit
   and GitHub annotations now point to the correct file and line when a name
   consists only of whitespace.
+
+### Documentation
+
+- The CI guide says how to require that a tier ran: `validate --tiers 1,2`
+  without an embedding provider exits `0` with Tier 2 skipped, even with
+  `--block-on-dedup`, and that a check of the saved reports cannot show that
+  Tier 3 executed, which takes `--block-on-agent-eval`. The Tier 2 pages list
+  which checks `validate` runs for a skill, a folder of skills and a bundle.
+  The Tier 3 pages explain the four Harbor timeouts, the judge time budget and
+  where Harbor stages its tasks and jobs. The Metrics Reference says where
+  `token_efficiency` is written, and the agent pages name the default agent for
+  every provider. The Tier 1 reference describes the code-integrity rules and
+  the "Plugin static checks" section, and the custom-grader pages list all 22
+  reserved metric names and point benchmark conversion at the bundled
+  `create-custom-grader` skill.
 
 ## 1.4.0 - 2026-12-02
 

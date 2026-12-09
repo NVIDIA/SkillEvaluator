@@ -290,7 +290,7 @@ skillevaluator validate ./my-skill -a codex,claude-code \
     --env-mode docker --harbor-keep-jobs                  # Tier 3, retain Harbor jobs
 ```
 
-Pointing `validate` at a directory of skills (one with no root `SKILL.md`) runs the whole pipeline for each skill inside it, writes each skill's reports under `<output-dir>/<skill>/`, and finishes with a per-skill summary — catalog validation in one command. Skills run serially by default; `--workers N` validates up to N skills at once in parallel processes. `--previous-version` is rejected for a directory of skills. By default the terminal shows a compact pipeline view; `--verbose` switches to the full per-check detail stream.
+Pointing `validate` at a directory of skills (one with no root `SKILL.md`) runs the whole pipeline for each skill inside it, writes each skill's reports under `<output-dir>/<skill>/`, and finishes with a per-skill summary — catalog validation in one command. Tier 2 runs for each skill on its own, so it never compares one skill with another and `all N skills passed` is not an overlap result; run [similarity-check](#similarity-check) on the folder for that. Skills run serially by default; `--workers N` validates up to N skills at once in parallel processes. `--previous-version` is rejected for a directory of skills. By default the terminal shows a compact pipeline view; `--verbose` switches to the full per-check detail stream.
 
 `--help` groups the flags into four panels, mirrored by the subsections below.
 
@@ -350,12 +350,12 @@ Embedding + LLM dedup; on by default, skips gracefully without a provider key.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `--dedup, --tier2 / --no-dedup, --no-tier2` | `dedup` | Check semantic overlap within a skill or across bundled components. Skips gracefully without public embedding access. |
+| `--dedup, --tier2 / --no-dedup, --no-tier2` | `dedup` | Check for repeated content inside each skill. For a bundle, also check its manifest for duplicate skill and rule references. Skips the whole pass gracefully without public embedding access. |
 | `--block-on-dedup / --no-block-on-dedup` | blocking | Choose whether Tier 2 findings participate in the `validate` exit gate. The scan and its report entries still run with `--no-block-on-dedup`. |
 | `--plugin-context-max-chunks INTEGER` | `512` | Cap the total context chunks across bundled skills. Also accepted by `context-optimization-check` and `dedup-scan`. |
 | `--plugin-context-max-scalar-comparisons INTEGER` | `25000000` | Cap bundle context comparisons multiplied by embedding dimensions. Also accepted by `context-optimization-check` and `dedup-scan`. |
 
-Tier 2 overlap findings for plugins are advisory. Unsafe inputs can still fail the scan.
+Tier 2 overlap findings for plugins are advisory. Unsafe inputs can still fail the scan. `validate` takes no catalog, so it does not compare a skill or bundle with other skills or bundles. [Inside validate](/skills/skillevaluator/tier2-reference#inside-validate) lists what each target runs and how to run a bundle's manifest check without a provider.
 
 ### Tier 3 · Live Agent Evaluation
 
@@ -370,11 +370,11 @@ For a bundle, Tier 3 is off unless you ask for it with `--tiers 1,3`, `--tier3` 
 | `--tier3 / --no-tier3` | enabled for skills; off for a bundle | Run or skip Tier 3 live agent evaluation. Accepts a supported YAML/JSON dataset or native Harbor source and validates it before execution. `--agent-eval` / `--no-agent-eval` are compatibility aliases. Explicit `--tiers` selection controls scope; `--no-tier3` also disables autopilot. `--tier3` on a bundle adds the live bundle run to Tier 1 and Tier 2. |
 | `--block-on-agent-eval / --no-block-on-agent-eval` | advisory | Choose whether Tier 3 findings, including missing or invalid selected task-source evidence, participate in the `validate` exit gate. When blocking, only a completed `PASS` verdict with complete attempt coverage passes; `NEUTRAL` and `FAIL` exit 1. For a bundle, a run the workflow refuses or cannot complete and an incomplete package exit 1 too. This flag does not enable Tier 3 by itself. |
 | `--autopilot / --no-autopilot` | enabled for skills | Generate one starter case when no evaluation source exists, then run Tier 3. Existing sources are reused unchanged; invalid sources are reported. `--no-autopilot` requires an existing source. Explicit tier selection or `--no-tier3` can exclude Tier 3. Not for a bundle: asking for it with Tier 3 on is a usage error (exit status 2), and `--full` on a bundle leaves it off. |
-| `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents to evaluate. Defaults: NVIDIA Build=`opencode`, OpenAI=`codex`, Anthropic=`claude-code`. |
+| `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents to evaluate. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. |
 | `--env-mode` | `docker` | Harbor environment backend (full list under [tier3 evaluate](#tier3-evaluate)). |
 | `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Forwarded only when Tier 3 is enabled; skill-owned `evals/config.yml` cannot set these values. Never pass secrets. |
 | `--skip-baseline` | off | Skip the without-skill baseline (no lift analysis, faster). With `--lift-mode both` or `ladder` on a bundle it is a usage error (exit status 2). |
-| `--n-concurrent INTEGER` | unset | Concurrent eval cases per agent. |
+| `--n-concurrent INTEGER` | unset | Concurrent trials per agent (built-in default `4`); see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--n-attempts INTEGER` | unset | Attempts per eval case (pass@k). |
@@ -391,7 +391,7 @@ For a bundle, Tier 3 is off unless you ask for it with `--tiers 1,3`, `--tier3` 
 | `--results-dir DIRECTORY` | unset | Directory for Harbor live-eval results. A bundle's runs go to `<dir>/<bundle folder>/<run ID>`, by default under `<bundle>/results`; use a folder outside the bundle in CI. |
 | `--include-skills PATH` | none | Additional skill(s) to mount into the eval environment (repeatable; paths must exist). Requires group workspace mode, set via `skill_workspace.mode: group` in `evals/config.yml`. Not offered for a bundle. |
 | `--copy-repo` | off | Copy the surrounding repo into the eval environment. Not offered for a bundle. |
-| `--timeout-multiplier FLOAT` | unset | Scale Harbor's agent, verifier, and environment-build timeouts (built-in default `1.0`). Must be a finite number greater than 0. |
+| `--timeout-multiplier FLOAT` | unset | Scale Harbor's agent, agent-setup, verifier, and environment-build timeouts, but not the judge budget (built-in default `1.0`). Must be a finite number greater than 0. See [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--harbor-keep-jobs` | off | Retain Harbor job dirs and artifacts after the run for inspection. |
 | `--agent-runtime-preflight / --no-agent-runtime-preflight` | disabled | Opt into an extra agent-only execution of the first staged task before the measured A/B matrix. The CLI value overrides `harbor.agent_runtime_preflight`; without either, no extra agent runs. |
 | `--tolerate-baseline-timeouts / --no-tolerate-baseline-timeouts` | disabled | Keep an agent scored on its clean with-skill arm when only baseline attempts hit the agent execution timeout; its baseline and Skill Lift are not reported, and the run is not complete publication evidence. The CLI value overrides `harbor.tolerate_baseline_timeouts`. See [Baseline timeouts](/skills/skillevaluator/tier3-run-reference#baseline-timeouts). |
@@ -549,7 +549,7 @@ Also accepts the standard report options and the two bundle context limits liste
 
 ## dedup-scan
 
-For a skill, runs the same check and accepts the same flags as [context-optimization-check](#context-optimization-check). For a plugin, also accepts `--catalog FILE` to compare against a saved catalog and `--llm` to request advisory verdicts for catalog matches. Reports use the `skillevaluator-dedup` basename.
+For a skill, runs the same check and accepts the same flags as [context-optimization-check](#context-optimization-check). For a plugin, also accepts `--catalog FILE` to compare against a saved catalog and `--llm` to request advisory verdicts for catalog matches; the verdict names and severities are listed under [Bundle match names and severities](/skills/skillevaluator/tier2-reference#bundle-match-names-and-severities). With a catalog, a description match for the bundle or one of its skills is reported only from a similarity of 0.90, and `--threshold` does not change that; run [similarity-check](#similarity-check) with `--threshold` to report weaker matches. Reports use the `skillevaluator-dedup` basename.
 
 ```bash title="Same check, alias name"
 skillevaluator dedup-scan ./my-skill
@@ -688,7 +688,7 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 
 | Flag | Default | Effect |
 | --- | --- | --- |
-| `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents. Defaults: NVIDIA Build=`opencode`, OpenAI=`codex`, Anthropic=`claude-code`. Supported: `claude-code`, `codex`, `opencode`; Experimental: `hermes` (Docker with NVIDIA Build only; see [Experimental Hermes](/skills/skillevaluator/agents-and-sandboxes#experimental-hermes)), `pi` (see [Experimental pi](/skills/skillevaluator/agents-and-sandboxes#experimental-pi)). The alias `claude` is accepted for `claude-code`. See [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes). |
+| `-a, --agents TEXT` | provider-native | Comma-separated Harbor agents. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. Supported: `claude-code`, `codex`, `opencode`; Experimental: `hermes` (Docker with NVIDIA Build only; see [Experimental Hermes](/skills/skillevaluator/agents-and-sandboxes#experimental-hermes)), `pi` (see [Experimental pi](/skills/skillevaluator/agents-and-sandboxes#experimental-pi)). The alias `claude` is accepted for `claude-code`. See [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes). |
 | `--env-mode` | `docker` | Where trials run. SkillEvaluator exposes 27 environment modes: 26 Harbor-native modes — `docker`, `daytona`, `e2b`, `modal`, `runloop`, `langsmith`, `ec2`, `gke`, `ack`, `openshift`, `novita`, `apple-container`, `singularity`, `islo`, `tensorlake`, `cwsandbox`, `wandb`, `use-computer`, `blaxel`, `beam`, `skypilot`, `hyperbrowser`, `vercel`, `kata`, `runta`, `mosaic` — plus SkillEvaluator `local` mode. `wandb` runs Harbor's `cwsandbox` backend with W&B authentication, so it needs the `harbor[cwsandbox]` extra at the Harbor version pinned by your SkillEvaluator release. Harbor's `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`, `prime`, `smol`, `sbx`, `sail`, `kernel`, `snowflake`, `boxd`, `superserve`, and `aca-sandbox` backends are not selectable. See the complete extras and prerequisites matrix in [Agents & Sandboxes](/skills/skillevaluator/agents-and-sandboxes#where-trials-run). Installed packages can add more modes; see [Custom execution backends](/skills/skillevaluator/agents-and-sandboxes#custom-execution-backends). |
 | `--backend` | `harbor` | Execution backend: `harbor`, or the experimental `nemo-gym` task-folder adapter. Public Gym 0.7.0 is incompatible; see [NeMo Gym integration](/skills/skillevaluator/nemo-gym). |
 | `--environment-kwarg`, `--ek` | none | Operator-only `KEY=VALUE` constructor option for Harbor-native non-Docker backends (repeatable). Values accept JSON-compatible types; skill-owned `evals/config.yml` cannot set them. Never pass secrets. Docker and local reject all kwargs, Kata accepts only `kata_runtime` and `kata_dns`, and Harbor runtime-policy fields for overrides, mounts, networks, extra Compose, lifecycle, and pod security are reserved, as are `stream`, `enable_environment_dir_upload`, `auto_mounts`, `auto_mounting`, and `auth`/`forward_compose_env` for `cwsandbox`/`wandb`. Option names must be accepted by the selected backend. E2B also accepts the legacy `sandbox_timeout_secs` spelling. See [Native backend constructor options](/skills/skillevaluator/agents-and-sandboxes#native-backend-constructor-options). |
@@ -705,7 +705,7 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | `--max-cost-usd FLOAT` | unset | Agent inference accounting admission limit, not billed spend or a hard currency ceiling; requires a price book. Judge, setup, container, backend, and infrastructure charges are excluded. |
 | `--price-file FILE` | unset | User-supplied agent inference rates, not billed spend; keyed by exact resolved model identifier. File name/hash and applied rates are retained in `budget.pricing`; see [cost limits](/skills/skillevaluator/tier3-run-reference#cost-limits). |
 | `--stop-on-pass / --no-stop-on-pass` | unset | Stop a case's remaining attempts once one passes. |
-| `--n-concurrent INTEGER` | unset | Concurrent eval cases per agent. |
+| `--n-concurrent INTEGER` | unset | Concurrent trials per agent (built-in default `4`); see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--model TEXT` | unset | Global agent model override. |
@@ -720,7 +720,7 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | `--verbose` | off | Also print the per-evaluator and per-dimension tables and the metric findings after the case summary. |
 | `--agent-runtime-preflight / --no-agent-runtime-preflight` | disabled | Opt into an extra agent-only execution of the first staged task before the full A/B evaluation matrix. |
 | `--tolerate-baseline-timeouts / --no-tolerate-baseline-timeouts` | disabled | Keep an agent scored on its clean with-skill arm when only baseline attempts hit the agent execution timeout; its baseline and Skill Lift are not reported. The CLI value overrides `harbor.tolerate_baseline_timeouts`. See [Baseline timeouts](/skills/skillevaluator/tier3-run-reference#baseline-timeouts). |
-| `--timeout-multiplier FLOAT` | unset | Scale Harbor's agent, verifier, and environment-build timeouts (built-in default `1.0`). Must be a finite number greater than 0. |
+| `--timeout-multiplier FLOAT` | unset | Scale Harbor's agent, agent-setup, verifier, and environment-build timeouts, but not the judge budget (built-in default `1.0`). Must be a finite number greater than 0. See [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--override-cpus INTEGER` | unset | Override eval-environment CPU allocation (passed through to Harbor). |
 | `--override-memory-mb INTEGER` | unset | Override eval-environment memory in MB (passed through to Harbor). |
 | `--override-storage-mb INTEGER` | unset | Override eval-environment storage in MB (passed through to Harbor). |
@@ -1219,7 +1219,7 @@ If the repository already has a recognized scan workflow, setup keeps its settin
 | `--agents TEXT` | provider-native | Comma-separated agents for Tier 3, overriding the provider's native agent. |
 | `--runner TEXT` | `ubuntu-24.04` on GitHub, `docker` on GitLab | GitHub runner label or GitLab runner tag for Tiers 2 and 3. |
 | `--n-attempts INTEGER RANGE` | `1` | Attempts per eval case, 1 to 10. |
-| `--n-concurrent INTEGER RANGE` | `1` | Concurrent eval cases, 1 to 16. |
+| `--n-concurrent INTEGER RANGE` | `1` | Concurrent trials per agent, 1 to 16. |
 | `--timeout-minutes INTEGER RANGE` | `300` | Native job duration, 10 to 360. The evaluator ends 20 minutes, or a quarter of a shorter duration, earlier so setup and evidence retention fit. |
 | `--environment TEXT` | `skillevaluator` | Name of the protected execution environment that holds provider secrets. |
 
@@ -1284,7 +1284,7 @@ An option for a tier that is not selected exits with a usage error before any ch
 | `--tier [1\|2\|3\|all]` | `3` | Readiness to check: Tier 1 scanners, Tier 2 providers, Tier 3 live evaluation, or all three in order. |
 | `--checks TEXT` | `validate`'s default checks | Tier 1 only. Comma-separated checks whose scanners to probe, with the same names as `validate --checks`; add `dependency` to include pip-audit. |
 | `--timeout FLOAT` | `60` | Tier 1, and Tier 2 with `--verify-models`. Seconds allowed for each scanner version probe and each Tier 2 live request, including a Bedrock chat request; must be finite, greater than 0 and at most 3600. |
-| `-a, --agents TEXT` | provider-native | Comma-separated agents to check. Defaults: NVIDIA Build=`opencode`, OpenAI=`codex`, Anthropic=`claude-code`. |
+| `-a, --agents TEXT` | provider-native | Comma-separated agents to check. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. |
 | `--env-mode` | `docker` | Backend to check (same 27 modes as [tier3 evaluate](#tier3-evaluate)). |
 | `--backend [harbor\|nemo-gym]` | `harbor` | Execution backend to check, as in [tier3 evaluate](#tier3-evaluate). `nemo-gym` checks the Gym CLI, the Docker daemon, the `SKILL_EVAL_NEMO_GYM_*` settings and each agent's policy endpoint. |
 | `--environment-kwarg`, `--ek` | none | `KEY=VALUE` non-secret constructor option for a Harbor-native non-Docker backend (repeatable). Pass the same values intended for evaluation. Docker and local reject all kwargs, and Kata accepts only `kata_runtime` and `kata_dns`; policy-owned fields are rejected for every eligible backend. |
@@ -1335,7 +1335,7 @@ skillevaluator health-check --tier 1 --json
 | `--tier [1\|2\|3\|all]` | `3` | Readiness to check, as in [doctor](#doctor). Tier 2 resolves providers offline. |
 | `--checks TEXT` | `validate`'s default checks | Tier 1 only. Checks whose scanners to probe. |
 | `--timeout FLOAT` | `60` | Tier 1 only. Seconds allowed for each scanner version probe; must be finite, greater than 0 and at most 3600. |
-| `-a, --agents TEXT` | provider-native | Comma-separated agents to check. Defaults: NVIDIA Build=`opencode`, OpenAI=`codex`, Anthropic=`claude-code`. |
+| `-a, --agents TEXT` | provider-native | Comma-separated agents to check. Defaults: NVIDIA Build=`opencode`, OpenAI and OpenAI-compatible=`codex`, Anthropic and Bedrock=`claude-code`. |
 | `--env-mode` | `docker` | Backend to check (same 27 modes as [tier3 evaluate](#tier3-evaluate)). |
 | `--environment-kwarg`, `--ek` | none | `KEY=VALUE` non-secret constructor option for a Harbor-native non-Docker backend (repeatable). Pass the same values intended for evaluation. Docker and local reject all kwargs, and Kata accepts only `kata_runtime` and `kata_dns`; policy-owned fields are rejected for every eligible backend. |
 | `--json` | off | Write one JSON object to stdout instead of the table, in the same shape as [doctor --json](#doctor). |

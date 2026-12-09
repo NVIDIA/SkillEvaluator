@@ -612,8 +612,11 @@ The manifest records the catalog hash and embedding identity, selected paths
 and scores, target manifest hash, and selected runtime-content hashes. The
 target's own collection uses a root relative to its parent directory, so an
 identical checkout can reuse the manifest. The hashes cover everything staging
-copies from a selected skill, including ignored or untracked files and empty
-folders, so generate a manifest you plan to commit from a fresh clone.
+copies from a selected skill, including other ignored or untracked files and
+empty folders. Regular `.DS_Store` and `Thumbs.db` files and `.pytest_cache`,
+`.mypy_cache`, and `.ruff_cache` directories are omitted from both staging and
+the decoy hash. Generate a committed manifest from a fresh clone and regenerate
+older manifests for the `skill-evaluator-decoy-runtime/3` recipe.
 Unrelated external collections
 retain an absolute root. Evaluator-only files are excluded from decoy hashes;
 changing a decoy's evaluation config does not require a new selection. Output
@@ -643,7 +646,9 @@ skillevaluator tier3 interact ./skills/a ./skills/b \
 | `--env-mode` | `docker` | Existing Harbor environment backend. |
 | `--environment-kwarg`, `--ek` | None | Repeatable backend `KEY=VALUE`; never pass secrets. |
 | `--n-attempts` | `1` | Positive fixed attempt budget for every case; disables early stopping. |
-| `--n-concurrent` | Source config or `4` | Concurrent trials within a configuration. |
+| `--n-concurrent` | Source config or `4` | Concurrent trials within a configuration in sequential mode; has no effect in interleaved mode, which runs one trial per agent at a time. |
+| `--execution-order` | `sequential` | `interleaved` rotates configurations within each case/attempt block; requires a structured dataset without run-wide budget caps. Runs one trial per agent at a time, so it can take several times longer. |
+| `--schedule-seed` | `0` | Reproducible initial configuration order for interleaving. |
 | `--metric` | `goal_accuracy` | Outcome metric: `goal_accuracy`, `accuracy`, or `overall` for `custom_only` grading. |
 | `--results-dir` | `SKILLEVALUATOR_RESULTS_DIR` or `interaction-results` beside the source | Output root outside all inputs; home shortcuts and symlinked parents are resolved. |
 | `--harbor-keep-jobs` | Off | Retain raw Harbor jobs alongside collected evidence. |
@@ -1074,6 +1079,15 @@ change if agent time matters more than token cost?" Treat proposed changes as
 hypotheses and check them with another evaluation; answer quality depends on
 the configured model. Type `exit` or press Ctrl-D to end the chat. Ctrl-C
 during an answer discards that question and returns to the prompt.
+
+For the native Anthropic endpoint (`api.anthropic.com`), the chat marks its
+repeated instructions and run evidence for prompt caching. Anthropic caches
+the text if it meets the model's minimum cacheable length. The cache lasts
+five minutes from the start of the request that wrote or last read the entry.
+Cache writes cost 1.25× the standard input rate for that text. Cache reads
+cost 0.1×. To see the token counts Anthropic reports for cache writes and
+reads, run the command with the global `--verbose` option.
+The Anthropic SDK also logs the request payload in verbose mode.
 
 The chat uses the provider and model configured for LLM checks
 (`SKILL_EVAL_LLM_PROVIDER` and `SKILL_EVAL_LLM_MODEL`; see [Environment

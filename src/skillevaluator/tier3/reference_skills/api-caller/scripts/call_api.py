@@ -16,6 +16,20 @@ from url_safety import join_url_path, resolve_openapi_server_url, validate_http_
 _UNSET = object()
 
 
+def _decode_body(raw: bytes, headers) -> str:
+    """Decode a response body as UTF-8, or with its declared charset when it is not valid UTF-8."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        charset = headers.get_content_charset() if headers is not None else None
+        if charset:
+            try:
+                return raw.decode(charset)
+            except (LookupError, ValueError):  # ValueError covers UnicodeError and a NUL in the name
+                pass
+        raise
+
+
 def make_request(
     url: str, method: str = "GET", data: object = _UNSET, headers: dict | None = None, timeout: int = 30
 ) -> dict:
@@ -68,7 +82,7 @@ def _request_with_final_url(
             result["headers"] = dict(response.headers)
 
             # Read and parse response
-            content = response.read().decode("utf-8")
+            content = _decode_body(response.read(), response.headers)
 
             # Try to parse as JSON
             try:
@@ -83,7 +97,7 @@ def _request_with_final_url(
         result["status_code"] = e.code
         result["error"] = f"HTTP {e.code}: {e.reason}"
         try:
-            error_content = e.read().decode("utf-8")
+            error_content = _decode_body(e.read(), e.headers)
             try:
                 result["data"] = json.loads(error_content)
             except json.JSONDecodeError:
@@ -242,11 +256,13 @@ def main():
     url = args.url
     method = args.method
 
-    # If using direct URL with params, append query parameters
+    # If using direct URL with params, add them to the query, before any #fragment
     if url and params and not args.spec:
-        query = _encode_query(params)
-        if query:
-            url += ("&" if "?" in url else "?") + query
+        try:
+            url = join_url_path(url, "", query=_encode_query(params))
+        except ValueError as exc:
+            _print_json({"success": False, "error": f"Invalid input: {exc}"}, file=sys.stderr)
+            sys.exit(1)
 
     # If using OpenAPI spec
     if args.spec and args.operation:

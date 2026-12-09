@@ -10,9 +10,12 @@ import json
 import os
 import subprocess
 import sys
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
 from types import ModuleType
 from typing import ClassVar
+from urllib.error import HTTPError
 
 import pytest
 
@@ -28,7 +31,7 @@ class _SuccessfulResponse:
     """Minimal context-managed response used by request-body tests."""
 
     status = 200
-    headers: ClassVar[dict[str, str]] = {}
+    headers: ClassVar[Message] = Message()
 
     def __enter__(self):
         return self
@@ -179,6 +182,9 @@ def test_task_line_breaks_survive_persistence(
     [
         ("call_api", ("--url", "https://example.invalid", "--headers", "not-json"), "Invalid input"),
         ("call_api", (), "No URL provided"),
+        ("call_api", ("--url", "http://[::1/items", "--params", '{"limit": 5}'), "Invalid input: Invalid IPv6 URL"),
+        ("call_api", ("--url", "http://[::1/items", "--params", '{"limit": null}'), "Invalid input: Invalid IPv6 URL"),
+        ("call_api", ("--url", "http://[not-an-ip]/items", "--params", '{"limit": 5}'), "Invalid input"),
         ("parse_openapi", (), "Usage:"),
         ("tasks", ("add",), "Error: Content is required"),
         ("tasks", ("add", "--content", " \n "), "Error: Content is required"),
@@ -228,6 +234,54 @@ def test_call_api_preserves_explicit_falsey_json_bodies(
     assert result["success"] is True
     assert len(requests) == 1
     assert requests[0].data == encoded
+
+
+@pytest.mark.parametrize(
+    ("content_type", "raw", "expected"),
+    [
+        ("text/plain; charset=ISO-8859-1", "caf\u00e9".encode("latin-1"), "caf\u00e9"),
+        ("application/json; charset=utf-16", '{"name": "caf\u00e9"}'.encode("utf-16"), {"name": "caf\u00e9"}),
+        ("text/plain", "caf\u00e9".encode(), "caf\u00e9"),
+        ("text/plain; charset=x-unknown", "caf\u00e9".encode(), "caf\u00e9"),
+        ("application/json; charset=us-ascii", '{"name": "caf\u00e9"}'.encode(), {"name": "caf\u00e9"}),
+        ("application/json; charset=ISO-8859-1", '{"name": "caf\u00e9"}'.encode(), {"name": "caf\u00e9"}),
+        ("text/plain; charset=undefined", "caf\u00e9".encode(), "caf\u00e9"),
+        ("application/json; charset=utf-7", b'{"expr": "1+1-0"}', {"expr": "1+1-0"}),
+    ],
+    ids=[
+        "latin-1",
+        "utf-16-json",
+        "no-charset",
+        "unknown-charset",
+        "utf-8-labelled-us-ascii",
+        "utf-8-labelled-latin-1",
+        "utf-8-labelled-undefined",
+        "ascii-labelled-utf-7",
+    ],
+)
+@pytest.mark.parametrize("status", [200, 404])
+def test_call_api_decodes_bodies_with_their_declared_charset(
+    content_type: str, raw: bytes, expected: object, status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script("call_api")
+    headers = Message()
+    headers["Content-Type"] = content_type
+
+    def fake_urlopen(request: object, *, timeout: int):
+        if status != 200:
+            raise HTTPError(request.full_url, status, "Not Found", headers, BytesIO(raw))
+        response = _SuccessfulResponse()
+        response.headers = headers
+        response.read = lambda: raw
+        return response
+
+    monkeypatch.setattr(module, "urlopen", fake_urlopen)
+
+    result = module.make_request("https://example.invalid")
+
+    assert result["success"] is (status == 200)
+    assert result["status_code"] == status
+    assert result["data"] == expected
 
 
 def test_call_api_omits_body_only_when_data_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,11 +344,22 @@ def test_call_api_keeps_caller_content_type_for_json_bodies(
     ],
     ids=["scalars", "booleans", "lists", "nulls-dropped", "nothing-to-encode"],
 )
-@pytest.mark.parametrize("existing_query", ["", "page=1"], ids=["bare-url", "url-with-query"])
+@pytest.mark.parametrize(
+    ("existing_query", "fragment"),
+    [("", ""), ("page=1", ""), ("", "#top"), ("page=1", "#top"), ("", "#a?b")],
+    ids=[
+        "bare-url",
+        "url-with-query",
+        "url-with-fragment",
+        "url-with-query-and-fragment",
+        "url-with-question-mark-in-fragment",
+    ],
+)
 def test_call_api_encodes_json_query_values(
     params: dict[str, object],
     query: str,
     existing_query: str,
+    fragment: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _load_script("call_api")
@@ -306,7 +371,7 @@ def test_call_api_encodes_json_query_values(
         return _SuccessfulResponse()
 
     base = "https://example.invalid/v1/items"
-    url = base + (f"?{existing_query}" if existing_query else "")
+    url = base + (f"?{existing_query}" if existing_query else "") + fragment
     full_query = "&".join(part for part in (existing_query, query) if part)
 
     monkeypatch.setattr(module, "urlopen", fake_urlopen)
@@ -317,4 +382,5 @@ def test_call_api_encodes_json_query_values(
 
     assert module.build_url_from_spec(spec, "/items", params) == base + (f"?{query}" if query else "")
     assert len(requests) == 1
-    assert requests[0].full_url == base + (f"?{full_query}" if full_query else "")
+    assert requests[0].full_url == base + (f"?{full_query}" if full_query else "") + fragment
+    assert requests[0].selector == "/v1/items" + (f"?{full_query}" if full_query else "")

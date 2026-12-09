@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -67,6 +68,8 @@ from skillevaluator.provider_config import (
 )
 
 logger = get_logger(__name__)
+# Let the global CLI verbosity control cache diagnostics.
+cache_logger = logging.getLogger(f"{__package__}.prompt_cache")
 
 _NATIVE_OPENAI_AUTHORITIES = frozenset({"api.openai.com", "api.openai.com:443"})
 _NATIVE_OPENAI_PATHS = frozenset({"/v1", "/v1/"})
@@ -893,16 +896,21 @@ class LLMClient:
 
         ``messages`` is an OpenAI-style history: optional leading ``system``
         messages, then ``user`` and ``assistant`` turns. Anthropic receives the
-        system text in its separate ``system`` field. Retries, the typed
-        refusal, truncation and empty-reply errors, Anthropic server-side
-        fallback and the ADC token refresh work as in :meth:`completions`, and
-        provider SDK errors are raised unchanged after the retries. An invalid
-        history raises :class:`LLMClientError` before any client is created.
-        On success :attr:`model_used` names the model that answered.
+        system text in its separate ``system`` field. On the native Anthropic
+        endpoint, nonblank system text gets a prompt-cache breakpoint. An
+        eligible prefix costs more to write and less to read within the
+        provider's five-minute cache lifetime.
+
+        Retries, the typed refusal, truncation and empty-reply errors, Anthropic
+        server-side fallback and the ADC token refresh work as in
+        :meth:`completions`, and provider SDK errors are raised unchanged after
+        the retries. An invalid history raises :class:`LLMClientError` before any
+        client is created. On success :attr:`model_used` names the model that
+        answered.
         """
         self._call_state.model_used = None
         system_prompt, turns = _split_chat_history(messages)
-        return self._complete_messages(system_prompt, turns)
+        return self._complete_messages(system_prompt, turns, cache_system_prompt=True)
 
     def _complete_messages(
         self,
@@ -911,8 +919,13 @@ class LLMClient:
         *,
         response_schema: dict[str, Any] | None = None,
         schema_name: str = "judge_response",
+        cache_system_prompt: bool = False,
     ) -> str:
-        """Send ``turns`` after an optional system prompt and return the response text."""
+        """Send ``turns`` after an optional system prompt and return the response text.
+
+        With *cache_system_prompt*, the native Anthropic endpoint gets a prompt
+        cache breakpoint on the system text, which every turn of a chat resends.
+        """
         self._call_state.model_used = None
         config = self._resolved_config()
         client = self._get_client()
@@ -933,12 +946,21 @@ class LLMClient:
                     else None
                 )
                 requests_fallback = fallback_model is not None
+                system: str | list[dict[str, Any]] | None = system_prompt
+                cache_system = (
+                    cache_system_prompt
+                    and system_prompt is not None
+                    and bool(system_prompt.strip())
+                    and _is_native_anthropic_endpoint(config)
+                )
+                if cache_system:
+                    system = [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
 
                 def _anthropic_kwargs(include_schema: bool) -> dict[str, Any]:
                     call_kwargs: dict[str, Any] = {
                         "model": config.model,
                         "max_tokens": _anthropic_max_tokens(config.model, max_tokens or MAX_COMPLETION_TOKENS),
-                        **({"system": system_prompt} if system_prompt is not None else {}),
+                        **({"system": system} if system is not None else {}),
                         "messages": [dict(turn) for turn in turns],
                         **_temperature_kwargs(config.model, self._temperature),
                     }
@@ -962,6 +984,14 @@ class LLMClient:
                     target_key=target_key,
                     use_schema=use_schema,
                 )
+                if cache_system:
+                    usage = getattr(response, "usage", None)
+                    tokens_written = getattr(usage, "cache_creation_input_tokens", None)
+                    tokens_read = getattr(usage, "cache_read_input_tokens", None)
+                    if tokens_written is not None or tokens_read is not None:
+                        cache_logger.debug(
+                            "Anthropic prompt cache tokens written=%s, read=%s", tokens_written, tokens_read
+                        )
                 answered_by = _anthropic_served_model(response, requested_fallback=requests_fallback) or config.model
                 content = "".join(
                     str(block.text) for block in response.content if getattr(block, "type", None) == "text"

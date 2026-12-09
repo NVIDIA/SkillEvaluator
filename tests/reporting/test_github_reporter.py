@@ -586,6 +586,35 @@ def test_emit_reports_prints_github_and_writes_sarif(tmp_path: Path, capsys: pyt
     assert not list(output_dir.glob("*github*"))
 
 
+def test_emit_reports_github_with_badge_keeps_rerun_guidance(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = ValidationResult(validator_name="SCHEMA")
+    for line in range(1, 12):
+        result.add_finding(
+            Finding(
+                category="SCHEMA",
+                severity=Severity.HIGH,
+                check_name="frontmatter",
+                message="missing name",
+                file_path="SKILL.md",
+                line_number=line,
+            )
+        )
+    output_dir = tmp_path / "reports"
+    emit_reports(
+        [result],
+        report_formats=("github", "badge"),
+        output_dir=output_dir,
+        basename="skillevaluator-quality",
+        announce_paths=False,
+    )
+    summary = _summary(capsys.readouterr().out)
+    assert "See the requested file reports" not in summary
+    assert "Rerun with a file report such as -r github,json" in summary
+    assert (output_dir / "skillevaluator-quality.badge.json").is_file()
+
+
 def test_emit_reports_github_only_writes_no_report_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     result = ValidationResult(validator_name="SCHEMA")
     result.add_success("ok", "ok")
@@ -912,6 +941,34 @@ def test_finding_annotations_preserve_trailing_spaces_in_tracked_paths(tmp_path:
         if line.startswith("::warning ") and "/unexpected_file" in line
     ]
     assert sorted(warnings) == ["skills/text-analyzer/guide.txt", "skills/text-analyzer/guide.txt "]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not support whitespace-only filenames")
+@pytest.mark.parametrize("filename", [" ", "  ", "\t", ""])
+def test_finding_annotations_keep_whitespace_only_paths(tmp_path: Path, filename: str) -> None:
+    skill = tmp_path / "alpha"
+    skill.mkdir()
+    (skill / "SKILL.md").touch()
+    if filename:
+        (skill / filename).touch()
+
+    result = ValidationResult(validator_name="QUALITY")
+    result.add_finding(
+        Finding(
+            category="QUALITY",
+            severity=Severity.HIGH,
+            check_name="spacing",
+            message="issue",
+            file_path=filename,
+            line_number=2,
+        )
+    )
+
+    text = GitHubReporter(workspace_root=tmp_path, scan_root=skill).render(result)
+    finding = next(line for line in _commands(text) if "title=QUALITY/spacing" in line)
+    properties = _runner_properties(finding)
+    assert properties["file"] == f"alpha/{filename or 'SKILL.md'}"
+    assert properties.get("line") == ("2" if filename else None)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="creating a directory symlink needs privileges on Windows")

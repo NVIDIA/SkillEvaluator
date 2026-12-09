@@ -300,6 +300,87 @@ For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
   The active profile name is stamped into the HTML report header and JSON report, and printed in the run banner under `--verbose`, so reviewers can see which gate was applied.
 </Note>
 
+## Plugin static checks
+
+`validate PLUGIN --tiers 1` reads a plugin's manifests, hooks, agents, commands, settings and MCP declarations without running any of them, whatever `--checks` selects. Findings use the `PLUGIN_SCHEMA` category, or `MCP_DECLARATION` for MCP servers. HIGH and CRITICAL findings fail the run; MEDIUM and LOW findings are advisory. Each finding carries a message, and most carry a fix hint. To accept a reviewed finding, lower it in a [policy overlay](#validation-profiles-and-policies) with `PLUGIN_SCHEMA.<check>` or `MCP_DECLARATION.<check>`, such as `PLUGIN_SCHEMA.plugin_agent_bypass_permissions: low`.
+
+| Severity | Check | Raised when |
+| --- | --- | --- |
+| CRITICAL | `plugin_hook_remote_code` | A hook command fetches remote content and runs it, such as `curl` piped into `sh` |
+| CRITICAL | `plugin_hook_inline_secret`, `mcp_inline_secret` | A hook command or an MCP declaration embeds a credential, for example a bearer token in `headers` |
+| CRITICAL | `mcp_insecure_tls_env`, `mcp_command_shell_metacharacters`, `mcp_command_dangerous_form` | An MCP server turns TLS verification off in `env`, such as `NODE_TLS_REJECT_UNAUTHORIZED=0` or `PYTHONHTTPSVERIFY=0`; puts a shell operator such as `&&` in its `command`; or runs a shell with `-c`, such as `sh -c` |
+| HIGH | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | A command or skill pre-approves plain `Bash`, or an interpreter such as `Bash(python:*)`, in `allowed-tools` |
+| HIGH | `plugin_agent_bypass_permissions`, `plugin_settings_bypass_permissions` | An agent sets `permissionMode: bypassPermissions`, or `settings.json` sets `permissions.defaultMode` to it |
+| HIGH | `plugin_settings_broad_allow` | `settings.json` allows `Bash(*)` |
+| HIGH | `plugin_hook_auto_approve` | A hook emits an allow decision for every tool call or for shell commands |
+| HIGH | `plugin_hook_command_floating_version`, `mcp_command_floating_version` | A hook or MCP server runs a package or image with a floating version, such as `@latest` or `:latest` |
+| HIGH | `plugin_hook_http_insecure_scheme`, `mcp_url_insecure_scheme` | An HTTP hook or an MCP server URL uses `http://` for a host other than a loopback address |
+| HIGH | `mcp_endpoint_metadata` | An MCP URL targets a cloud instance-metadata address such as `169.254.169.254` |
+| HIGH | `mcp_env_code_injection` | An MCP `env` loads code into the launched process, such as `LD_PRELOAD`, `BASH_ENV`, or `NODE_OPTIONS` with `--require`, `--import` or `--loader` |
+| HIGH | `mcp_kind_invalid`, `mcp_missing_kind`, `mcp_transport_invalid` | A server declares more than one, or none, of `command`, `url` and `provider`, or an unknown `type` |
+| MEDIUM | `plugin_agent_accept_edits`, `plugin_agent_auto_mode` | An agent sets `permissionMode: acceptEdits` or `auto` |
+| MEDIUM | `plugin_agent_wildcard_tools` | An agent lists `tools: "*"` |
+| MEDIUM | `plugin_hook_unpinned_package`, `mcp_unpinned_package` | A hook or MCP server launches a package without an exact version, such as `npx some-pkg` or `uvx some-mcp` |
+| MEDIUM | `plugin_hook_outside_root` | A hook command references a file outside the plugin root |
+| MEDIUM | `plugin_hook_http_endpoint` | An HTTP hook posts hook input to a remote URL while `hooks.allowed_urls` is empty |
+| MEDIUM | `mcp_endpoint_private` | An MCP URL points at a private or loopback address that `mcp.allowed_private_hosts` does not list |
+| MEDIUM | `mcp_auto_approve` | An MCP server sets `autoApprove` or `trust: true` |
+| MEDIUM | `mcp_env_code_injection` | An MCP `env` sets `PYTHONPATH` or `NODE_PATH` to a folder outside the plugin root |
+| MEDIUM | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | The same grant in a plugin whose only manifest is the Codex one (`.codex-plugin/plugin.json`), where Codex ignores `allowed-tools`. A plugin that also has a `.claude-plugin/plugin.json` gets the HIGH finding as well |
+| LOW | `plugin_agent_unrestricted_bash` | An agent grants plain `Bash` or omits `tools` |
+| LOW | `mcp_field_ignored` | A declaration sets a field, such as `env`, that the wrapper runtime ignores |
+
+The table lists common checks; every finding names the check that fired.
+
+### Declared dependencies
+
+Tier 1 classifies each dependency a manifest declares without fetching anything, and lists the result under **Dependency resolution** in the reports. An `agent_plugin.yaml` declares `skills.refs` and `rules.refs` as `<source>::<owner>/<repo>::<kind>::<name>`. A Claude Code `.claude-plugin/plugin.json` declares `dependencies`, which Tier 1 checks against the `.claude-plugin/marketplace.json` found above the plugin.
+
+| State | Meaning | Effect |
+| --- | --- | --- |
+| `provided` | Names this repository and resolves to a component inside the plugin | None |
+| `referenced` | Resolves in this repository outside the plugin, or is listed in the plugin's marketplace; its content is not validated in this run | None |
+| `missing` | Names this repository but nothing exists at that path, or the plugin's marketplace lists no such plugin | HIGH `plugin_dependency_missing`; fails |
+| `external` | Names another repository or marketplace; nothing is fetched | MEDIUM `plugin_dependency_unverified`; advisory |
+| `unresolved` | Could not be classified: the repository is unknown, the reference is malformed or unsafe, or no marketplace lists it | MEDIUM `plugin_dependency_unverified`; advisory |
+
+An `agent_plugin.yaml` reference counts as same-repository only when the plugin sits in a git clone whose top level has an `origin` remote naming a hosted `<owner>/<repo>`. Without that (no git repository, no `origin`, a local-path `origin`, or a `--repo-root` that contains the plugin but is not the git top level) every such reference is `unresolved`, and one `plugin_dependency_unverified` finding names the cause. A `--repo-root` that does not contain the plugin is ignored instead: the report notes that, and the references are classified against the enclosing git repository as if the option had not been given. Validate from the clone, or pass `--repo-root` with its top-level folder.
+
+### Dependency audit
+
+`--checks dependency` also audits the exact versions a plugin declares, as a separate **Dependency Vulnerability Audit** result. It reads `requirements*.txt` and `pyproject.toml`, `package.json`, `package-lock.json` and `npm-shrinkwrap.json`, the `FROM` lines of `Dockerfile` and `Containerfile`, and the `npx`, `uvx` and `docker run` launch commands of MCP servers. Each ecosystem needs its own scanner:
+
+| Ecosystem | Scanner | Notes |
+| --- | --- | --- |
+| Python | pip-audit | Included with the `security` extra |
+| npm | `npm` on `PATH` | Runs `npm audit --package-lock-only` against the public npm registry |
+| Container image | `grype` or `trivy` on `PATH` | An image on a local or private registry, such as `localhost:5000`, is not contacted |
+
+A scanner advisory is a `CVE` finding that fails the run at HIGH or CRITICAL. A declaration the audit cannot check is never skipped silently: the result is `INCOMPLETE`, the run exits `1`, and an INFO `dependency-not-audited` finding names the file and the reason, such as:
+
+- `required vulnerability scanner is unavailable`: the scanner above is not installed.
+- `declaration requires an exact registry version; source not audited` or `image requires an exact version or digest; source not audited`: a range such as `requests>=2.0`, or a floating image tag.
+- `unsupported package-manager lockfile`: for example `yarn.lock`.
+- `no container scanner produced trustworthy vulnerability evidence` or `container registry is not a public endpoint; it was not contacted`.
+
+### Static report sections
+
+The CLI, Markdown and HTML reports, and the `plugin_static` object in the JSON report, carry these sections. They are static evidence about what the files declare, not proof that an agent loads them.
+
+Each section is a bounded view, not a full listing. A section shows at most 64 rows, the sections together show at most 256 rows and 48 KiB of text, and a cell longer than 300 characters is shortened. When rows are left out, the Markdown report ends the table with `N more rows omitted (T total)`, the section in the JSON report carries `omitted` and `total`, and the report says that some static evidence was omitted by report bounds. A plugin with 65 bundled skills and 65 declared dependencies, for example, shows 64 rows in each table: the component inventory reports 130 total and 66 omitted, and dependency resolution reports 65 total and 1 omitted. Read the omission counts before concluding that a component or dependency is absent from a table.
+
+| Section | Shows |
+| --- | --- |
+| Plugin manifests | Each recognized manifest with its type, name and version, and the one Tier 1 selected |
+| Component inventory and support, Component counts | The skills, rules, MCP servers, hooks, agents, commands, LSP servers, output styles, monitors and settings files, where each came from, whether it was statically checked, and how many findings it has |
+| Dependency state counts, Dependency resolution | The five states above, and a row per declared dependency with its reason |
+| MCP declarations and pinning, MCP pinning totals | Each server's kind, transport and whether its package or image is pinned (`yes`, `no` or `unknown`), and the pinned ratio |
+| Hook static risk | Each hook handler's event, matcher, type, target and risk flags |
+| Static component privileges | Each agent's, command's and skill's grants, model, permission mode and risk flags |
+| Estimated context cost, Context estimates by harness | An estimate of the context each component adds, for Claude Code and Codex in native and wrapper load modes |
+
+The context estimate approximates tokens as characters divided by 4, rounded up for each component, with each CJK or other full-width character counted as 1 token; no tokenizer runs. Always-on cost is what a harness lists up front, such as skill names and descriptions and agent and command descriptions. On-demand cost is the body it loads when a component is used. MCP tool schemas are not known statically, so MCP servers are listed as not counted and the estimate is marked a lower bound. The estimate never changes pass or fail.
+
 ## The checks
 
 For `validate`, the default set is `schema`, `version`, `security`, `pii`, `license`, `code-integrity`, `unicode`, `quality`, `lint`, and `harness`. The `dependency` check requires explicit selection with `--checks` (alias `--tier1-checks`) for `validate`; direct `tier1 PATH` includes it by default. Accepted check-name aliases include `code`/`code-risk` for `code-integrity`, `scripts`/`script-lint` for `lint`, `dependencies`/`deps`/`dependency-audit` for `dependency`, and `licence`/`license-check` for `license`.
@@ -505,11 +586,11 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     Instruction content in `.mdc` rules and workflow files is included, for both
     direct file inputs and directory scans.
 
-    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the source files `.c`,
-    `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`, and `.tsx`; and files without an extension
-    that start with a `#!` line naming Python, `sh`, `bash`, or `zsh` within the first 256 bytes, such as
-    `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are skipped. Those scripts are read like
-    `.py` and `.sh` files.
+    The scan reads `.py`, `.sh`, `.yaml`, `.yml`, `.json`, `.md`, `.mdc`, and `.txt` files; the delimited data files
+    `.csv` and `.tsv`; the source files `.c`, `.cc`, `.cpp`, `.cu`, `.go`, `.java`, `.js`, `.jsx`, `.rb`, `.rs`, `.ts`,
+    and `.tsx`; and files without an extension that start with a `#!` line naming Python, `sh`, `bash`, or `zsh`
+    within the first 256 bytes, such as `#!/usr/bin/env python3`. Options and `NAME=value` words after `env` are
+    skipped. Those scripts are read like `.py` and `.sh` files.
 
     A line that starts with a comment marker is skipped: `#` in Python, shell, and Ruby files, and `//` in the other
     source languages, where a `#` line such as `#define` is scanned. Heredoc bodies, Python docstrings, and block
@@ -528,6 +609,103 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Proton (Steam Play) game prefixes are not personal paths: `pfx/drive_c/users/steamuser/` is the same fixed Windows profile for every player. Other user names, the same profile outside a `pfx/drive_c` prefix (for example `~/.wine/drive_c/users/steamuser/` or `/Users/steamuser/`), and a profile path followed by a `..` segment anywhere later on its line are still reported, as is any other personal path on the same line.
 
+    A `.csv` or `.tsv` file has no comment lines, so a row that starts with `#` or `//` is scanned. The delimiter is a
+    comma in a `.csv` and a tab in a `.tsv`, so `id;timestamp;email` in a `.csv` is one column, and a card number, a
+    phone number, or an email address in it is reported in full. The extension of a `.csv` or `.tsv` file matches in any
+    letter case (`A.CSV`, `Contacts.Tsv`), which the other file types do not: `A.TXT` is not read. Findings are one per
+    distinct value, so a 2,000-row `name,email,phone` list gives 4,000 findings, about 26,000 lines of terminal output,
+    a 10 MB JSON report, and a 25 MB HTML report; there is no per-file summary. A `name,version` column is not read as a
+    version label, so a value such as `1.5.0.5` in it is reported as an IP address. A `lat,lon` header cues the GPS
+    check only for the two rows after it, so only the first two rows of such a file are reported; a cue word in the file
+    name, as in `gps_points.csv`, cues every row. With `--llm-verify`, and in `tier1` when a model provider is
+    configured, the first 100 lines of a file that has a finding go to the provider with the line of each finding, so
+    rows of a data file leave the machine.
+
+    The first record is the header, so a title or comment line above the real header is read as the header and the
+    columns below it are not recognized. A card-shaped or phone-shaped number is not reported when every column of its
+    row that contains it has a timestamp or digest header: one that holds `timestamp` (also `time stamp`, `time_stamp`, or
+    `time-stamp`), `epoch`, `unix`, `microsecond` or `nanosecond` (also in the plural), `md5`, `sha` followed by a
+    digit (`sha1`, `sha256`, `sha-256`, or `sha_256`), `hash`, `digest`, or `checksum`, in any letter case
+    and anywhere in the header, as in `timestamp_utc`, `Timestamp (UTC)`, `eventTimestamp`, `unix time`, or
+    `sha256sum`. The word counts inside a longer word too, so `hashtag`, `epochs`, `unix_user`, and `digest_recipient`
+    are timestamp or digest headers, and a card-shaped or phone-shaped number in such a column is not reported unless
+    the header has a payment word. A column of epoch-microsecond timestamps under such a header is therefore not
+    reported as card numbers, and a UTC offset such as `+0530` in a `timestamp` column is not reported as a phone
+    number. Other headers are not recognized, so a card number or phone number in a column headed `id`,
+    `created_at`, `ts`, or `time_us` is reported, and a [PII waiver](#pii-waivers) covers one value at one place. Only
+    these two checks read headers: an email address or SSN in a `timestamp` column is reported.
+
+    A column whose header has a payment word is never treated as a timestamp or digest column: `card`, `credit`,
+    `debit`, `payment`, `visa`, `mastercard`, `amex`, or `ccn` anywhere in a word (as in `creditcard_hash`,
+    `ccnum_hash`, or `discard_timestamp`), or `cc` or `pan` as a whole word, where a change of case also starts a word
+    (`cc.timestamp`, `panHash`, and `ccTimestamp`, but not `account_timestamp`). A number is attributed to a column only
+    on a row that fits on one line, has as many fields as the header, and is at most 65,536 characters long. Numbers
+    stay reported on a row that spans lines (a quoted field with a line break), on a row with another number of fields,
+    on a longer row, and in every row of a file whose first record spans lines or that has a field longer than 131,072
+    characters. The first blank record, a line or a row whose fields are all empty or blank, ends the table: a second
+    table below it has its own header, which is not read, so a number in any later row is reported even in a `timestamp`
+    column. Those rows are still read cell by cell, as described below. A file that reads as one column, such as a table
+    whose words are separated by spaces, is read for headers only when its header is a single word such as `timestamp`;
+    under `name account unix time`, a card number or phone number is reported.
+
+    A table in another delimiter can also read as several columns, when a name holds the file's own delimiter. So a
+    header cell that holds `;`, `|`, or a tab, after its blanks are trimmed, is never a timestamp or digest header in a
+    `.csv` or a `.tsv`, also when it is quoted, and neither is a cell that holds a comma in a `.tsv`. In a `.csv`,
+    `Last, First;Timestamp;Account` over `Roe, Jane;1700000000;4532015112830366` is two columns, and the card number is
+    reported, as in a `.txt` file. `Timestamp (UTC)` is still a timestamp header, and so is a quoted `"Timestamp, UTC"`
+    in a `.csv`, where the comma is the file's own delimiter. A comma in a `.tsv` header cell is a trade-off: a header
+    such as `Timestamp (UTC, microseconds)` is not a timestamp header in a `.tsv`, so an epoch-microsecond value under
+    it that passes the Luhn checksum is reported as a card number, rather than risk hiding a card number under a table
+    in another delimiter. Write the header without the comma (`Timestamp (UTC microseconds)`), or accept each reported
+    value with a [PII waiver](#pii-waivers), which needs one entry for each value and line.
+
+    Only those characters are recognized. A table in any other delimiter, such as a colon or spaces, reads as one
+    column, and the header of a one-column file counts only as a single word, so a card number or phone number under
+    `Last First:Timestamp:Account` is reported. In a `.csv`, when a name in the header of such a table holds a comma,
+    the header reads as two columns, and a card number or phone number under the cell that holds the timestamp or digest
+    word is not reported: `Last, First:Timestamp:Account` and `Last, First Timestamp Account` are examples. In a `.tsv`
+    those two headers read as one column, which counts only as a single word, so a card number or phone number under
+    them is reported. Only a cell that holds a refused character is refused, so in a `.csv`, when the comma in a name of
+    a table split on `;`, `|`, or a tab leaves the label in a cell of its own, as in `Account;Name, Timestamp`, that
+    cell is a timestamp header and a card number or phone number under it is not reported.
+
+    A cell is one value. In a row that is attributed to columns, a card-shaped or phone-shaped match that contains the
+    delimiter and sits in no single cell is read cell by cell, and only what the pattern finds inside a cell is
+    reported. The card pattern accepts a tab between groups of four digits, and the international phone pattern accepts
+    one between groups of digits, so in a `.tsv` four adjacent cells of four digits, such as `1001`, `1024`, `1200`, and
+    `1100` in an inventory table or `2019`, `2020`, `2020`, and `2021` in a table of years, are four values and are not
+    reported, as they are not in a `.csv`. A card number or a phone number in its own cell is reported, also when a cell
+    of digits comes before or after it (`+14155550123` followed by an age of `42`), and also in a quoted cell that holds
+    tabs. A card number written across four tab-separated cells, and a phone number such as `+1`, `415`, `8675309`
+    written across three, are not found in a `.tsv`; a `.txt` file reports both. A card-shaped number whose previous
+    cell is a timestamp or digest word, such as `hash` or `timestamp`, is not reported in a `.tsv` either, because the
+    label check reads the tab as a space: `Jane`, `hash`, `4532015112830366` gives no finding, and the same row in a
+    `.csv` gives one. A row that is not attributed to columns, as described above, is read as one line, as in a text
+    file, so a match that spans cells is reported there. A signed fraction such as `+0.3741` is not a phone number,
+    because no country calling code starts with 0, and is not reported. A signed integer such as `+3477` and a signed
+    decimal with a nonzero integer part, such as `+1.2345` or the international form `+44.2079460958`, are still
+    reported as phone numbers, as is `+14155550123`, which has the same form as the integer.
+
+    The phrases that except a value in a text file (`://`, `https://`, `Copyright`, `example`, and the others set for a
+    check) except a value in a `.csv` or `.tsv` only when they are in the same cell as the value. An email address next
+    to a website cell, a phone number next to a URL cell, and a card number next to an `example order` cell are
+    therefore reported. On a row that is not attributed to columns, as described above, and for a value that spans
+    cells, such as a coordinate pair, a phrase anywhere on the line still excepts it.
+
+    Scanning time grows with the size of the file. A row of many decimal columns, such as an embedding matrix, takes
+    time in proportion to its length, in a `.csv` and in a `.txt` or `.json` file, also when the row has a soft GPS cue
+    (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file name, and
+    no strong cue (`lat`, `lon`, `gps`). The cue rules above decide which rows are reported as GPS coordinates, however
+    long they take to scan, so an embedding table whose text column says `office` or `address` can have GPS findings in
+    the rows with those words and in the two rows after them, unless the row holds a phrase or label that the GPS check
+    excepts, such as `version`, `Timestamp`, `vector` or `scale`; each finding is also written to the reports. Measured on one machine,
+    in CPU seconds, for a scan that writes a JSON report only (`tier1 --checks pii --no-llm -r json`), a row of 6,400
+    decimal columns took about 1 s in a file named `emb.csv` and in a file named `office_embeddings.csv`, and a file of
+    10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and 3.7 s as `office_embeddings.csv`, whose 10,000 rows
+    are 10,000 findings. With the default reports (`cli`, `json`, `html`) the 10,000-row file took 2.6 s as `emb.csv`
+    and 18.6 s as `office_embeddings.csv`, because its findings are also written to the terminal and the HTML report
+    (60,032 lines and 59 MB).
+
     A card-shaped number is reported only when it passes the Luhn checksum; all-zero numbers do not. Digits inside a canonical GUID/UUID, such as the COM interface ID `{00000000-0000-0000-C000-000000000046}`, are treated as an identifier unless a payment label (`card_number`, `credit_card`, `cc_no`, `cc_number`, `pan`, and similar) directly precedes the GUID on its line or ends the line before it. Every card-shaped number on a line is checked, so an identifier or non-card number earlier on the line does not hide a card after it.
 
     To accept a specific reviewed value, use a [PII waiver](#pii-waivers) rather than a `PII.*` severity override, which would relax every finding of that check.
@@ -544,9 +722,33 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   <Accordion title="code-integrity — code risk, secrets, and hygiene">
     Combines three validation groups:
 
-    - **Code risk (Bandit and Semgrep)** — SQL or command injection, hardcoded passwords, insecure cryptography, unsafe deserialization, `shell=True`, `eval()`/`exec()`, CWE patterns, and language-specific anti-patterns. Folders named `tests` or `test` are skipped at any depth, and so are `evals`, `results`, `versions`, `node_modules` and the other artifact folders. Bandit also skips files named `test_*.py` or `*_test.py` and does not open them. Bandit runs with SkillEvaluator's own configuration: a `.bandit` file inside the skill (at the root or nested) and `# nosec` comments are not honoured, so they cannot hide a finding; a `.bandit` file is reported as a warning.
+    - **Code risk (Bandit and Semgrep)** — Bandit analyzes Python files and Semgrep applies six packaged rules to Python, JavaScript, TypeScript and shell files, as the table below shows. Folders named `tests` or `test` are skipped at any depth, and so are `evals`, `results`, `versions`, `node_modules` and the other artifact folders. Bandit also skips files named `test_*.py` or `*_test.py` and does not open them. Bandit runs with SkillEvaluator's own configuration: a `.bandit` file inside the skill (at the root or nested) and `# nosec` comments are not honoured, so they cannot hide a finding; a `.bandit` file is reported as a warning.
     - **Secrets (Gitleaks)** — API keys, tokens, passwords, private keys, database credentials, and other high-confidence secret patterns. Authored eval files, including `evals/evals.json`, graders such as `evals/grader.py`, and `evals/files` inputs, are scanned too. Generated Tier 3 output in `evals/results` is skipped. Files under a folder named `tests`, `examples`, `fixtures`, or `mocks`, or the singular form, are skipped at any depth, including the Harbor task graders in `evals/harbor/<case>/tests/`, so a secret there is not reported. To keep an intentional test token, add a `gitleaks:allow` comment on its line or list the finding in a `.gitleaksignore` file at the skill root.
     - **Hygiene** — dead relative Markdown links, banned or unpinned dependency declarations, and static discovery of conventional Python test filenames.
+
+    The code-risk scan applies only to a skill with `.py`, `.sh`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` or `.cts` files; for any other skill it reports `No code files found - code risk analysis is not applicable`.
+
+    | | Bandit | Semgrep |
+    | --- | --- | --- |
+    | Runs on | Python files | Python, JavaScript, TypeScript and shell files |
+    | Flags | Bandit's own tests, such as shell commands (`B602`, `B605`), SQL built from strings (`B608`), `pickle` (`B301`) and `yaml.load` (`B506`), `eval` and `exec` (`B307`, `B102`), weak hashes such as MD5 and SHA-1 (`B324`), and TLS verification turned off (`B501`) | Six packaged rules, listed below |
+    | Reports | MEDIUM and HIGH findings. LOW findings, such as `B105` for a hardcoded password string, are not reported | Every match, as HIGH |
+    | Fails the check | HIGH, and MEDIUM unless Bandit's confidence is LOW. A LOW-confidence MEDIUM finding, such as `B113` for `requests` without a timeout, stays advisory | Every match |
+
+    The Semgrep rules ship in `skillevaluator/config/semgrep_rules.yaml`, and no option selects another policy:
+
+    | Rule | Matches |
+    | --- | --- |
+    | `skillevaluator.python.subprocess-shell-true` | `subprocess.run`, `Popen`, `call`, `check_call` or `check_output` with `shell=True` |
+    | `skillevaluator.python.dynamic-code-execution` | `eval(...)` and `exec(...)` |
+    | `skillevaluator.python.sql-query-construction` | `.execute(...)` called with an f-string that interpolates a value |
+    | `skillevaluator.javascript.dynamic-command-execution` | `exec` from `child_process`, called as `require("child_process").exec(...)`, through a `const` or `let` variable that holds the module, as a destructured `exec`, or as `import { exec }` |
+    | `skillevaluator.javascript.dynamic-code-execution` | `eval(...)` and `new Function(...)` |
+    | `skillevaluator.bash.download-pipe-shell` | `curl` or `wget` piped straight into `sh` or `bash` |
+
+    Nothing else is checked in those files. JavaScript, TypeScript and shell code get no rules for weak hashing, path traversal, SSRF or `innerHTML` writes, and `curl ... | sudo bash`, `| bash -s` and `bash <(curl ...)` do not match the shell rule. A namespace or default import of `child_process`, a `var` variable that holds the module, and `require("node:child_process")` held in a variable or called directly do not match the JavaScript command rule. A Python line can be reported by both scanners. Without Semgrep installed, only Bandit runs, so a skill with no Python files passes this scan without being analyzed; set `SKILLEVALUATOR_REQUIRE_SEMGREP` to `1`, `true` or `yes` to make a missing Semgrep `INCOMPLETE`.
+
+    Accept a reviewed finding with a [policy overlay](#validation-profiles-and-policies) keyed `BANDIT.<test id>:<test name>` or `SEMGREP.<rule id>`, such as `"BANDIT.B113:request_without_timeout": low`. Once an overlay changes a finding of this scan, pass or fail is recomputed from the final severities alone. Only HIGH and CRITICAL findings then block, so lowering one finding also stops every other MEDIUM Bandit finding from blocking, although the report still lists them. Review the whole list before you accept one finding.
 
     Default Tier 1 does not import or execute target-controlled Python code. The `test_discovery` result is filename evidence only: it counts regular, in-tree, non-symlink `test_*.py` and `*_test.py` candidates without parsing or importing them. It reports `execution_performed=false` and `coverage_measured=false`; test success and code coverage must be established separately in a trusted project environment or an explicit sandbox.
 
@@ -919,6 +1121,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     ```bash title="Opt-in dependency audit"
     skillevaluator validate ./my-skill --tiers 1 --checks dependency
     ```
+
+    On a plugin, the same option audits the exact versions that its dependency files and MCP servers declare; see [Dependency audit](#dependency-audit).
   </Accordion>
 </AccordionGroup>
 
@@ -979,7 +1183,8 @@ The command line rejects a malformed waiver file before the run starts, with exi
 
 Bandit installs with SkillEvaluator. Tier 1 provisions SkillSpector and, on
 Linux and macOS, Gitleaks when they are missing; the first run needs network
-access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
+access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP` is set to `1`,
+`true` or `yes` ([environment variables](/skills/skillevaluator/environment-variables#validation-tier-1)).
 See the [installation guide](/skills/skillevaluator/installation-options#system-tools)
 for scanner setup, offline preparation, and the optional dependency-audit extra.
 
@@ -991,7 +1196,7 @@ released 1.2.1 CI image pins SkillSpector 2.13.6. Use
 to check all scanner versions including pip-audit. The readiness command
 reports missing Semgrep as a failure even when validation would skip it.
 
-Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime. The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
+Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime, and no option selects a different one. The packaged rules are listed under the [code-integrity check](#the-checks). The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
 
 Bundled Python scanners resolve next to the SkillEvaluator interpreter before `PATH`; external Semgrep and SkillSpector installations resolve from `PATH`. Intentional replacements require an auditable absolute executable path in `SKILLEVALUATOR_BANDIT_PATH`, `SKILLEVALUATOR_SEMGREP_PATH`, or `SKILLEVALUATOR_SKILLSPECTOR_PATH`.
 

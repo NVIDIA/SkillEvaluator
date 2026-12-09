@@ -219,7 +219,7 @@ def run_public_plugin_validation(
     from skillevaluator.tier1.plugin_checks import PrivatePluginChecks, run_plugin_validation
     from skillevaluator.validators.base import continue_on_failure_scope
     from skillevaluator.validators.pii_waivers import PIIWaiverSet, configured_pii_categories
-    from skillevaluator.validators.policy import fails_under_policy
+    from skillevaluator.validators.policy import fails_under_policy, under_policy
 
     root = resolve_plugin_path(target_path)
     enabled, skipped = public._enabled_checks(checks), public.skipped_checks(skip)
@@ -521,6 +521,8 @@ def run_public_plugin_validation(
         if on_check is not None:
             return
         canonical = "code-integrity" if check in {"hygiene", "secrets"} else check
+        # Report the verdict under the policy, which is what --fail-fast stops on.
+        result = under_policy(result, policy)
         outcome = (
             f"incomplete: {', '.join(result.incomplete_scans)}"
             if result.is_incomplete

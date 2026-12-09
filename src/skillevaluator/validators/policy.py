@@ -466,12 +466,17 @@ def apply_policy(
     return results
 
 
-def fails_under_policy(result: ValidationResult, policy: ValidationPolicy | None) -> bool:
-    """Return whether *result* fails once :func:`apply_policy` sets its final severities.
+def under_policy(result: ValidationResult, policy: ValidationPolicy | None) -> ValidationResult:
+    """Return *result* as :func:`apply_policy` will leave it, without changing *result*.
 
-    A policy that changes no severity leaves pass/fail as it is. Otherwise the policy is
+    A policy that changes no severity returns *result* itself. Otherwise the policy is
     applied to a copy, so *result* keeps the severities its validator gave.
     """
     if policy is None or all(_policy_severity(finding, policy) is None for finding in result.findings):
-        return not result.passed
-    return not apply_policy([copy.deepcopy(result)], policy)[0].passed
+        return result
+    return apply_policy([copy.deepcopy(result)], policy)[0]
+
+
+def fails_under_policy(result: ValidationResult, policy: ValidationPolicy | None) -> bool:
+    """Return whether *result* fails once :func:`apply_policy` sets its final severities."""
+    return not under_policy(result, policy).passed

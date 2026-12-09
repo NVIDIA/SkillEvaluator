@@ -70,6 +70,7 @@ All notable changes to SkillEvaluator are documented in this file.
   rest of a plugin's bundled skills and Tier 2 left unrun and a passing verdict.
   The run goes on, and its verdict matches the run without `--fail-fast`. A
   check that fails only because the policy raises a finding now stops the run.
+  Each check's progress line reports the same verdict under the policy.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

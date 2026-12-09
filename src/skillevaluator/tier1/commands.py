@@ -62,7 +62,7 @@ from skillevaluator.validators.dependencies import DependencySecurityValidator
 from skillevaluator.validators.harness import HarnessValidator
 from skillevaluator.validators.hygiene import HygieneValidator
 from skillevaluator.validators.license import LicenseValidator
-from skillevaluator.validators.policy import ValidationPolicy, apply_policy, fails_under_policy
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy, fails_under_policy, under_policy
 from skillevaluator.validators.quality_score import QualityScoreValidator
 from skillevaluator.validators.rubric_eval import RubricEvalValidator
 from skillevaluator.validators.rules_schema import RulesSchemaValidator
@@ -597,16 +597,18 @@ def run_validation(
             step_results = builder()
             results.extend(step_results)
 
-            error_count = sum(r.summary.errors for r in step_results)
-            warning_count = sum(r.summary.warnings for r in step_results)
-            if any(r.is_incomplete for r in step_results):
-                scanners = list(dict.fromkeys(tool for r in step_results for tool in r.incomplete_scans))
-                outcome = f"incomplete: {', '.join(scanners)}"
-            else:
-                outcome = "ok" if all(r.passed for r in step_results) else f"{error_count} error(s)"
-            if warning_count:
-                outcome += f", {warning_count} warning(s)"
             if on_check is None:
+                # Report each check's verdict under the policy, which is what --fail-fast stops on.
+                judged = [under_policy(r, policy) for r in step_results]
+                error_count = sum(r.summary.errors for r in judged)
+                warning_count = sum(r.summary.warnings for r in judged)
+                if any(r.is_incomplete for r in judged):
+                    scanners = list(dict.fromkeys(tool for r in judged for tool in r.incomplete_scans))
+                    outcome = f"incomplete: {', '.join(scanners)}"
+                else:
+                    outcome = "ok" if all(r.passed for r in judged) else f"{error_count} error(s)"
+                if warning_count:
+                    outcome += f", {warning_count} warning(s)"
                 progress_console.print(
                     f"[{step_number}/{len(active)}] {check_name} done in {time.monotonic() - started:.1f}s ({outcome})",
                     markup=False,

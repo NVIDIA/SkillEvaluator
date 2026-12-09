@@ -10,13 +10,16 @@ it completes, on the progress (stderr) console.
 """
 
 import io
+import re
 from pathlib import Path
 
 import pytest
 from rich.console import Console
 
 from skillevaluator.constants import CONTENT_TYPE_PLUGIN
+from skillevaluator.models.result import Severity
 from skillevaluator.tier1 import commands
+from skillevaluator.validators.policy import ValidationPolicy
 
 
 @pytest.fixture
@@ -109,3 +112,38 @@ skills:
         assert "[2/3] schema ..." in output
         assert "[3/3] quality ..." in output
         assert output.count("done in") == 3
+
+    @pytest.mark.parametrize(
+        ("overrides", "passed"),
+        [
+            ({}, False),
+            ({"SCHEMA.name_consistency": Severity.LOW}, True),
+            ({"SCHEMA.name_consistency": Severity.LOW, "SCHEMA.folder_hierarchy": Severity.HIGH}, False),
+        ],
+    )
+    def test_completion_line_reports_the_verdict_under_the_policy(self, tmp_path, progress_capture, overrides, passed):
+        skill = tmp_path / "sample"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: renamed\ndescription: Test skill\n---\n# Sample\n\nBody.\n")
+
+        commands.run_validation(skill, checks="schema", policy=ValidationPolicy(severity_overrides=overrides))
+
+        verdict = re.search(r"\[1/1\] schema done in [\d.]+s \((ok|\d+ error\(s\))", progress_capture.getvalue())
+        assert (verdict.group(1) == "ok") is passed
+
+    @pytest.mark.parametrize("lowered", [False, True])
+    def test_plugin_completion_line_reports_the_verdict_under_the_policy(self, tmp_path, progress_capture, lowered):
+        from skillevaluator.tier1.plugin_public import run_public_plugin_validation
+
+        manifest = tmp_path / ".claude-plugin/plugin.json"
+        manifest.parent.mkdir()
+        manifest.write_text('{"name":"demo"}', encoding="utf-8")
+        member = tmp_path / "skills/a/SKILL.md"
+        member.parent.mkdir(parents=True)
+        member.write_text("---\nname: a\ndescription: Follow the workflow.\n---\nBody.\n", encoding="utf-8")
+        policy = ValidationPolicy(severity_overrides={"SCHEMA.body_heading": Severity.LOW}) if lowered else None
+
+        run_public_plugin_validation(tmp_path, checks="schema", policy=policy)
+
+        verdict = re.search(r"\[2/2\] schema done in [\d.]+s \((ok|\d+ error\(s\))", progress_capture.getvalue())
+        assert (verdict.group(1) == "ok") is lowered

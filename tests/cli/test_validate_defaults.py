@@ -316,26 +316,32 @@ def test_default_tier3_runs_after_tier1_failure(monkeypatch, tmp_path):
     assert list((tmp_path / "reports").glob("*.json"))
 
 
+_SCHEMA, _PII, _UNICODE = "Schema & Repository Governance", "PII Scan", "Unicode Smuggling Detection"
+_PASSED_ON = {"SCHEMA.name_consistency": "low", "PII.ssn": "low"}
+
+
 @pytest.mark.parametrize(
-    ("lowered", "validators", "tier2"),
+    ("overrides", "validators", "tier2"),
     [
-        ([], ["Schema & Repository Governance"], False),
-        (["SCHEMA.name_consistency"], ["Schema & Repository Governance", "PII Scan"], False),
-        (["SCHEMA.name_consistency", "PII.ssn"], ["Schema & Repository Governance", "PII Scan"], True),
+        ({}, [_SCHEMA], False),
+        ({"SCHEMA.name_consistency": "low"}, [_SCHEMA, _PII], False),
+        (_PASSED_ON, [_SCHEMA, _PII, _UNICODE], True),
+        # A raised advisory stops the run as a failing finding does.
+        ({**_PASSED_ON, "SCHEMA.folder_hierarchy": "high"}, [_SCHEMA], False),
     ],
 )
 def test_fail_fast_stops_only_on_a_check_that_still_fails_under_the_policy(
-    monkeypatch, tmp_path, lowered, validators, tier2
+    monkeypatch, tmp_path, overrides, validators, tier2
 ):
     skill = tmp_path / "sample"
     skill.mkdir()
     (skill / "SKILL.md").write_text("---\nname: renamed\ndescription: Test skill\n---\n# Sample\n\nSSN 219-09-9999\n")
     policy = tmp_path / "policy.yaml"
-    policy.write_text(json.dumps({"severity_overrides": dict.fromkeys(lowered, "low")}))
+    policy.write_text(json.dumps({"severity_overrides": overrides}))
     calls = []
     monkeypatch.setattr(cli_module, "_run_dedup_or_skip", lambda path, **_kw: calls.append(path) or [])
     out = tmp_path / "reports"
-    args = ["--tiers", "1,2", "--checks", "schema,pii", "--fail-fast", "--no-llm", "--policy", str(policy)]
+    args = ["--tiers", "1,2", "--checks", "schema,pii,unicode", "--fail-fast", "--no-llm", "--policy", str(policy)]
     result = CliRunner().invoke(cli_module.cli, ["validate", str(skill), *args, "-r", "json", "-o", str(out)])
     report = json.loads(next(out.glob("*.json")).read_text())
     # A lowered finding neither ends Tier 1 nor skips Tier 2; a check that still fails does both.

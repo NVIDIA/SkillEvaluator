@@ -42,9 +42,11 @@ _NOT_SPACE_RE = re.compile(r"\S")
 _WORD_CHAR_RE = re.compile(r"\w")
 # Where a sentence may end: Latin punctuation before whitespace, the CJK full stop, exclamation
 # mark or question mark (U+3002, U+FF01, U+FF1F), or a table cell border. Closing quotes and
-# brackets after the punctuation stay with the sentence.
+# brackets after the punctuation stay with the sentence. A run of Latin punctuation is tried
+# from its first character only: starting again inside a run that is not followed by
+# whitespace cannot match either, and would read the rest of the run once per character.
 _SENTENCE_END_RE = re.compile(
-    r"[.!?]+[\"'\u201d\u2019)\]]*(?=\s)|[\u3002\uff01\uff1f]+[\u300d\u300f\u201d\u2019\uff09]*|\|"
+    r"(?<![.!?])[.!?]+[\"'\u201d\u2019)\]]*(?=\s)|[\u3002\uff01\uff1f]+[\u300d\u300f\u201d\u2019\uff09]*|\|"
 )
 # A full stop after one of these does not end a sentence. The longest is three characters.
 _ABBREVIATION_RE = re.compile(r"(?<![^\W\d_])(?:e\.g|i\.e|eg|ie|vs|cf)$", re.IGNORECASE)
@@ -139,12 +141,22 @@ class _Negations:
         spans = [match.span() for match in pattern.finditer(sentence)]
         self._starts = [start for start, _end in spans]
         self._ends = [end for _start, end in spans]
+        # For each negation, the offset of the first text after it, filled in on first use.
+        self._text_after: list[int | None] = [None] * len(spans)
         # Ends of the negations with no word between the start of their clause and themselves.
-        self._opening_ends = [
-            end
-            for start, end in spans
-            if _WORD_CHAR_RE.search(sentence, self._last_at_or_before(self._clause_starts, start), start) is None
-        ]
+        # The first word of a clause is looked up once, however many negations the clause holds.
+        self._opening_ends: list[int] = []
+        clause, first_word = -1, 0
+        for start, end in spans:
+            index = bisect_right(self._clause_starts, start)
+            if index != clause:
+                clause = index
+                clause_start = self._clause_starts[index - 1] if index else 0
+                clause_end = self._clause_starts[index] if index < len(self._clause_starts) else len(sentence)
+                word = _WORD_CHAR_RE.search(sentence, clause_start, clause_end)
+                first_word = clause_end if word is None else word.start()
+            if first_word >= start:
+                self._opening_ends.append(end)
 
     @staticmethod
     def _last_at_or_before(positions: list[int], position: int) -> int:
@@ -156,10 +168,16 @@ class _Negations:
         """Return whether a negation governs the instruction made of this action and term."""
         if not self._ends:
             return False
-        # Directly before the term.
-        before_term = self._last_at_or_before(self._ends, term_start)
-        if before_term and _NOT_SPACE_RE.search(self._sentence, before_term, term_start) is None:
-            return True
+        # Directly before the term: nothing but spaces lies between the two. The spaces after
+        # a negation are read once, however many terms follow it.
+        index = bisect_right(self._ends, term_start)
+        if index:
+            text_after = self._text_after[index - 1]
+            if text_after is None:
+                text = _NOT_SPACE_RE.search(self._sentence, self._ends[index - 1])
+                text_after = self._text_after[index - 1] = len(self._sentence) if text is None else text.start()
+            if text_after >= term_start:
+                return True
         # Between a leading term and its action.
         index = bisect_left(self._starts, term_end)
         if index < len(self._starts) and self._ends[index] <= action_start:
@@ -252,9 +270,18 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
 
     found: list[UnboundedRetry] = []
     line_breaks: tuple[int, list[int]] | None = None
+    # Whether each sentence states a bound, worked out once: a sentence is asked about both as
+    # the one that holds an instruction and as the one that follows an instruction.
+    bounds: dict[int, bool] = {}
+
+    def states_bound(index: int) -> bool:
+        if index not in bounds:
+            bounds[index] = _states_bound(sentences[index].text, patterns)
+        return bounds[index]
+
     for index, sentence in enumerate(sentences):
         span = _unbounded_span(sentence.text, patterns)
-        if span is None or _states_bound(sentence.text, patterns):
+        if span is None or states_bound(index):
             continue
         following = sentences[index + 1] if index + 1 < len(sentences) else None
         if (
@@ -264,7 +291,7 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
                 following.paragraph == sentence.paragraph
                 or (sentence.list_items and sentence.list_items[-1] in following.list_items)
             )
-            and _states_bound(following.text, patterns)
+            and states_bound(index + 1)
         ):
             continue
         text, first_line = paragraphs[sentence.paragraph]

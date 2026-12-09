@@ -6,8 +6,10 @@
 """Tests for the opt-in unbounded-retry quality rule (issue #1037)."""
 
 import json
+import re
 import time
 from pathlib import Path
+from unicodedata import normalize
 
 import pytest
 from click.testing import CliRunner
@@ -16,7 +18,7 @@ from skillevaluator.cli import cli
 from skillevaluator.models.result import Severity
 from skillevaluator.quality_config import load_quality_config
 from skillevaluator.validators.markdown import markdown_prose
-from skillevaluator.validators.quality_score import QualityScoreValidator, _terms_regex
+from skillevaluator.validators.quality_score import QualityScoreValidator, _term_pattern, _terms_regex
 from skillevaluator.validators.unbounded_retry import UnboundedRetryPatterns, find_unbounded_retries
 
 MESSAGE = "Unbounded retry or loop instruction"
@@ -118,11 +120,12 @@ def _snapshot(result) -> tuple:
     )
 
 
+LISTS = ("actions", "terms", "bounds", "negations")
+
+
 def _packaged_patterns() -> UnboundedRetryPatterns:
     rule = load_quality_config()["error_handling"]["unbounded_retry"]
-    return UnboundedRetryPatterns(
-        *(_terms_regex(rule[setting]) for setting in ("actions", "terms", "bounds", "negations"))
-    )
+    return UnboundedRetryPatterns(*(_terms_regex(rule[setting]) for setting in LISTS))
 
 
 PATTERNS = _packaged_patterns()
@@ -594,6 +597,68 @@ def test_long_repetitive_text_is_read_in_bounded_time(markdown: str) -> None:
     _found(markdown)
 
     assert time.process_time() - started < 10.0
+
+
+def _reading_seconds(markdown: str) -> float:
+    """Return the processor time of the faster of two reads, which leaves out a one-off pause."""
+    seconds = []
+    for _ in range(2):
+        started = time.process_time()
+        _found(markdown)
+        seconds.append(time.process_time() - started)
+    return min(seconds)
+
+
+@pytest.mark.parametrize(
+    ("build", "size"),
+    [
+        # A run of full stops that no whitespace follows.
+        pytest.param(lambda n: "." * n, 6000, id="run-of-full-stops"),
+        # Many negations in one clause that starts with a long run of punctuation.
+        pytest.param(lambda n: "%" * n + " not" * n + " retry forever", 10000, id="negations-after-punctuation"),
+        # Many instructions after one negation that a long run of spaces follows.
+        pytest.param(lambda n: "not" + " " * (10 * n) + "retry forever " * n, 2500, id="spaces-after-a-negation"),
+    ],
+)
+def test_reading_time_grows_in_proportion_to_the_text(build, size: int) -> None:
+    """Four times the text takes about four times as long. A scan that rereads takes sixteen times."""
+    short = _reading_seconds(build(size))
+    long = _reading_seconds(build(4 * size))
+
+    # Twice the proportional time, plus a quarter of a second for timings too small to compare.
+    assert long < 8 * short + 0.25, f"{size}: {short:.3f}s, {4 * size}: {long:.3f}s"
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        *(pytest.param(load_quality_config()["error_handling"]["unbounded_retry"][name], id=name) for name in LISTS),
+        # Terms that share a start, in an order that decides which one matches, and terms that
+        # start or end in an unspaced script.
+        pytest.param(["times", "times out", "retry", "retry次", "次", "次retry", "重试", "重试 forever"], id="mixed"),
+        pytest.param(["重试"], id="only-unspaced"),
+        pytest.param(["retry"], id="only-spaced"),
+    ],
+)
+def test_word_list_pattern_matches_like_one_alternation_of_its_terms(entries: list[str]) -> None:
+    """Grouping the terms by script makes the pattern faster and must not change what it matches."""
+    alternation = re.compile("|".join(_term_pattern(normalize("NFC", term)) for term in entries), re.IGNORECASE)
+    grouped = _terms_regex(entries)
+    texts = [
+        *(row[2] for row in ISSUE_VARIANTS),
+        "Retry 3 times, or until it times out; never retry次 forever (重试 FOREVER, 重试forever).",
+        "Повторяй запрос, пока не получится, но не более 3 раз. Никогда не повторяйте запрос без ограничений.",
+        "如果请求不能成功，重试直到成功，最多3次。禁止：无限重试，无限循环。永远不要重试。",
+        "preretry retrying re-try RETRY retry_now retry重试 重试retry 次retry次 x次 times-out timesout",
+        "TIMES  OUT\ttimes\nout no matter how\nmany times, with no limit and without a timeout ❌ bad: wrong:",
+    ]
+
+    for text in texts:
+        spans = [match.span() for match in grouped.finditer(text)]
+        assert spans == [match.span() for match in alternation.finditer(text)], text
+        assert [match.span() for match in grouped.finditer(text.upper())] == [
+            match.span() for match in alternation.finditer(text.upper())
+        ], text
 
 
 # ---------------------------------------------------------------------------

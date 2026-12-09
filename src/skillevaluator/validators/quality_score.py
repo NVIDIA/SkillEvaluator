@@ -222,8 +222,30 @@ def _contains_any_term(text: str, terms: Iterable[str], *, flexible_spacing: boo
 
 
 def _terms_regex(terms: Iterable[str]) -> re.Pattern[str]:
-    """Compile a word list into one pattern that matches any of its terms (whole word or phrase, any case)."""
-    return re.compile("|".join(_term_pattern(normalize("NFC", term)) for term in terms if term.strip()), re.IGNORECASE)
+    """Compile a word list into one pattern that matches any of its terms (whole word or phrase, any case).
+
+    It matches exactly what the alternation of each term's pattern matches. The terms are split by
+    whether their first character belongs to an unspaced script, which only one of the two groups can
+    match at any position, so the terms keep their order where it matters. A group is then tried only
+    where a term of it can start: the check that the text before is not a word is made once instead
+    of once for each term, and most positions of a long text try no term at all.
+    """
+    not_inside_a_word = f"(?<!{_SPACED_SCRIPT_WORD_CHAR})"
+    spaced: list[str] = []
+    unspaced: list[str] = []
+    for term in terms:
+        if term.strip():
+            pattern = _term_pattern(normalize("NFC", term))
+            if pattern.startswith(not_inside_a_word):
+                spaced.append(pattern.removeprefix(not_inside_a_word))
+            else:
+                unspaced.append(pattern)
+    groups = []
+    if spaced:
+        groups.append(f"{not_inside_a_word}(?![{_UNSPACED_SCRIPT_CHARS}])(?:{'|'.join(spaced)})")
+    if unspaced:
+        groups.append(f"(?=[{_UNSPACED_SCRIPT_CHARS}])(?:{'|'.join(unspaced)})")
+    return re.compile("|".join(groups), re.IGNORECASE)
 
 
 def _contains_canonical_heading(content: str, headings: list[str]) -> bool:

@@ -25,7 +25,7 @@ on:
         type: string
         default: strict
       incomplete:
-        description: fail blocks on incomplete scans; report keeps them visible but non-blocking, and requires enforcement-mode advisory
+        description: fail blocks on incomplete scans; report keeps a scan whose scanner returned a report visible but non-blocking, and requires enforcement-mode advisory
         type: string
         default: fail
       llm:
@@ -262,6 +262,8 @@ jobs:
         env:
           IMAGE: ${{ inputs.image }}
           SCAN_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+          ENFORCEMENT_MODE: ${{ inputs.enforcement-mode }}
+          INCOMPLETE: ${{ inputs.incomplete }}
           SARIF_CATEGORY: ${{ inputs.sarif-category }}
           EVENT_NAME: ${{ github.event_name }}
           FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
@@ -286,13 +288,20 @@ jobs:
             echo "::error::Code Scanning upload skipped: the scan did not finish normally."
             exit 1
           fi
+          # An incomplete full scan is never published. When the caller chose
+          # incomplete: report and the scan step succeeded, an incomplete scan
+          # skips the upload with a warning instead of failing this job.
+          incomplete_policy=fail
+          if [ "$ENFORCEMENT_MODE" = advisory ] && [ "$INCOMPLETE" = report ] && [ "$SCAN_EXIT_CODE" = 0 ]; then
+            incomplete_policy=report
+          fi
           mkdir -p "$RUNNER_TEMP/skill-sarif"
           docker run --rm -i --user "$(id -u):$(id -g)" \
             --read-only --tmpfs /tmp:rw,nosuid,noexec,size=1g \
             --cap-drop ALL --security-opt no-new-privileges \
             --mount "type=bind,src=$RUNNER_TEMP/skill-reports,dst=/reports,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/skill-sarif,dst=/output" \
-            --workdir /tmp --entrypoint python "$IMAGE" -I - /reports /output <<'PY'
+            --workdir /tmp --entrypoint python "$IMAGE" -I - /reports /output "$incomplete_policy" <<'PY'
           import json, os, pathlib, sys, urllib.parse
           from skillevaluator.reporting.sarif_reporter import merge_catalog_sarif_documents
 
@@ -301,7 +310,9 @@ jobs:
 
           SKILL_WIDE_NOTE = "This finding applies to the whole skill and is reported at its manifest."
 
-          reports, output = map(pathlib.Path, sys.argv[1:])
+          reports, output = map(pathlib.Path, sys.argv[1:3])
+          # True only for incomplete: report in advisory mode after a scan step that exited 0.
+          incomplete_reported = sys.argv[3:] == ["report"]
 
           def normalize_location(location, skill):
               """Map one location onto the workspace; return whether it is skill-wide."""
@@ -350,13 +361,31 @@ jobs:
                   or [row["path"] for row in rows] != selected
                   or summary.get("error")):
                   raise ValueError("the full scan selection is missing or inconsistent")
-              documents = []
+              incomplete = 0
               for index, row in enumerate(rows, 1):
                   if (row["report_dir"] != f"skill-{index:03d}"
-                      or row["overall_status"] not in ("passed", "failed")
-                      or row["incomplete_scans"] != []
+                      or row["overall_status"] not in ("passed", "failed", "incomplete")
+                      or not isinstance(row["incomplete_scans"], list)
                       or row["exit_code"] not in (0, 1) or row.get("error")):
                       raise ValueError("one or more skills did not complete")
+                  incomplete += row["overall_status"] == "incomplete" or row["incomplete_scans"] != []
+              if incomplete:
+                  enforcement = summary.get("enforcement")
+                  if (not incomplete_reported or not isinstance(enforcement, dict)
+                      or enforcement.get("mode") != "advisory" or enforcement.get("incomplete") != "report"
+                      or enforcement.get("incomplete_reported") is not True):
+                      raise ValueError("one or more skills did not complete")
+                  # The scan reported these skills as incomplete without failing the job.
+                  # Their results would replace a complete baseline, so publish nothing.
+                  print(
+                      f"::warning title=Code Scanning::Code Scanning upload skipped: {incomplete} of {len(rows)} "
+                      "skills have an incomplete scan. incomplete=report keeps the job green, but an "
+                      "incomplete full scan is never published to Code Scanning.",
+                      flush=True,
+                  )
+                  raise SystemExit(0)
+              documents = []
+              for row in rows:
                   path = reports / row["report_dir"] / "skillevaluator-tier1.sarif.json"
                   if path.is_symlink() or not path.is_file():
                       raise ValueError("a skill SARIF report is missing")
@@ -423,6 +452,10 @@ jobs:
           except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
               raise SystemExit(f"Code Scanning upload skipped: missing, malformed, or incomplete scan evidence ({exc}).")
           PY
+          if [ ! -f "$RUNNER_TEMP/skill-sarif/catalog.sarif.json" ]; then
+            # A reported incomplete scan: the warning above explains the skipped upload.
+            exit 0
+          fi
           if [ -s "$RUNNER_TEMP/skill-sarif/warnings.md" ]; then
             cat "$RUNNER_TEMP/skill-sarif/warnings.md" >> "$GITHUB_STEP_SUMMARY"
           fi

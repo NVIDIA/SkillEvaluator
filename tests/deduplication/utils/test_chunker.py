@@ -104,6 +104,11 @@ class TestContentChunk:
 
 
 class TestChunkFile:
+    @pytest.mark.parametrize("max_chunks", [True, -1])
+    def test_rejects_invalid_chunk_limit(self, max_chunks) -> None:
+        with pytest.raises(ValueError, match="max_chunks must be a non-negative integer or None"):
+            chunk_file(_cf("content"), max_chunks=max_chunks)
+
     def test_routes_md(self, make_collected_file) -> None:
         cf = make_collected_file(extension=".md", content="## Heading\n" + "a" * 100)
         chunks = chunk_file(cf)
@@ -252,9 +257,9 @@ class TestChunkPython:
             __slots__ = ()
             calls = 0
 
-            def splitlines(self, *args, **kwargs):
+            def split(self, *args, **kwargs):
                 type(self).calls += 1
-                return super().splitlines(*args, **kwargs)
+                return super().split(*args, **kwargs)
 
         content = _CountingText(
             "\n".join(

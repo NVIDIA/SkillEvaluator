@@ -8,6 +8,7 @@ from __future__ import annotations
 import codecs
 import hashlib
 import importlib.util
+import io
 import ipaddress
 import json
 import logging
@@ -35,6 +36,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from types import MappingProxyType
 from typing import Any, NoReturn
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from skillevaluator import __version__
@@ -102,7 +104,9 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_JUDGE_CONTROL_ENV_VARS,
     _VERIFIER_JUDGE_MODEL_ENV_VARS,
     _VERIFIER_RETRY_ENV_VARS,
+    McpSecurityPolicy,
     _native_entry_id,
+    _native_verifier_build_contexts,
     _prevalidate_baseline_skill_candidates,
     _read_regular_evals_file,
     build_eval_base_image,
@@ -116,17 +120,30 @@ from skillevaluator.tier3.harbor.adapter import (
 from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle, RetentionOutcome
 from skillevaluator.tier3.harbor.collector import (
     TRUNCATED_AGGREGATE_ATTEMPT_PREFIX,
+    _exact_artifact_values,
+    _mask_exact_values,
     _score_definition_for_policy,
+    _with_json_forms,
     collect_harbor_results,
     harbor_job_passed,
     harbor_timeout_job_recovered,
     validate_harbor_job_result,
+)
+from skillevaluator.tier3.harbor.credential_policy import (
+    OPERATOR_OWNED_AGENT_ENV as _OPERATOR_OWNED_AGENT_ENV,
+)
+from skillevaluator.tier3.harbor.credential_policy import is_operator_owned_or_provider_secret
+from skillevaluator.tier3.harbor.endpoint_failure import (
+    detect_model_endpoint_failure,
+    endpoint_failure_warning,
+    provider_hosts,
 )
 from skillevaluator.tier3.harbor.gke_environment import (
     GKE_ALLOW_WORKLOAD_IDENTITY_ENV,
     GKE_BOUND_SERVICE_ACCOUNT_ERROR_TEMPLATE,
     GKE_HOST_UNVERIFIED_VERTEX_AUTH_DETAIL,
     SECURE_GKE_ENV_IMPORT_PATH,
+    SkillEvaluatorGKEEnvironment,
     inspect_bound_gcp_service_account,
     is_gke_workload_identity_allowed,
 )
@@ -150,6 +167,7 @@ from skillevaluator.tier3.harbor.report_data import (
     encode_dataset_snapshot,
     load_staged_harbor_dataset,
 )
+from skillevaluator.tier3.harbor.run_budget import BudgetCancelledError
 from skillevaluator.tier3.harbor.secure_copy import IgnoreCallback, _absolute_lexical, copytree_secure
 from skillevaluator.tier3.harbor.secure_docker_environment import (
     SECURE_DOCKER_ENV_IMPORT_PATH,
@@ -183,6 +201,7 @@ from skillevaluator.tier3_environments import (
     HARBOR_ENVIRONMENT_ALIAS_KWARGS,
     HARBOR_ENVIRONMENT_EXTRAS,
     HARBOR_ENVIRONMENT_KWARGS,
+    HARBOR_NATIVE_ENV_MODES,
     HARBOR_VERSION,
     SKILLEVALUATOR_GKE_EXTRA_ENVIRONMENT_KWARGS,
     EnvironmentBackendError,
@@ -874,6 +893,8 @@ _HARBOR_RUN_REAP_SECONDS = 5.0
 # a cleanup error, so the tree kill gets its own, longer bound. A second Ctrl+C
 # (``_HarborRunCancellation.forced``) still ends the wait early.
 _HARBOR_WINDOWS_TREE_KILL_SECONDS = 30.0
+# How much of taskkill's own report a cleanup error repeats.
+_HARBOR_WINDOWS_TASKKILL_REPORT_CHARS = 400
 
 
 @dataclass(frozen=True)
@@ -894,6 +915,17 @@ class _HarborRunCancelledError(BaseException):
     record ordinary job failures, so a cancelled run stops instead of moving on
     to its next attempt or condition.
     """
+
+
+def _retain_parallel_cleanup_notes(error: BaseException, futures: Iterable[Future[Any]]) -> None:
+    """Wait for sibling cleanup and retain only the notes sanitized by the worker."""
+    for future in futures:
+        if future.cancelled():
+            continue
+        sibling = future.exception()
+        if isinstance(sibling, _HarborRunCancelledError) and sibling is not error:
+            for note in getattr(sibling, "__notes__", ()):
+                error.add_note(note)
 
 
 class _HarborCancellationEvent(threading.Event):
@@ -1270,25 +1302,6 @@ _RUNTIME_ENV_HOST_CONTROL_NAMES = (
     | _VERIFIER_JUDGE_CONTROL_ENV_VARS
 )
 _RUNTIME_ENV_HOST_CONTROL_PREFIXES = _RUNTIME_PROCESS_CONTROL_ENV_PREFIXES
-_OPERATOR_OWNED_AGENT_ENV = frozenset(
-    {
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_VERTEX_PROJECT_ID",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLOUD_ML_REGION",
-        "GCP_PROJECT",
-        "GOOGLE_APPLICATION_CREDENTIALS",
-        "GOOGLE_CLOUD_PROJECT",
-        "NVIDIA_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        CREDENTIAL_EXPIRY_ENV,
-        CREDENTIAL_SOURCE_ENV,
-        GKE_ALLOW_WORKLOAD_IDENTITY_ENV,
-    }
-)
 _VERTEX_ADC_MAX_JOB_TIMEOUT_SEC = 3300.0
 VERTEX_ADC_JOB_TIMEOUT_ENV = "SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC"
 GKE_WORKLOAD_IDENTITY_ERROR_MESSAGE = (
@@ -1301,35 +1314,6 @@ GKE_WORKLOAD_IDENTITY_WARNING_MESSAGE = (
     "GKE Workload Identity mode shares pod-level GCP Service Account permissions with skill setup scripts "
     "and agent subprocesses via the Kubernetes metadata server; evaluate only trusted skills in this mode."
 )
-_OPERATOR_SECRET_PREFIXES = (
-    "ANTHROPIC_",
-    "AWS_",
-    "CLAUDE_CODE_",
-    "DAYTONA_",
-    "E2B_",
-    "GCLOUD_",
-    "GCP_",
-    "GOOGLE_",
-    "MODAL_",
-    "NVIDIA_",
-    "OPENAI_",
-    "RUNLOOP_",
-    "SKILL_EVAL_",
-    "SKILLEVALUATOR_",
-)
-
-
-def is_operator_owned_or_provider_secret(name: str) -> bool:
-    """Return True if an environment variable name belongs to operator, provider, or cloud credentials."""
-    cleaned = name.strip()
-    if not cleaned:
-        return False
-    upper = cleaned.upper()
-    if upper in _OPERATOR_OWNED_AGENT_ENV or upper in _VERIFIER_JUDGE_MODEL_ENV_VARS or upper == "KUBECONFIG":
-        return True
-    return upper.startswith(_OPERATOR_SECRET_PREFIXES)
-
-
 # Harbor's stock agents read these from the Harbor process and can copy them into
 # the trial sandbox, so a backend may never forward them.
 _BACKEND_REFUSED_HOST_ENV_PREFIXES = (
@@ -1464,6 +1448,7 @@ _HARBOR_LAUNCH_ENV = MappingProxyType({"HARBOR_TELEMETRY": "0", "PYTHON_DOTENV_D
 _CODEX_VERSION = PINNED_RUNTIME_VERSIONS["codex"]
 _CLAUDE_CODE_VERSION = PINNED_RUNTIME_VERSIONS["claude-code"]
 OPENCODE_VERSION = PINNED_RUNTIME_VERSIONS["opencode"]
+PI_VERSION = PINNED_RUNTIME_VERSIONS["pi"]
 # Harbor 0.22's Codex agent ran with ``model_reasoning_effort=high``; later
 # releases defer to Codex's own default. Pin the effort SkillEvaluator was
 # validated with so scores and cost stay comparable across Harbor upgrades.
@@ -1473,6 +1458,7 @@ _HARBOR_AGENT_KWARGS: Mapping[str, Mapping[str, str]] = MappingProxyType(
         "claude-code": MappingProxyType({"version": _CLAUDE_CODE_VERSION}),
         "opencode": MappingProxyType({"version": OPENCODE_VERSION}),
         "hermes": MappingProxyType({"version": HERMES_VERSION}),
+        "pi": MappingProxyType({"version": PI_VERSION}),
     }
 )
 # Claude Code's default effort depends on the model, and Claude Opus 5 ran at
@@ -1553,6 +1539,16 @@ def _absolute_host_path_kwargs(env_mode: str, environment_kwargs: Mapping[str, A
         if isinstance(anchored[name], str):
             anchored[name] = _absolute_host_path(anchored[name])
     return anchored
+
+
+def _harbor_environment_options(env_mode: str, environment_kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    options = _absolute_host_path_kwargs(env_mode, environment_kwargs)
+    if env_mode == "e2b":
+        # Preserve the fixed lease used before Harbor introduced periodic renewal.
+        legacy_timeout = options.pop("sandbox_timeout_secs", 86400)
+        options.setdefault("sandbox_timeout_sec", legacy_timeout)
+        options["renew_interval_sec"] = 0
+    return options
 
 
 @contextmanager
@@ -1713,7 +1709,19 @@ _HARBOR_ENVIRONMENT_RUNTIME_POLICY_KWARGS: dict[str, frozenset[str]] = {
     # SkillEvaluator owns credential strategy selection and prevents arbitrary
     # host environment values from reaching remote task Compose interpolation.
     "cwsandbox": frozenset({"auth", "forward_compose_env"}),
-    "daytona": frozenset({"network_block_all"}),
+    "daytona": frozenset({"network_block_all", "ttl_minutes"}),
+    "e2b": frozenset(
+        {
+            "allow_memory_overcommit",
+            "image_user",
+            "max_api_reads_per_sec",
+            "max_concurrent_builds",
+            "prebuilt_template_id",
+            "renew_interval",
+            "renew_interval_sec",
+            "restore_login_path",
+        }
+    ),
     "ec2": frozenset({"iam_instance_profile", "strict_host_key_checking"}),
     "gke": frozenset({"memory_limit_multiplier"}),
     "modal": frozenset({"volumes"}),
@@ -1724,8 +1732,9 @@ _HARBOR_ENVIRONMENT_RUNTIME_POLICY_KWARGS: dict[str, frozenset[str]] = {
     "openshift": frozenset({"service_account_name"}),
     # Direct mode runs commands in Runta's base runtime and ignores the task
     # image; Harbor's automatic selection honors the task's Dockerfile or Compose.
-    "runta": frozenset({"mode"}),
+    "runta": frozenset({"auto_delete_after_secs", "auto_shutdown_after_secs", "mode"}),
     "singularity": frozenset({"singularity_no_mount"}),
+    "tensorlake": frozenset({"cas"}),
     "use-computer": frozenset({"resources"}),
     "vercel": frozenset({"ports"}),
     "wandb": frozenset({"auth", "forward_compose_env"}),
@@ -1759,6 +1768,10 @@ def _environment_kwarg_policy_error(env_mode: str, environment_kwargs: Mapping[s
     allowed_kwargs = HARBOR_ENVIRONMENT_KWARGS[env_mode]
     if env_mode == "gke":
         allowed_kwargs = allowed_kwargs | SKILLEVALUATOR_GKE_EXTRA_ENVIRONMENT_KWARGS
+    if env_mode == "e2b":
+        allowed_kwargs = allowed_kwargs | {"sandbox_timeout_secs"}
+        if {"sandbox_timeout_sec", "sandbox_timeout_secs"} <= environment_kwargs.keys():
+            return "Use only one of sandbox_timeout_sec and sandbox_timeout_secs for Harbor environment 'e2b'."
     if unknown := sorted(environment_kwargs.keys() - allowed_kwargs):
         return f"Harbor {HARBOR_VERSION} environment '{env_mode}' does not accept environment kwarg(s): " + ", ".join(
             unknown
@@ -1880,6 +1893,35 @@ def _harbor_agent_kwargs(agent: str, model: str | None, env_mode: str) -> dict[s
     return kwargs
 
 
+def _pi_openai_public_endpoint(run_env: Mapping[str, str]) -> bool:
+    """Whether pi's run env points at OpenAI's public endpoint.
+
+    The plain OpenAI provider exports its default endpoint as
+    ``OPENAI_BASE_URL``, which is indistinguishable from an operator-chosen
+    custom URL pointing at the same host; either way pi can use its built-in
+    ``openai`` provider.
+    """
+    hostname = urlparse(run_env.get("OPENAI_BASE_URL", "").strip()).hostname or ""
+    return hostname == "api.openai.com"
+
+
+def _pi_custom_endpoint_agent_kwargs(run_env: Mapping[str, str]) -> dict[str, dict[str, str]]:
+    """Give pi the explicit API style its OpenAI-shaped custom endpoints need.
+
+    Harbor's Pi agent routes a custom base URL through models.json, and building
+    that file requires the ``model_api`` agent option; without it the launch
+    fails with "Pi custom endpoints require the model_api agent argument".
+    The public OpenAI endpoint is excluded (the SkillEvaluatorPi wrapper keeps
+    pi on its built-in provider there): pi stays on the full model catalog, and
+    gateways get the completions style. The Anthropic provider has no pi
+    custom-endpoint path and is rejected by the credential gate instead.
+    """
+    base_url = run_env.get("OPENAI_BASE_URL", "").strip()
+    if not base_url or _pi_openai_public_endpoint(run_env):
+        return {}
+    return {"pi": {"model_api": "openai-completions"}}
+
+
 def build_harbor_run_command(
     *,
     dataset_path: str | Path,
@@ -1899,6 +1941,8 @@ def build_harbor_run_command(
     agent_import_path: str | None = None,
     verifier_env: Mapping[str, str] | None = None,
     environment_kwargs: Mapping[str, Any] | None = None,
+    agent_kwargs_overrides: Mapping[str, Mapping[str, str]] | None = None,
+    planted_canary: bool = False,
 ) -> list[str]:
     """Build a Harbor invocation for a built-in or backend environment, or local mode."""
     if not is_env_mode(env_mode):
@@ -1919,7 +1963,7 @@ def build_harbor_run_command(
     )
     if policy_error := _environment_kwarg_policy_error(env_mode, validated_environment_kwargs):
         raise ValueError(policy_error)
-    validated_environment_kwargs = _absolute_host_path_kwargs(env_mode, validated_environment_kwargs)
+    harbor_options = _harbor_environment_options(env_mode, validated_environment_kwargs)
 
     command = [
         _harbor_bin(),
@@ -1949,6 +1993,8 @@ def build_harbor_run_command(
         command.extend(["--env", LOCAL_ENV_IMPORT_PATH])
         command.extend(["--ek", f"runtime_root={default_runtime_root()}"])
         command.extend(["--ek", f"runtime_agent={agent}"])
+        if planted_canary is True:
+            command.extend(["--ek", "planted_canary=true"])
         command.extend(["--ek", f"sandbox_mode={local_sandbox.resolve_mode(None)}"])
         command.extend(
             [
@@ -1981,13 +2027,27 @@ def build_harbor_run_command(
             env_import_path = SECURE_DOCKER_ENV_IMPORT_PATH
         command.extend(["--env", env_import_path])
     elif backend is not None:
-        command.extend(["--agent", agent_import_path or backend.agent_import_paths.get(agent, agent)])
+        backend_import = backend.agent_import_paths.get(agent)
+        if backend_import is None and agent == "pi":
+            # Custom backends (e2b, daytona) run Harbor's stock agents unless they
+            # wrap one themselves; pi must still go through the pinned wrapper,
+            # whose native mcp.json staging replaces Harbor 0.25.0's stock
+            # pi-mcp-adapter path (it rejects pi >= 0.86 before any setup).
+            backend_import = CONTAINER_AGENT_IMPORT_PATHS["pi"]
+        command.extend(["--agent", agent_import_path or backend_import or agent])
         command.extend(["--env", backend.import_path])
     else:
-        command.extend(["--agent", agent_import_path or agent, "--env", harbor_environment_type(env_mode)])
-    for name, value in sorted(_harbor_agent_kwargs(agent, model, env_mode).items()):
+        # Every remaining Harbor-native mode (e2b, daytona, modal, ...) runs
+        # Harbor's stock agents; pi must still go through the pinned wrapper,
+        # whose native mcp.json staging replaces Harbor 0.25.0's stock
+        # pi-mcp-adapter path (it rejects pi >= 0.86 before any setup).
+        default_import = CONTAINER_AGENT_IMPORT_PATHS["pi"] if agent == "pi" else agent
+        command.extend(["--agent", agent_import_path or default_import, "--env", harbor_environment_type(env_mode)])
+    agent_kwargs = _harbor_agent_kwargs(agent, model, env_mode)
+    agent_kwargs.update((agent_kwargs_overrides or {}).get(agent, {}))
+    for name, value in sorted(agent_kwargs.items()):
         command.extend(["--ak", encode_environment_kwarg(name, value)])
-    for name, value in sorted(validated_environment_kwargs.items()):
+    for name, value in sorted(harbor_options.items()):
         # A SkillEvaluator GKE wrapper option, not a Harbor constructor kwarg.
         if env_mode == "gke" and name == "allow_workload_identity":
             continue
@@ -2031,6 +2091,7 @@ def _provider_environment(config: ProviderConfig) -> dict[str, str]:
     environment = {
         "SKILL_EVAL_LLM_PROVIDER": config.provider,
         "SKILL_EVAL_LLM_MODEL": config.model,
+        "SKILL_EVAL_LLM_REASONING_MODEL": getattr(config, "reasoning_model", None) or "",
     }
     environment.update(
         {
@@ -2146,9 +2207,9 @@ def _validate_agent_provider_credentials(
 
     if provider.provider != "nv_build":
         supported_agents = {
-            "openai": {"claude-code", "codex", "opencode"},
-            "openai-compatible": {"claude-code", "codex", "opencode"},
-            "anthropic": {"claude-code", "codex", "opencode"},
+            "openai": {"claude-code", "codex", "opencode", "pi"},
+            "openai-compatible": {"claude-code", "codex", "opencode", "pi"},
+            "anthropic": {"claude-code", "codex", "opencode", "pi"},
             "bedrock": {"claude-code"},
         }.get(provider.provider, set())
         unsupported = [agent for agent in agents if agent not in supported_agents]
@@ -2189,6 +2250,12 @@ def _validate_agent_provider_credentials(
                 ]
 
         if provider.provider == "anthropic":
+            if provider.base_url and "pi" in agents:
+                return [
+                    "pi with the Anthropic evaluator provider requires the public Anthropic endpoint; "
+                    "pi has no custom-endpoint path for Anthropic base URLs. Select claude-code, or route "
+                    "the gateway through the OpenAI-compatible provider."
+                ]
             if "opencode" in agents and model_sources.get("opencode", "public provider default") == (
                 "public provider default"
             ):
@@ -2216,7 +2283,7 @@ def _validate_agent_provider_credentials(
         return [
             "nv_build does not support live agent(s): "
             + ", ".join(unsupported)
-            + ". Choose opencode, claude-code, or codex."
+            + ". Choose opencode, claude-code, codex, or hermes."
         ]
 
     if env_mode == ENV_MODE_LOCAL:
@@ -2589,7 +2656,11 @@ def _custom_backend_prerequisite_errors(
                 return [redact_progress_detail(error, secret_values=secret_values) or error for error in errors]
         from harbor.environments.factory import EnvironmentFactory
 
-        EnvironmentFactory.run_preflight(None, import_path=backend.import_path)
+        EnvironmentFactory.run_preflight(
+            None,
+            import_path=backend.import_path,
+            kwargs=_harbor_environment_options(env_mode, environment_kwargs or {}),
+        )
     except ImportError as exc:
         detail = redact_progress_detail(_harbor_missing_dependency_summary(exc), secret_values=secret_values)
         return [
@@ -2620,8 +2691,13 @@ def _check_prerequisites(
     environment_kwargs: Mapping[str, Any] | None = None,
     verify_live_cluster: bool = False,
     subprocess_env: Mapping[str, str] | None = None,
+    agent_models: Mapping[str, Sequence[str]] | None = None,
 ) -> list[str]:
-    """Check Harbor and the selected environment (built-in, backend, GKE, or local mode)."""
+    """Check Harbor and the selected environment (built-in, backend, GKE, or local mode).
+
+    ``agent_models`` maps an agent to the models it will run; local mode checks
+    the installed agent CLIs against them before any trial starts.
+    """
     if not is_env_mode(env_mode):
         return [
             f"Unsupported Harbor environment '{env_mode}'. Choose one of: {', '.join(sorted(_supported_env_modes()))}"
@@ -2653,6 +2729,13 @@ def _check_prerequisites(
 
     if env_mode == "gke":
         gke_errors = list(_environment_kwarg_prerequisite_errors(env_mode, environment_kwargs))
+        if not gke_errors:
+            try:
+                SkillEvaluatorGKEEnvironment.parse_options(
+                    _harbor_environment_options(env_mode, environment_kwargs or {})
+                )
+            except ValueError as exc:
+                gke_errors.append(redact_progress_detail(exc, secret_values=secret_values_from_environment(os.environ)))
         if not shutil.which("gcloud"):
             gke_errors.append(
                 "GKE requires the gcloud CLI to be installed. See https://cloud.google.com/sdk/docs/install"
@@ -2744,15 +2827,19 @@ def _check_prerequisites(
             return [str(exc)]
         except ValueError as exc:
             return [f"Invalid local sandbox configuration: {exc}"]
+        from skillevaluator.tier3.harbor import LOCAL_HARBOR_AGENTS
         from skillevaluator.tier3.harbor.local_runtime import validate_local_agents
 
         selected_agents = agents or []
         unsupported = validate_local_agents(selected_agents)
         if unsupported:
-            return [f"Local mode supports only claude-code, codex, opencode. Unsupported: {', '.join(unsupported)}."]
+            supported = ", ".join(sorted(LOCAL_HARBOR_AGENTS))
+            return [f"Local mode supports only {supported}. Unsupported: {', '.join(unsupported)}."]
         try:
             strict_reads = local_sandbox.coerce_flag(None, env_var=local_sandbox.STRICT_READS_ENV)
-            return ensure_local_runtimes(selected_agents, sandbox=sandbox, strict_reads=strict_reads)
+            return ensure_local_runtimes(
+                selected_agents, sandbox=sandbox, strict_reads=strict_reads, agent_models=agent_models
+            )
         except ValueError as exc:
             return [f"Invalid local runtime configuration: {exc}"]
 
@@ -2789,7 +2876,9 @@ def _check_prerequisites(
             return cwsandbox_errors
         if backend_config_errors := _backend_config_prerequisite_errors(env_mode):
             return backend_config_errors
-        EnvironmentFactory.run_preflight(EnvironmentType(harbor_environment_type(env_mode)))
+        options = _harbor_environment_options(env_mode, environment_kwargs or {})
+        options.update(HARBOR_ENVIRONMENT_ALIAS_KWARGS.get(env_mode, {}))
+        EnvironmentFactory.run_preflight(EnvironmentType(harbor_environment_type(env_mode)), kwargs=options)
         if env_mode == "kata":
             from harbor.environments.kata import DEFAULT_KATA_RUNTIME, KataEnvironment
 
@@ -2849,8 +2938,6 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
         return True
     if not is_sensitive_key(name):
         return False
-    from skillevaluator.tier3.harbor.adapter import McpSecurityPolicy
-
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
@@ -2894,6 +2981,37 @@ def _resolve_runtime_env(
         else:
             resolved[name] = value
     return resolved, errors
+
+
+def _credential_values(environment: Mapping[str, str], *, every_value: bool = False) -> set[str]:
+    """Return the credential values that ``environment`` holds, leaving out the allow-list variable.
+
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` holds the names of approved credentials, not a credential. Masking a name
+    would also stop the key-shape mask of ``NAME=value`` from matching, which leaves the value readable.
+    ``every_value`` adds every other value of four or more characters, as Harbor's launcher and preflight mask them.
+    """
+    held = {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
+    values = secret_values_from_environment(held)
+    if every_value:
+        values |= {value for value in held.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    return values
+
+
+def _collector_secret_values(configured_runtime_env: Mapping[str, str], *environments: Mapping[str, str]) -> set[str]:
+    """Return the run values that the collector masks in the copies it persists.
+
+    These are the values of the variables that the operator approved by name in
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` (as set in the host, so the bare credential counts when a runtime_env
+    entry wraps it in a template, and as a runtime_env entry), and what each of ``environments`` holds under a
+    credential name or as a URL with credentials.
+    """
+    approved_names = McpSecurityPolicy.from_environ().allowed_secrets
+    values = {os.environ[name] for name in approved_names if os.environ.get(name)}
+    values |= {value for name, value in configured_runtime_env.items() if name in approved_names}
+    values = {value for value in values if len(value) >= MIN_EXACT_SECRET_CHARS}  # a flag such as "on" is no credential
+    for environment in environments:
+        values |= _credential_values(environment)
+    return values
 
 
 def _selected_host_environment(names: set[str] | frozenset[str], source: Mapping[str, str]) -> dict[str, str]:
@@ -3086,13 +3204,16 @@ def _judge_model_config(
         model = provider.model
         source = "SKILL_EVAL_LLM_MODEL" if os.environ.get("SKILL_EVAL_LLM_MODEL", "").strip() else "provider default"
         override_applied = False
+    # Use the configured reasoning identity only for requests to that deployment,
+    # including when a judge override explicitly selects it.
+    capability = (getattr(provider, "reasoning_model", None) or model) if model == provider.model else model
     configuration = {
         "enabled": True,
         "provider": provider.provider,
         "model": model,
         "source": source,
         "override_applied": override_applied,
-        "reasoning_effort": effective_reasoning_effort(provider.provider, model, JUDGE_REASONING_EFFORT),
+        "reasoning_effort": effective_reasoning_effort(provider.provider, capability, JUDGE_REASONING_EFFORT),
     }
     if character_facts := provider_env.get("SKILL_EVAL_JUDGE_CHARACTER_FACTS"):
         configuration["character_facts"] = character_facts
@@ -3648,6 +3769,11 @@ def _model_for_agent(
         selected = _NVIDIA_BUILD_AGENT_DEFAULT_MODEL
     if agent == "hermes" and source == "public provider default" and provider.provider == "nv_build":
         selected = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    if agent == "pi" and provider.provider == "anthropic" and source not in {"CLI", "evals/config.yml"}:
+        # Harbor's Pi resolves its model connection through the OPENAI_* pair, so an
+        # unqualified Anthropic default never reaches pi as a provider choice; the
+        # anthropic/ prefix restores the provider flag and the API key.
+        selected = f"anthropic/{selected}"
     if agent == "opencode":
         namespace = {
             "anthropic": "anthropic",
@@ -3818,9 +3944,9 @@ def _wait_for_windows_taskkill(
 
     The wait is cut into short slices so a set ``end_grace`` (a second Ctrl+C) is
     noticed within ``_HARBOR_RUN_CANCEL_POLL_SECONDS`` instead of after the whole
-    budget. A ``taskkill`` that is still running when the budget runs out, or
-    when ``end_grace`` is set, raises :class:`subprocess.TimeoutExpired` so the
-    caller stops it and fails closed rather than treating the tree as stopped.
+    budget. A running ``taskkill`` raises :class:`subprocess.TimeoutExpired`
+    at its deadline or :class:`InterruptedError` on forced cancellation. The
+    caller stops it and fails closed in either case.
     """
     started = time.monotonic()
     deadline = started + timeout_seconds
@@ -3830,10 +3956,55 @@ def _wait_for_windows_taskkill(
             taskkill.wait(timeout=slice_seconds)
         except subprocess.TimeoutExpired as exc:
             now = time.monotonic()
-            if now >= deadline or (end_grace is not None and end_grace.is_set()):
+            if now >= deadline:
                 raise subprocess.TimeoutExpired(exc.cmd, now - started) from None
+            if end_grace is not None and end_grace.is_set():
+                raise InterruptedError("taskkill wait interrupted by forced cancellation") from None
             continue
         return
+
+
+def _open_windows_taskkill_report() -> Any | None:
+    """Open a scratch file for what ``taskkill`` prints, or ``None`` when one cannot be made.
+
+    A file, not a pipe: nothing reads a pipe while ``taskkill`` runs, so a tree
+    with enough processes to fill one would stall the kill. Stopping the tree
+    matters more than explaining a failure, so the kill goes ahead without one.
+    """
+    try:
+        return tempfile.TemporaryFile()
+    except OSError:
+        return None
+
+
+def _read_windows_taskkill_report(report: Any | None) -> str:
+    """Return bounded context from both ends of ``taskkill``'s report on one line."""
+    if report is None:
+        return ""
+    limit = _HARBOR_WINDOWS_TASKKILL_REPORT_CHARS
+    byte_window = 4 * limit
+    try:
+        report.seek(0)
+        data = report.read(byte_window)
+        report.seek(0, io.SEEK_END)
+        if report.tell() > byte_window:
+            report.seek(-byte_window, io.SEEK_END)
+            data += b" ... " + report.read(byte_window)
+    except (OSError, ValueError):
+        return ""
+    try:
+        text = data.decode("oem", errors="replace")
+    except LookupError:
+        # The console code page codec only exists on Windows.
+        text = data.decode("utf-8", errors="replace")
+    words = "".join(character if character.isprintable() else " " for character in text).split()
+    line = " ".join(words)
+    if len(line) <= limit:
+        return line
+    separator = " ... "
+    left = (limit - len(separator)) // 2
+    right = limit - len(separator) - left
+    return line[:left].rstrip() + separator + line[-right:].lstrip()
 
 
 def _terminate_harbor_process_tree(
@@ -3850,7 +4021,9 @@ def _terminate_harbor_process_tree(
     its task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
     does not apply. ``taskkill`` gets up to ``_HARBOR_WINDOWS_TREE_KILL_SECONDS``;
     a set ``end_grace`` stops that wait early, kills ``taskkill`` and fails
-    closed, because the tree was then not confirmed stopped.
+    closed, because the tree was then not confirmed stopped. The error says how
+    ``taskkill`` failed: its exit code and bounded output, a missed deadline,
+    or a forced cancellation.
     """
     if os.name == "posix":
         # POSIX process groups do not own a descendant that deliberately calls
@@ -3870,26 +4043,35 @@ def _terminate_harbor_process_tree(
 
     taskkill_error: BaseException | None = None
     taskkill: subprocess.Popen[bytes] | None = None
+    report = _open_windows_taskkill_report()
     try:
-        taskkill = subprocess.Popen(
-            [str(_verified_windows_taskkill_path()), "/PID", str(process.pid), "/T", "/F"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        _wait_for_windows_taskkill(taskkill, _HARBOR_WINDOWS_TREE_KILL_SECONDS, end_grace=end_grace)
-        if taskkill.returncode != 0:
-            taskkill_error = RuntimeError("Windows Harbor process-tree cleanup failed")
-    except subprocess.TimeoutExpired as exc:
-        taskkill_error = exc
-        if taskkill is not None and taskkill.poll() is None:
-            taskkill.kill()
-            try:
-                taskkill.wait(timeout=_HARBOR_RUN_REAP_SECONDS)
-            except subprocess.TimeoutExpired as reap_error:
-                taskkill_error = reap_error
-    except OSError as exc:
-        taskkill_error = exc
+        try:
+            taskkill = subprocess.Popen(
+                [str(_verified_windows_taskkill_path()), "/PID", str(process.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=report if report is not None else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT if report is not None else subprocess.DEVNULL,
+            )
+            _wait_for_windows_taskkill(taskkill, _HARBOR_WINDOWS_TREE_KILL_SECONDS, end_grace=end_grace)
+            if taskkill.returncode != 0:
+                reason = f"taskkill exited with code {taskkill.returncode}"
+                if printed := _read_windows_taskkill_report(report):
+                    reason += f": {printed}"
+                taskkill_error = RuntimeError(reason)
+        except (subprocess.TimeoutExpired, InterruptedError) as exc:
+            taskkill_error = exc
+            if taskkill is not None and taskkill.poll() is None:
+                taskkill.kill()
+                try:
+                    taskkill.wait(timeout=_HARBOR_RUN_REAP_SECONDS)
+                except subprocess.TimeoutExpired as reap_error:
+                    taskkill_error = RuntimeError(f"{exc}; taskkill could not be reaped: {reap_error}")
+        except OSError as exc:
+            taskkill_error = exc
+    finally:
+        if report is not None:
+            with suppress(OSError):
+                report.close()
     if process.poll() is None:
         process.kill()
     try:
@@ -3897,7 +4079,7 @@ def _terminate_harbor_process_tree(
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("Harbor parent process could not be reaped") from exc
     if taskkill_error is not None:
-        raise RuntimeError("Harbor process-tree cleanup could not be confirmed") from taskkill_error
+        raise RuntimeError(f"Harbor process-tree cleanup could not be confirmed: {taskkill_error}") from taskkill_error
 
 
 def _run_bounded_harbor_process(
@@ -4092,7 +4274,10 @@ def _run_bounded_harbor_process(
         if stdin_writer_started:
             stdin_writer.join(timeout=_HARBOR_RUN_REAP_SECONDS)
         if cleanup_error is not None:
-            primary_error.add_note(f"Harbor process-tree cleanup also failed: {type(cleanup_error).__name__}")
+            detail = (
+                _redact_harbor_diagnostic(cleanup_error, secret_values=secret_values) or type(cleanup_error).__name__
+            )
+            primary_error.add_note(f"Harbor process-tree cleanup also failed: {detail}")
             raise primary_error from cleanup_error
         raise
 
@@ -4119,6 +4304,7 @@ def _run_harbor(
     expected_total_trials: int | None = None,
     include_task_names: list[str] | None = None,
     cancellation: _HarborRunCancellation | None = None,
+    planted_canary: bool = False,
 ) -> tuple[bool, str]:
     if cancellation is not None:
         # Check before the credential refresh as well as at launch, so a queued
@@ -4163,8 +4349,7 @@ def _run_harbor(
     # Preserve the historical exact-value protection for every selected child
     # value, and additionally protect detached credential URI/proxy userinfo
     # (including percent-decoded and schemeless proxy components).
-    secret_values = {value for value in run_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
-    secret_values.update(secret_values_from_environment(run_env))
+    secret_values = _credential_values(run_env, every_value=True)
     command = build_harbor_run_command(
         dataset_path=dataset,
         agent=agent,
@@ -4182,6 +4367,8 @@ def _run_harbor(
         agent_import_path=agent_import_path,
         verifier_env=verifier_env,
         environment_kwargs=environment_kwargs,
+        agent_kwargs_overrides=_pi_custom_endpoint_agent_kwargs(run_env),
+        planted_canary=planted_canary,
     )
     try:
         handoff = _nvidia_build_key_handoff(run_env, env_mode=env_mode)
@@ -4782,13 +4969,31 @@ def _counts_as_judge_call(attempt: object) -> bool:
     return not (method == "ragas" and "prompt_sha256" in attempt)
 
 
+def _valid_budget_metric(value: Any, *, integer: bool = False) -> bool:
+    """Reject malformed usage before summing it or converting it to a float."""
+    if type(value) not in ((int,) if integer else (int, float)) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _budget_usage(job_dir: Path) -> dict[str, Any]:
     """Read attempt usage from Harbor's retained trajectory and judge artifacts."""
     usage: dict[str, Any] = {}
-    for trajectory_path in job_dir.glob("**/trajectory.json"):
+    tokens_complete = True
+    cost_complete = True
+    trajectory_paths = (
+        path
+        for pattern in ("*/agent/trajectory.json", "*/steps/*/agent/trajectory.json", "*/trajectory.json")
+        for path in job_dir.glob(pattern)
+    )
+    for trajectory_path in trajectory_paths:
         try:
             payload = json.loads(trajectory_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
+            tokens_complete = cost_complete = False
             continue
         final_metrics = payload.get("final_metrics", {}) if isinstance(payload, dict) else {}
         if isinstance(final_metrics, dict):
@@ -4796,25 +5001,50 @@ def _budget_usage(job_dir: Path) -> dict[str, Any]:
             completion = final_metrics.get("total_completion_tokens")
             cached = final_metrics.get("total_cached_tokens")
             cost = final_metrics.get("total_cost_usd")
-            if isinstance(prompt, int) and isinstance(completion, int):
+            if _valid_budget_metric(prompt, integer=True) and _valid_budget_metric(completion, integer=True):
                 usage["input_tokens"] = usage.get("input_tokens", 0) + prompt
                 usage["output_tokens"] = usage.get("output_tokens", 0) + completion
-                if isinstance(cached, int) and not isinstance(cached, bool):
+                if _valid_budget_metric(cached, integer=True):
                     usage["cached_input_tokens"] = usage.get("cached_input_tokens", 0) + cached
-            if isinstance(cost, int | float) and not isinstance(cost, bool):
+            else:
+                tokens_complete = False
+            if _valid_budget_metric(cost):
                 usage["cost_usd"] = usage.get("cost_usd", 0.0) + float(cost)
+            else:
+                cost_complete = False
+        else:
+            tokens_complete = cost_complete = False
+
+    token_keys = ("input_tokens", "output_tokens", "cached_input_tokens")
+    if not tokens_complete or any(
+        not _valid_budget_metric(usage[key], integer=True) for key in token_keys if key in usage
+    ):
+        for key in token_keys:
+            usage.pop(key, None)
+    if not cost_complete or ("cost_usd" in usage and not _valid_budget_metric(usage["cost_usd"])):
+        usage.pop("cost_usd", None)
+
     judge_calls = 0
     saw_judge_artifact = False
-    for artifact_path in job_dir.glob("**/judge_attempts.json"):
+    judge_complete = True
+    judge_paths = (
+        path
+        for pattern in ("*/verifier/judge_attempts.json", "*/steps/*/verifier/judge_attempts.json")
+        for path in job_dir.glob(pattern)
+    )
+    for artifact_path in judge_paths:
         saw_judge_artifact = True
         try:
             payload = json.loads(artifact_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
+            judge_complete = False
             continue
         attempts = payload.get("attempts") if isinstance(payload, dict) else payload
-        if isinstance(attempts, list):
+        if isinstance(attempts, list) and all(isinstance(attempt, dict) for attempt in attempts):
             judge_calls += sum(1 for attempt in attempts if _counts_as_judge_call(attempt))
-    if saw_judge_artifact:
+        else:
+            judge_complete = False
+    if saw_judge_artifact and judge_complete:
         usage["judge_calls"] = judge_calls
     return usage
 
@@ -4853,6 +5083,7 @@ def _run_budgeted_variants(
     verifier_env: Mapping[str, str] | None = None,
     environment_kwargs: Mapping[str, Any] | None = None,
     cancellation: _HarborRunCancellation | None = None,
+    planted_canary: bool = False,
 ) -> dict[str, list[str]]:
     errors: dict[str, dict[tuple[int, int], str]] = {variant: {} for variant, _, _ in jobs}
     attempt_job_dirs: dict[str, dict[tuple[int, int], Path]] = {variant: {} for variant, _, _ in jobs}
@@ -4906,9 +5137,11 @@ def _run_budgeted_variants(
                 expected_trials=1,
                 include_task_names=[task_name],
                 cancellation=cancellation,
+                planted_canary=planted_canary,
             )
             job_dir = jobs_dir / job_name
             budget.record_usage(_budget_usage(job_dir), model=model, attempt=admission)
+            attempt_passed = ok and _job_passed(job_dir, pass_threshold)
             with result_lock:
                 attempt_job_dirs[variant][(task_index, attempt)] = job_dir
                 if ok:
@@ -4918,14 +5151,16 @@ def _run_budgeted_variants(
                             key[0] == task_index
                             and error.endswith(": Harbor job did not complete successfully: 1 errored")
                             and failed_dir is not None
-                            and harbor_timeout_job_recovered(failed_dir, job_dir)
+                            and harbor_timeout_job_recovered(
+                                failed_dir, job_dir, passed=attempt_passed, allow_transient=stop_on_pass
+                            )
                         ):
                             errors[variant].pop(key)
                 else:
                     errors[variant][(task_index, attempt)] = (
                         f"{agent} {variant}-skill Harbor run failed: {task_name} attempt {attempt}: {detail}"
                     )
-            if ok and _job_passed(job_dir, pass_threshold):
+            if attempt_passed:
                 passed.add(variant)
         return passed
 
@@ -4955,7 +5190,11 @@ def _run_budgeted_variants(
                     for attempt in range(1, n_attempts + 1)
                 ]
             for future in as_completed(futures):
-                future.result()
+                try:
+                    future.result()
+                except (_HarborRunCancelledError, BudgetCancelledError) as exc:
+                    _retain_parallel_cleanup_notes(exc, futures)
+                    raise
     for variant, _, _ in jobs:
         if not attempt_job_dirs[variant]:
             continue
@@ -5038,6 +5277,7 @@ def _run_stop_on_pass_variant(
     environment_kwargs: Mapping[str, Any] | None = None,
     n_concurrent: int = 1,
     cancellation: _HarborRunCancellation | None = None,
+    planted_canary: bool = False,
 ) -> list[str]:
     """Run up to ``n_concurrent`` cases at once, stopping each case's attempts on first pass.
 
@@ -5074,6 +5314,7 @@ def _run_stop_on_pass_variant(
                 expected_trials=1,
                 include_task_names=[task_name],
                 cancellation=cancellation,
+                planted_canary=planted_canary,
             )
             job_dir = jobs_dir / job_name
             case_job_dirs.append(job_dir)
@@ -5082,16 +5323,16 @@ def _run_stop_on_pass_variant(
                     (job_dir, f"{agent} {variant}-skill Harbor run failed: {task_name} attempt {attempt}: {detail}")
                 )
                 continue
-            # A recovered timeout matches only an earlier attempt of the same
-            # task, so filtering this case's own errors is enough.
+            # A recovery matches only an earlier attempt of the same task, so this case's own errors suffice.
+            attempt_passed = _job_passed(job_dir, pass_threshold)
             case_errors = [
                 (failed_dir, detail)
                 for failed_dir, detail in case_errors
                 if not detail.endswith(": Harbor job did not complete successfully: 1 errored")
                 or not failed_dir.is_dir()
-                or not harbor_timeout_job_recovered(failed_dir, job_dir)
+                or not harbor_timeout_job_recovered(failed_dir, job_dir, passed=attempt_passed)
             ]
-            if _job_passed(job_dir, pass_threshold):
+            if attempt_passed:
                 break
         return [detail for _, detail in case_errors], case_job_dirs
 
@@ -5112,11 +5353,13 @@ def _run_stop_on_pass_variant(
                 # Surface an unexpected case failure without waiting on earlier cases.
                 for future in as_completed(futures):
                     future.result()
-            except BaseException:
+            except BaseException as exc:
                 # Queued cases never start; running cases finish only their current attempt.
                 stop_launching.set()
                 for future in futures:
                     future.cancel()
+                if isinstance(exc, _HarborRunCancelledError):
+                    _retain_parallel_cleanup_notes(exc, futures)
                 raise
         for future in futures:
             case_errors, case_job_dirs = future.result()
@@ -5131,6 +5374,25 @@ def _private_runtime_hooks() -> Any:
     from skillevaluator.tier3.plugin_execution import active_runtime
 
     return active_runtime()
+
+
+def _canary_task_inputs(hooks: Any, *, task_source: str, grading_mode: str) -> dict[str, Any]:
+    """Task-generation inputs that plant a credential canary, only for a prepared-package run that asked for one.
+
+    The canary is scored by the default verifier, so only generated tasks are planted: native Harbor tasks are never
+    modified, ``custom_only`` grading would plant a decoy that nothing scores, and a host that is not POSIX cannot
+    write the decoy.
+    """
+    if getattr(hooks, "plant_canary", False) is not True or task_source != "evals_json":
+        return {}
+    if grading_mode == "custom_only":
+        logger.warning("Credential canary skipped: custom_only grading does not run the default security scan")
+        return {}
+    if os.name != "posix":
+        # The decoy is written through a pinned, no-follow directory descriptor, which only a POSIX host provides.
+        logger.warning("Credential canary skipped: planting the decoy needs a POSIX host")
+        return {}
+    return {"plant_canary": True, "canary_mcp_servers": tuple(getattr(hooks, "canary_mcp_servers", ()))}
 
 
 def _native_plugin_agent_import_paths() -> frozenset[str]:
@@ -5167,6 +5429,9 @@ def _private_agent_paths(
                     else CONTAINER_AGENT_IMPORT_PATHS
                 )
                 base = defaults.get(agent)
+            elif base is None and agent == "pi" and env_mode in HARBOR_NATIVE_ENV_MODES:
+                # As in the run command's stock-agent branch: only pi needs the pinned wrapper there.
+                base = CONTAINER_AGENT_IMPORT_PATHS[agent]
             with_path = hooks.with_agent_import_path(agent, base)
             classify = getattr(hooks, "baseline_agent_import_path", None)
             baseline_path = classify(agent, base) if classify is not None else base
@@ -5204,6 +5469,7 @@ def _run_agent_pair(
     additional_arms: Sequence[tuple[str, Path, str | None]] = (),
     additional_arm_errors: dict[str, str] | None = None,
     budget_controller: Any = None,
+    planted_canary: bool = False,
 ) -> list[str]:
     """Run ordinary and privately requested arms under one per-agent trial budget."""
     jobs = [] if with_skill is None else [("with", with_skill, with_agent_import_path or agent_import_path)]
@@ -5246,6 +5512,7 @@ def _run_agent_pair(
             verifier_env=verifier_env,
             environment_kwargs=environment_kwargs,
             cancellation=cancellation,
+            planted_canary=planted_canary,
         )
         for variant, failures in failures_by_variant.items():
             budget_errors.extend(record_failure(variant, failures))
@@ -5279,6 +5546,7 @@ def _run_agent_pair(
                     environment_kwargs=environment_kwargs,
                     n_concurrent=n_concurrent,
                     cancellation=cancellation,
+                    planted_canary=planted_canary,
                 )
             except Exception as exc:
                 if variant not in extra_variants:
@@ -5317,6 +5585,7 @@ def _run_agent_pair(
                 environment_kwargs=environment_kwargs,
                 expected_trials=expected_trials,
                 cancellation=cancellation,
+                planted_canary=planted_canary,
             ): variant
             for (variant, dataset, job_import_path), condition_concurrency in zip(jobs, job_concurrency, strict=True)
         }
@@ -5324,6 +5593,9 @@ def _run_agent_pair(
             variant = futures[future]
             try:
                 ok, detail = future.result()
+            except _HarborRunCancelledError as exc:
+                _retain_parallel_cleanup_notes(exc, futures)
+                raise
             except Exception as exc:
                 if variant not in extra_variants:
                     raise
@@ -5756,7 +6028,8 @@ def _run_harbor_eval_impl(
         harbor_config.get("runtime_env"),
         env_mode=env_mode,
     )
-    reporter.set_secret_values(secret_values_from_environment(provider_env) | set(configured_runtime_env.values()))
+    runtime_values = {value for value in configured_runtime_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    reporter.set_secret_values(secret_values_from_environment(provider_env) | runtime_values)
     reporter.emit(ProgressEvent(stage="model-resolution", state="complete", detail="agent models resolved"))
     reporter.start(
         Tier3RunPlan(
@@ -5803,6 +6076,7 @@ def _run_harbor_eval_impl(
         agents=agents,
         environment_kwargs=effective_environment_kwargs,
         subprocess_env=prerequisite_subprocess_env,
+        agent_models={agent: [model_resolution[agent]["model"]] for agent in agents},
     )
     if prereq_errors:
         reporter.emit(ProgressEvent(stage="environment-preflight", state="failed", detail="; ".join(prereq_errors)))
@@ -5853,8 +6127,8 @@ def _run_harbor_eval_impl(
     except (EnvironmentBackendError, ValueError) as exc:
         reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail=str(exc)))
         return {"error": [str(exc)]}
-    runtime_secret_values = set().union(
-        *(secret_values_from_environment(plan.subprocess_env) for plan in runtime_plans.values())
+    runtime_secret_values = _collector_secret_values(
+        configured_runtime_env, *(plan.subprocess_env for plan in runtime_plans.values())
     )
 
     # Probe each exact agent route before reserving output space, building images,
@@ -5932,7 +6206,7 @@ def _run_harbor_eval_impl(
     runtime_secret_values.update(
         selected_provider.api_key for selected_provider, _labels in probe_targets.values() if selected_provider.api_key
     )
-    reporter.set_secret_values(runtime_secret_values)
+    reporter.set_secret_values(_with_json_forms(runtime_secret_values))
 
     with ThreadPoolExecutor(max_workers=min(len(probe_targets), 4)) as probe_pool:
         probe_futures = {
@@ -6187,7 +6461,8 @@ def _run_harbor_eval_impl(
 
     def _persist_pre_execution_failure(errors: list[str]) -> dict[str, Any]:
         """Retain redacted probe provenance for failures after run reservation."""
-        published_errors, error_total = _published_execution_errors(errors)
+        masked_errors = _mask_exact_values(errors, _exact_artifact_values(runtime_secret_values))
+        published_errors, error_total = _published_execution_errors(masked_errors)
         failed_result: dict[str, Any] = {
             "skill_name": publication_name,
             "execution_status": "failed",
@@ -6287,6 +6562,9 @@ def _run_harbor_eval_impl(
         "agent_workdir": harbor_config.get("agent_workdir"),
         "evaluator_skill_path": evaluator_skill_path,
     }
+    # Every arm, comparison arms included, emits through these inputs, so each plants its own canary.
+    shared_task_inputs.update(_canary_task_inputs(private_hooks, task_source=task_source, grading_mode=grading_mode))
+    planted_canary = shared_task_inputs.get("plant_canary") is True
     agent_task_dirs: dict[str, tuple[Path | None, Path | None]] = {}
     # The first staged arm per agent: with-skill tasks, or the baseline tasks
     # of a baseline-only run. Timeout planning and the runtime preflight use it.
@@ -6481,8 +6759,23 @@ def _run_harbor_eval_impl(
     case_ids = [case_id_by_task_selector[selector] for selector in task_selectors]
     baseline_task_dirs = {agent: tuple(emitted_tasks[agent].get("without_skill", ())) for agent in agents}
     try:
-        identity_digest = identity_dataset_digest(next(iter(baseline_task_dirs.values()), ()))
-        task_tree_digest = baseline_task_tree_digest(baseline_task_dirs)
+        identity_digest = identity_dataset_digest(
+            next(iter(baseline_task_dirs.values()), ()), planted_canary=planted_canary
+        )
+        verifier_contexts = {}
+        if task_source == "native_harbor" and grading_mode == "custom_only":
+            selected_paths = set(staged_task_paths)
+            verifier_contexts = {
+                task_dir: _native_verifier_build_contexts(task_dir)
+                for task_dirs in baseline_task_dirs.values()
+                for task_dir in task_dirs
+                if task_dir in selected_paths
+            }
+        task_tree_digest = baseline_task_tree_digest(
+            baseline_task_dirs,
+            planted_canary=planted_canary,
+            verifier_contexts_by_task=verifier_contexts,
+        )
     except (OSError, UnicodeError, ValueError) as exc:
         return _persist_pre_execution_failure([f"could not record baseline task identity: {exc}"])
     run_config["baseline_task_tree_digest"] = task_tree_digest
@@ -6579,24 +6872,24 @@ def _run_harbor_eval_impl(
     run_config["budget"] = budget.metadata()
     variants = 2 - int(skip_baseline) - int(skip_with_skill)
     matrix_trials = expected_trials * sum(variants + len(additional_arms.get(agent, ())) for agent in agents)
+    arm_jobs = {
+        agent: {
+            **({"with_skill": jobs_dir / f"{skill_path.name}-{agent}-with"} if not skip_with_skill else {}),
+            **({"without_skill": jobs_dir / f"{skill_path.name}-{agent}-without"} if not skip_baseline else {}),
+            **{
+                {"sumofparts": "sum_of_parts", "looseparts": "loose_parts"}[variant]: jobs_dir
+                / f"{skill_path.name}-{agent}-{variant}"
+                for variant, _, _ in additional_arms.get(agent, ())
+            },
+        }
+        for agent in agents
+    }
     try:
         if comparison_plan is not None:
             comparison_plan.bind_execution(
                 case_ids, n_attempts=n_attempts, stop_on_pass=bool(stop_on_pass), pass_threshold=float(pass_threshold)
             )
-            jobs = {
-                agent: {
-                    **({"with_skill": jobs_dir / f"{skill_path.name}-{agent}-with"} if not skip_with_skill else {}),
-                    **({"without_skill": jobs_dir / f"{skill_path.name}-{agent}-without"} if not skip_baseline else {}),
-                    **{
-                        {"sumofparts": "sum_of_parts", "looseparts": "loose_parts"}[variant]: jobs_dir
-                        / f"{skill_path.name}-{agent}-{variant}"
-                        for variant, _, _ in additional_arms.get(agent, ())
-                    },
-                }
-                for agent in agents
-            }
-            private_hooks.configure_run(case_id_by_task_selector=case_id_by_task_selector, arm_jobs=jobs)
+            private_hooks.configure_run(case_id_by_task_selector=case_id_by_task_selector, arm_jobs=arm_jobs)
             run_config["private_comparisons"] = comparison_plan.run_config()
     except (OSError, ValueError) as exc:
         return _persist_pre_execution_failure([str(exc)])
@@ -6718,6 +7011,7 @@ def _run_harbor_eval_impl(
             verifier_env=job_judge_verifier_env,
             environment_kwargs=effective_environment_kwargs,
             cancellation=cancellation,
+            planted_canary=planted_canary,
             **(
                 {
                     "additional_arms": additional_arms[agent],
@@ -6814,6 +7108,14 @@ def _run_harbor_eval_impl(
             executor.shutdown(wait=False, cancel_futures=True)
             cancellation.requested.set()
             _join_interrupted_agents()
+            for future, agent in futures.items():
+                if future.cancelled():
+                    continue
+                worker_error = future.exception()
+                if isinstance(worker_error, (_HarborRunCancelledError, BudgetCancelledError)):
+                    detail = " ".join(getattr(worker_error, "__notes__", ()))
+                    if detail:
+                        reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="failed", detail=detail))
             raise
 
     if unexpected_worker_error is not None:
@@ -6822,6 +7124,13 @@ def _run_harbor_eval_impl(
         _emit_run_finished("failed", "agent execution failed")
         raise unexpected_worker_error
 
+    # The launch errors join the result after the collector returns, so they are masked here with the set it uses.
+    # The errors of a private comparison arm reach the result through the plan.
+    exact_values = _exact_artifact_values(runtime_secret_values)
+    errors = _mask_exact_values(errors, exact_values)
+    if comparison_plan is not None:
+        for arm_errors in comparison_plan.launch_errors.values():
+            arm_errors.update(_mask_exact_values(arm_errors, exact_values))
     reporter.emit(ProgressEvent(stage="collection", state="running"))
     try:
         results = collect_harbor_results(
@@ -6847,6 +7156,7 @@ def _run_harbor_eval_impl(
             grading_mode=grading_mode,
             tolerate_baseline_timeouts=tolerate_baseline_timeouts,
             budget_not_run=active_budget.not_run if active_budget is not None else [],
+            secret_values=runtime_secret_values,
         )
     except Exception:
         reporter.emit(ProgressEvent(stage="collection", state="failed", detail="result collection failed"))
@@ -6882,6 +7192,17 @@ def _run_harbor_eval_impl(
             "partial": bool(budget.not_run),
         }
     )
+    if endpoint_diagnostic := detect_model_endpoint_failure(
+        job_dir for agent_jobs in arm_jobs.values() for job_dir in agent_jobs.values()
+    ):
+        results["model_endpoint_diagnostic"] = endpoint_diagnostic
+        results.setdefault("warnings", []).append(
+            endpoint_failure_warning(
+                endpoint_diagnostic,
+                env_mode=env_mode,
+                hosts=provider_hosts(runtime_plans[agent].provider.base_url for agent in agents),
+            )
+        )
     from skillevaluator.evaluation.tier3_report import (
         _agent_score_policy,
         _build_agent,

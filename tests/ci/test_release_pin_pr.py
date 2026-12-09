@@ -47,7 +47,8 @@ def pull(head, candidate, *, state="open", merge=None):
     }
 
 
-def test_reuses_signed_bundle_commit_after_interrupted_pr_creation(pin_repo, monkeypatch):
+@pytest.mark.parametrize("release", [False, True], indirect=True, ids=["tier1-only", "all-tiers"])
+def test_reuses_signed_bundle_commit_after_interrupted_pr_creation(pin_repo, monkeypatch, release):
     repo, candidate, generated = pin_repo
     selected = None
     submissions = []
@@ -80,6 +81,11 @@ def test_reuses_signed_bundle_commit_after_interrupted_pr_creation(pin_repo, mon
     assert git(repo, "ls-remote", "--refs", "origin", ref) == original
     assert git(repo, "rev-parse", "HEAD") == previous_head
     assert git(repo, "rev-parse", f"{asserted_sha}^") == candidate
+    generated_paths = set(git(repo, "ls-tree", "-r", "--name-only", asserted_sha).splitlines())
+    all_tier_paths = set(release_pin_pr.stable_channel.ALL_TIER_PATHS.values())
+    assert generated_paths & all_tier_paths == (
+        all_tier_paths if release_pin_pr.product_release.has_all_tier_pins(candidate) else set()
+    )
     assert "Signed-off-by: release-bot[bot] <765+release-bot[bot]@users.noreply.github.com>" in git(
         repo, "show", "-s", "--format=%B", asserted_sha
     )

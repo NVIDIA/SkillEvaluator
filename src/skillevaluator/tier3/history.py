@@ -36,13 +36,15 @@ from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 def history_directories(root: Path) -> list[Path]:
     """Keep shared ordering, including reservations without completion artifacts."""
     directories = ordered_run_directories(root, completed_only=False)
+    known = set(directories)
     try:
         for candidate in root.iterdir():
             parsed = _run_timestamp_parts(candidate.name)
             if parsed is None or (parsed[1] and not _CURRENT_RUN_SUFFIX.fullmatch(parsed[1])):
                 continue
-            if candidate not in directories and stat.S_ISDIR(candidate.lstat().st_mode) and not candidate.is_symlink():
+            if candidate not in known and stat.S_ISDIR(candidate.lstat().st_mode) and not candidate.is_symlink():
                 directories.append(candidate)
+                known.add(candidate)
     except OSError:
         pass
 
@@ -72,7 +74,7 @@ def _read(root: SecureRoot, path: str) -> tuple[dict[str, Any], str | None]:
         if not isinstance(result, dict):
             raise ValueError("expected an object")
         return result, None
-    except (OSError, ValueError, SecurePathError) as exc:
+    except (OSError, ValueError, RecursionError, SecurePathError) as exc:
         return {}, f"missing or corrupt {path}: {str(exc)[:160]}"
 
 
@@ -301,7 +303,7 @@ def _run_rows(run_dir: Path, selected_agent: str | None) -> list[tuple[dict, dic
 
 def collect_history(skill_path: Path, results_dir: Path | None = None, agent: str | None = None) -> dict:
     """Read the first populated results root, with the usual legacy fallback."""
-    candidates = iter_candidate_results_roots(skill_path, results_dir)
+    candidates = iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
     root, directories = candidates[0], []
     for candidate in candidates:
         if found := history_directories(candidate):
@@ -311,7 +313,11 @@ def collect_history(skill_path: Path, results_dir: Path | None = None, agent: st
     for directory in directories:
         try:
             observed = _run_rows(directory, agent)
-        except (OSError, ValueError, SecurePathError) as exc:
+            # Some retained values are copied without an identity walk. Check
+            # the export path while an invalid value can still be isolated to
+            # its own run, before adding any rows to the shared history.
+            export_history({"rows": [row for row, _ in observed]}, ".json")
+        except (OSError, ValueError, RecursionError, SecurePathError) as exc:
             observed = [
                 (
                     {

@@ -55,11 +55,13 @@ from skillevaluator.provider_config import (
     ProviderConfigurationError,
     _supports_custom_temperature,
     anthropic_refusal_fallback_model,
+    capability_model,
     completion_token_limit,
     effective_reasoning_effort,
     has_bedrock_bearer_token,
     is_claude_5_5_or_later,
     is_openai_reasoning_model,
+    reasoning_model_override,
     resolve_extra_headers,
     resolve_llm_provider,
 )
@@ -231,6 +233,42 @@ def _is_native_openai_endpoint(config: ProviderConfig) -> bool:
     return config.provider.casefold() == "openai" and _is_canonical_openai_base_url(config.base_url)
 
 
+# Azure OpenAI's reasoning deployments enforce the same max_completion_tokens requirement as native OpenAI.
+_AZURE_OPENAI_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
+
+
+def _is_azure_openai_base_url(base_url: str | None) -> bool:
+    if (
+        not isinstance(base_url, str)
+        or base_url != base_url.strip()
+        or any(ord(character) < 0x20 or ord(character) == 0x7F for character in base_url)
+        or any(delimiter in base_url for delimiter in ("?", "#", ";", "\\"))
+    ):
+        return False
+
+    try:
+        endpoint = urlsplit(base_url)
+        endpoint_port = endpoint.port
+    except (TypeError, ValueError):
+        return False
+
+    return (
+        endpoint.scheme.casefold() == "https"
+        and endpoint.hostname is not None
+        and endpoint.hostname.casefold().endswith(_AZURE_OPENAI_HOST_SUFFIXES)
+        and endpoint_port in {None, 443}
+        and endpoint.path.rstrip("/") == "/openai/v1"
+        and endpoint.username is None
+        and endpoint.password is None
+        and not endpoint.query
+        and not endpoint.fragment
+    )
+
+
+def _is_azure_openai_endpoint(config: ProviderConfig) -> bool:
+    return config.provider.casefold() == "openai-compatible" and _is_azure_openai_base_url(config.base_url)
+
+
 def _sdk_targets_native_openai(client: Any) -> bool:
     try:
         request_url = str(client.base_url.join("chat/completions"))
@@ -249,8 +287,9 @@ def _is_native_anthropic_endpoint(config: ProviderConfig) -> bool:
 def _token_limit_kwargs(config: ProviderConfig, max_tokens: int | None) -> dict[str, int]:
     if max_tokens is None:
         return {}
-    max_tokens = completion_token_limit(config.model, max_tokens)
-    if _is_native_openai_endpoint(config) and is_openai_reasoning_model(config.model):
+    model = capability_model(config)
+    max_tokens = completion_token_limit(model, max_tokens)
+    if is_openai_reasoning_model(model) and (_is_native_openai_endpoint(config) or _is_azure_openai_endpoint(config)):
         return {"max_completion_tokens": max_tokens}
     return {"max_tokens": max_tokens}
 
@@ -609,6 +648,7 @@ class LLMClient:
         retry_max_delay: float | None = None,
         http_client: Any = None,
         timeout: float | None = None,
+        allow_refusal_fallback: bool = True,
     ) -> None:
         self._model = model
         self._base_url = base_url
@@ -623,6 +663,7 @@ class LLMClient:
             base_delay=retry_base_delay if retry_base_delay is not None else retry_cfg.base_delay,
             max_delay=retry_max_delay if retry_max_delay is not None else retry_cfg.max_delay,
         )
+        self._allow_refusal_fallback = allow_refusal_fallback
         self._http_client = http_client
         # Seconds for each provider request, Bedrock's litellm call included;
         # None keeps the provider default. The OpenAI and Anthropic SDKs ignore
@@ -630,6 +671,7 @@ class LLMClient:
         # bound is passed explicitly instead of inherited from the client.
         self._timeout = timeout
         self._client: Any = None
+        self._client_lock = threading.Lock()
         self._provider_config: ProviderConfig | None = None
         self._provider_config_lock = threading.Lock()
         self.last_failure: str | None = None
@@ -677,7 +719,7 @@ class LLMClient:
     def reasoning_effort(self) -> str | None:
         """Return the reasoning effort sent to the resolved model, or ``None`` for its default."""
         config = self._resolved_config()
-        return effective_reasoning_effort(config.provider, config.model, self._reasoning_effort)
+        return effective_reasoning_effort(config.provider, capability_model(config), self._reasoning_effort)
 
     @property
     def max_retries(self) -> int:
@@ -719,6 +761,7 @@ class LLMClient:
                 base_url=base_url,
                 litellm_model=f"openai/{model}",
                 extra_headers=extra_headers,
+                reasoning_model=reasoning_model_override(model) if provider == "openai-compatible" else None,
             )
 
         try:
@@ -726,7 +769,13 @@ class LLMClient:
         except ProviderConfigurationError as exc:
             raise LLMClientError(str(exc)) from exc
         if self._model:
-            config = replace(config, model=self._model, litellm_model=_litellm_model(config.provider, self._model))
+            reasoning_model = reasoning_model_override(self._model) if config.provider == "openai-compatible" else None
+            config = replace(
+                config,
+                model=self._model,
+                litellm_model=_litellm_model(config.provider, self._model),
+                reasoning_model=reasoning_model,
+            )
         return config
 
     def _request_max_tokens(self, config: ProviderConfig) -> int | None:
@@ -734,13 +783,14 @@ class LLMClient:
 
         An explicit ``max_tokens`` skips this default adjustment. Provider and
         model limits still apply. Otherwise a subclass that sets
-        ``reasoning_max_tokens`` gets that budget when the resolved model
-        matches one of its ``reasoning_model_markers``, capped on the
-        Anthropic transport.
+        ``reasoning_max_tokens`` gets that budget when the resolved model --
+        or its declared ``reasoning_model``, for a deployment name that does
+        not itself match -- matches one of its ``reasoning_model_markers``,
+        capped on the Anthropic transport.
         """
         if self.reasoning_max_tokens is None or self._max_tokens_explicit:
             return self._max_tokens
-        model = config.model.lower()
+        model = capability_model(config).lower()
         if not any(marker in model for marker in self.reasoning_model_markers):
             return self._max_tokens
         budget = max(self._max_tokens or 0, self.reasoning_max_tokens)
@@ -753,11 +803,19 @@ class LLMClient:
         if self._client is not None:
             return self._client
 
+        # Tier 2 workers share this client. Construct one SDK connection pool,
+        # but release the lock before any worker sends a completion request.
+        with self._client_lock:
+            if self._client is None:
+                self._client = self._create_client()
+            return self._client
+
+    def _create_client(self) -> Any:
+        """Build and validate a client before publishing it to other threads."""
         config = self._resolved_config()
 
         if config.provider == "bedrock":
-            self._client = config
-            return self._client
+            return config
 
         if not config.api_key:
             raise LLMClientError(f"No API key resolved for {config.provider}.")
@@ -776,8 +834,7 @@ class LLMClient:
                 client_kwargs["http_client"] = self._http_client
             if self._timeout is not None:
                 client_kwargs["timeout"] = self._timeout
-            self._client = Anthropic(**client_kwargs)
-            return self._client
+            return Anthropic(**client_kwargs)
 
         try:
             from openai import OpenAI
@@ -807,8 +864,7 @@ class LLMClient:
             raise LLMClientError(
                 f"OpenAI base URL is a noncanonical alias for the native OpenAI endpoint. Use {OPENAI_BASE_URL}."
             )
-        self._client = client
-        return self._client
+        return client
 
     # -- direct-use methods -----------------------------------------------
 
@@ -871,7 +927,9 @@ class LLMClient:
             if config.provider == "anthropic":
                 fallback_model = (
                     anthropic_refusal_fallback_model(config.model)
-                    if is_claude_5_5_or_later(config.model) and _is_native_anthropic_endpoint(config)
+                    if self._allow_refusal_fallback
+                    and is_claude_5_5_or_later(config.model)
+                    and _is_native_anthropic_endpoint(config)
                     else None
                 )
                 requests_fallback = fallback_model is not None
@@ -941,7 +999,7 @@ class LLMClient:
                         **({"aws_bedrock_runtime_endpoint": endpoint} if endpoint else {}),
                         **({"api_key": ""} if ignore_blank_token else {}),
                         **_temperature_kwargs(config.model, self._temperature),
-                        **({"max_tokens": max_tokens} if max_tokens is not None else {}),
+                        **_token_limit_kwargs(config, max_tokens),
                         **({"timeout": self._timeout} if self._timeout is not None else {}),
                     )
                 return _extract_choice_content(response)
@@ -951,7 +1009,7 @@ class LLMClient:
                     "model": config.model,
                     "stream": False,
                     "messages": _chat_messages(system_prompt, turns),
-                    **_temperature_kwargs(config.model, self._temperature),
+                    **_temperature_kwargs(capability_model(config), self._temperature),
                     **_token_limit_kwargs(config, max_tokens),
                     **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
                 }
@@ -1021,9 +1079,8 @@ class LLMClient:
         raw = self.completions(system_prompt, user_prompt, response_schema=response_schema, schema_name=schema_name)
 
         cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.partition("\n")[2]
-            cleaned = cleaned.rsplit("```", 1)[0].strip()
+        if cleaned.endswith("```") and re.match(r"^`{3,}[ \t]*[\w+.-]*[ \t]*\r?\n", cleaned):
+            cleaned = cleaned.partition("\n")[2].rsplit("```", 1)[0].strip()
 
         try:
             if not json_nesting_within_limit(cleaned):

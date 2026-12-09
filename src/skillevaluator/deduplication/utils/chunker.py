@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import ast
 import bisect
+import io
 import logging
 import re
+import tokenize
 from dataclasses import dataclass, field, replace
 from itertools import chain
 from typing import TYPE_CHECKING
@@ -25,6 +27,8 @@ from skillevaluator.constants import CONTENT_DEDUP_MAX_CHUNK_CHARS, CONTENT_DEDU
 from skillevaluator.spdx import is_spdx_only_html_comment
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
     from skillevaluator.deduplication.utils.skill_collector import CollectedFile
 
 logger = logging.getLogger(__name__)
@@ -52,21 +56,41 @@ class ContentChunk:
         return len(self.text)
 
 
+class ChunkCountLimitError(ValueError):
+    """Chunking stopped after observing more pieces than the caller can accept."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"Content chunk limit exceeded ({limit})")
+        # The first observed excess piece, not an eagerly computed file total.
+        self.actual = limit + 1
+
+
 def chunk_file(
     collected: CollectedFile,
     min_chars: int = CONTENT_DEDUP_MIN_CHUNK_CHARS,
+    *,
+    max_chunks: int | None = None,
 ) -> list[ContentChunk]:
-    """Route to the appropriate chunker based on file extension."""
+    """Chunk one file, raising on excess pieces instead of returning partial content."""
+    if max_chunks is not None and (type(max_chunks) is not int or max_chunks < 0):
+        raise ValueError("max_chunks must be a non-negative integer or None")
+    chunks: Iterable[ContentChunk]
     ext = collected.extension
     if ext in {".md", ".mdc"}:
         chunks = chunk_markdown(collected, min_chars)
     elif ext == ".py":
         chunks = chunk_python(collected, min_chars)
     elif ext == ".sh":
-        chunks = chunk_shell(collected, min_chars)
+        chunks = _iter_shell_chunks(collected, min_chars)
     else:
         return []
-    return [piece for chunk in chunks for piece in _bounded_pieces(chunk)]
+    pieces: list[ContentChunk] = []
+    for chunk in chunks:
+        for piece in _bounded_pieces(chunk):
+            if max_chunks is not None and len(pieces) >= max_chunks:
+                raise ChunkCountLimitError(max_chunks)
+            pieces.append(piece)
+    return pieces
 
 
 def _bounded_pieces(chunk: ContentChunk) -> list[ContentChunk]:
@@ -253,6 +277,36 @@ def split_into_paragraphs(
     return paragraphs or [section]
 
 
+def _python_signature(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    source_lines: list[str],
+) -> str:
+    """Read the complete header, stopping before the first body statement."""
+    first = node.body[0]
+    body_line, body_column = first.lineno, first.col_offset
+
+    header_lines = source_lines[node.lineno - 1 : body_line]
+    # AST columns count UTF-8 bytes, unlike string slicing and tokenizer columns.
+    header_lines[-1] = header_lines[-1].encode("utf-8")[:body_column].decode("utf-8")
+    header = "\n".join(header_lines)
+    end_line, end_column = 1, len(header_lines[0])
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(header).readline):
+            if token.type == tokenize.NEWLINE:
+                # The header is one logical line. Do not read body decorators:
+                # their AST expression may start after a parenthesized @ line.
+                break
+            if token.type == tokenize.OP and token.string == ":":
+                # Earlier colons can belong to annotations, defaults, or lambdas.
+                # Comments between the header and body are not signature tokens.
+                end_line, end_column = token.end
+    except tokenize.TokenError:
+        # The AST has validated the source; cutting before a continued body
+        # can leave an incomplete token after the complete header's colon.
+        pass
+    return "\n".join([*header_lines[: end_line - 1], header_lines[end_line - 1][:end_column]])
+
+
 def chunk_python(
     collected: CollectedFile,
     min_chars: int,
@@ -265,7 +319,12 @@ def chunk_python(
         return []
 
     chunks: list[ContentChunk] = []
-    source_lines = collected.content.splitlines()
+    source = collected.content
+    if "\r" in source:
+        source = source.replace("\r\n", "\n").replace("\r", "\n")
+    # Match Python's physical source rows; Unicode separators can occur inside
+    # literals and must not shift AST line coordinates.
+    source_lines = source.split("\n")
 
     module_doc = ast.get_docstring(tree)
     if module_doc and len(module_doc) >= min_chars:
@@ -290,8 +349,8 @@ def chunk_python(
             else:
                 heading = f"{name}()"
 
-            sig_line = source_lines[node.lineno - 1]
-            text = f"{sig_line}\n{doc}" if doc else sig_line
+            signature = _python_signature(node, source_lines)
+            text = f"{signature}\n{doc}" if doc else signature
 
             if len(text) >= min_chars:
                 end = node.end_lineno or node.lineno
@@ -314,8 +373,12 @@ def chunk_shell(
     min_chars: int,
 ) -> list[ContentChunk]:
     """Extract function bodies and comment blocks from shell scripts."""
+    return list(_iter_shell_chunks(collected, min_chars))
+
+
+def _iter_shell_chunks(collected: CollectedFile, min_chars: int) -> Iterator[ContentChunk]:
+    """Yield bodies on demand so nested functions cannot bypass the piece budget."""
     lines = collected.content.splitlines()
-    chunks: list[ContentChunk] = []
 
     comment_start = None
     comment_lines: list[str] = []
@@ -330,15 +393,13 @@ def chunk_shell(
             if comment_start is not None and len(comment_lines) >= 3:
                 text = "\n".join(comment_lines)
                 if len(text) >= min_chars:
-                    chunks.append(
-                        ContentChunk(
-                            source_file=collected.rel_path,
-                            heading="(comment)",
-                            start_line=comment_start + 1,
-                            end_line=i,
-                            text=text,
-                            source_format="shell",
-                        )
+                    yield ContentChunk(
+                        source_file=collected.rel_path,
+                        heading="(comment)",
+                        start_line=comment_start + 1,
+                        end_line=i,
+                        text=text,
+                        source_format="shell",
                     )
             comment_start = None
             comment_lines = []
@@ -364,15 +425,11 @@ def chunk_shell(
             start_line = bisect.bisect_left(newline_positions, match.start()) + 1
             end_line = bisect.bisect_left(newline_positions, pos) + 1
             if len(func_text) >= min_chars:
-                chunks.append(
-                    ContentChunk(
-                        source_file=collected.rel_path,
-                        heading=f"{func_name}()",
-                        start_line=start_line,
-                        end_line=end_line,
-                        text=func_text,
-                        source_format="shell",
-                    )
+                yield ContentChunk(
+                    source_file=collected.rel_path,
+                    heading=f"{func_name}()",
+                    start_line=start_line,
+                    end_line=end_line,
+                    text=func_text,
+                    source_format="shell",
                 )
-
-    return chunks

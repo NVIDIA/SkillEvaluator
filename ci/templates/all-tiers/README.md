@@ -5,15 +5,16 @@ no-key Tier 1 onboarding, use the [template catalog](../README.md),
 [GitHub guide](../../../docs/github-actions.mdx) or
 [GitLab guide](../../../docs/gitlab-ci.mdx).
 
-The all-tier CLI was already included in 0.9.0. The 1.2.0 release refreshes its
-verified pins; plain `skillevaluator ci init` and manual Tier 1 bundles retain
-their existing scope.
+Install SkillEvaluator 1.2.0 or later for the released all-tier setup.
+The bundled descriptor includes independent model routing and optional GitHub
+benchmark update PRs. The 1.2.1 pins also support a prebuilt Tier 2 image.
+Plain `skillevaluator ci init` and the manual Tier 1 bundles set up Tier 1.
 A successful setup command is configuration preparation, not a completed CI
 run. Inspect real provider-backed outputs before claiming all tiers passed.
 
 ## All-tier templates
 
-The all-tier setup uses two thin consumer files per platform:
+The all-tier setup with trusted feedback uses two thin consumer files per platform:
 
 | Platform | Evaluation | Trusted feedback |
 | --- | --- | --- |
@@ -27,14 +28,12 @@ Use `ci init --tiers 1,2,3` with the matching installed release to select its bu
 `ci-release-all-tiers.json`; use `--release` to review an alternate descriptor.
 The all-tier CLI renders these references and approves the exact GitHub caller blob. See
 [the onboarding guide](#opt-in-to-three-tier-ci).
-Merge the trusted feedback entrypoint onto the default branch before the
-first demo PR/MR. On GitLab, merging into an existing root `.gitlab-ci.yml`
-means replacing the Tier 1 include with exactly the two all-tier includes,
-keeping `test` in any `stages` list, and starting every other job's rules with
-`- if: '$SKILL_EVAL_FEEDBACK == "true"'` / `when: never`, because trusted
-feedback runs as a default-branch pipeline. Merge those guards to the default
-branch before the setup MR; see the
-[GitLab guide](#merge-into-an-existing-root-configuration).
+GitLab projects can run all three tiers alongside their existing includes and
+read the reports as job artifacts. To publish trusted MR comments, use the
+feedback configuration and merge its guards onto the default branch before
+the setup MR.
+[Checks with artifacts](#run-checks-with-existing-includes) ·
+[Trusted feedback setup](#merge-into-an-existing-root-configuration)
 Only Tier 1 gates CI; Tier 2 and Tier 3 remain advisory, including failed or
 incomplete outcomes, with their native evidence retained.
 The CLI's `--tier3-required`, GitHub's `tier3-required` input and GitLab's
@@ -58,10 +57,8 @@ cannot make Tier 3 block CI. Docker is the default. `--env-mode local` runs nati
 agent CLIs on the selected CI runner. This setup supports these two modes only.
 
 The default `ci init` setup remains Tier 1 only. Opt in with `--tiers 1,2,3`
-to select the installed release's bundled `ci-release-all-tiers.json`. For
-1.2.0 pins, install its release package after publication, or use the reviewed
-source installation before publication. Existing committed callers are not
-silently upgraded by installing a newer package.
+to select the installed release's bundled `ci-release-all-tiers.json`.
+Existing callers keep their committed pins when you upgrade the package.
 It must declare schema version 2 and `all-tiers-github` or `all-tiers-gitlab`,
 with immutable workflow, feedback, tools and image references. A Tier 1
 descriptor cannot enable all-tier setup.
@@ -140,13 +137,17 @@ and needs that provider's key too. The shared `--model` configures chat/judging
 and the native agent provider default; agent-specific models in committed eval
 configuration keep their native override semantics. `--agents` overrides the
 native provider default: OpenAI uses Codex, Anthropic uses Claude Code, and
-NVIDIA Build uses OpenCode. CI installs Tier 2 or Tier 3 extras from the reviewed
-tools commit. Tier 3 checks the selected environment with `doctor`; local mode
+NVIDIA Build uses OpenCode. CI installs the selected tier's extras from the reviewed
+tools commit by default. Docker-mode callers can pin a prebuilt Tier 3 runtime
+once a supporting workflow and matching image have been released.
+[Prebuilt Tier 3 setup](../../../docs/advanced-ci.mdx#prebuilt-tier-3-image)
+
+Tier 3 checks the selected environment with `doctor`; local mode
 also installs pinned native CLIs into an isolated runtime directory.
 
-For a reviewed candidate with `ci-model-routing-v1`, independently configure
-Tier 1 LLM checks and Tier 3 gateway agents. These options run locally during
-setup; CI later reads the committed configuration:
+The bundled descriptor in 1.2.0 and later advertises `ci-model-routing-v1`.
+Use it to configure Tier 1 LLM checks and Tier 3 gateway agents independently.
+These options render the configuration locally for CI to read after commit:
 
 ```bash
 skillevaluator ci init --tiers 1,2,3 --mode preview --no-input \
@@ -173,9 +174,10 @@ selects each native agent's model without replacing it with the judge's model.
 `--tier1-model` also reaches SkillSpector; an empty value keeps the image's
 provider defaults. Confirm that the pinned image supports the selected model.
 
-Every combined report retains benchmark cards. On GitHub, add
-`--benchmark-pr` with a `ci-benchmark-pr-v1` candidate to propose eligible cards
-beside their skills through a dedicated update PR after default-branch runs.
+Every combined report retains benchmark cards. On GitHub, add `--benchmark-pr`
+to propose eligible cards beside their skills through a dedicated update PR
+after default-branch runs. The bundled descriptor in 1.2.0 and later advertises
+`ci-benchmark-pr-v1`.
 The setup still contains two entry files. GitLab retains cards in its aggregate
 artifact; automated benchmark-update MRs are not provided by this option.
 Older descriptors reject these new options before writing unsupported CI files.
@@ -281,7 +283,7 @@ alternate filename when the conventional feedback file already defines a
 reusable workflow, and `ci status --tiers 1,2,3` recognizes it.
 
 The repository callers pin reviewed evaluator workflows and tools, and the
-verified released Tier 1 image. They use Docker, one attempt and one concurrent
+verified Tier 1 and Tier 2 images. They use Docker, one attempt and one concurrent
 task, and the committed native datasets. Tier 1 enables `--llm` and SkillSpector
 with its own NVIDIA Build model. Tier 2 uses a separate NVIDIA Build chat model
 and embeddings. Tier 3 selects both Codex and Claude Code through a configured
@@ -393,7 +395,8 @@ separate opt-in; artifact feedback works without it.
 
 ### LLM security, gateway agents and benchmark cards
 
-A candidate descriptor advertising `ci-model-routing-v1` supports
+A release descriptor advertising `ci-model-routing-v1`, including the bundled
+1.2.0 and later descriptors, supports
 `--tier1-llm`, independent Tier 1 provider/model inputs, and separate Tier 3
 gateway and judge settings. The protected Tier 1 job reuses the hardened image
 with LLM security, SkillSpector semantic findings, verification and rubric
@@ -447,10 +450,102 @@ different `.gitlab-ci.yml`, such as a released Tier 1 setup: `--mode preview`
 prints the rendered files and the merge steps, and `--mode save` and `--mode pr`
 stop with an error until you merge by hand.
 
+### Run checks with existing includes
+
+For a manual setup with report artifacts and no trusted feedback, use the
+`all-tiers.yml` evaluation include and turn off its feedback request job. Keep
+your other includes and workflow rules, including the rules that admit detached
+merge-request and default-branch pipelines. If your file lists `stages`, keep
+`test`. Replace any previous SkillEvaluator include that defines
+`skill-evaluation` and use the evaluation settings from the rendered all-tier
+configuration.
+
+Two settings turn the request job off. Use both; setting both is harmless.
+
+- The root job override of `skill-evaluation-request-feedback` shown below, a
+  single `when: never` rule, works with every template version.
+- `SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"` needs an `all-tiers.yml` from a
+  release after v1.4.0. Older pins ignore it, including the v1.4.0 pin in the
+  bundled release descriptor and in the include that
+  `ci init --mode preview --show-files` prints, and they still request
+  feedback for same-project merge requests. Set the value to exactly `true` or
+  `false`. Any other value, such as `True`, `1` or an empty string, also turns
+  feedback off, and nothing reports it.
+
+You can copy `ci/gitlab/all-tiers.yml` from the release descriptor's immutable
+`gitlab_ref` into your repository and use an `include:local` entry:
+
+```yaml
+include:
+  - local: .gitlab/skillevaluator-all-tiers.yml
+variables:
+  # Also add the rendered SKILL_EVAL_* variables.
+  SKILL_EVAL_PUBLISH_MR_FEEDBACK: "false"
+skill-evaluation-request-feedback:
+  rules:
+    - when: never
+# Rendered by ci init with --env-mode local --timeout-minutes 45.
+skill-evaluation-native:
+  timeout: 45 minutes
+  services: []
+```
+
+Print the rendered settings with the CLI preview, which writes nothing:
+
+```bash
+skillevaluator ci init --tiers 1,2,3 --platform gitlab --mode preview \
+  --no-input --show-files --env-mode local --timeout-minutes 45
+```
+
+`--show-files` prints the rendered `variables`, workflow rules and a
+`skill-evaluation-native` job override. Copy the variables and the job override
+into the root file, and keep your own workflow rules. The default Docker mode
+renders only `timeout` (`300 minutes` unless you pass `--timeout-minutes`).
+Local mode also renders `services: []`. Without the override, the job keeps the
+template's Docker-in-Docker service and its five-hour timeout. In local mode on
+a runner without Docker-in-Docker, `services: []` is the part that matters.
+
+Keep the template, `SKILL_EVAL_IMAGE`, and `SKILL_EVAL_TOOLS_REF` from the same
+reviewed release. If you use prebuilt Tier 2 or Tier 3 images, pin digests built
+from that tools commit. A local include lets GitLab create the pipeline without
+fetching this YAML from GitHub. Evaluation jobs still need access to their
+runtime images, tools, and configured providers.
+
+Leave out `.gitlab/skill-feedback.yml` and its token for this setup. The normal
+evaluation and aggregate jobs still run, with downloadable artifacts and the
+same Tier 1 gate. Existing jobs need no feedback guards only while the request
+job is off. Otherwise each same-project merge request requests a default-branch
+pipeline with `SKILL_EVAL_FEEDBACK` set to `true`, and any job without the
+[feedback guard](#merge-into-an-existing-root-configuration) can run in it.
+
+Tier 2 and Tier 3 produce evidence only for an eligible same-project merge
+request pipeline at the merge request's current head, or a `push` or `web`
+pipeline at the current head of the protected default branch. Provider-backed
+jobs verify this at admission, before any provider work, and may need the
+separate `SKILLEVALUATOR_GITLAB_READ_TOKEN`. Your other jobs can keep other
+triggers alongside these checks. Scheduled, API, trigger and downstream
+(`pipeline` and `parent_pipeline`) pipelines on the default branch still run
+the Tier 1 job and the aggregate, but the paid jobs stop at admission and show
+as allowed failures. The same holds for any pipeline on an unprotected default
+branch and for a retried pipeline that is no longer at the current head. The
+aggregate records Tier 2 and Tier 3 as incomplete for these pipelines, which
+does not change the Tier 1 gate.
+
+`skillevaluator ci init` and `ci status` recognize only the
+[two-include feedback layout](#merge-into-an-existing-root-configuration).
+`ci status --tiers 1,2,3` reports this setup as present but not an all-tier
+configuration and shows `Trusted feedback: missing`, and `ci init` prints merge
+steps that end in the two-include layout.
+
+GitLab applies your pipeline's `default` settings to the evaluation jobs too.
+If a shared `before_script` or service is incompatible with the evaluation
+image, override it on the affected job or select the defaults to inherit
+with `inherit:default`.
+
 ### Merge into an existing root configuration
 
-The trusted feedback job validates the root `.gitlab-ci.yml` of the MR
-pipeline, so a merged file must keep this shape:
+For trusted MR comments, the feedback job validates the root `.gitlab-ci.yml`
+of the MR pipeline. A merged file must keep this shape:
 
 1. Make `include` exactly the two rendered entries: the pinned `all-tiers.yml`
    remote and the `.gitlab/skill-feedback.yml` local include with its rule.
@@ -512,7 +607,7 @@ retains `skill-evaluator-results/ci-results.json`, `index.html`, `summary.md`,
 and each tier's native reports for 14 days. Reports stay behind your normal
 GitLab artifact access controls.
 
-A reviewed `ci-model-routing-v1` candidate can opt into
+A release descriptor advertising `ci-model-routing-v1` can opt into
 `SKILL_EVAL_TIER1_LLM: "true"`, with independent
 `SKILL_EVAL_TIER1_PROVIDER` and `SKILL_EVAL_TIER1_MODEL` settings. The additional
 Tier 1 image job runs in the protected execution environment, rechecks current
@@ -574,8 +669,16 @@ Git and Node/npm. Missing native tools must be installed by the runner
 administrator; system-package bootstrap is limited to root Linux containers. The
 trusted tools are installed from `SKILL_EVAL_TOOLS_REF`, an immutable commit.
 Local agent CLIs are pinned and bootstrapped before selected-mode readiness
-checks. The current same-project MR head is checked before model execution;
-fork MRs do not receive provider-backed jobs.
+checks. Provider jobs on an MR require a detached pipeline at the current
+same-project source commit. With `SKILL_EVAL_SCAN_MODE: all`, merged-results and
+merge-train pipelines can run the static Tier 1 scan. The synthetic merge
+commit fails the provider jobs' source-head check.
+
+To verify provider settings before merging a configuration-only MR, use
+`SKILL_EVAL_SCAN_MODE: all` in an eligible detached MR and inspect the aggregate
+artifact. Restore `auto` before merging. The publisher verifies that the MR's
+root `.gitlab-ci.yml` has the same Git blob as the default branch, so a config
+change can produce an artifact before it can receive automatic feedback.
 
 GitLab 17.0–18.3 requires a separate project access token with **Reporter** role
 and **read_api** scope for current-MR admission. Store it as masked
@@ -696,7 +799,7 @@ names it `skill-evaluator-results-attempt-N`; GitLab retains the aggregate job's
 actual artifact download for that run. Authentication and artifact expiry still
 apply; this link does not imply publicly hosted HTML.
 
-Current candidate aggregates also retain `benchmarks/skill-NNN/BENCHMARK.md`
+The all-tier aggregate also retains `benchmarks/skill-NNN/BENCHMARK.md`
 and `benchmarks/skill-NNN/skillevaluator.json` for each selected skill. The
 index links these source-bound cards and combined JSON alongside native tier
 reports. Cards retain failed and incomplete publication states. A passing

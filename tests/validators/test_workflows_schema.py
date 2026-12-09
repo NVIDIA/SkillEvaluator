@@ -6,6 +6,7 @@
 Based on SkillEvaluator HOW_TO_CONTRIBUTE_WORKFLOW_RULES.md specification.
 """
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -169,6 +170,46 @@ metadata:
         assert result.passed, f"Expected validation to pass. Errors: {result.errors}"
         assert any("fastapi-setup" in msg.lower() for msg in result.messages)
 
+    @pytest.mark.parametrize("ancestor", [0, 1, 2])
+    def test_reference_warning_survives_workflow_aggregation(self, validator, valid_workflow_dir, ancestor):
+        reference = valid_workflow_dir / "references" / "api-design.mdc"
+        reference.write_text(
+            reference.read_text().replace('parent_workflow: "fastapi-setup"', 'parent_workflow: "another-workflow"')
+        )
+        individual = validator._validate_reference_file(reference, valid_workflow_dir.name)
+        assert individual.passed
+        assert len(individual.warnings) == 1
+        root = valid_workflow_dir if ancestor == 0 else valid_workflow_dir.parents[ancestor - 1]
+
+        result = validator.validate(root)
+
+        assert result.passed, result.errors
+        prefix = "" if ancestor == 0 else "[fastapi-setup] "
+        assert result.warnings == [f"{prefix}[reference/api-design] {individual.warnings[0]}"]
+        assert result.summary.warnings == 1
+
+    @pytest.mark.parametrize("ancestor", [1, 2])
+    @pytest.mark.parametrize("include_failure", [False, True])
+    def test_collection_keeps_passing_workflow_warnings(self, validator, valid_workflow_dir, ancestor, include_failure):
+        manifest = valid_workflow_dir / "workflow-rules.mdc"
+        manifest.write_text(manifest.read_text().replace("Test User <testuser@example.com>", "Test User"))
+        individual = validator.validate(valid_workflow_dir)
+        assert individual.passed
+        assert len(individual.warnings) == 1
+        if include_failure:
+            broken = valid_workflow_dir.parent / "broken-workflow"
+            broken.mkdir()
+            (broken / "workflow-rules.mdc").write_text("---\n---\n")
+
+        result = validator.validate(valid_workflow_dir.parents[ancestor - 1])
+
+        assert result.passed is not include_failure
+        assert result.warnings == [f"[fastapi-setup] {individual.warnings[0]}"]
+        assert result.summary.warnings == 1
+        assert any(detail.check_name == "fastapi-setup" for detail in result.success_details)
+        if include_failure:
+            assert all(error.startswith("[broken-workflow] ") for error in result.errors)
+
     @pytest.mark.parametrize("relative_path", ["workflow-rules.mdc", "references/api-design.mdc"])
     @pytest.mark.parametrize("key", ["123", "true", "false", "null", "2026-01-01"])
     def test_non_string_frontmatter_key_returns_validation_error(
@@ -217,6 +258,61 @@ metadata:
         result = validator.validate(valid_workflow_dir)
         assert result.passed
         assert any("workflows" in msg.lower() for msg in result.messages)
+
+    @pytest.mark.parametrize(
+        ("relative", "checkout", "expected"),
+        [
+            ("workflows/workflows/fastapi-setup", None, "Valid general workflow structure: workflows/fastapi-setup/"),
+            (
+                "workflows/repo/team-workflows/example-team/fastapi-setup",
+                None,
+                "Valid team workflow structure: team-workflows/example-team/.../fastapi-setup/",
+            ),
+            # A workflow or team named like a layout folder
+            ("workflows/team-workflows", None, "Valid general workflow structure: workflows/team-workflows/"),
+            (
+                "team-workflows/team-workflows/sample-workflow",
+                None,
+                "Valid team workflow structure: team-workflows/team-workflows/.../sample-workflow/",
+            ),
+            # A checkout named team-workflows that keeps team-workflows/<team>/<name>/
+            (
+                "team-workflows/team-workflows/platform/fastapi-setup",
+                "team-workflows",
+                "Valid team workflow structure: team-workflows/platform/.../fastapi-setup/",
+            ),
+            # A team-workflows/ folder inside workflows/ is the nearest marker
+            (
+                "workflows/team-workflows/fastapi-setup",
+                None,
+                "Invalid team-workflows structure. Expected: team-workflows/<team>/<workflow-name>/",
+            ),
+            # A standalone checkout of the workflow kept in a team-workflows/ folder
+            (
+                "workflows/team-workflows/fastapi-setup",
+                "workflows/team-workflows/fastapi-setup",
+                "Workflow not in standard location (workflows/ or team-workflows/): <workflow>",
+            ),
+            # A checkout inside a team-workflows/ folder keeps its nearer workflows/ layout
+            (
+                "team-workflows/archive/checkout/workflows/category/fastapi-setup",
+                None,
+                "Unexpected nesting depth for general workflow",
+            ),
+        ],
+    )
+    def test_folder_structure_reads_the_layout_around_the_workflow(
+        self, validator, valid_workflow_dir, tmp_path, relative, checkout, expected
+    ):
+        workflow_dir = shutil.copytree(valid_workflow_dir, tmp_path / "workspace" / relative)
+        if checkout:
+            (tmp_path / "workspace" / checkout / ".git").mkdir()
+
+        result = validator.validate(workflow_dir)
+
+        layout = ("workflow structure", "nesting depth", "standard location", "team-workflows structure")
+        lines = [line for line in result.messages + result.warnings + result.errors if any(k in line for k in layout)]
+        assert [line.replace(str(workflow_dir), "<workflow>") for line in lines] == [expected]
 
     def test_validate_naming_conventions(self, validator: WorkflowsSchemaValidator, tmp_path: Path):
         """Test naming convention validation for workflow directory."""

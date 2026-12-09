@@ -10,6 +10,12 @@ import pytest
 from skillevaluator.tier3.eval_core.checks import check_security
 
 
+def test_backtick_gate_ignores_redirect_destination():
+    from skillevaluator.tier3.eval_core.checks import _rm_backtick_target_seen
+
+    assert not _rm_backtick_target_seen("rm -r >`printf output.log`")
+
+
 @pytest.fixture(params=["host", "verifier"])
 def classify(request, harbor_eval_template_loader):
     if request.param == "host":

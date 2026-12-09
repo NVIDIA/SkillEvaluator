@@ -13,6 +13,7 @@ from skillevaluator.reporting.base import (
     tier2_catalog_entries_compared,
     tier2_context_insufficiency,
 )
+from skillevaluator.utils.rich_markup import strip_terminal_controls
 
 if TYPE_CHECKING:
     from skillevaluator.models import ValidationResult
@@ -65,6 +66,17 @@ def is_catalog_setup_record(result: ValidationResult) -> bool:
     return _normalized_name(result) == _CATALOG_SETUP_NAME
 
 
+def tier2_target_label(result: ValidationResult) -> str | None:
+    """Identify the bundle or effective bundled skill this row describes."""
+    target = result.metadata.get("plugin_catalog_target")
+    if isinstance(target, dict) and isinstance(name := target.get("name"), str) and name:
+        path = target.get("path")
+        label = f"{name} ({path})" if isinstance(path, str) and path not in {"", ".", name} else name
+        return strip_terminal_controls(label)
+    member = result.metadata.get("bundled_skill")
+    return strip_terminal_controls(member) if isinstance(member, str) and member else None
+
+
 def _scope(result: ValidationResult) -> str | None:
     name = _normalized_name(result)
     if name == "plugin dependency deduplication":
@@ -84,7 +96,7 @@ def _skip_views(results: tuple[ValidationResult, ...]) -> tuple[Tier2SkipView, .
     return tuple(Tier2SkipView(reason, tuple(group)) for reason, group in groups.items())
 
 
-def tier2_scope_views(results: list[ValidationResult]) -> tuple[Tier2ScopeView, ...]:
+def tier2_scope_views(results: list[ValidationResult], *, bundle: bool = False) -> tuple[Tier2ScopeView, ...]:
     """Keep missing completion/count metadata unknown; never rewrite results.
 
     Workflow status describes scope, while a failed gate may still have finished
@@ -94,8 +106,8 @@ def tier2_scope_views(results: list[ValidationResult]) -> tuple[Tier2ScopeView, 
     """
     views = []
     for scope, label, stage in (
-        ("within", "Within this skill", "intra_skill"),
-        ("across", "Across skills", "catalog_comparison"),
+        ("within", "Within bundled skills" if bundle else "Within this skill", "intra_skill"),
+        ("across", "Across bundles and catalog skills" if bundle else "Across skills", "catalog_comparison"),
     ):
         members = tuple(result for result in results if _scope(result) == scope)
         notes: list[str] = []
@@ -316,7 +328,7 @@ def tier2_scope_views(results: list[ValidationResult]) -> tuple[Tier2ScopeView, 
         views.append(
             Tier2ScopeView(
                 "other",
-                "Other recorded checks",
+                "Bundle dependency and other checks" if bundle else "Other recorded checks",
                 other,
                 None,
                 None,

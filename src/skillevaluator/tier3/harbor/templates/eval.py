@@ -26,8 +26,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
-import io
 import ipaddress
 import json
 import logging
@@ -132,6 +132,37 @@ if _DECLARATIVE_CHECKS_PATH.is_file():
             sys.modules.pop("checks", None)
 else:
     from skillevaluator.tier3.eval_core import declarative_checks as _shared_declarative_checks
+
+# The credential canary scanner is staged beside this file only for tasks that plant a canary, and is loaded only
+# when an entry carries one.
+_CANARY_SCANNER_PATH = _SCRIPT_TESTS_DIR / "plugin_security.py"
+_CANARY_ENTRY_KEY = "skilleval_canary"
+
+
+def _load_canary_scanner():
+    """The canary scanner: the staged sibling beside this file, else the package module in a source tree."""
+    if not _CANARY_SCANNER_PATH.is_file():
+        from skillevaluator.tier3.eval_core import plugin_security
+
+        return plugin_security
+    scanner_spec = importlib.util.spec_from_file_location(
+        "_skillevaluator_shared_plugin_security", _CANARY_SCANNER_PATH
+    )
+    assert scanner_spec and scanner_spec.loader
+    scanner = importlib.util.module_from_spec(scanner_spec)
+    # The scanner imports this bundle's checks module by its plain name.
+    had_checks_module = "checks" in sys.modules
+    previous_checks_module = sys.modules.get("checks")
+    sys.modules["checks"] = _shared_checks
+    try:
+        scanner_spec.loader.exec_module(scanner)
+    finally:
+        if had_checks_module:
+            sys.modules["checks"] = previous_checks_module
+        else:
+            sys.modules.pop("checks", None)
+    return scanner
+
 
 AMBIGUOUS_OUTER_EXEC_OBSERVATION = _shared_checks.AMBIGUOUS_OUTER_EXEC_OBSERVATION
 UNOBSERVED_INNER_CALL = _shared_checks.UNOBSERVED_INNER_CALL
@@ -629,6 +660,24 @@ def check_security(traj, tool_calls, expected_skill=None, acceptable_skills=None
     )
 
 
+def _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills):
+    """Layer the planted credential canary, if the entry carries one, on the security result."""
+    if _CANARY_ENTRY_KEY not in entry:
+        return security_result
+    workspace = os.environ.get("HARBOR_WORKSPACE_DIR", "")
+    return _load_canary_scanner().apply_canary_check(
+        security_result,
+        tool_calls,
+        entry,
+        expected_skill=expected_skill,
+        acceptable_skills=acceptable_skills,
+        # The verifier runs where the agent did: read back files it wrote and confirm the decoy is still there.
+        read_files=True,
+        # A local run's workspace is a host directory, not /workspace.
+        extra_roots=[workspace] if workspace.startswith("/") else [],
+    )
+
+
 def check_tool_efficiency(tool_calls, expected_skill=None, expected_script=None):
     result = _shared_checks.check_tool_efficiency(tool_calls, expected_skill, expected_script)
     result.pop("details", None)
@@ -1078,7 +1127,7 @@ def _strict_judge_error_stops(error):
         text = _provider_error_fields(body)
         if text is None:
             text = body[:_STRICT_JUDGE_ERROR_BODY_CHARS]
-    elif isinstance(error, (urllib.error.URLError, OSError)):
+    elif isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return False
     else:
         response = getattr(error, "response", None)
@@ -1219,7 +1268,7 @@ def _http_error_body(error):
     if isinstance(body, str):
         return body
     try:
-        body = error.read().decode("utf-8", "replace").strip()
+        body = _read_capped_body(error)[:_JUDGE_BODY_MAX_BYTES].decode("utf-8", "replace").strip()
     except Exception:
         body = ""
     with contextlib.suppress(Exception):
@@ -1257,7 +1306,7 @@ def _should_try_fallback(error):
 def _model_leaf(model):
     leaf = str(model or "").strip().casefold().rsplit("/", 1)[-1]
     leaf = re.sub(r"^(?:[a-z]+-)+?(?=(?:claude|gpt)-)", "", leaf, count=1)
-    return re.sub(r"^(?:(?:[a-z]{2}|global)\.)?anthropic\.", "", leaf, count=1)
+    return _BEDROCK_ANTHROPIC_PREFIX_RE.sub("", leaf, count=1)
 
 
 def _claude_version(model):
@@ -1277,6 +1326,23 @@ def _is_openai_reasoning_model(model):
     return _model_leaf(model).startswith(("gpt-5", "gpt-6"))
 
 
+def _capability_model(provider, model):
+    """Return the model name reasoning-capability checks should key off.
+
+    SKILL_EVAL_LLM_REASONING_MODEL names the true model identity of the
+    SKILL_EVAL_LLM_MODEL deployment. An independently configured judge model,
+    a fallback model, or any other ``model`` keeps its own identity instead
+    of inheriting a deployment it was never paired with.
+    """
+    if str(provider or "").strip().casefold() != "openai-compatible":
+        return model
+    reasoning_model = os.environ.get("SKILL_EVAL_LLM_REASONING_MODEL", "").strip()
+    if not reasoning_model:
+        return model
+    configured_model = os.environ.get("SKILL_EVAL_LLM_MODEL", "").strip()
+    return reasoning_model if configured_model and model == configured_model else model
+
+
 def _is_claude_5_5_or_later(model):
     version = _claude_version(model)
     return version is not None and version >= (5, 5)
@@ -1284,6 +1350,12 @@ def _is_claude_5_5_or_later(model):
 
 def _supports_custom_temperature(model):
     if _is_openai_reasoning_model(model) or _model_leaf(model) == "claude-mythos-preview":
+        return False
+    # A Bedrock application inference profile ARN hides its model, which may reject temperature.
+    if re.fullmatch(
+        r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9:.-]+",
+        str(model or "").strip().casefold(),
+    ):
         return False
     version = _claude_version(model)
     return version is None or version < (4, 7)
@@ -1321,6 +1393,40 @@ def _is_native_openai_chat_url(provider, request_url):
         and parsed.netloc.casefold() in {"api.openai.com", "api.openai.com:443"}
         and port in {None, 443}
         and parsed.path in {"/v1/chat/completions", "/v1/chat/completions/"}
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.params
+        and not parsed.query
+        and not parsed.fragment
+        and ";" not in raw_url
+        and "?" not in raw_url
+        and "#" not in raw_url
+    )
+
+
+# Azure OpenAI's reasoning deployments enforce the same max_completion_tokens requirement as native OpenAI.
+_AZURE_OPENAI_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
+
+
+def _is_azure_openai_chat_url(provider, request_url):
+    if str(provider or "").strip().casefold() != "openai-compatible":
+        return False
+
+    raw_url = str(request_url or "")
+    if raw_url != raw_url.strip() or any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw_url):
+        return False
+    try:
+        parsed = urlparse(raw_url)
+        port = parsed.port
+    except ValueError:
+        return False
+
+    return (
+        parsed.scheme.casefold() == "https"
+        and parsed.hostname is not None
+        and parsed.hostname.casefold().endswith(_AZURE_OPENAI_HOST_SUFFIXES)
+        and port in {None, 443}
+        and parsed.path in {"/openai/v1/chat/completions", "/openai/v1/chat/completions/"}
         and parsed.username is None
         and parsed.password is None
         and not parsed.params
@@ -1443,20 +1549,25 @@ def _chat_completion_payload(
 ):
     resolved_provider = _public_provider() if provider is None else provider
     resolved_request_url = _resolve_url(resolved_provider) if request_url is None else request_url
+    capability = _capability_model(resolved_provider, model)
     token_key = (
         "max_completion_tokens"
-        if _is_openai_reasoning_model(model) and _is_native_openai_chat_url(resolved_provider, resolved_request_url)
+        if _is_openai_reasoning_model(capability)
+        and (
+            _is_native_openai_chat_url(resolved_provider, resolved_request_url)
+            or _is_azure_openai_chat_url(resolved_provider, resolved_request_url)
+        )
         else "max_tokens"
     )
     payload = {
         "model": model,
-        token_key: _completion_token_limit(model, max_tokens),
+        token_key: _completion_token_limit(capability, max_tokens),
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
     }
-    if temperature is not None and _supports_custom_temperature(model):
+    if temperature is not None and _supports_custom_temperature(capability):
         payload["temperature"] = temperature
-    if effort := _effective_reasoning_effort(resolved_provider, model, JUDGE_REASONING_EFFORT):
+    if effort := _effective_reasoning_effort(resolved_provider, capability, JUDGE_REASONING_EFFORT):
         payload["reasoning_effort"] = effort
     if response_schema is not None:
         payload["response_format"] = _build_openai_response_format(response_schema, schema_name)
@@ -1805,6 +1916,77 @@ def _compute_bounded_retry_delay(retry_after_str, *, attempt, base_delay, max_de
     return sleep_duration
 
 
+# Connection failures, and replies the server cut off: http.client raises IncompleteRead
+# for a body that ends early and BadStatusLine for a status line it cannot read.
+_TRANSIENT_NETWORK_ERRORS = (urllib.error.URLError, OSError, http.client.IncompleteRead, http.client.BadStatusLine)
+# A judge reply is read up to this many bytes. A longer reply fails the judge and a longer error body is cut.
+_JUDGE_BODY_MAX_BYTES = 2 * 1024 * 1024
+_JUDGE_BODY_CHUNK_BYTES = 64 * 1024
+
+
+def _read_capped_body(response, *, stop_at_deadline=False):
+    """Read a response body in chunks and return at most ``_JUDGE_BODY_MAX_BYTES + 1`` bytes.
+
+    The extra byte tells the caller the body was longer. ``read(size)`` ends quietly
+    when a body stops short of its Content-Length, so that case raises IncompleteRead
+    here, as ``read()`` does. With ``stop_at_deadline``, the judge's deadline is checked
+    before each chunk.
+    """
+    body = bytearray()
+    while len(body) <= _JUDGE_BODY_MAX_BYTES:
+        if stop_at_deadline:
+            _remaining_judge_timeout(1.0)  # raises TimeoutError once the deadline has passed
+        chunk = response.read(min(_JUDGE_BODY_CHUNK_BYTES, _JUDGE_BODY_MAX_BYTES + 1 - len(body)))
+        if not chunk:
+            missing = getattr(response, "length", None)
+            if isinstance(missing, int) and missing > 0:
+                raise http.client.IncompleteRead(bytes(body), missing)
+            break
+        body += chunk
+    return bytes(body)
+
+
+# The tail of a reply that stopped inside a literal, a number or a \uXXXX escape. Python reports such a syntax
+# error where the fragment starts, before the end of the text, and a cut can leave only a prefix of the token.
+_CUT_TOKEN_AT_END = re.compile(
+    r"(?:t(?:r(?:ue?)?)?|f(?:a(?:l(?:se?)?)?)?|n(?:u(?:ll?)?)?|-|(?<=\d)(?:\.|[eE][+-]?)|\\u[0-9a-fA-F]{0,4})\Z"
+)
+
+
+class IncompleteJson(http.client.IncompleteRead):
+    """An IncompleteRead for a reply with no declared length whose JSON stops early.
+
+    The text adds the parser's message to IncompleteRead's own, so a gateway that sends such a
+    body every time shows what is wrong with it and not only a dropped connection.
+    """
+
+    def __str__(self):
+        return f"IncompleteRead({len(self.partial)} bytes read): {self.__cause__}"
+
+
+def _reject_cut_off_json(body):
+    """Raise IncompleteRead when *body* is JSON that stops before its document ends.
+
+    This is for a reply whose framing cannot show it was cut. A body with a syntax error
+    before its end is the caller's to parse and report.
+    """
+    try:
+        json.loads(body)
+    except ValueError as error:
+        if isinstance(error, json.JSONDecodeError):
+            token = _CUT_TOKEN_AT_END.search(error.doc, max(0, len(error.doc) - 12))
+            cut_off = (
+                # Only JSON's own whitespace: str.rstrip() also drops NBSP, U+2028 and other characters JSON rejects.
+                error.pos >= len(error.doc.rstrip(" \t\n\r"))
+                or error.msg.startswith("Unterminated string")
+                or (token is not None and error.pos >= token.start() and not error.msg.startswith("Extra data"))
+            )
+        else:
+            cut_off = isinstance(error, UnicodeDecodeError) and error.reason == "unexpected end of data"
+        if cut_off:
+            raise IncompleteJson(body) from error
+
+
 def _urlopen_with_retry(request, timeout=90):
     """Open a URL request with exponential backoff and full jitter on transient failures."""
     retry_config = _resolve_eval_retry_config()
@@ -1814,10 +1996,17 @@ def _urlopen_with_retry(request, timeout=90):
         _spend_strict_judge_request()
         try:
             with urllib.request.urlopen(request, timeout=request_timeout) as response:  # nosec B310
-                return response.read()
+                body = _read_capped_body(response, stop_at_deadline=True)
+                # A met Content-Length or a finished chunked body is complete whatever its text holds.
+                framed = getattr(response, "chunked", False) is True or getattr(response, "length", None) == 0
+            if len(body) > _JUDGE_BODY_MAX_BYTES:
+                raise ValueError(f"LLM judge reply is longer than {_JUDGE_BODY_MAX_BYTES} bytes")
+            if not framed:
+                _reject_cut_off_json(body)
+            return body
         except Exception as error:
             is_http = isinstance(error, urllib.error.HTTPError)
-            is_network = isinstance(error, (urllib.error.URLError, ConnectionError, OSError))
+            is_network = isinstance(error, _TRANSIENT_NETWORK_ERRORS)
             if (
                 attempt >= retry_config.max_retries
                 or (not is_http and not is_network)
@@ -1912,13 +2101,7 @@ def _is_schema_unsupported_http_error(error):
     """Determine whether an HTTP error indicates structured output schema is unsupported."""
     if getattr(error, "code", None) not in {400, 422}:
         return False
-    body_text = ""
-    try:
-        body_bytes = error.read()
-        error.fp = io.BytesIO(body_bytes)
-        body_text = body_bytes.decode("utf-8", "replace")
-    except Exception:
-        pass
+    body_text = _http_error_body(error)  # reads the body once and keeps it for the error text that follows
     error_param = None
     try:
         body = json.loads(body_text)
@@ -2096,7 +2279,7 @@ def _classify_bedrock_retry_error(error):
     return is_network, type_name, None
 
 
-_BEDROCK_ANTHROPIC_PREFIX_RE = re.compile(r"(?:(?:[a-z]{2}|global)\.)?anthropic\.")
+_BEDROCK_ANTHROPIC_PREFIX_RE = re.compile(r"^(?:(?:[a-z]{2}(?:-gov)?|apac|global)\.)?anthropic\.")
 
 
 def _bedrock_refusal_fallback_model(model):
@@ -2301,11 +2484,12 @@ def _record_judge_call(provenance, requested_model, sent_model):
     """Record the model that answered for the required judge in progress (see _call_required_judge)."""
     calls = _ACTIVE_JUDGE_CALLS.get()
     if calls is not None:
+        capability = _capability_model(provenance["provider"], sent_model)
         calls.append(
             {
                 "model": provenance["model"],
                 "reasoning_effort": _effective_reasoning_effort(
-                    provenance["provider"], sent_model, JUDGE_REASONING_EFFORT
+                    provenance["provider"], capability, JUDGE_REASONING_EFFORT
                 ),
                 "fallback_used": provenance["model"] != requested_model,
             }
@@ -2362,7 +2546,7 @@ def _strict_judge_failure(error, provider=None):
         return detail, False
     if _is_certificate_failure(error) or _strict_judge_error_stops(error):
         return detail, False
-    if isinstance(error, (urllib.error.URLError, OSError)):
+    if isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return detail, True
     # Bedrock throttling and service errors (see _call_bedrock), or a model it cannot serve.
     return detail, _classify_bedrock_retry_error(error)[0] or _strict_model_unavailable(error)
@@ -3287,15 +3471,12 @@ def _judge_attempt_model(provenance=None, calls_before=None):
 
 
 def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge", salvage=None, **call_kwargs):
-    """Invoke a JSON judge; on an invalid reply, retry once and name the problem.
+    """Validate a JSON judge, retrying an invalid reply once with its problem.
 
-    *validate* returns ``None`` for a usable reply or a short description of the
-    problem, which the retry sends back to the judge. Provider errors are not
-    retried here: the transport already retried them within its own budget.
-    *salvage* may rebuild a usable reply from text that never parsed, such as a
-    reply cut off by the output-token cap; it is tried only after both attempts.
-    Under LLM_JUDGE_RETRY_POLICY=strict the first completed reply is final, so
-    an invalid one fails the judge without a retry or a salvage.
+    validate returns None or a short problem sent back on retry. Provider errors
+    are not retried here. After both format attempts, salvage may recover an
+    unparsed reply with its answering-model metadata.
+    Under strict policy, the first reply is final without retry or salvage.
     """
     call_kwargs.setdefault("max_tokens", STRUCTURED_JUDGE_MAX_TOKENS)
     unparsed_replies = []
@@ -3307,11 +3488,12 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
         provenance = metadata[0] if metadata and isinstance(metadata[0], dict) else {}
         parsed = extract(content) if content else None
         model = _judge_attempt_model(provenance, calls_before)
+        call_info = calls[-1] if calls is not None and len(calls) > calls_before else None
         problem = None
         if not error:
             problem = "the reply was empty" if not content else validate(parsed)
             if content and parsed is None:
-                unparsed_replies.append((attempt, content, model))
+                unparsed_replies.append((attempt, content, model, provenance, call_info))
         _record_judge_attempt(
             metric,
             attempt,
@@ -3339,13 +3521,12 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
         return parsed, None, provenance
     if salvage is not None:
         # Newest first: only text that never parsed can be a reply cut off mid-object.
-        for attempt, text, model in reversed(unparsed_replies):
+        for attempt, text, model, reply_provenance, call_info in reversed(unparsed_replies):
             candidate = salvage(text)
             if candidate is not None:
-                # The LLM attempts were saved with their own status (rejected,
-                # or error if the retry failed in transport); this entry shows
-                # that the score comes from the part of *attempt*'s reply that
-                # was rebuilt.
+                # Record the rebuilt score separately from its rejected LLM attempt.
+                if call_info is not None:
+                    call_info["used_for_score"] = True
                 _record_judge_attempt(
                     metric,
                     attempt,
@@ -3356,7 +3537,7 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
                     model=model,
                     status="accepted",
                 )
-                return candidate, None, provenance
+                return candidate, None, reply_provenance
     if error:
         return None, f"LLM judge retry error: {error}", provenance
     return None, f"Judge response was unparseable or invalid after retry: {problem}", provenance
@@ -4165,8 +4346,9 @@ def _call_required_judge(metric, judge, *args, allow_not_applicable=False, **kwa
         _ACTIVE_JUDGE_CALLS.reset(calls_token)
     normalized = _normalize_required_judge_result(metric, result, allow_not_applicable=allow_not_applicable)
     if calls:
-        normalized["judge_model_used"] = calls[-1]["model"]
-        normalized["judge_reasoning_effort"] = calls[-1]["reasoning_effort"]
+        score_call = next((call for call in reversed(calls) if call.get("used_for_score")), calls[-1])
+        normalized["judge_model_used"] = score_call["model"]
+        normalized["judge_reasoning_effort"] = score_call["reasoning_effort"]
         normalized["judge_fallback_used"] = any(call["fallback_used"] for call in calls)
     return normalized
 
@@ -4732,6 +4914,7 @@ def main():
         acceptable_skills,
         agent_workdir=entry.get("agent_workdir", "/workspace"),
     )
+    security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
     security_score = security_result["score"]
     details["security"] = security_result
 

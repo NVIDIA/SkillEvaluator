@@ -1003,6 +1003,7 @@ def readiness_rows(
             environment_kwargs=resolved_env_kwargs,
             subprocess_env=prerequisite_subprocess_env,
             verify_live_cluster=verify_models,
+            agent_models={agent: [model] for agent, (model, _source) in model_resolution.items()},
         )
     if prereq_errors:
         for error in prereq_errors:
@@ -1360,16 +1361,25 @@ def _print_validate_results(skill_path: Path, results: list[Any]) -> None:
 
 def view_results(skill_path: Path, *, results_dir: Path | None = None) -> Path:
     """Open or generate the latest HTML report."""
-    latest = resolve_latest_results(skill_path, results_dir)
+    from skillevaluator.tier3.results_location import bundle_results_source
+
+    latest = resolve_latest_results(skill_path, results_dir, bundle_aware=True)
     if not latest.exists():
-        searched = ", ".join(str(p) for p in iter_candidate_results_roots(skill_path, results_dir))
-        raise FileNotFoundError(
-            f"No results found. Searched: {searched}. Run: skillevaluator evaluate {skill_path} -a codex"
-        )
+        searched = ", ".join(str(p) for p in iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True))
+        if bundle_results_source(skill_path) is not None:
+            from skillevaluator.cli_plugin_evaluation import quote_argument
+
+            rerun = f"skillevaluator tier3 evaluate-plugin {quote_argument(skill_path)}"
+            if results_dir is not None:
+                rerun += f" --results-dir {quote_argument(results_dir)}"
+        else:
+            rerun = f"skillevaluator evaluate {skill_path} -a codex"
+        raise FileNotFoundError(f"No results found. Searched: {searched}. Run: {rerun}")
 
     target = latest.resolve() if latest.is_symlink() else latest
     report_path = target / "report.html"
     if not report_path.exists():
+        skill_path = bundle_results_source(skill_path) or skill_path
         from skillevaluator.evaluation.tier3_feedback_chat import _read_result_json, saved_feedback_for_run
         from skillevaluator.evaluation.tier3_report import _TIER3_FEEDBACK_FIELDS
 
@@ -1487,7 +1497,9 @@ def run_feedback_chat(run_dir: Path, *, skill_path: Path | None = None) -> int:
 
 def compare_results(skill_path: Path, *, results_dir: Path | None = None) -> int:
     """Compare latest Harbor result scores across agents."""
-    candidate_roots = iter_candidate_results_roots(skill_path, results_dir)
+    from skillevaluator.tier3.results_location import bundle_results_source, skill_results_name
+
+    candidate_roots = iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
     if not any(root.exists() for root in candidate_roots):
         searched = ", ".join(str(p) for p in candidate_roots)
         console.print(f"[red]Error: No results found. Searched: {escape_markup(searched)}[/red]")
@@ -1671,11 +1683,14 @@ def compare_results(skill_path: Path, *, results_dir: Path | None = None) -> int
                 overall_row.append(Text(delta_text, style=delta_style))
     table.add_row(*overall_row)
 
+    bundle = bundle_results_source(skill_path)
+    kind = "Bundle" if bundle is not None else "Skill"
+    name = skill_results_name(bundle) if bundle is not None else skill_path.name
     console.print()
     console.print(
         Panel(
             table,
-            title=Text.from_markup(f"[bold]Skill Evaluation - {escape_markup(skill_path.name)}[/bold]", emoji=False),
+            title=Text.from_markup(f"[bold]{kind} Evaluation - {escape_markup(name)}[/bold]", emoji=False),
             border_style="cyan",
             padding=(1, 1),
         )

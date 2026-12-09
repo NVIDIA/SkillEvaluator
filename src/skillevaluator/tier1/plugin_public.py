@@ -3,10 +3,145 @@
 
 from __future__ import annotations
 
+import os
+import re
+import stat
+import tempfile
 import time
+from collections.abc import Mapping
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
+import click
+
 from skillevaluator.models.result import ValidationResult
+from skillevaluator.utils.secure_fs import SecureFile, SecurePathError, SecureRoot, stat_is_link_or_reparse
+
+_PLUGIN_ROOT_MARKER = "${CLAUDE_PLUGIN_ROOT}"
+_ROOTED_INLINE_LINK = re.compile(
+    r"(?<![!\\])\[[^\[\]\\]{1,256}\]\((?P<destination>\$\{CLAUDE_PLUGIN_ROOT\}/(?P<target>[A-Za-z0-9._/-]{1,512}))\)"
+)
+_COMPONENT_SOURCE_FIELDS = ("source_identity", "source_url", "source_digest")
+
+
+def _report_is_from_unit(data: dict, view: Path) -> bool:
+    skill = data.get("skill")
+    return isinstance(skill, dict) and skill.get("source") == str(view)
+
+
+def _report_reference_has_no_gap(row: object) -> bool:
+    if not isinstance(row, dict):
+        return False
+    match row.get("status"):
+        case "resolved":
+            return row.get("disposition") == "analyzed" and isinstance(row.get("target_path"), str)
+        case "rejected":
+            return row.get("disposition") == "out_of_scope" and row.get("target_path") is None
+        case _:
+            return False
+
+
+def _verified_root_reference_notes(data: dict, view: Path, root_components: set[str]) -> list[str] | None:
+    """Prove each missing row from exact source evidence and inspected root paths."""
+    from skillevaluator.validators.markdown import markdown_single_line_link_targets, normalized_local_destination
+    from skillevaluator.validators.security import _skillspector_bundled_file_bytes
+
+    if not _report_is_from_unit(data, view):
+        return None
+    completeness = data["analysis_completeness"]
+    if completeness.get("scope_exclusions") != []:
+        return None
+    rows = completeness["ledger_exceptions"]
+    references = completeness["references"]
+    expected = {(row["path"], row["start_line"]) for row in rows}
+    if len(expected) != len(rows) or len({path for path, _ in expected}) != 1:
+        return None
+    source_path = next(iter(expected))[0]
+    if source_path not in {"SKILL.md", "skill.md"}:
+        return None
+    components = data.get("components")
+    if not isinstance(components, list) or any(not isinstance(row, dict) for row in components):
+        return None
+    component = next((row for row in components if row.get("path") == source_path), None)
+    source = _skillspector_bundled_file_bytes(source_path, components, view)
+    if component is None or source is None:
+        return None
+    size = component.get("size_bytes")
+    if (
+        type(size) is not int
+        or size != len(source)
+        or any(component.get(field) is not None for field in _COMPONENT_SOURCE_FIELDS)
+    ):
+        return None
+    try:
+        text = source.decode("utf-8")
+    except UnicodeError:
+        return None
+    lines = text.replace("\r\n", "\n").split("\n")
+    destinations = markdown_single_line_link_targets(text)
+    probe_href = "skillevaluator-cross-unit-reference-proof"
+    probed_lines = lines.copy()
+    verified: dict[tuple[str, int], str] = {}
+    for reference in references:
+        if _report_reference_has_no_gap(reference):
+            continue
+        line = reference.get("line")
+        if (
+            reference.get("status") != "missing"
+            or reference.get("target_path") is not None
+            or reference.get("disposition") != "partial"
+            or reference.get("reference_kind") != "markdown_link"
+            or reference.get("source_path") != source_path
+            or any(reference.get(field) is not None for field in _COMPONENT_SOURCE_FIELDS)
+            or type(line) is not int
+            or not 1 <= line <= len(lines)
+            or (source_path, line) not in expected
+            or (source_path, line) in verified
+        ):
+            return None
+        source_line = lines[line - 1]
+        if reference.get("evidence") != source_line:
+            return None
+        matches = list(_ROOTED_INLINE_LINK.finditer(source_line))
+        parsed = destinations.get(line, [])
+        if len(matches) != 1 or len(parsed) != 1:
+            return None
+        match = matches[0]
+        target = match["target"]
+        if (
+            type(column := reference.get("column")) is not int
+            or column != match.start("destination") + 1
+            or target not in root_components
+            or normalized_local_destination(parsed[0], root_prefix=_PLUGIN_ROOT_MARKER) != (target, True)
+        ):
+            return None
+        start, end = match.span("destination")
+        probed_lines[line - 1] = source_line[:start] + probe_href + source_line[end:]
+        verified[source_path, line] = target
+    if verified.keys() != expected:
+        return None
+    # Reparse with only the exact recorded destinations replaced. This binds
+    # the parser's active links to the scanner's columns, including when the
+    # same destination also appears in an inert code span or link title.
+    probed_destinations = markdown_single_line_link_targets("\n".join(probed_lines))
+    if any(probed_destinations.get(line) != [probe_href] for _, line in verified):
+        return None
+    return [
+        f"Verified SkillSpector reference from {source}:{line} to inspected plugin-root file {target}."
+        for (source, line), target in sorted(verified.items())
+    ]
+
+
+def _baseline_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns)
+
+
+def _baseline_usage_error(unit: str, path: Path, exc: Exception) -> click.UsageError:
+    detail = exc.code.replace("_", " ") if isinstance(exc, SecurePathError) else type(exc).__name__
+    return click.UsageError(
+        f"Could not pin scoped SkillSpector baseline {path.name!r} for scan unit {unit!r} ({detail})."
+    )
 
 
 class _SourceWaivers:
@@ -42,7 +177,12 @@ def run_public_plugin_validation(
     fail_fast=False,
     continue_on_failure=False,
     on_check=None,
+    harness=None,
+    harness_profiles=None,
+    harness_target=None,
     skillspector_baseline=None,
+    skillspector_baselines: Mapping[str, Path] | None = None,
+    hook_waivers=None,
     repo_root=None,
     resolve_endpoints=False,
     claude_validate=False,
@@ -55,8 +195,14 @@ def run_public_plugin_validation(
     skill owns, accepts SkillSpector missing references as a skill scan does:
     it is judged against the plugin's source tree, whose listing marks a file
     left out of the staged copy, or a file of a nested skill, as not inspected,
-    so a line that names one stays incomplete. The unit of a nested skill
-    accepts none, because its lines may name a file elsewhere in the plugin.
+    so a line that names one stays incomplete. A nested skill can prove an
+    explicit plugin-root link against its source and the root scan inventory.
+
+    An explicit *hook_waivers* file binds the entire packaged plugin to a
+    single security scan of the reviewed snapshot. The other tree checks
+    still operate on their usual scan units.
+
+    *skillspector_baselines* applies each baseline only to its named scan unit.
 
     *target_root* is the folder that the plugin belongs to when a caller
     validates that folder one skill at a time, as ``validate`` does for a
@@ -86,6 +232,26 @@ def run_public_plugin_validation(
         result.add_error("The schema check cannot be skipped: the manifest and component check always runs.")
         return [result]
     active = enabled - skipped
+    scoped_baselines = skillspector_baselines or {}
+    baseline_sources: dict[str, SecureFile] = {}
+    if scoped_baselines:
+        if "security" not in active:
+            raise click.UsageError("--skillspector-baseline-for requires the security check.")
+        if skillspector_baseline is not None or hook_waivers is not None:
+            raise click.UsageError(
+                "Scoped baselines cannot be combined with --skillspector-baseline or --hook-waivers."
+            )
+        for unit, path in scoped_baselines.items():
+            try:
+                requested = path.expanduser()
+                parent = requested.parent.resolve(strict=True)
+                absolute = parent / requested.name
+                metadata = absolute.lstat()
+                if stat_is_link_or_reparse(metadata) or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                    raise SecurePathError("unsafe_path", "select a regular, unlinked baseline file")
+                baseline_sources[unit] = SecureFile(parent, absolute, Path(requested.name), metadata)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise _baseline_usage_error(unit, path, exc) from exc
     selected = active - {"dependency", "harness"}
     if "code-integrity" in active:
         selected |= {"hygiene", "secrets"} - skipped
@@ -93,14 +259,26 @@ def run_public_plugin_validation(
     initial_target = public.publication_target_from_path(root)
     loaded_waivers = None
 
-    def tree_factory(source_root, snapshot, views):
+    def tree_factory(source_root, snapshot, views, staged_sources):
         nonlocal loaded_waivers
-        from skillevaluator.validators.security import _rewrite_path_prefix
+        from skillevaluator.validators.security import (
+            _SKILLSPECTOR_BASELINE_MAX_BYTES,
+            _rewrite_path_prefix,
+            _skillspector_report_confirms_llm,
+            _skillspector_report_path_key,
+        )
 
+        if unknown_units := scoped_baselines.keys() - views.keys():
+            names = ", ".join(repr(unit) for unit in sorted(unknown_units))
+            raise click.UsageError(f"--skillspector-baseline-for names an unknown scan unit: {names}.")
+        units_by_view = {view: unit for unit, view in views.items()}
         snapshot_by_view = {view.resolve(): (snapshot / unit).resolve() for unit, view in views.items()}
         # The root scan unit holds every file that no nested skill owns.
         root_view = views["."].resolve() if "." in views else None
         plugin_root = Path(source_root).resolve()
+
+        staged_sizes = {file.rel_path: file.metadata.st_size for file in staged_sources}
+        inspected_root_components: set[str] = set()
 
         class SnapshotSecurityValidator(public.SecurityValidator):
             def _skillspector_issue_scopes(self, issues, components, *, source_root, report_truncated):
@@ -114,42 +292,141 @@ def run_public_plugin_validation(
                     issues, components, source_root=source_root, report_truncated=report_truncated
                 )
 
-            def _validate_skillspector_report(self, *args, scanned_root=None, reference_root=None, **kwargs):
-                # The root scan unit accepts missing references as a skill scan
-                # does, also beside nested skills. Like the artifact-free copy of
-                # a skill scan, it is judged against the source tree, whose
-                # listing also names what the staged copy left out and the files
-                # of each nested skill, which the root scan did not inspect. The
-                # scan unit of a nested skill, or a plugin in a folder validated
-                # part by part (target_root), still accepts none.
-                if root_view is not None and scanned_root == root_view:
+            def _validate_skillspector_report(
+                self,
+                data,
+                process_exit_code,
+                use_llm,
+                stage_name,
+                result,
+                *,
+                scanned_root=None,
+                reference_root=None,
+                **kwargs,
+            ):
+                # Root-unit omissions, including nested skills and pruned files,
+                # stay visible to the existing standalone caveat checks.
+                root_scan = scanned_root is not None and scanned_root == root_view
+                view = scanned_root
+                reconciler = None
+                if root_scan:
                     scanned_root, reference_root = plugin_root, self.target_root or plugin_root
-                return super()._validate_skillspector_report(
-                    *args, scanned_root=scanned_root, reference_root=reference_root, **kwargs
+                elif view in snapshot_by_view and self.target_root in (None, plugin_root) and inspected_root_components:
+                    reconciler = partial(
+                        _verified_root_reference_notes, view=view, root_components=inspected_root_components
+                    )
+
+                accepted = super()._validate_skillspector_report(
+                    data,
+                    process_exit_code,
+                    use_llm,
+                    stage_name,
+                    result,
+                    scanned_root=scanned_root,
+                    reference_root=reference_root,
+                    reconcile_references=reconciler,
+                    **kwargs,
                 )
+                if (
+                    root_scan
+                    and accepted
+                    and not result.is_incomplete
+                    and _report_is_from_unit(data, view)
+                    and (not use_llm or _skillspector_report_confirms_llm(data))
+                ):
+                    completeness = data.get("analysis_completeness") or {}
+                    references = completeness.get("references")
+                    if (
+                        completeness.get("status") == "complete"
+                        and completeness.get("scope_exclusions") == []
+                        and isinstance(references, list)
+                        and all(_report_reference_has_no_gap(row) for row in references)
+                    ):
+                        for component in data.get("components") or []:
+                            path = _skillspector_report_path_key(component.get("path"))
+                            size = component.get("size_bytes")
+                            if (
+                                path is not None
+                                and type(size) is int
+                                and staged_sizes.get(path) == size
+                                and all(component.get(field) is None for field in _COMPONENT_SOURCE_FIELDS)
+                                and (root_view / path).is_file()
+                            ):
+                                inspected_root_components.add(path)
+                return accepted
+
+        deepest_units = sorted(views, key=lambda unit: len(Path(unit).parts), reverse=True)
+
+        def staged_option(absolute: Path) -> tuple[Path, Path] | None:
+            for unit in deepest_units:
+                source = plugin_root / unit
+                if absolute.is_relative_to(source):
+                    candidate = views[unit] / absolute.relative_to(source)
+                    return (views[unit], candidate) if candidate.is_file() else None
+            return None
 
         def mapped_option(path):
-            # SkillSpector excludes only the exact --baseline file, so a
-            # baseline inside the target must point at the staged copy that
-            # is scanned. A baseline that was not staged keeps its own path.
+            # The single-baseline option uses the staged file that SkillSpector
+            # excludes by exact path. Keep the original path when it was not staged.
             if path is None:
                 return None
             absolute = Path(path).expanduser().resolve()
-            for unit in sorted(views, key=lambda item: len(Path(item).parts), reverse=True):
-                source = (Path(source_root) / unit).resolve()
-                if absolute.is_relative_to(source):
-                    candidate = views[unit] / absolute.relative_to(source)
-                    return candidate if candidate.is_file() else absolute
-            return absolute
+            selected_copy = staged_option(absolute)
+            return selected_copy[1] if selected_copy else absolute
 
-        security = SnapshotSecurityValidator(
-            use_llm=use_llm,
-            verify_llm=llm_verify,
-            content_type="plugin",
-            skillspector_reference_root=snapshot,
-            skillspector_baseline=mapped_option(skillspector_baseline),
-            target_root=target_root,
-        )
+        policy_files_by_view: dict[Path, list[Path]] = {}
+        pinned_baselines: dict[str, Path] = {}
+        if scoped_baselines:
+            # This directory lives beside the snapshot inside the existing
+            # task-owned staging area. Neither scanner nor reports need the
+            # original path after the bounded reads finish.
+            policies = Path(tempfile.mkdtemp(prefix="approved-baselines-", dir=snapshot.parent))
+            # The staging inventory keeps the recorded spelling and verified
+            # identity, so aliases resolve without walking the package again.
+            staged_by_identity = {_baseline_identity(file.metadata): file for file in staged_sources}
+            copies: dict[tuple[int, int, int, int, int], Path] = {}
+            for unit, policy_source in baseline_sources.items():
+                try:
+                    identity = _baseline_identity(policy_source.metadata)
+                    if identity not in copies:
+                        source = policy_source.path
+                        expected = policy_source.metadata
+                        if staged := staged_by_identity.get(identity):
+                            placement = staged_option(plugin_root / staged.relative_path)
+                            if placement is None:
+                                raise SecurePathError("unsafe_path", "selected baseline is absent from its scan view")
+                            view, candidate = placement
+                            policy_files_by_view.setdefault(view, []).append(candidate)
+                            source = snapshot / staged.relative_path
+                            expected = None
+                        with SecureRoot(source.parent) as reader:
+                            content, _ = reader.read_bytes(
+                                Path(source.name), _SKILLSPECTOR_BASELINE_MAX_BYTES, expected=expected
+                            )
+                        destination = policies / str(len(copies)) / source.name
+                        destination.parent.mkdir()
+                        destination.write_bytes(content)
+                        destination.chmod(0o400)
+                        copies[identity] = destination
+                    pinned_baselines[unit] = copies[identity]
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise _baseline_usage_error(unit, policy_source.path, exc) from exc
+
+        reviewed = hook_waivers is not None
+        security_validator = public.SecurityValidator if reviewed else SnapshotSecurityValidator
+
+        def make_security(baseline):
+            return security_validator(
+                use_llm=use_llm,
+                verify_llm=llm_verify,
+                content_type="plugin",
+                skillspector_reference_root=plugin_root if reviewed else snapshot,
+                skillspector_baseline=baseline,
+                hook_waivers=hook_waivers,
+                target_root=target_root,
+            )
+
+        security = make_security(skillspector_baseline if reviewed else mapped_option(skillspector_baseline))
         pii = public.SecurityValidator(use_llm=False, verify_llm=llm_verify)
         if pii_waivers is not None and "pii" in selected:
             loaded_waivers = PIIWaiverSet.load(pii_waivers, configured_pii_categories(pii.pii_patterns))
@@ -167,7 +444,29 @@ def run_public_plugin_validation(
             return result
 
         def security_scan(view):
-            return verify(security._run_skillspector(view), security, view)
+            if reviewed:
+                # Waiver review stages the complete package, including files
+                # pruned from the regular scanner views.
+                return security._run_skillspector(
+                    root, verify_reviewed=lambda result, snapshot: verify(result, security, snapshot)
+                )
+            unit = units_by_view[view]
+            validator = security
+            if baseline := pinned_baselines.get(unit):
+                validator = make_security(baseline)
+            # Preserve selected baselines in other checks and read them as policy
+            # from their pinned copies. During this scan, the view must not
+            # expose policy files belonging to any unit as SkillSpector content.
+            with ExitStack() as restore:
+                if selected_files := policy_files_by_view.get(view):
+                    parked_dir = Path(restore.enter_context(tempfile.TemporaryDirectory(dir=view.parent)))
+                    for index, selected_file in enumerate(selected_files):
+                        parked = selected_file.rename(parked_dir / str(index))
+                        restore.callback(parked.rename, selected_file)
+                result = verify(validator._run_skillspector(view), validator, view)
+            if baseline is not None and "skillspector_baseline" in result.metadata:
+                result.metadata["skillspector_baseline"]["scan_unit"] = unit
+            return result
 
         def pii_scan(view):
             if loaded_waivers is not None:
@@ -195,12 +494,13 @@ def run_public_plugin_validation(
             "version": public.VersionValidator(previous_version=previous_version),
         }
 
+    progress_checks = active | {"schema", "endpoint-resolution", "claude-validate"}
     notified = set()
     progress_total, progress_step, progress_started = 0, 0, 0.0
 
     def plan_progress(total):
         nonlocal progress_total
-        progress_total = total
+        progress_total = total + ("harness" in active)
 
     def notify(check):
         nonlocal progress_step, progress_started
@@ -212,7 +512,7 @@ def run_public_plugin_validation(
                 f"[{progress_step}/{progress_total}] {canonical} ...", markup=False, highlight=False
             )
             return
-        if canonical in active and canonical not in notified:
+        if canonical in progress_checks and canonical not in notified:
             notified.add(canonical)
             on_check(canonical)
 
@@ -249,6 +549,7 @@ def run_public_plugin_validation(
             ),
             tree_checks_factory=tree_factory,
             skill_checks_factory=skill_factory,
+            whole_tree_checks=frozenset({"security"}) if hook_waivers is not None else frozenset(),
             fail_fast=fail_fast and not continue_on_failure,
             on_check=notify,
             on_check_plan=plan_progress,
@@ -261,16 +562,15 @@ def run_public_plugin_validation(
         if loaded_waivers.applied:
             waiver_result.add_message(f"PII waivers suppressed {len(loaded_waivers.applied)} reviewed PII value(s)")
         results.append(waiver_result)
-    if "harness" in active:
-        # Native-plugin profiles are exposed through harness-check; combined
-        # validation does not yet run that separate advisory.
-        harness = ValidationResult(validator_name="Harness Compatibility", metadata={"plugin_check": "harness"})
-        harness.add_success(
-            "harness_applicability",
-            "Not applicable in combined validation; use harness-check to assess native plugin loading.",
-            not_applicable=True,
-        )
-        results.append(harness)
+    if "harness" in active and not (
+        fail_fast and not continue_on_failure and any(not result.passed for result in results)
+    ):
+        notify("harness")
+        validator = public.HarnessValidator(harness, harness_profiles)
+        harness_result = validator.validate(harness_target if harness_target is not None else target_path)
+        harness_result.metadata["plugin_check"] = "harness"
+        results.append(harness_result)
+        complete_progress("harness", harness_result)
     public_names = {
         "Private Manifest and Component Checks": "Plugin Schema & Component Checks",
         "Private Tree Coverage": "Plugin Tree Coverage",

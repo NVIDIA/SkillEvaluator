@@ -80,9 +80,11 @@ from skillevaluator.model_catalog import (
 )
 from skillevaluator.tier3.harbor.progress import redact_progress_detail
 from skillevaluator.tier3.harbor.runner import (
+    _credential_values,
     _harbor_launch_cwd,
     _harbor_launch_environment,
     _nvidia_build_key_handoff,
+    _pi_custom_endpoint_agent_kwargs,
     build_harbor_run_command,
 )
 from skillevaluator.tier3_environments import HARBOR_DOCKER_ENGINE_ENV_MODES
@@ -882,8 +884,7 @@ def _first_task_name(dataset: Path) -> str | None:
 
 
 def _redact_detail(value: str, environment: Mapping[str, str]) -> str:
-    secret_values = {item for item in environment.values() if len(item) >= 4}
-    return redact_progress_detail(value, secret_values=secret_values)[-2000:]
+    return redact_progress_detail(value, secret_values=_credential_values(environment, every_value=True))[-2000:]
 
 
 def _first_trial_exception_detail(job_dir: Path) -> str:
@@ -2023,6 +2024,7 @@ def run_agent_runtime_preflight(
         override_storage_mb=override_storage_mb,
         agent_import_path=agent_import_path,
         environment_kwargs=environment_kwargs,
+        agent_kwargs_overrides=_pi_custom_endpoint_agent_kwargs(run_env),
     )
     try:
         handoff = _nvidia_build_key_handoff(run_env, env_mode=env_mode)

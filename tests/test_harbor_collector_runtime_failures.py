@@ -9,7 +9,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -56,16 +56,17 @@ def _write_actual_harbor_022_result(
     job_dir: Path,
     *,
     reward: float = 1.0,
+    case_id: str = "case-001",
     verifier_mode: Literal["present", "null", "missing"] = "present",
     exception_type: str | None = None,
     step_rewards: tuple[float, ...] | None = None,
     step_exception_type: str | None = None,
 ) -> str:
-    """Persist a real Harbor 0.22 JobResult and its TrialResult artifact."""
+    """Persist a real Harbor JobResult and its TrialResult artifact."""
     from harbor.models.job.result import JobResult, JobStats
     from harbor.models.trial.result import TrialResult
 
-    trial_name = "case-001__attempt"
+    trial_name = f"{case_id}__attempt"
     trial_dir = job_dir / trial_name
     trial_dir.mkdir(parents=True)
     now = datetime(2026, 8, 25, tzinfo=UTC)
@@ -75,14 +76,14 @@ def _write_actual_harbor_022_result(
         "n_output_tokens": 3,
     }
     payload: dict[str, object] = {
-        "id": UUID(int=2),
-        "task_name": "nvidia/skillevaluator-case-001",
+        "id": uuid4(),
+        "task_name": f"nvidia/skillevaluator-{case_id}",
         "trial_name": trial_name,
         "trial_uri": trial_dir.as_uri(),
-        "task_id": {"path": str(job_dir / "task" / "case-001")},
+        "task_id": {"path": str(job_dir / "task" / case_id)},
         "task_checksum": "harbor-0.22-fixture",
         "config": {
-            "task": {"path": str(job_dir / "task" / "case-001")},
+            "task": {"path": str(job_dir / "task" / case_id)},
             "trial_name": trial_name,
         },
         "agent_info": {
@@ -140,7 +141,7 @@ def _write_actual_harbor_022_result(
         verifier_dir = trial_dir / "steps" / f"step-{index}" / "verifier"
         verifier_dir.mkdir(parents=True)
         (verifier_dir / "reward.json").write_text(
-            json.dumps({"overall": step_reward, "entry_id": "case-001"}),
+            json.dumps({"overall": step_reward, "entry_id": case_id}),
             encoding="utf-8",
         )
     return trial_name
@@ -579,7 +580,12 @@ def test_actual_harbor_022_multistep_typed_agent_failure_is_infrastructure_failu
             "reason": _expected_typed_runtime_reason(exception_type, "provider step operation failed"),
         }
     ]
-    assert opencode["trial_failures"]["with_skill"] == []
+    assert opencode["trial_failures"]["with_skill"] == [
+        {
+            "trial": trial_name,
+            "reason": f"Constituent step step-1: {_expected_typed_runtime_reason(exception_type, 'provider step operation failed')}",
+        }
+    ]
 
 
 def test_actual_harbor_022_multistep_safety_refusal_stays_out_of_infrastructure_failures(
@@ -612,10 +618,7 @@ def test_actual_harbor_022_multistep_safety_refusal_stays_out_of_infrastructure_
     assert opencode["trial_failures"]["with_skill"] == [
         {
             "trial": trial_name,
-            "reason": (
-                "Required judge evaluation failed: collector: Constituent default reward for step step-1 "
-                "is incomplete, non-finite, or failed; the authoritative aggregate was not scored"
-            ),
+            "reason": "Constituent step step-1: AgentSafetyRefusalError: provider step operation failed",
         }
     ]
 
@@ -690,6 +693,102 @@ def test_responses_api_not_found_invalidates_agent_trial_rewards(tmp_path: Path)
         "405 Method Not Allowed",
         "404 Not Found: https://integrate.api.nvidia.com/v1/responses",
     }
+
+
+_TURN = {"type": "turn.started"}
+_ANSWER = {"type": "item.completed", "item": {"id": "i-1", "type": "agent_message", "text": "All checks pass."}}
+_DONE = {"type": "turn.completed", "usage": {"input_tokens": 7, "output_tokens": 3}}
+_FAILED = {"type": "turn.failed", "error": {"message": "stream disconnected before completion"}}
+_FAILED_401 = {"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized"}}
+_RECONNECT = {"type": "error", "message": "Reconnecting... 1/5 (unexpected status 401 Unauthorized)"}
+_MCP_START = {"type": "error", "message": "MCP client for `docs` failed to start: 401 Unauthorized"}
+_MODEL_GONE = {"type": "error", "message": "model_not_found: the model gpt-x does not exist"}
+_STDERR = "ERROR responses_websocket: HTTP error: 405 Method Not Allowed"
+_QUOTED_DONE = {"type": "item.completed", "item": {"type": "agent_message", "text": '{"type": "turn.completed"}'}}
+
+
+def _write_codex_log(path: Path, *events: dict[str, object] | str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = (event if isinstance(event, str) else json.dumps(event) for event in events)
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("log_name", "events", "failed"),
+    [
+        pytest.param("agent/codex.txt", [_TURN, _ANSWER, _DONE], False, id="clean-turn"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _ANSWER, _DONE], False, id="reconnect-then-completed"),
+        pytest.param("codex.txt", [_STDERR, "[1]", _TURN, _RECONNECT, _DONE, _STDERR], False, id="root-log-with-noise"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _DONE, _TURN, _RECONNECT, _DONE], False, id="two-turns"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _RECONNECT, _DONE], False, id="consecutive-notices"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _ANSWER, _RECONNECT, _DONE], False, id="spread-notices"),
+        pytest.param("agent/codex.txt", [_TURN, _MODEL_GONE, _DONE], False, id="notice-text-is-not-checked"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _FAILED], True, id="reconnect-then-turn-failed"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT], True, id="turn-never-ends"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _TURN, _DONE], True, id="turn-restarted-without-ending"),
+        pytest.param("agent/codex.txt", [_MCP_START, _TURN, _ANSWER, _DONE], True, id="error-before-first-turn"),
+        pytest.param("agent/codex.txt", [_MCP_START, _DONE], True, id="error-then-done-without-turn-start"),
+        pytest.param("codex.txt", [_TURN, _ANSWER, _DONE, _RECONNECT], True, id="error-after-completed-turn"),
+        pytest.param("codex.txt", [_TURN, _DONE, _RECONNECT, _TURN, _DONE], True, id="error-between-turns"),
+        pytest.param("codex.txt", [_TURN, _DONE, _RECONNECT, _DONE], True, id="error-then-second-done-event"),
+        pytest.param(
+            "agent/codex.txt", [_TURN, _RECONNECT, _DONE, _TURN, _RECONNECT], True, id="error-after-last-turn"
+        ),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _FAILED, _DONE], True, id="failed-turn-then-done-event"),
+        pytest.param(
+            "agent/codex.txt",
+            [_TURN, _RECONNECT, _FAILED, _TURN, _ANSWER, _DONE],
+            True,
+            id="failed-turn-then-next-done",
+        ),
+        pytest.param("agent/codex.txt", [_TURN, _FAILED_401], False, id="turn-failed-is-not-an-error-event"),
+        pytest.param(
+            "agent/codex.txt", [_TURN, _RECONNECT, _DONE, _TURN, _FAILED], False, id="done-then-bare-turn-failed"
+        ),
+        pytest.param("agent/codex.txt", [_TURN, {**_RECONNECT, "type": "ERROR"}], True, id="event-type-case"),
+        pytest.param("agent/codex.txt", [_TURN, _RECONNECT, _QUOTED_DONE], True, id="quoted-turn-completed"),
+        pytest.param("agent/opencode.txt", [_TURN, _RECONNECT, _DONE], True, id="only-codex-logs-recover"),
+        pytest.param("agent/opencode.txt", [_RECONNECT, "1" * 5000, "[" * 200000], True, id="unreadable-lines"),
+    ],
+)
+def test_codex_error_event_invalidates_a_trial_unless_its_own_turn_completes(
+    tmp_path: Path, log_name: str, events: list[dict[str, object] | str], failed: bool
+) -> None:
+    trial_dir = tmp_path / "case-001__attempt"
+    _write_codex_log(trial_dir / log_name, *events)
+
+    reason = _agent_runtime_failure_reason(trial_dir)
+
+    assert bool(reason) is failed
+    assert not failed or "Unauthorized" in reason
+
+
+@pytest.mark.parametrize("exception_type", [None, "AgentAuthenticationError"])
+def test_recovered_codex_reconnect_keeps_a_scored_trial_unless_harbor_recorded_a_failure(
+    tmp_path: Path, exception_type: str | None
+) -> None:
+    jobs_dir = tmp_path / "jobs"
+    job_dir = jobs_dir / "demo-codex-with"
+    trial_name = _write_actual_harbor_022_result(job_dir, reward=1.0, exception_type=exception_type)
+    _write_codex_log(job_dir / trial_name / "agent" / "codex.txt", _TURN, _RECONNECT, _ANSWER, _DONE)
+
+    results = collect_harbor_results(
+        skill_name="demo",
+        agents=["codex"],
+        output_dir=tmp_path / "results",
+        jobs_dir=jobs_dir,
+        skip_baseline=True,
+        expected_cases=1,
+        expected_case_ids=["case-001"],
+        expected_trials=1,
+    )
+
+    codex = results["agents"]["codex"]
+    scored = exception_type is None
+    assert results["execution_status"] == ("succeeded" if scored else "failed")
+    assert codex["num_trials_with"] == int(scored)
+    failures = codex["agent_runtime_failures"]["with_skill"]
+    assert [failure["trial"] for failure in failures] == ([] if scored else [trial_name])
 
 
 def test_agent_timeout_invalidates_reward_and_is_reported_as_trial_failure(tmp_path: Path) -> None:
@@ -1326,7 +1425,132 @@ def test_harbor_022_multistep_result_without_root_aggregate_is_not_reconstructed
     assert "statistics account for 0/1 completed trials" in " ".join(condition["execution_errors"])
 
 
-def test_job_statistics_failure_names_the_recorded_step_exception(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("exception_stats", "expected_scored"),
+    [("native", 1), ("named-sibling", 0), ("malformed", 0), ("versioned-count-only", 0), ("legacy-count-only", 1)],
+)
+def test_step_only_error_keeps_only_verified_sibling_evidence(
+    tmp_path: Path, exception_stats: str, expected_scored: int
+) -> None:
+    from harbor.models.job.result import JobResult, JobStats
+    from harbor.models.trial.result import TrialResult
+
+    jobs_dir = tmp_path / "jobs"
+    job_dir = jobs_dir / "demo-opencode-with"
+    good = _write_actual_harbor_022_result(job_dir, reward=1.0)
+    failed = _write_actual_harbor_022_result(
+        job_dir,
+        case_id="case-002",
+        reward=1.0,
+        step_rewards=(1.0, 1.0),
+        step_exception_type="VerifierOutputParseError",
+    )
+    trial_results = [
+        TrialResult.model_validate_json((job_dir / name / "result.json").read_text(encoding="utf-8"))
+        for name in (good, failed)
+    ]
+    failed_trial = trial_results[1]
+    step_results = failed_trial.step_results
+    assert step_results is not None
+    first_exception = step_results[0].exception_info
+    assert first_exception is not None
+    step_results[1].exception_info = first_exception.model_copy(update={"exception_type": "VerifierTimeoutError"})
+    (job_dir / failed / "result.json").write_text(failed_trial.model_dump_json(indent=2), encoding="utf-8")
+    job_file = job_dir / "result.json"
+    job = JobResult.model_validate_json(job_file.read_text(encoding="utf-8"))
+    job.n_total_trials = 2
+    job.stats = JobStats.from_trial_results(trial_results, n_total_trials=2)
+    job.trial_results = trial_results
+    payload = job.model_dump(mode="json")
+    if exception_stats == "legacy-count-only":
+        payload.pop("schema_version")
+    for eval_stats in payload["stats"]["evals"].values():
+        if exception_stats == "named-sibling":
+            eval_stats["exception_stats"] = {"VerifierOutputParseError": [good]}
+        elif exception_stats == "malformed":
+            eval_stats["exception_stats"] = {"VerifierOutputParseError": failed}
+        elif exception_stats.endswith("count-only"):
+            eval_stats["exception_stats"] = {}
+    job_file.write_text(json.dumps(payload), encoding="utf-8")
+    assert job.stats.n_errored_trials == 1
+    assert failed_trial.exception_info is None
+    assert failed_trial.verifier_result.rewards == {"overall": 1.0}
+    assert not failed_trial.reward_valid
+
+    output_dir = tmp_path / "results"
+    results = collect_harbor_results(
+        skill_name="demo",
+        agents=["opencode"],
+        output_dir=output_dir,
+        jobs_dir=jobs_dir,
+        skip_baseline=True,
+        expected_case_ids=["case-001", "case-002"],
+        expected_trials=2,
+    )
+
+    assert results["execution_status"] == "failed"
+    assert (results["scored_attempts"], results["expected_attempts"]) == (expected_scored, 2)
+    agent = results["agents"]["opencode"]
+    assert agent["overall_with_skill"] is None
+    assert agent["trial_failures"]["with_skill"] == [
+        {"trial": failed, "reason": "Constituent step step-1: VerifierOutputParseError: provider step operation failed"}
+    ]
+    trial_dir = output_dir / "opencode" / "with-skill" / "trials"
+    good_reward = trial_dir / good / "reward.json"
+    assert good_reward.is_file() is bool(expected_scored)
+    if expected_scored:
+        assert json.loads(good_reward.read_text(encoding="utf-8"))["overall"] == 1.0
+    assert not (trial_dir / failed / "reward.json").exists()
+    skill_path = tmp_path / "demo"
+    skill_path.mkdir()
+    report = render_agent_eval_html_report(skill_path, output_dir, use_llm_judge=False)
+    html = report.read_text(encoding="utf-8")
+    assert "VerifierOutputParseError" in html
+    assert f"Scored attempt coverage is {expected_scored}/2" in html
+    assert "_trial_root_name" not in json.dumps(results)
+    assert "_trial_root_name" not in html
+
+
+@pytest.mark.parametrize("root_exception_in_result", [False, True])
+def test_trial_root_exception_remains_ahead_of_earlier_step_errors(
+    tmp_path: Path, root_exception_in_result: bool
+) -> None:
+    job_dir = tmp_path / "jobs" / "demo-opencode-with"
+    trial_name = _write_actual_harbor_022_result(
+        job_dir,
+        exception_type="DownloadVerifierDirError" if root_exception_in_result else None,
+        step_rewards=(1.0,),
+        step_exception_type="VerifierOutputParseError",
+    )
+    root_error = "EnvironmentStopError: terminal cleanup failed"
+    (job_dir / trial_name / "exception.txt").write_text(
+        f"Traceback (most recent call last):\n{root_error}\n", encoding="utf-8"
+    )
+
+    results = collect_harbor_results(
+        skill_name="demo",
+        agents=["opencode"],
+        output_dir=tmp_path / "results",
+        jobs_dir=job_dir.parent,
+        skip_baseline=True,
+        expected_case_ids=["case-001"],
+        expected_trials=1,
+    )
+
+    expected_reason = (
+        "DownloadVerifierDirError: provider operation failed"
+        if root_exception_in_result
+        else f"HarborTrialError: {root_error}"
+    )
+    assert results["agents"]["opencode"]["trial_failures"]["with_skill"] == [
+        {"trial": trial_name, "reason": expected_reason}
+    ]
+    assert results["execution_status"] == "failed"
+    assert results["scored_attempts"] == 0
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "pre-0.27"])
+def test_job_statistics_failure_names_the_recorded_step_exception(tmp_path: Path, legacy: bool) -> None:
     jobs_dir = tmp_path / "jobs"
     job_dir = jobs_dir / "demo-opencode-with"
     trial_name = _write_actual_harbor_022_result(
@@ -1335,6 +1559,18 @@ def test_job_statistics_failure_names_the_recorded_step_exception(tmp_path: Path
         step_rewards=(1.0,),
         step_exception_type="VerifierOutputParseError",
     )
+
+    if legacy:
+        # Earlier Harbor versions tracked a step-only failure in the trial
+        # document, but did not count it as a native aggregate job error.
+        job_file = job_dir / "result.json"
+        job = json.loads(job_file.read_text(encoding="utf-8"))
+        job.pop("schema_version", None)
+        job["stats"]["n_errored_trials"] = 0
+        for stats in job["stats"]["evals"].values():
+            stats["n_errors"] = 0
+            stats["exception_stats"] = {}
+        job_file.write_text(json.dumps(job), encoding="utf-8")
 
     results = collect_harbor_results(
         skill_name="demo",
@@ -1351,10 +1587,10 @@ def test_job_statistics_failure_names_the_recorded_step_exception(tmp_path: Path
     errors = " ".join(condition["execution_errors"])
     assert results["execution_status"] == "failed"
     assert condition["scored_attempts"] == 0
-    assert (
-        "statistics account for 0/1 completed trials; "
-        f"trial {trial_name} recorded VerifierOutputParseError: provider step operation failed"
-    ) in errors
+    assert "VerifierOutputParseError: provider step operation failed" in errors
+    expected = "statistics account for 0/1 completed trials" if legacy else "1 errored"
+    assert expected in errors
+    assert trial_name in errors
 
 
 def test_harbor_022_complete_envelope_accepts_final_reward_strategy(tmp_path: Path) -> None:

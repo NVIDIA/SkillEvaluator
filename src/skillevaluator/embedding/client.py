@@ -186,6 +186,12 @@ class EmbeddingClient:
             client_kwargs["http_client"] = self._http_client
         if self._timeout is not None:
             client_kwargs["timeout"] = self._timeout
+        if config.provider == "aimlapi":
+            from openai import Omit
+
+            # Omitted as custom headers so copies made with with_options(),
+            # which read the two variables again, keep them off as well.
+            client_kwargs["default_headers"] = {"OpenAI-Organization": Omit(), "OpenAI-Project": Omit()}
         client = OpenAI(**client_kwargs)
         if config.provider == "aimlapi":
             # The SDK reads OPENAI_ORG_ID and OPENAI_PROJECT_ID from the

@@ -184,12 +184,22 @@ def test_aimlapi_requests_carry_no_openai_organization_or_project(monkeypatch) -
     monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
     monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
 
-    LLMClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0).chat(
-        [{"role": "user", "content": "hi"}]
+    llm = LLMClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0)
+    llm.chat([{"role": "user", "content": "hi"}])
+    embedder = EmbeddingClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0)
+    embedder.embed(["hi"])
+    # SDK copies read OPENAI_ORG_ID and OPENAI_PROJECT_ID again.
+    llm._get_client().with_options(timeout=5).chat.completions.create(
+        model="openai/gpt-6.1-sol", messages=[{"role": "user", "content": "hi"}]
     )
-    EmbeddingClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0).embed(["hi"])
+    embedder._get_client().with_options(timeout=5).embeddings.create(model="text-embedding-3-small", input=["hi"])
 
-    assert [request.url.path for request in requests] == ["/v1/chat/completions", "/v1/embeddings"]
+    assert [request.url.path for request in requests] == [
+        "/v1/chat/completions",
+        "/v1/embeddings",
+        "/v1/chat/completions",
+        "/v1/embeddings",
+    ]
     for request in requests:
         assert request.url.host == "api.aimlapi.com"
         names = {name.lower() for name in request.headers}

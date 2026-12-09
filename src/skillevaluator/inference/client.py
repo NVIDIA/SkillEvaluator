@@ -856,6 +856,12 @@ class LLMClient:
             client_kwargs["timeout"] = self._timeout
         if config.provider == "openai-compatible" and config.extra_headers:
             client_kwargs["default_headers"] = config.extra_headers_dict()
+        if config.provider == "aimlapi":
+            from openai import Omit
+
+            # Omitted as custom headers so copies made with with_options(),
+            # which read the two variables again, keep them off as well.
+            client_kwargs["default_headers"] = {"OpenAI-Organization": Omit(), "OpenAI-Project": Omit()}
         client = OpenAI(**client_kwargs)
         if config.provider == "aimlapi":
             # The SDK reads OPENAI_ORG_ID and OPENAI_PROJECT_ID from the

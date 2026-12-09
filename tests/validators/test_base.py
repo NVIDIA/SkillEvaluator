@@ -4,6 +4,7 @@
 """Tests for the refactored ValidatorBase class."""
 
 import contextlib
+import copy
 import os
 from pathlib import Path
 
@@ -389,10 +390,13 @@ class TestValidatorBase:
         assert result.independent_errors() == ([stop] if stopped else [])
         assert result.incomplete_scans == (["catalog traversal"] if stopped else [])
         assert result.gate_failures == []
-        # The default console names the unchecked skill on its own row, with the flag only where it exists.
-        shown = ["".join(text for text, _ in row.segments) for row in summarize_tier1([result])[1]]
-        assert ("check stopped in skill-a; 1 more skill(s) not checked: skill-b." in shown) is stopped
-        assert ("→ check every skill: --continue-on-failure" in shown) is (stopped and continue_on_failure is False)
+        # The default console names the unchecked skill on one row for checks that stopped alike, and gives the
+        # flag once, only where it exists.
+        pii, unicode = copy.deepcopy(result), copy.deepcopy(result)
+        pii.validator_name, unicode.validator_name = "PII Scan", "Unicode Smuggling Detection"
+        shown = ["".join(text for text, _ in row.segments) for row in summarize_tier1([pii, unicode])[1]]
+        assert shown.count("pii, unicode stopped in skill-a; 1 more skill(s) not checked: skill-b.") == stopped
+        assert shown.count("→ check every skill: --continue-on-failure") == (stopped and continue_on_failure is False)
         # A policy that lowers the CRITICAL leaves the unchecked skill failing the result, and names it.
         (overlaid,) = apply_policy([result], ValidationPolicy(severity_overrides={"SECURITY.*": Severity.LOW}))
         assert overlaid.passed is not stopped
@@ -458,9 +462,13 @@ class TestValidatorBase:
         busy = ValidationResult(validator_name="Security Scan")
         for number in (1, 2, 3):
             busy.add_finding(Finding("SECURITY", Severity.HIGH, "busy", str(number), file_path="SKILL.md"))
+        result.validator_name = "Unicode Smuggling Detection"
+        result.add_error("Another error")
         rows = summarize_tier1([busy, result])[1]
         unchecked = ["".join(text for text, _ in row.segments) for row in rows if row.label == "unchecked"]
-        assert unchecked == (["check stopped in " + stop.split(" in ", 1)[1]] if stop else [])
+        assert unchecked == (["unicode stopped in " + stop.split(" in ", 1)[1]] if stop else [])
+        labels = [row.label for row in rows]
+        assert not stop or labels.index("unchecked") < labels.index("what to fix")
 
     @pytest.mark.parametrize("failing_neighbor", [False, True])
     def test_validate_folder_or_skill_keeps_advisories_of_passing_skills(self, tmp_path, failing_neighbor):

@@ -1250,10 +1250,13 @@ def summarize_tier1(
     if user_skipped:
         names = ", ".join(dict.fromkeys(_short_name(r.validator_name) for r in user_skipped))
         rows.append(TierRow("skipped", [(names, MUTED), ("  with --skip, not checked", FAINT)]))
-    # The skills a failed check's folder walk did not reach, on a row the capped "what to fix" list cannot hide.
-    for stop in (item for r in broken for item in traversal_stop_fixes(r, _short_name(r.validator_name))):
-        rows.append(TierRow("unchecked", [(f"{stop.where} {stop.problem}", TEXT)], fit="wrap"))
-        rows += [TierRow("", [("→ ", AMBER), (action, MUTED)], fit="wrap") for action in stop.actions]
+    # The skills a failed check's folder walk did not reach, on rows the capped "what to fix" list cannot hide.
+    stops = [stop for r in broken for stop in traversal_stop_fixes(r, _short_name(r.validator_name))]
+    for problem in dict.fromkeys(stop.problem for stop in stops):  # checks that stopped alike share a row
+        text = f"{', '.join(dict.fromkeys(s.where for s in stops if s.problem == problem))} {problem}"
+        rows.append(TierRow("unchecked", [(_bounded_console_line(text, limit=_FIX_TEXT_LIMIT), TEXT)], fit="wrap"))
+    actions = dict.fromkeys(action for stop in stops for action in stop.actions)
+    rows += [TierRow("", [("→ ", AMBER), (action, MUTED)], fit="wrap") for action in actions]
     if not_applicable:
         # A check key names every member of that check, so use it only when no other member ran; otherwise
         # the row would list a check that the ticker marks as passed or failed.

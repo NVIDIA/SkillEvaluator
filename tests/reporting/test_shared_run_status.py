@@ -258,6 +258,22 @@ def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_loa
     report["results"][0]["status"] = "failed"
     with pytest.raises(RetainedReportError, match="Result status contradicts evidence"):
         retained_results(report)
+    # The allowance stays narrow: an inconclusive run recorded as passed is still rejected.
+    inconclusive = copy.deepcopy(report)
+    inconclusive["results"][0]["status"] = "passed"
+    tier3 = inconclusive["results"][0]["tier3"]
+    tier3["verdict"] = tier3["summary"]["verdict"] = "inconclusive"
+    with pytest.raises(RetainedReportError, match="Result status contradicts evidence"):
+        retained_results(inconclusive)
+    if blocking:
+        # So is an overall status edited to passed in an older report, or to failed in a new one.
+        older = copy.deepcopy(report)
+        older["results"][0]["status"] = older["overall_status"] = "passed"
+        current = json.loads(JSONReporter().render_all([result]))
+        current["overall_status"] = "failed"
+        for edited in (older, current):
+            with pytest.raises(RetainedReportError, match="Overall status contradicts retained results"):
+                retained_results(edited)
 
 
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():

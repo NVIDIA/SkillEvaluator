@@ -11,7 +11,7 @@ import pytest
 from skillevaluator.tier3 import plugin_evidence as evidence
 from skillevaluator.tier3.plugin_comparisons import ComparisonOptions, ComparisonRuntime
 from skillevaluator.tier3.plugin_trace_artifacts import TrialTraceArtifacts
-from test_harbor_timeout_recovery import collect, native_attempt
+from test_harbor_timeout_recovery import collect, native_attempt, write_agent_log
 
 
 def _attempt(root, ordinal, *, timeout=False, error_type=None, reward=1.0):
@@ -103,5 +103,27 @@ def test_private_statistics_recover_a_transient_failure_only_when_the_case_passe
     result = collect(tmp_path, failed, *later)
     stats, _records = _runtime(tmp_path, result)
     # The collector and the private statistics agree: a lost attempt of a case that never passes is not recovered.
+    assert (result["agents"]["opencode"]["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered
+    assert (stats["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered
+
+
+@pytest.mark.parametrize(
+    ("log", "recovered"),
+    [
+        ("API Error: 429 rate limit exceeded", True),
+        ("AuthenticationError: credentials rejected", False),
+        ('{"type":"error","error":"API Error: 401 authentication_error"}', False),
+    ],
+    ids=["rate-limit", "credentials-rejected", "401-error-event"],
+)
+def test_private_statistics_recover_a_transient_failure_only_when_its_log_names_no_lasting_reason(
+    tmp_path, log, recovered
+):
+    attempts = tmp_path / "attempts"
+    failed = _attempt(attempts, 1, error_type="ApiRateLimitError")
+    later = _attempt(attempts, 2)
+    write_agent_log(failed, "opencode.txt", log)
+    result = collect(tmp_path, failed, later)
+    stats, _records = _runtime(tmp_path, result)
     assert (result["agents"]["opencode"]["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered
     assert (stats["conditions"]["with_skill"]["execution_status"] == "succeeded") is recovered

@@ -15,7 +15,10 @@ All notable changes to SkillEvaluator are documented in this file.
   Skill lookup is bounded by the project root (the pytest rootdir/working
   directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
   manifests are ignored. A directory scan does not follow symlinks or enter
-  folders the hooks skip, and warns about each skill it leaves out that way.
+  folders the hooks skip, and warns about each linked skill and each skill
+  under an `evals`, `results` or `versions` folder that it leaves out.
+  Dependency and VCS folders such as `.venv` and `node_modules` are skipped
+  without a warning.
   A missing path or a path with no skills under it is a usage error (exit 4).
   `skillevaluator_paths` adds skill items only to a run that names no test
   paths or node ids; a targeted run or CI shard needs `--skillevaluator`.

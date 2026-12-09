@@ -13,7 +13,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE, SCAN_EXCLUDED_DIRS, SKILL_MANIFEST_VARIANTS
+from skillevaluator.constants import (
+    QUALITY_DEFAULT_MIN_SCORE,
+    SCAN_ARTIFACT_DIRS,
+    SCAN_EXCLUDED_DIRS,
+    SKILL_MANIFEST_VARIANTS,
+)
 from skillevaluator.precommit import (
     CHECK_LINT_SCRIPTS,
     CHECKS,
@@ -37,6 +42,9 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
     each skill that rule leaves out: a link to a skill directory or manifest,
     and a skill under an excluded folder that is not some skill's own fixture
     folder (``alpha/evals/`` belongs to ``alpha``; ``skills/evals/x`` is skipped).
+    Only ``SCAN_ARTIFACT_DIRS`` folders are reported, since those are where a
+    user keeps skills; dependency, cache and VCS folders (``.venv``,
+    ``node_modules``, ``.git``, ``__pycache__``) are skipped without a walk.
     """
     found: list[Path] = []
     links: list[Path] = []
@@ -56,7 +64,7 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
                     continue
                 if entry.is_dir():
                     if entry.name in SCAN_EXCLUDED_DIRS:
-                        if not inside_skill:
+                        if not inside_skill and entry.name in SCAN_ARTIFACT_DIRS:
                             excluded.append(entry)
                         continue
                     pending.append((entry, inside_skill or _has_skill_manifest(entry)))

@@ -403,6 +403,25 @@ def test_directory_scan_warns_about_linked_and_excluded_skills(pytester: pytest.
     )
 
 
+@pytest.mark.parametrize("folder", [".venv", "node_modules", ".git", "__pycache__"])
+def test_skipped_skills_does_not_report_dependency_or_vcs_folders(tmp_path: Path, folder: str) -> None:
+    # A wheel install in an in-tree .venv ships the reference skills; they are not the user's skills.
+    _write_skill(tmp_path, "good-skill")
+    _write_skill(tmp_path / folder / "lib" / "site-packages", "bundled", body=_BROKEN_SKILL_MD)
+
+    assert skipped_skills([tmp_path], cwd=tmp_path) == []
+    assert skill_roots_from_paths([tmp_path], cwd=tmp_path) == [tmp_path / "good-skill"]
+
+
+def test_directory_scan_does_not_warn_about_a_venv_under_filterwarnings_error(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "good-skill")
+    _write_skill(pytester.path / ".venv" / "lib" / "site-packages", "bundled", body=_BROKEN_SKILL_MD)
+
+    result = _run(pytester, "--skillevaluator", ".", "-W", "error", "-v")
+
+    result.assert_outcomes(passed=1)
+
+
 def test_skipped_skills_ignores_a_skills_own_fixture_folder(tmp_path: Path) -> None:
     skills = _mixed_skill_folder(tmp_path)
     alpha = _write_skill(skills, "alpha")

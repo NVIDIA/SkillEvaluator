@@ -289,8 +289,11 @@ scanned for skill roots: a directory that contains `SKILL.md`, or a lowercase
 `.versions/`, and the other folders the hooks skip are not separate skills.
 The scan does not follow symlinks either; pass a linked skill's path to check
 it. Each skill the scan leaves out this way, a linked skill or a skill under
-an excluded folder that is not another skill's fixture folder, is reported as
-a `PytestWarning`, so a skipped skill does not look like a passed one.
+an `evals`, `results` or `versions` folder (or its dot form) that is not
+another skill's fixture folder, is reported as a `PytestWarning`, so a skipped
+skill does not look like a passed one. Dependency and VCS folders (`.venv`,
+`node_modules`, `.git`, `__pycache__`) are skipped without a warning and are
+not walked.
 The item id is `skill::<name>`, using the skill directory name. Two skills
 that share a directory name get distinct ids.
 

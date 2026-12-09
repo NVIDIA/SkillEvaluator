@@ -11,9 +11,9 @@ provider is set. `AIMLAPI_API_KEY` is never auto-selected; it needs
 | `nv_build` | `NVIDIA_API_KEY` | One key covers Tier 1 LLM, Tier 2 embeddings, and Tier 3 agents in `docker`, `kata`, `local`; default agent `opencode` |
 | `openai` | `OPENAI_API_KEY` | Default agent `codex` |
 | `anthropic` | `ANTHROPIC_API_KEY` | Default agent `claude-code`; Tier 2 needs a separate embedding provider |
-| `bedrock` | AWS credential chain, `AWS_REGION` | Tier 2 needs a separate embedding provider |
-| `aimlapi` | `AIMLAPI_API_KEY` | Fixed AI/ML API endpoint; Tier 1 LLM, Tier 2 embeddings; no Tier 3 agents (use `openai-compatible` for Tier 3) |
-| `openai-compatible` | `SKILL_EVAL_LLM_BASE_URL`, `SKILL_EVAL_LLM_API_KEY` | Any gateway; override models whose catalog IDs differ |
+| `bedrock` | AWS credential chain, `AWS_REGION` | Default agent `claude-code`; Tier 2 needs a separate embedding provider |
+| `aimlapi` | `AIMLAPI_API_KEY` | Fixed AI/ML API endpoint; Tier 1 LLM, Tier 2 embeddings; no Tier 3 agents (use `openai-compatible` for Tier 3 agents) |
+| `openai-compatible` | `SKILL_EVAL_LLM_BASE_URL`, `SKILL_EVAL_LLM_API_KEY` | Default agent `codex`; any gateway; override models whose catalog IDs differ |
 
 Overrides: `SKILL_EVAL_LLM_MODEL` (evaluator and judge),
 `LLM_JUDGE_MODEL` (judge only), `SKILL_EVAL_EMBEDDING_MODEL`,

@@ -13,9 +13,10 @@ import pytest
 from tests.statistics_run_fixtures import AGENT, CASES, SKILL, Trial, collect, graded_baseline, uniform
 
 from skillevaluator.tier3.harbor.collector import collect_harbor_results
+from skillevaluator.tier3.harbor.stats import RUN_STATISTICS_FIELDS
 
 # The blocks a skill run adds to each agent's results.
-FIELDS = ("lift_uncertainty", "reliability")
+FIELDS = RUN_STATISTICS_FIELDS
 
 
 def _agent(collected: dict[str, Any]) -> dict[str, Any]:
@@ -149,6 +150,7 @@ def test_a_never_activated_skill_has_no_interval_but_keeps_reliability(tmp_path:
     assert agent["skill_activation"]["status"] == "never_activated"
     assert agent["lift"] == {}
     assert agent["lift_uncertainty"] == {"effectiveness": None}
+    assert agent["power_planning"] is None
     assert agent["reliability"]["with_skill"]["pass_hat_k"] == 1.0
 
 
@@ -160,6 +162,7 @@ def test_a_failed_arm_has_no_interval_or_reliability(tmp_path: Path) -> None:
     agent = _agent(collected)
     assert agent["execution_status"] == "failed"
     assert agent["lift_uncertainty"] == {"effectiveness": None}
+    assert agent["power_planning"] is None
     assert agent["reliability"] == {}
 
 
@@ -176,4 +179,5 @@ def test_stop_on_pass_with_uneven_attempts_has_no_interval_to_disagree_with_the_
     assert agent["execution_status"] == "succeeded"
     assert agent["lift"]["overall"]["delta"] > 0
     assert agent["lift_uncertainty"] == {"effectiveness": None}
+    assert agent["power_planning"] is None
     assert agent["reliability"]["with_skill"]["pass_hat_k"] is None

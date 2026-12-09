@@ -135,6 +135,7 @@ class EfficiencyConfig(TypedDict):
     token_budget: TokenBudgetRule
     line_repetition: LineRepetitionRule
     action_verbs: SectionTermsRule
+    list_format: HeadingsRule
     buzzwords: TermsRule
     reference_names: ReferenceNameRule
 
@@ -363,6 +364,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "token_budget": {"max_tokens": _validate_positive_int},
         "line_repetition": {"min_unique_ratio": _validate_ratio},
         "action_verbs": {**_TERMS, "headings": _validate_headings},
+        "list_format": {"headings": _validate_headings},
         "buzzwords": _TERMS,
         "reference_names": {
             "terms": partial(_validate_entries, matching="casefold"),

@@ -1885,6 +1885,94 @@ class TestEfficiencyLineRepetitionConfig:
         assert scores[1] == scores[0] + 10
 
 
+def _write_prose_skill(
+    tmp_path: Path, heading: str = "## Instructions", body: str = "Run the parser on the log file."
+) -> Path:
+    skill_dir = tmp_path / "prose-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: prose-skill\ndescription: Use for parsing application logs\n---\n\n"
+        f"# Prose Skill\n\n{heading}\n\n{body}\n",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+def _list_format_issues(result, text: str = "not in list format") -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _list_format_finding_ids(result, text: str = "not in list format") -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+class TestEfficiencyListFormatConfig:
+    @pytest.mark.parametrize("heading", ["## Instructions", "## Usage", "## Инструкции", "## 使用说明"])
+    def test_packaged_rule_fires_for_prose_and_not_for_a_list(self, tmp_path: Path, heading: str):
+        prose = _validate_with(_write_prose_skill(tmp_path / "prose", heading), tmp_path)
+        listed = _validate_with(_write_prose_skill(tmp_path / "list", heading, "- Run the parser"), tmp_path)
+
+        (issue,) = _list_format_issues(prose)
+        assert issue["message"] == "Instructions not in list format"
+        assert issue["suggestion"] == "Use bullet points or numbered steps for clarity"
+        assert issue["deduction"] == 5
+        assert issue["severity"] == "info"
+        assert _list_format_issues(listed) == []
+
+    @pytest.mark.parametrize("heading", ["## Instructions", "## 使用说明"])
+    def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path, heading: str):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_write_prose_skill(tmp_path, heading), tmp_path)
+
+        assert _list_format_finding_ids(result) == ["SEF-e31ec0572821fe905e9d"]
+
+    def test_custom_headings_move_the_rule_in_both_directions(self, tmp_path: Path):
+        config = 'efficiency:\n  list_format:\n    headings: ["## Steps"]\n'
+
+        added = _validate_with(_write_prose_skill(tmp_path / "steps", "## Steps"), tmp_path, config)
+        dropped = _validate_with(_write_prose_skill(tmp_path / "instructions"), tmp_path, config)
+
+        assert len(_list_format_issues(added)) == 1
+        assert _list_format_issues(dropped) == []
+
+    def test_custom_action_verb_headings_do_not_change_the_list_format_rule(self, tmp_path: Path):
+        skill_dir = _write_prose_skill(tmp_path)
+        default = _validate_with(skill_dir, tmp_path)
+
+        custom = _validate_with(skill_dir, tmp_path, 'efficiency:\n  action_verbs:\n    headings: ["## Steps"]\n')
+
+        assert _list_format_issues(custom) == _list_format_issues(default)
+        assert _list_format_finding_ids(custom) == ["SEF-e31ec0572821fe905e9d"]
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  list_format:\n    points: 4\n"
+            "    message: Instructions are prose\n    suggestion: Number the steps\n"
+        )
+
+        result = _validate_with(_write_prose_skill(tmp_path), tmp_path, config)
+
+        (issue,) = _list_format_issues(result, "Instructions are prose")
+        assert issue["message"] == "Instructions are prose"
+        assert issue["suggestion"] == "Number the steps"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_prose_skill(tmp_path)
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  list_format:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            return [finding.message for finding in result.findings if "not in list format" not in finding.message]
+
+        assert _list_format_issues(disabled) == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 5
+
+
 def _write_described_skill(tmp_path: Path, description: str) -> Path:
     skill_dir = tmp_path / "described-skill"
     skill_dir.mkdir(parents=True)

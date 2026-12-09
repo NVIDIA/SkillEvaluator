@@ -112,6 +112,13 @@ efficiency:
             использовать, вызвать, запустить, выполнить, передать, установить, добавить, обновить,
             запускай, запускайте, выполняй, выполняйте, открой, откройте, открыть,
             使用, 调用, 运行, 执行, 传入, 设置, 添加, 标记, 更新, 保留, 調用, 運行, 執行, 傳入, 設置, 標記, 新增]
+  # The first configured heading that appears, in list order, holds instructions that use no
+  # Markdown list. The headings are separate from action_verbs.headings.
+  list_format:
+    points: 5
+    message: "Instructions not in list format"
+    suggestion: "Use bullet points or numbered steps for clarity"
+    headings: ["## Instructions", "## Usage", "## Инструкции", "## Использование", "## 使用说明", "## 使用說明", "## 用法", "## 使用方法"]
   # SKILL.md contains one of the terms (whole word, any case).
   buzzwords:
     points: 5

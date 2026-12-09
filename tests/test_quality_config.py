@@ -755,6 +755,91 @@ def test_quality_config_rejects_invalid_line_repetition(tmp_path: Path, body: st
         load_quality_config(_write_config(tmp_path, body))
 
 
+PACKAGED_LIST_FORMAT = {
+    "points": 5,
+    "message": "Instructions not in list format",
+    "suggestion": "Use bullet points or numbered steps for clarity",
+    "headings": [
+        "## Instructions",
+        "## Usage",
+        "## Инструкции",
+        "## Использование",
+        "## 使用说明",
+        "## 使用說明",
+        "## 用法",
+        "## 使用方法",
+    ],
+}
+
+
+def test_packaged_list_format_matches_former_hard_coded_values() -> None:
+    efficiency = load_quality_config()["efficiency"]
+
+    assert efficiency["list_format"] == PACKAGED_LIST_FORMAT
+    assert type(efficiency["list_format"]["points"]) is int
+    # The rule used the packaged action-verb headings before it had its own.
+    assert efficiency["list_format"]["headings"] == efficiency["action_verbs"]["headings"]
+
+
+def test_custom_file_with_only_list_format_headings_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text('efficiency:\n  list_format:\n    headings: ["## Steps"]\n', encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "list_format": {**PACKAGED_LIST_FORMAT, "headings": ["## Steps"]},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+def test_custom_action_verb_headings_leave_list_format_on_the_packaged_headings(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text('efficiency:\n  action_verbs:\n    headings: ["## Steps"]\n', encoding="utf-8")
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"]["action_verbs"]["headings"] == ["## Steps"]
+    assert config["efficiency"]["list_format"] == PACKAGED_LIST_FORMAT
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  list_format: 5\n", r"efficiency\.list_format must be a mapping"),
+        (
+            "efficiency:\n  list_format:\n    markers: ['- ']\n",
+            r"unknown key\(s\) in efficiency\.list_format: markers "
+            r"\(allowed: headings, message, points, suggestion\)",
+        ),
+        ("efficiency:\n  list_format:\n    points: -5\n", r"\.points must be a non-negative"),
+        (
+            "efficiency:\n  list_format:\n    headings: []\n",
+            r"efficiency\.list_format\.headings must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  list_format:\n    headings: '## Steps'\n",
+            r"efficiency\.list_format\.headings must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  list_format:\n    headings: [Steps]\n",
+            r"efficiency\.list_format\.headings\[0\] must be a single ATX Markdown heading",
+        ),
+        (
+            "efficiency:\n  list_format:\n    headings: ['## Steps', '##   Steps']\n",
+            r"duplicate entry '## Steps' in efficiency\.list_format\.headings",
+        ),
+    ],
+)
+def test_quality_config_rejects_invalid_list_format(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
 PACKAGED_DESCRIPTION_TOO_SHORT = {
     "points": 20,
     "message": "Description too short (recommend 50-150 chars)",
@@ -1161,6 +1246,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "token_budget",
         "line_repetition",
         "action_verbs",
+        "list_format",
         "buzzwords",
         "reference_names",
     }

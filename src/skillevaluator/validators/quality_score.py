@@ -42,7 +42,6 @@ from skillevaluator.models.skill import XML_TAG_RE
 from skillevaluator.quality_config import (
     CodeErrorHandlingRule,
     TermsRule,
-    load_quality_config,
     load_quality_config_with_provenance,
 )
 from skillevaluator.utils.structured_data import (
@@ -279,8 +278,6 @@ class QualityScoreValidator(ValidatorBase):
     def __init__(self, min_score: int = QUALITY_DEFAULT_MIN_SCORE, quality_config: Path | None = None) -> None:
         self.min_score = min_score
         self.quality_config, self.quality_config_provenance = load_quality_config_with_provenance(quality_config)
-        packaged_config = load_quality_config() if quality_config is not None else self.quality_config
-        self._list_format_headings = packaged_config["efficiency"]["action_verbs"]["headings"]
 
     @property
     def name(self) -> str:
@@ -485,8 +482,11 @@ class QualityScoreValidator(ValidatorBase):
 
         instruction_headings = self.quality_config["efficiency"]["action_verbs"]["headings"]
         example_headings = self.quality_config["correctness"]["examples"]["headings"]
+        list_format = self.quality_config["efficiency"]["list_format"]
+        # Parse the list-format headings even when the rule is off, so the sections the other
+        # rules see do not depend on its points.
         sections, literal_sections = markdown_atx_sections(
-            content, (*instruction_headings, *self._list_format_headings, *example_headings)
+            content, (*instruction_headings, *list_format["headings"], *example_headings)
         )
         qs.has_instructions = any(heading in sections for heading in instruction_headings)
 
@@ -511,7 +511,7 @@ class QualityScoreValidator(ValidatorBase):
             return "", False
 
         instructions, _ = first_instruction_section(instruction_headings)
-        list_section = first_instruction_section(self._list_format_headings)
+        list_section = first_instruction_section(list_format["headings"]) if list_format["points"] else ("", False)
         self._check_correctness(qs, content, skill_path, frontmatter_data, sections)
         self._check_discoverability(qs, content, frontmatter_data)
         self._check_reliability(qs, content, skill_path)
@@ -960,7 +960,8 @@ class QualityScoreValidator(ValidatorBase):
         action_verbs = self.quality_config["efficiency"]["action_verbs"]
         if instructions:
             self._deduct_unless_any_term(dim, instructions, action_verbs, "warning")
-        # The fixed list-format check uses the packaged headings independently of action verbs.
+        # The list-format rule reads its own headings, independently of action verbs.
+        list_format = self.quality_config["efficiency"]["list_format"]
         list_instructions, is_markdown_section = list_section
         if list_instructions:
             uses_list = (
@@ -969,12 +970,7 @@ class QualityScoreValidator(ValidatorBase):
                 else any(marker in list_instructions for marker in ("- ", "1.", "* "))
             )
             if not uses_list:
-                dim.deduct(
-                    5,
-                    "info",
-                    "Instructions not in list format",
-                    "Use bullet points or numbered steps for clarity",
-                )
+                dim.deduct(list_format["points"], "info", list_format["message"], list_format["suggestion"])
 
         # Corporate buzzwords
         self._deduct_if_any_term(dim, content, self.quality_config["efficiency"]["buzzwords"], "info")

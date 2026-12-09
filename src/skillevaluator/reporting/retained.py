@@ -430,12 +430,14 @@ def retained_results(
         )
         if tier == 3 and result.passed:
             # Native Tier 3's boolean records completed execution; quality can
-            # still fail or be inconclusive after both arms produced scores.
+            # still fail or be inconclusive after both arms produced scores, and
+            # the run budget can leave planned attempts not run.
             agent = metadata.get("agent_eval") or {}
             quality_verdict = agent.get("verdict") or (agent.get("summary") or {}).get("verdict")
             verdict_consistent = verdict_consistent or (
                 agent.get("execution_status") == "succeeded"
-                and (expected_status, quality_verdict) in {("failed", "fail"), ("incomplete", "inconclusive")}
+                and (expected_status, quality_verdict)
+                in {("failed", "fail"), ("incomplete", "inconclusive"), ("incomplete", "incomplete")}
             )
         _require(verdict_consistent, "Result verdict contradicts evidence")
         results.append(result)

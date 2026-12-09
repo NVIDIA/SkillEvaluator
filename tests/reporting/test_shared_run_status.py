@@ -110,6 +110,15 @@ _REFERENCES = {"skillspector_reference_summary": {"affected_artifacts": 2, "refe
             1,
         ),
         (
+            "AGENT_EVAL",
+            {"agent_eval": {"verdict": "incomplete", "summary": {"verdict": "incomplete"}}},
+            False,
+            True,
+            "### ⚠️ INCOMPLETE AGENT_EVAL",
+            0,
+            1,
+        ),
+        (
             "QUALITY",
             {"quality_scores": {"grade": "B"}, "confirmed_failure": True},
             False,
@@ -121,7 +130,14 @@ _REFERENCES = {"skillspector_reference_summary": {"affected_artifacts": 2, "refe
         ("SECURITY", _REFERENCES, True, True, "### ❌ SECURITY", 1, 0),
         ("SECURITY", _REFERENCES, True, False, "### ❌ SECURITY", 1, 0),
     ],
-    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure", "blocking-finding", "blocking-no-details"],
+    ids=[
+        "tier3-fail",
+        "tier3-inconclusive",
+        "tier3-budget-incomplete",
+        "graded-confirmed-failure",
+        "blocking-finding",
+        "blocking-no-details",
+    ],
 )
 def test_markdown_reports_a_result_stored_as_passed_by_its_status(
     name, metadata, blocking, details, heading, failed, incomplete
@@ -169,6 +185,7 @@ def test_markdown_reports_a_result_stored_as_passed_by_its_status(
     [
         ("fail", "### ❌ AGENT_EVAL", ""),
         ("inconclusive", "### ⚠️ INCOMPLETE AGENT_EVAL", ""),
+        ("incomplete", "### ⚠️ INCOMPLETE AGENT_EVAL", ""),
         ("pass", "### ✅ AGENT_EVAL", "[OK] "),
     ],
 )

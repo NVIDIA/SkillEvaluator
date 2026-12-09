@@ -480,6 +480,11 @@ All notable changes to SkillEvaluator are documented in this file.
   `Error: number is outside the floating-point range` or
   `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
   instead, such as `inf celsius = inf fahrenheit`.
+- A Tier 3 run that the run budget stopped before all planned attempts ran is
+  incomplete, not passed, when both arms produced scores and it is stored as
+  passed. Markdown heads and counts it as incomplete, the HTML report no longer
+  counts it as passed, and its result `status` in the JSON report reads
+  `incomplete`. A failed run that the budget also stopped still reads as failed.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.

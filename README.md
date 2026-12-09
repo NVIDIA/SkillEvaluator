@@ -168,13 +168,14 @@ Eligible NVIDIA Developer Program members can use NVIDIA-hosted endpoints for
 python -m pip install "skillevaluator[all]"
 export SKILL_EVAL_LLM_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
+export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 skillevaluator validate ./my-skill
 ```
 
-Without `--tiers`, `validate` runs all three. The key covers embeddings and chat
-in Tier 2 and supported agents in Tier 3; add `--llm` for model checks in Tier 1.
-For uv or GitHub installations, use the matching [all-tier install](https://docs.nvidia.com/skills/skillevaluator/installation#all-tiers) instead of the pip command above. Tier 3 also
-needs Docker running; add `--tiers 1,2` to skip it. More in
+`validate` runs all three tiers. The embedding override is needed on PyPI 1.2.1.
+Add `--llm` for Tier 1 model checks. For uv or GitHub, use the matching
+[all-tier install](https://docs.nvidia.com/skills/skillevaluator/installation#all-tiers).
+Tier 3 uses Docker by default. Use `--tiers 1,2` to skip it. See
 [Run the combined pipeline](#run-the-combined-pipeline), the
 [Build walkthrough](docs/quickstart.mdx#use-nvidia-build) and [provider configuration](docs/configuration.mdx).
 
@@ -209,10 +210,10 @@ Choose checks and optional hosted feedback, then review the setup PR.
 
 | Your repository | Ready-to-use template | Copy destination |
 | --- | --- | --- |
-| GitHub | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
-| GitLab | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing pipeline |
-| GitHub PR comments without hosting | [Optional comments](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.0/comment-skill-checks.yml) | Second workflow; complete [comment setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.0/README.md#pr-comment-setup) |
-| GitHub hosted reports and PR comments | [Optional publisher](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.0/publish-skill-reports.yml) | Second workflow; complete [publisher setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.0/README.md#one-time-publisher-setup) |
+| GitHub | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
+| GitLab | [Skill checks](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing pipeline |
+| GitHub PR comments without hosting | [Optional comments](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/comment-skill-checks.yml) | [Setup for pinned and stable scans](https://docs.nvidia.com/skills/skillevaluator/github-actions#enable-pr-comments) |
+| GitHub hosted reports and PR comments | [Optional publisher](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/publish-skill-reports.yml) | Second workflow; complete [publisher setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/README.md#one-time-publisher-setup) |
 
 Pick one optional feedback workflow. These run Tier 1 checks without a model
 key; [all-tier CI setup](https://docs.nvidia.com/skills/skillevaluator/advanced-ci)
@@ -324,6 +325,14 @@ issue.
 
 See [CHANGELOG.md](CHANGELOG.md) and
 [GitHub Releases](https://github.com/NVIDIA/SkillEvaluator/releases).
+
+## Star history
+
+<a href="https://www.star-history.com/?repos=nvidia%2Fskillevaluator&type=date&releases=&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&theme=dark&legend=bottom-right"/>
+   <img alt="Star history" src="https://api.star-history.com/chart?repos=nvidia/skillevaluator&type=date&legend=bottom-right"/>
+ </picture></a>
 
 ## License
 

@@ -28,6 +28,9 @@ from skillevaluator.reporting.base import ReporterBase, get_skip_reason, is_clea
 from skillevaluator.reporting.run_status import Status, finding_blocks, resolve_run_status, result_status
 from skillevaluator.reporting.sarif_reporter import (
     _finding_severity_value,
+    _locating_path,
+    _names_skill_root,
+    _native_posix_path,
     _positive_start_line,
     _resolve_artifact_path,
     _resolve_for_reporting,
@@ -84,34 +87,11 @@ def _is_valid_utf8(text: str) -> bool:
     return True
 
 
-def _native_posix_path(file_path: str, scan_root: Path | None) -> Path | None:
-    """Return *file_path* as given when its backslash is part of an existing POSIX file name.
-
-    On POSIX a backslash is an ordinary file name character, so a tracked
-    ``design\\notes.md`` must not be rewritten to ``design/notes.md``.
-    """
-    if os.sep != "/" or "\\" not in file_path:
-        return None
-    path = Path(file_path)
-    if not path.is_absolute():
-        if scan_root is None:
-            return None
-        candidate = scan_root / path
-    else:
-        candidate = path
-    try:
-        exists = os.path.lexists(candidate)
-    except (OSError, ValueError):
-        return None
-    return path if exists else None
-
-
 def _native_workspace_relative_path(native: Path, workspace_root: Path, scan_root: Path | None) -> Path | None:
     """Return a native POSIX path relative to the workspace root, or ``None``.
 
-    Like ``_workspace_relative_path``, but the unresolved fallback for a
-    symlink whose target is outside the workspace keeps backslashes in the
-    file name instead of reading them as separators.
+    The unresolved fallback for a symlink whose target is outside the
+    workspace keeps the native file name, including literal backslashes.
     """
     root = _resolve_for_reporting(workspace_root)
     if native.is_absolute():
@@ -137,7 +117,7 @@ def _raw_github_file_path(
     scan_root: Path | None,
 ) -> str | None:
     """Return a repository-relative POSIX path, or None when the path is outside the repo."""
-    if not isinstance(file_path, str) or not file_path.strip():
+    if not isinstance(file_path, str) or not file_path:
         return None
     native = _native_posix_path(file_path, scan_root)
     if native is None:
@@ -495,11 +475,20 @@ def _finding_annotation(
     if advisory and level == "error":
         level = "warning"
     metadata = finding.metadata if isinstance(finding.metadata, dict) else {}
+    # A finding carried from one skill of a folder is located as if that skill
+    # had been scanned alone, at the skill's manifest when it names no file.
+    file_path, member_root = _locating_path(finding, scan_root)
+    carried = member_root != scan_root
+    if carried:
+        workspace_root = workspace_root or scan_root
+        scan_root = member_root
     artifact_path = metadata.get("artifact_path")
-    has_artifact_path = isinstance(artifact_path, str) and bool(artifact_path.strip())
+    has_artifact_path = not carried and isinstance(artifact_path, str) and bool(artifact_path.strip())
     raw_member_label = metadata.get("member_label")
     member_label = raw_member_label.strip() if isinstance(raw_member_label, str) else ""
-    has_file_path = isinstance(finding.file_path, str) and bool(finding.file_path.strip())
+    has_file_path = isinstance(file_path, str) and bool(file_path)
+    if carried and has_file_path and _names_skill_root(file_path, scan_root):
+        has_file_path = False
 
     fallback_to_anchor = False
     display_path = ""
@@ -520,13 +509,13 @@ def _finding_annotation(
             line = None
             end_line = None
             fallback_to_anchor = True
-    elif member_label or not has_file_path:
-        path = default_path
+    elif (member_label and not carried) or not has_file_path:
+        path = (_skill_manifest_path(workspace_root, scan_root) if carried else "") or default_path
         line = None
         end_line = None
         fallback_to_anchor = True
     else:
-        raw_path = _raw_github_file_path(finding.file_path, workspace_root, scan_root) or ""
+        raw_path = _raw_github_file_path(file_path, workspace_root, scan_root) or ""
         if raw_path and _is_valid_utf8(raw_path):
             path = raw_path
             line = _positive_start_line(finding.line_number)
@@ -540,7 +529,7 @@ def _finding_annotation(
             path = ""
             line = None
             end_line = None
-            if catalog_skill_label:
+            if catalog_skill_label or carried:
                 fallback_to_anchor = True
 
     suggestion = _clean_text(finding.suggestion) if finding.suggestion else ""
@@ -772,7 +761,8 @@ def _summary_message(counts: tuple[int, int, int, int], omitted: int, report_for
     text = f"{checked} {skill_word} checked, {passed} passed, {failed} failed, {incomplete} incomplete"
     if omitted:
         text += f". {omitted} more were not annotated (GitHub limits 10 errors, 10 warnings, and 10 notices per step)."
-        file_reports = ", ".join(fmt for fmt in report_formats if fmt not in {"cli", "github"})
+        # The badge holds only the score or headline, so it cannot show omitted findings.
+        file_reports = ", ".join(fmt for fmt in report_formats if fmt not in {"cli", "github", "badge"})
         if file_reports:
             text += f" See the requested file reports ({file_reports})."
         else:

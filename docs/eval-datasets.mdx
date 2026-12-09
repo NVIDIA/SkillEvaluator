@@ -64,7 +64,7 @@ Only the dataset is required. Everything else is optional and additive:
 | Path | Purpose | Commit it? |
 | --- | --- | --- |
 | `evals/evals.json` | The eval dataset. Without it, live evaluation cannot run. | Yes — required |
-| `evals/config.yml` | Run policy: attempts, thresholds, runtime env, agent models, grading mode. | Yes |
+| `evals/config.yml` | Run policy: attempts, thresholds, runtime env, agent models, grading mode, and a bundle's loading and lift modes. | Yes |
 | `evals/EVAL.md` | Developer guidance that steers dataset generation. | Yes |
 | `evals/files/` | Input fixtures, staged into `/workspace/input/` in the container. | Yes |
 | `evals/environment/` | Custom container environment: Dockerfile, sidecars, MCP servers. | Yes |
@@ -167,6 +167,15 @@ before rerunning CI.
 | `expected_skill` | No | Skill the agent should route to; `null` for negative cases. |
 | `expected_script` | No | Script the agent should run; `null` if none applies. |
 | `acceptable_skills` | No | Closely related skills that earn partial routing credit (legacy alias: `acceptable_alternates`). |
+
+`expected_skill` must be a skill name or `null` (use `null` for a negative case,
+not `false`), and `assertions` (legacy `expected_behavior`) must be a list of
+strings. `tier3 validate`, the Tier 3 step of `validate` and CI's strict dataset
+preflight report anything else, and a whitespace-only `expected_skill`, as an
+error before the run. An empty string is accepted and counts as a negative
+case, as `null` does. Without the check, a nonzero number or a non-empty list
+in `expected_skill` fails late with a `TypeError` while tasks are generated, and
+a whitespace-only name is scored as a positive case that never matches.
 
 Use JSON `null` when no script is expected. Case-insensitive whole-value
 placeholders such as `"None"`, `"null"`, `"N/A"`, `"-"`, empty strings, and
@@ -273,6 +282,74 @@ including sample sizes and the lack of independent human labels.
   </Accordion>
 </AccordionGroup>
 
+### Bundle cases
+
+A bundle run (`tier3 evaluate-plugin`, or `validate` with Tier 3 on a bundle; see
+[Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation)) reads the same
+case format, plus two optional kinds of field that tell the run what the bundle's
+parts should do together.
+
+A **cross-component case** shows the parts of a bundle working together. It sets
+`cross_component` to `true` and lists two or more of the bundle's member skills,
+by folder name, in `expected_skills`. Names are compared without case or
+surrounding spaces.
+
+```json title="skills/review/evals/evals.json"
+{
+  "skill_name": "review",
+  "evals": [
+    {
+      "id": "review-and-fix",
+      "prompt": "Review the failing change, then fix what the review finds.",
+      "expected_output": "A review of the change and a fix for each finding",
+      "cross_component": true,
+      "expected_skills": ["review", "fix"]
+    }
+  ]
+}
+```
+
+Without at least one such case among the cases the run will use (the first `--max-cases` or
+`harbor.max_cases` cases, when either is set), `--lift-mode integration` is refused and `both`
+and `ladder` fall back to effectiveness (see
+[Dataset readiness](/skills/skillevaluator/bundle-evaluation#dataset-readiness)).
+One case is enough to start the run, but the integration verdict of a `ladder` run
+needs at least five paired cross-component cases.
+A root `evals/` dataset replaces the member skills' datasets, so a
+cross-component case in a member skill is not counted once a root dataset exists.
+
+#### Behavior-signal fields
+
+These fields are advisory. They feed the **Behavior signals** section of the
+bundle report, which scores the with-bundle arm where a case declares an
+expectation. A `--lift-mode` run also scores the member-skills arm for the skills
+it stages and, for `ladder`, the loose-parts arm. The fields never change a
+trial's score or its pass or fail result. A field that is absent or `null` is not
+scored. The one exception to "where a case declares an expectation" is the
+arguments check of a run with `--probe-mcp`: it also scores a call to an MCP tool
+whose input schema the probe read, with no dataset rule (see
+[Probe URL MCP servers](/skills/skillevaluator/bundle-evaluation#probe-url-mcp-servers)).
+
+| Field | Format | What it checks |
+| --- | --- | --- |
+| `expected_tools` | List of refs, at most 64 | What the agent should call. Recall is the share of these it called, and precision is the share of the distinct tools it called that were expected or acceptable (a plain tool that no ref names, such as `Read`, is not counted). Refs to skills, subagents and commands are scored as routing, and the rest (MCP servers, LSP servers and plain tools) as tool selection. |
+| `acceptable_tools` | List of refs, at most 64 | Calls that are fine but not required: they count as correct for precision and are not needed for recall. |
+| `decoy_tools` | List of refs, at most 64 | Calls the agent should not make. Each call to one is a decoy call and never counts as correct. A ref that also matches `expected_tools` or `acceptable_tools` is an error. |
+| `tool_arguments` | List of rules, at most 32 | Rules for the arguments of a tool: each names a `tool` and at least one of `required`, `schema`, `equals`, `contains` or `pattern`. |
+| `expected_order` | List of `[before, after]` edges, at most 64 | Calls that must happen in that order. Each side is a ref or a list of up to 16 alternative refs. |
+| `handoffs` | List of objects, at most 32 | A value or a file a `producer` component passes to a `consumer` component: `producer`, `consumer`, and a `value` or an `artifact` path. |
+| `conflict_probes` | List of objects, at most 32 | A choice between overlapping parts: `id`, `must_use` and `must_not_use`. |
+
+A ref is a string such as `Skill:review`, `Agent:planner`, `Command:ship`,
+`MCP:docs` or `MCP:docs/search`, `LSP:python`, or a tool name such as `Bash`. It
+matches without regard to case and accepts `fnmatch` globs. Each ref is at most
+256 characters.
+
+The run checks these fields before any agent starts and stops when one cannot be
+scored: a wrong type, a size over its bound, an empty ref, a decoy that is also
+expected, or an order edge that can never pass. `tier3 validate` does not check
+them.
+
 ## Migrate a legacy dataset
 
 Preview a conversion without writing files:
@@ -372,7 +449,9 @@ configured provider, falling back to a deterministic template case when no
 key is available. Autopilot never overwrites an existing source; if
 `evals/evals.json` (or `evals/harbor/`) is already there, it runs with what
 you wrote. Dataset generation does not replace the provider and runtime
-requirements for the live evaluation. Use `validate PATH --no-autopilot` to
+requirements for the live evaluation. A bundle gets no generated case: `validate`
+refuses `--autopilot` for one when Tier 3 is requested, and its cases come from `evals/` or its member skills
+(see [Add a dataset](/skills/skillevaluator/bundle-evaluation#add-a-dataset)). For a skill, use `validate PATH --no-autopilot` to
 require an existing source instead of generating one.
 
 <Warning>
@@ -578,7 +657,7 @@ grading:
 | `harbor.pass_threshold` | 0.0–1.0 | Minimum score for an attempt to count as a pass. |
 | `harbor.stop_on_pass` | boolean | Stop a case's remaining attempts after the first pass. Requires `n_attempts` > 1. |
 | `harbor.n_concurrent` | integer ≥ 1 | Concurrent trials. |
-| `harbor.max_agents` | integer ≥ 1 | Cap on agents evaluated in one run. |
+| `harbor.max_agents` | integer ≥ 1 | Cap on how many agents run side by side. Every selected agent is still evaluated; the cap only makes the rest wait for a slot. Default: all selected agents at once. |
 | `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. The `--max-cases` CLI flag overrides this value. |
 | `harbor.max_agent_tokens` | integer ≥ 0 | Maximum observed agent-model tokens across the run. |
 | `harbor.max_judge_calls` | integer ≥ 0 | Maximum recorded non-salvage judge attempts; excludes transport retries and RAGAS-internal requests. |
@@ -588,6 +667,7 @@ grading:
 | `harbor.timeout_multiplier` | finite number > 0 | Scales task timeouts. Values that would overflow Harbor's mandatory lifecycle timeouts are rejected before execution. |
 | `harbor.agent_runtime_preflight` | boolean | Opt-in extra agent-only execution of the first staged task before the measured evaluation. Default: `false`; the CLI flag overrides this value. |
 | `harbor.tolerate_baseline_timeouts` | boolean | Keep an agent scored on its with-skill arm when only baseline attempts hit the agent execution timeout; its baseline and Skill Lift are not reported (see [Baseline timeouts](/skills/skillevaluator/tier3-run-reference#baseline-timeouts)). Default: `false`; the CLI flag overrides this value. |
+| `harbor.trial_retries` | integer 0–5 | Bundle runs only. Runs the whole evaluation again, every arm included, up to this many times, only when every trial of every arm failed because an agent's setup could not reach the network; any other failure is never retried. Default: `0`. `--trial-retries` on `tier3 evaluate-plugin` and `validate` overrides this value. A run that can retry says so before the first agent starts and names the option or the config as the source (see [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle)). |
 | `harbor.agent_workdir` | string | Working directory for the agent inside the container. |
 | `harbor.resources` | `cpus`, `memory_mb`, `storage_mb` | Per-container resource requests. |
 | `harbor.runtime_env` | list or mapping | Non-credential task values passed into the container. Prefer a list of plain names — each expands to `${NAME}` from your shell; a mapping sets explicit templates. Entries that name or reference operator-owned credentials (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, base-URL variables, AWS credential variables) fail with a hard error. Alias: `passthrough_env`. |
@@ -597,6 +677,26 @@ grading:
 | `skill_workspace.include` | list of paths | Extra skills staged into a `group` workspace. |
 | `skill_workspace.decoy_manifest` | path | Optional frozen selection from `tier3 select-decoys`; requires `group` mode. Relative paths resolve against the target skill's parent directory, as with `include`. Selected runtime-content hashes are checked before evaluation; evaluator-only files do not affect them. See [Workspace modes](/skills/skillevaluator/agents-and-sandboxes#select-a-reproducible-decoy-set). |
 | `grading.mode` | `default`, `default_plus_custom`, `custom_only` | Grading pipeline — see [Custom Graders & Tasks](/skills/skillevaluator/custom-graders). Legacy spellings `aces_default` and `aces_plus_custom` are accepted and normalized to `default` and `default_plus_custom`. |
+| `plugin.load` | `wrapper`, `native`, `auto` | Bundle runs only. How the with-bundle arm receives the bundle: the generated wrapper skill, each agent harness's own loader (refused before any trial for an agent or environment that cannot load natively), or native loading where supported and the wrapper otherwise. Default: `wrapper`. `--plugin-load` on `tier3 evaluate-plugin` and `validate` overrides this value. A mode other than `wrapper` is announced before the first agent starts, with the option or the config as its source. See [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle). |
+| `plugin.lift_mode` | `effectiveness`, `integration`, `both`, `ladder` | Bundle runs only. What each agent's arms compare: the full bundle with a baseline, with its member skills (no baseline arm), both, or both plus the bundle's loose parts (measured only for Claude Code with native loading). Every extra arm repeats every case and attempt. `integration` needs a [cross-component case](#bundle-cases) and is refused without one; `both` and `ladder` fall back to `effectiveness`. `both` and `ladder` cannot be combined with `--skip-baseline`. Default: `effectiveness`. `--lift-mode` on `tier3 evaluate-plugin` and `validate` overrides this value. See [Measure what the bundle adds](/skills/skillevaluator/bundle-evaluation#measure-what-the-bundle-adds). |
+
+The `plugin` block and `harbor.trial_retries` belong to a bundle run (`tier3 evaluate-plugin`, or
+`validate` with Tier 3 on a bundle), which reads the `evals/config.yml` at the bundle root and refuses one larger than 256 KiB. The block takes
+only `load` and `lift_mode`: the host MCP probe has no key, and only `--probe-mcp` turns it on. A skill's
+`evals/config.yml` may carry the same keys. A skill run accepts and ignores them, and logs a warning that
+names each `plugin` key and a nonzero `harbor.trial_retries`. With `--backend nemo-gym`, a `plugin` key
+or a nonzero `harbor.trial_retries` fails the run before it starts.
+
+```yaml title="my-bundle/evals/config.yml"
+schema_version: 1
+
+plugin:
+  load: auto                     # wrapper | native | auto
+  lift_mode: both                # effectiveness | integration | both | ladder
+
+harbor:
+  trial_retries: 2               # 0 to 5
+```
 
 Environment constructor kwargs are deliberately not accepted in this
 skill-owned file. Operators can pass non-secret kwargs for Harbor-native
@@ -606,11 +706,13 @@ runtime-policy, mount, network, lifecycle, and pod-security fields are
 reserved.
 
 <Note>
-  Unknown keys are rejected, not ignored — a typo like `n_attemps` fails the
-  config load instead of silently running with defaults. Use only one of each
-  alias pair. Agent and provider credentials never go through `runtime_env` —
-  they come only from your host environment; see the two-credential-roles
-  section in [Providers & Credentials](/skills/skillevaluator/configuration).
+  The top-level keys are `schema_version`, `harbor`, `skill_workspace`,
+  `grading` and `plugin`. Unknown keys are rejected, not ignored — a typo like
+  `n_attemps` fails the config load instead of silently running with defaults.
+  Use only one of each alias pair. Agent and provider credentials never go
+  through `runtime_env` — they come only from your host environment; see the
+  two-credential-roles section in
+  [Providers & Credentials](/skills/skillevaluator/configuration).
 </Note>
 
 Validation and evaluation load the config file strictly:
@@ -660,9 +762,14 @@ url = "http://localhost:8080"
 
 [[mcp_servers]]
 name = "my-tool"
-command = "python /workspace/tools/server.py"
+command = "python"
+args = ["/workspace/tools/server.py"]
 transport = "stdio"
 ```
+
+[MCP Servers and Sidecars](/skills/skillevaluator/mcp-servers) explains where `localhost`,
+service names and commands resolve in each backend. For a skill whose tool needs
+a login, see [Cookbook: Evaluate a CLI Skill That Needs Login](/skills/skillevaluator/cookbook-authenticated-cli).
 
 <Note>
   In Docker mode, Claude Code, Codex, and OpenCode setup no longer installs the
@@ -721,22 +828,30 @@ negative or positive examples and missing judge references: without an expected
 output, accuracy and goal_accuracy are N/A; without assertions, expected
 behaviors or valid nonempty declarative checks, behavior_check is N/A.
 
-A single-case dataset is labelled **a starting point, not a representative
-evaluation**. Larger datasets show their counts and concrete gaps without any
-claim of sufficiency. Counts alone do not establish representative coverage;
-review task diversity, failure modes and outcomes independently.
+A single-case dataset gets a starter label in the coverage block. Review task
+diversity, failure modes, and outcomes alongside the counts and gaps.
 
-Coverage is informational and does not add warnings or change `--strict` exit
-codes. `--json` remains a list of check objects. It adds an entry with path
-`evals/evals.json#coverage` (or the actual dataset filename), status `ok`, a
-human-readable `message` and a structured `coverage` object containing
+`tier3 validate` also reports a separate **Dataset size** row. It labels size
+`sufficient` with at least 10 distinct cases and one negative case, and
+`provisional` below either minimum. After evaluation, the
+[report's sufficiency assessment](/skills/skillevaluator/reports) also checks
+the pass-rate interval and how many cases have paired lift evidence.
+
+Both preflight entries are informational and leave `--strict` exit codes
+unchanged. `--json` returns them as check objects with status `ok`. The
+`Dataset size` object carries the size status in its `message`. The
+`evals/evals.json#coverage` object (or the actual dataset filename with
+`#coverage`) has a human-readable `message` and a structured `coverage`
+object containing
 `case_count`, `starter`, `positive_cases`, `negative_cases`,
 `unlabeled_trigger_cases`, `cases_with_expected_outcome`,
 `cases_with_expected_behaviors` and `gaps`. Native Harbor task sources do not
 receive this eval-dataset summary.
 
-`validate PATH` also checks the selected Tier 3 source (dataset entries and
-case IDs, `config.yml`, or the native Harbor task layout) before any live run.
+For a skill, `validate PATH` also checks the selected Tier 3 source (dataset entries and
+case IDs, `config.yml`, or the native Harbor task layout) before any live run. A
+bundle's workflow checks its own cases before any trial; see
+[Before any trial](/skills/skillevaluator/bundle-evaluation#before-any-trial).
 When that check fails, each error names the entry or file and what is wrong,
 for example `entry case-3: Missing required fields: question`:
 

@@ -13,9 +13,16 @@ in various formats for different use cases:
 - SARIFReporter: SARIF 2.1.0 for GitHub Code Scanning
 - JUnitReporter: JUnit XML for CI test-report consumers
 - GitHubReporter: GitHub Actions workflow commands for inline annotations
+- BadgeReporter: shields.io endpoint JSON for a README score badge
 
 All reporters consume the same ValidationResult data structure from
 skillevaluator.models, ensuring consistent information across all output formats.
+
+Bundle reports add a bundle's evidence to the documents those reporters render:
+
+- load_plugin_runtime_report: Read the runtime evidence snapshot a saved bundle run keeps
+- render_plugin_runtime_reports: Render reports with a bundle run's static and runtime evidence
+- render_plugin_static_reports: Render reports with a bundle's static evidence
 
 Example usage:
     from skillevaluator.models import ValidationResult
@@ -33,6 +40,7 @@ Example usage:
     json_output = json_reporter.render(result)
 """
 
+from skillevaluator.reporting.badge_reporter import BadgeReporter
 from skillevaluator.reporting.base import ReporterBase
 from skillevaluator.reporting.benchmark import BenchmarkReporter
 from skillevaluator.reporting.cli import CLIReporter
@@ -41,9 +49,13 @@ from skillevaluator.reporting.html import HTMLReporter
 from skillevaluator.reporting.json_reporter import JSONReporter
 from skillevaluator.reporting.junit_reporter import JUnitReporter
 from skillevaluator.reporting.markdown import MarkdownReporter
+from skillevaluator.reporting.plugin_runtime_io import load_plugin_runtime_report
+from skillevaluator.reporting.plugin_runtime_render import render_plugin_runtime_reports
+from skillevaluator.reporting.plugin_static_render import render_plugin_static_reports
 from skillevaluator.reporting.sarif_reporter import SARIFReporter
 
 __all__ = [
+    "BadgeReporter",
     "BenchmarkReporter",
     "CLIReporter",
     "GitHubReporter",
@@ -53,4 +65,7 @@ __all__ = [
     "MarkdownReporter",
     "ReporterBase",
     "SARIFReporter",
+    "load_plugin_runtime_report",
+    "render_plugin_runtime_reports",
+    "render_plugin_static_reports",
 ]

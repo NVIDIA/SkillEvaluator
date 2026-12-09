@@ -356,13 +356,28 @@ def test_cancellation_wakes_waiter_before_in_flight_job_finishes(monkeypatch, tm
     budget.record_usage({"total_tokens": 10})
     cancellation = runner._HarborRunCancellation()
     waiting, woke = observe_wait(monkeypatch, budget)
+    job_started = threading.Event()
     finish_job = threading.Event()
+    cleanup_detail = "Harbor process-tree cleanup also failed: taskkill timed out"
+    admit_many = budget.admit_many
 
-    def harbor(**_kwargs):
+    def admit_in_submission_order(admissions):
+        if admissions[0]["case_id"] == "other":
+            assert job_started.wait(5)
+        return admit_many(admissions)
+
+    def harbor(**kwargs):
+        assert kwargs["include_task_names"] == ["case"]
+        job_started.set()
         assert finish_job.wait(5)
-        cancellation.raise_if_requested()
+        assert cancellation.requested.is_set()
+        error = runner._HarborRunCancelledError("Harbor job stopped")
+        error.add_note(cleanup_detail)
+        raise error
 
+    monkeypatch.setattr(budget, "admit_many", admit_in_submission_order)
     monkeypatch.setattr(runner, "_run_harbor", harbor)
+    monkeypatch.setattr(runner, "as_completed", reversed)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(run_pairs, tmp_path, budget, cancellation, task_names=["case", "other"])
         try:
@@ -373,9 +388,9 @@ def test_cancellation_wakes_waiter_before_in_flight_job_finishes(monkeypatch, tm
         finally:
             finish_job.set()
             budget.cancel()
-        # Both workers observe cancellation. Either the waiting budget admission or
-        # the in-flight Harbor job can surface first through as_completed().
-        with pytest.raises((BudgetCancelledError, runner._HarborRunCancelledError)):
+        # The budget waiter surfaces first but its exception retains the running job's diagnostic.
+        with pytest.raises(BudgetCancelledError) as caught:
             future.result(timeout=5)
+    assert getattr(caught.value, "__notes__", []) == [cleanup_detail]
     assert budget.metadata()["reservation"]["in_flight_attempts"] == 0
     assert budget.metadata()["not_run"] == []

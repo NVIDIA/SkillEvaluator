@@ -41,6 +41,7 @@ from skillevaluator.reporting.finding_summary import (
     summarize_findings,
     summarize_messages,
 )
+from skillevaluator.reporting.harness_compatibility import harness_compatibility
 from skillevaluator.reporting.run_status import Status, resolve_run_status, result_status
 from skillevaluator.skillspector_diagnostics import sanitize_completeness
 from skillevaluator.skillspector_provenance import sanitize_skillspector_provenance_metadata
@@ -225,6 +226,9 @@ class JSONReporter(ReporterBase):
             ],
         }
 
+        if compatibility := harness_compatibility(results):
+            data["harness_compatibility"] = compatibility
+
         agent_eval = select_agent_eval_payload(results)
         emitted_agent_eval = _json_safe_agent_eval(agent_eval) if agent_eval else None
         # Publication claims must be supported by both the raw evidence and the
@@ -408,6 +412,9 @@ class JSONReporter(ReporterBase):
             },
         }
 
+        if compatibility := harness_compatibility([result]):
+            data["harness_compatibility"] = compatibility
+
         if result.metadata.get("confirmed_failure") is True:
             data["confirmed_failure"] = True
 
@@ -468,6 +475,8 @@ class JSONReporter(ReporterBase):
         qs = result.metadata.get("quality_scores")
         if qs:
             data["quality"] = qs
+        if "quality_scores_all" in result.metadata:
+            data["quality_all"] = result.metadata["quality_scores_all"]
 
         # Whether an explicitly requested SkillSpector baseline was applied, so
         # CI can tell an inert baseline from one that matched nothing.

@@ -29,8 +29,10 @@ contributors making non-trivial edits.
 - `tier3-grading.mdx` — judges, evidence budgets, retries, and fallback models
 - `tier3-results.mdx` — scores, applicability, verdicts, and incomplete results
 - `tier3-experiments.mdx` — skill interactions and activation validation
+- `bundle-evaluation.mdx` — live evaluation of a prepared runtime package and its runtime evidence
 - `eval-datasets.mdx` — the `evals/` contract, dataset generation, run policy
 - `agents-and-sandboxes.mdx` — agents, environment backends, local mode, readiness
+- `mcp-servers.mdx` — MCP servers, Compose sidecars and where addresses resolve per backend
 - `custom-graders.mdx` — bring-your-own graders and native Harbor tasks
 - `reports.mdx` — report formats, scores, and the results-on-disk contract
 - `performance-dashboard.mdx` — compare saved Tier 3 scores and resource use
@@ -41,6 +43,7 @@ contributors making non-trivial edits.
 - `gitlab-ci.mdx` — reusable skill checks and downloadable GitLab reports
 - `advanced-ci.mdx` — secondary opt-in prerequisites and all-tier reference
 - `ci-integration.mdx` — exit codes, GitHub Actions recipe, progressive adoption
+- `cookbook-authenticated-cli.mdx` — evaluate a CLI skill that needs a login
 - `cli-reference.mdx` — every command and flag
 - `environment-variables.mdx` — variable-by-variable inventory
 - `developer-guide.mdx` — contributor setup, tests, and docs workflow

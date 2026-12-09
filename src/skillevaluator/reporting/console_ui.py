@@ -54,6 +54,7 @@ from skillevaluator.reporting.base import (
     source_validation_preview,
 )
 from skillevaluator.reporting.presentation import result_execution_status
+from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
     AMBER,
     BRIGHT,
@@ -67,7 +68,9 @@ from skillevaluator.reporting.terminal_styles import (
     grade_style,
     lift_style,
 )
+from skillevaluator.reporting.tier2_views import tier2_scope_views
 from skillevaluator.skillspector_references import reference_summary_message
+from skillevaluator.subject_wording import bundle_run_wording, reword
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 
 if TYPE_CHECKING:
@@ -103,6 +106,7 @@ PENDING = "pending"
 RUNNING = "running"
 PASS = "pass"
 FAIL = "fail"
+INCOMPLETE = "incomplete"
 SKIP = "skip"
 WARN = "warn"
 
@@ -141,6 +145,7 @@ class ViewProgressReporter:
         pass_threshold: float | None = None,
         poll_seconds: float = 2.0,
         progress_reporter=None,
+        bundle: bool = False,
     ):
         self._on_tail = on_tail
         self._max_lines = max_lines
@@ -151,6 +156,7 @@ class ViewProgressReporter:
         self._poll_seconds = poll_seconds
         self._plan = None
         self._progress_reporter = progress_reporter
+        self._bundle = bundle
         self._last_case_rows = None
         self._last_event = None
         self._stop = threading.Event()
@@ -169,7 +175,10 @@ class ViewProgressReporter:
         self._plan = plan
         self.poll_cases()
         if self._poller is None:
-            self._poller = threading.Thread(target=self._poll_loop, name="tier3-case-poller", daemon=True)
+            # A retry of the run closes the reporter after each attempt and starts it again for the next. Each
+            # poller has its own stop flag, so one that outlived close() never wakes up when the next starts.
+            self._stop = stop = threading.Event()
+            self._poller = threading.Thread(target=self._poll_loop, args=(stop,), name="tier3-case-poller", daemon=True)
             self._poller.start()
 
     def poll_cases(self) -> None:
@@ -187,21 +196,23 @@ class ViewProgressReporter:
             return
         done = sum(len(m) for conditions in marks.values() for cases in conditions.values() for m in cases.values())
         conditions = ("with_skill",) if plan.baseline is False else ("with_skill", "without_skill")
-        rows = tier3_case_rows(
-            marks,
-            agents=list(plan.agents),
-            conditions=conditions,
-            k=plan.attempts,
-            running=running,
-            progress=(done, plan.matrix_trials) if plan.matrix_trials else None,
-            show_agent=False,
-        )
+        # The poller is a thread of its own, which does not inherit the bundle wording of the command.
+        with bundle_run_wording(self._bundle):
+            rows = tier3_case_rows(
+                marks,
+                agents=list(plan.agents),
+                conditions=conditions,
+                k=plan.attempts,
+                running=running,
+                progress=(done, plan.matrix_trials) if plan.matrix_trials else None,
+                show_agent=False,
+            )
         if rows and rows != self._last_case_rows:
             self._last_case_rows = rows
             self._on_cases(rows)
 
-    def _poll_loop(self) -> None:
-        while not self._stop.wait(self._poll_seconds):
+    def _poll_loop(self, stop: threading.Event) -> None:
+        while not stop.wait(self._poll_seconds):
             try:
                 self.poll_cases()
             except Exception:  # a display refresh must never break the run
@@ -268,12 +279,12 @@ class TierRow:
     atomic_groups: list[list[tuple[str, str]]] | None = None
 
 
-def detail_row(label: str, value: str, note: str = "") -> TierRow:
-    """A plain label/value row, with an optional muted note."""
+def detail_row(label: str, value: str, note: str = "", *, fit: str = "") -> TierRow:
+    """A plain label/value row, with an optional muted note. ``fit="wrap"`` word-wraps a long value."""
     segments: list[tuple[str, str]] = [(value, TEXT)]
     if note:
         segments.append((f"  {note}", MUTED))
-    return TierRow(label, segments)
+    return TierRow(label, segments, fit=fit)
 
 
 def lift_row(lift: float, with_score: float, baseline: float) -> TierRow:
@@ -286,7 +297,7 @@ def lift_row(lift: float, with_score: float, baseline: float) -> TierRow:
     delta_style = f"bold {lift_style(lift)}"
     segments: list[tuple[str, str]] = [
         (f"{lift:+.2f}", delta_style),
-        ("   with-skill ", MUTED),
+        (reword("   with-skill "), MUTED),
         (f"{with_score:.2f} ", f"bold {TEXT}"),
         *bar(with_score, GREEN),
         ("   baseline ", MUTED),
@@ -395,7 +406,7 @@ def tier3_case_rows(
         for key in conditions:
             cases = marks[agent].get(key, {})
             states = {c: _case_state(cases.get(c, []), k, running=(agent, key, c) in running) for c in case_ids}
-            rows += _case_line_rows(indent + _CONDITION_LABELS[key], states, case_ids, prefix)
+            rows += _case_line_rows(indent + reword(_CONDITION_LABELS[key]), states, case_ids, prefix)
     return rows
 
 
@@ -622,14 +633,16 @@ class ValidateView:
             self._progress_event(index, "running", detail, stage=stage)
         self._refresh()
 
-    def tier_done(self, index: int, *, failed: bool = False, rows: list[TierRow] | None = None) -> None:
+    def tier_done(
+        self, index: int, *, failed: bool = False, incomplete: bool = False, rows: list[TierRow] | None = None
+    ) -> None:
         if not self.enabled:
             return
         block = self.blocks[index]
-        block.status = FAIL if failed else PASS
+        block.status = INCOMPLETE if incomplete else FAIL if failed else PASS
         block.duration = time.time() - block.started_at if block.started_at else None
         block.rows = rows or []
-        self._complete_progress(index, "failed" if failed else "complete")
+        self._complete_progress(index, "incomplete" if incomplete else "failed" if failed else "complete")
         self._flush_static()
         self._refresh()
 
@@ -732,6 +745,7 @@ class ValidateView:
             RUNNING: (SPIN[tick % len(SPIN)], f"bold {BRIGHT}"),
             PASS: ("●", f"bold {GREEN}"),
             FAIL: ("●", f"bold {RED}"),
+            INCOMPLETE: ("●", f"bold {AMBER}"),
         }
         g = Text(" " * indent)
         for i, block in enumerate(self.blocks):
@@ -753,7 +767,7 @@ class ValidateView:
         pos = 0
         for i, block in enumerate(self.blocks):
             offset = i * (seg + 1)
-            style = {FAIL: RED, RUNNING: BRIGHT}.get(block.status, MUTED)
+            style = {FAIL: RED, INCOMPLETE: AMBER, RUNNING: BRIGHT}.get(block.status, MUTED)
             # Clamp every caption but the last to its segment so a long
             # caption on a narrow terminal can neither run into its neighbor
             # nor shift the neighbor off its node.
@@ -772,6 +786,9 @@ class ValidateView:
             duration = time.time() - block.started_at if block.started_at else 0.0
         elif block.status == PASS:
             status = Text("✓ pass", f"bold {GREEN}")
+            duration = block.duration
+        elif block.status == INCOMPLETE:
+            status = Text("! incomplete", f"bold {AMBER}")
             duration = block.duration
         elif block.status == SKIP:
             status = Text("· skipped", MUTED)
@@ -1085,6 +1102,8 @@ def _tier3_finite_number(value: object) -> float | None:
 
 _VALIDATOR_CHECK_KEYS = (
     ("schema", "schema"),
+    ("plugin endpoint checks", "endpoint-resolution"),
+    ("claude plugin validate parity", "claude-validate"),
     ("security scan", "security"),
     ("pii", "pii"),
     ("license", "license"),
@@ -1588,7 +1607,7 @@ def _skip_name(validator_name: str) -> str:
     return _check_key(validator_name) or _short_name(validator_name)
 
 
-def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[TierRow], str]:
+def summarize_tier2(results: list[ValidationResult], *, bundle: bool = False) -> tuple[bool, bool, list[TierRow], str]:
     """Return (ran, passed, rows, skip_reason) for the dedup results."""
     if not results:
         return False, True, [], "no deduplication results returned"
@@ -1619,7 +1638,10 @@ def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[T
         # structured findings, but they mean duplicate analysis did not finish.
         found_duplicates = any(label == "duplicate" for label, _message in details)
         headline = "duplicates found" if found_duplicates else "scan failed"
-        rows.append(TierRow("context", [(headline, f"bold {RED}")]))
+        if bundle and not found_duplicates and all(result_status(result) == Status.INCOMPLETE for result in failed):
+            rows.append(TierRow("scan", [("incomplete", f"bold {AMBER}")]))
+        else:
+            rows.append(TierRow("scan" if bundle else "context", [(headline, f"bold {RED}")]))
         errors = [message for label, message in details if label == "error"]
         for message in errors[:3]:
             rows.append(TierRow("error", [(message[:110], TEXT)], glyph="✗", glyph_style=f"bold {RED}"))
@@ -1631,9 +1653,27 @@ def summarize_tier2(results: list[ValidationResult]) -> tuple[bool, bool, list[T
         fix_rows = fix_section_rows([_tier2_fix(finding) for finding in duplicates])
     else:
         fix_rows = []
-        rows.append(TierRow("context", [("clean", TEXT), ("  no duplicate guidance", MUTED)]))
+        if not bundle:
+            rows.append(TierRow("context", [("clean", TEXT), ("  no duplicate guidance", MUTED)]))
+    if bundle:
+        within, across, *other = tier2_scope_views(results, bundle=True)
+        if not failed:
+            if within.completed:
+                completed = f"{within.completed} comparison{'s' if within.completed != 1 else ''} completed"
+                if within.duplicates is not None:
+                    completed += f" · {within.duplicates} duplicate finding{'s' if within.duplicates != 1 else ''}"
+                rows.append(detail_row("context", completed))
+            elif not within.skips and within.completed is None:
+                rows.append(detail_row("context", "comparison coverage unavailable"))
+            if other and any(result.passed and not _is_skipped(result) for result in other[0].results):
+                rows.append(detail_row("references", "checks completed"))
+        for label, scope in (("context", within), ("catalog", across)):
+            rows.extend(detail_row(label, skip.reason) for skip in scope.skips)
+        rows.extend(
+            detail_row("context", note) for note in within.notes if note.startswith("Comparison not applicable:")
+        )
     if advisories:
-        rows.append(TierRow("advisories", [(str(advisories), TEXT), ("  catalog", MUTED)]))
+        rows.append(TierRow("advisories", [(str(advisories), TEXT)] + ([] if bundle else [("  catalog", MUTED)])))
     return True, not failed, rows + fix_rows, ""
 
 
@@ -1744,7 +1784,7 @@ def summarize_tier3(
             agent_segments.append((f"  eval cases {len(case_list)}", MUTED))
         rows = [TierRow("agent", agent_segments)]
     if payload.get("verdict") == "inconclusive" or summary.get("verdict") == "inconclusive":
-        rows.append(TierRow("verdict", [("INCONCLUSIVE: skill never activated", TEXT)]))
+        rows.append(TierRow("verdict", [(reword("INCONCLUSIVE: skill never activated"), TEXT)]))
     budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line

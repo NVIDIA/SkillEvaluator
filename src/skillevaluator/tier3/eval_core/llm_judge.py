@@ -14,6 +14,8 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from skillevaluator.inference.json_span import (
@@ -22,11 +24,14 @@ from skillevaluator.inference.json_span import (
     balanced_json_container_end,
     json_nesting_within_limit,
 )
+from skillevaluator.inference.retry import extract_http_status
 from skillevaluator.inference.types import EmptyLLMResponseError, LLMClientTruncatedError
 from skillevaluator.provider_config import (
     MAX_COMPLETION_TOKENS,
     ProviderConfig,
+    capability_model,
     effective_reasoning_effort,
+    reasoning_model_override,
 )
 from skillevaluator.tier3.eval_core.atif_helpers import (
     _BEHAVIOR_EVIDENCE_GAP_HINT,
@@ -208,6 +213,52 @@ def _should_try_fallback(error: str) -> bool:
     )
 
 
+_HOST_FALLBACK_STOP_CODES = (
+    "authentication_error",
+    "invalid_api_key",
+    "insufficient_quota",
+    "billing_hard_limit_reached",
+    "rate_limit_error",
+    "rate_limit_exceeded",
+)
+
+
+def _host_model_unavailable(error: Exception, provider: str) -> bool:
+    """Recognize model-specific provider rejections after the shared client's retries."""
+    status = extract_http_status(error)
+    if status not in {400, 403, 404}:
+        return False
+    detail = str(error)
+    body = getattr(error, "body", None)
+    fields = body.get("error", body) if isinstance(body, dict) else None
+    fields = fields if isinstance(fields, dict) else {}
+    code = fields.get("code") or getattr(error, "code", None)
+    parameter = fields.get("param")
+    if code in _HOST_FALLBACK_STOP_CODES or fields.get("type") in _HOST_FALLBACK_STOP_CODES:
+        return False
+    if isinstance(parameter, str) and parameter not in ("", "model"):
+        return False
+    message = fields.get("message")
+    if not isinstance(message, str):
+        message = detail
+    if code in ("model_not_found", "key_model_access_denied") or _should_try_fallback(message):
+        return True
+    if status == 404:
+        if re.search(r"\bthe model\b.{0,200}?\bdoes not exist\b", message, re.IGNORECASE):
+            return True
+        return (
+            provider == "anthropic"
+            and fields.get("type") == "not_found_error"
+            and message.lower().startswith("model: ")
+        )
+    if provider == "bedrock":
+        text = message.lower()
+        return (status == 400 and "provided model identifier is invalid" in text) or (
+            status == 403 and "access to the model with the specified model id" in text
+        )
+    return False
+
+
 def _chat_completion_payload(
     *,
     model: str,
@@ -238,15 +289,17 @@ def _chat_completion_payload(
         api_key=None,
         base_url=resolved_request_url.rstrip("/").removesuffix("/chat/completions"),
         litellm_model=f"openai/{model}",
+        reasoning_model=reasoning_model_override(model) if resolved_provider == "openai-compatible" else None,
     )
+    model_for_capability_checks = capability_model(config)
     payload: dict[str, Any] = {
         "model": model,
         **_token_limit_kwargs(config, max_tokens),
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
-        **_temperature_kwargs(model, temperature),
+        **_temperature_kwargs(model_for_capability_checks, temperature),
     }
-    if effort := effective_reasoning_effort(resolved_provider, model, JUDGE_REASONING_EFFORT):
+    if effort := effective_reasoning_effort(resolved_provider, model_for_capability_checks, JUDGE_REASONING_EFFORT):
         payload["reasoning_effort"] = effort
     if response_schema is not None:
         payload["response_format"] = _build_openai_response_format(response_schema, schema_name)
@@ -271,26 +324,42 @@ def call_public_llm(
     and Bedrock. Keeping this judge on that path prevents provider behavior from
     drifting between dataset generation, Tier 1, and Tier 3.
     """
-    _ = timeout, allow_model_fallback
+    fallback_policy = os.environ.get("LLM_JUDGE_FALLBACK_POLICY", "").strip().lower() or "append"
+    if fallback_policy not in {"append", "replace"}:
+        return None, "LLM_JUDGE_FALLBACK_POLICY must be append or replace"
     try:
         from skillevaluator.inference.client import LLMClient
 
-        client = LLMClient(
-            model=model,
+        make_client = partial(
+            LLMClient,
             api_key=api_key,
             max_tokens=max_tokens,
             temperature=temperature,
             reasoning_effort=JUDGE_REASONING_EFFORT,
+            allow_refusal_fallback=allow_model_fallback and fallback_policy == "append",
         )
-        return (
-            client.completions(
-                "You are a precise evaluation judge.",
-                prompt,
-                response_schema=response_schema,
-                schema_name=schema_name,
-            ),
-            None,
+        overrides = _dedupe_models(
+            [model or "", os.environ.get("LLM_JUDGE_MODEL", ""), os.environ.get("SKILL_EVAL_JUDGE_MODEL", "")]
         )
+        primary = make_client(model=overrides[0] if overrides else None)
+        models = _fallback_models(primary.model) if allow_model_fallback else [primary.model]
+        for index, candidate in enumerate(models):
+            client = make_client(model=candidate) if index else primary
+            try:
+                content = client.completions(
+                    "You are a precise evaluation judge.",
+                    prompt,
+                    response_schema=response_schema,
+                    schema_name=schema_name,
+                )
+            except Exception as exc:
+                # Shared clients exhaust their per-model retry budget first.
+                # Only a missing or inaccessible model selects the next one.
+                if index == len(models) - 1 or not _host_model_unavailable(exc, client.provider):
+                    raise
+            else:
+                return content, None
+        return None, "No judge model configured"
     except EmptyLLMResponseError:
         return "", None
     except LLMClientTruncatedError as exc:
@@ -345,6 +414,35 @@ def _extract_json(text: str) -> dict[str, Any] | list[Any] | None:
                 return None
         index = end
     return documents[0] if documents else None
+
+
+def _parse_reply_json(text: str, accept: Callable[[list[dict[str, Any]]], bool]) -> Any:
+    """Parse a model reply that should hold a JSON list of case objects.
+
+    Takes the one fenced block, with any tag, that decodes to a non-empty list of
+    objects. Fences must open and close at the start of a line, so backticks inside
+    a JSON string do not end a block. When several blocks qualify, only those the
+    caller's ``accept`` check keeps count, and anything but exactly one is ambiguous
+    and returns None. With none, the whole reply is decoded, then
+    :func:`_extract_json` looks for exactly one value inside prose.
+    """
+    lists = []
+    for block in re.findall(r"^[ \t]*```[^\n]*\n(.*?)\n[ \t]*```", text, re.DOTALL | re.MULTILINE):
+        try:
+            value = json.loads(block)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+            lists.append(value)
+    if len(lists) > 1:
+        lists = [value for value in lists if accept(value)]
+        return lists[0] if len(lists) == 1 else None
+    if lists:
+        return lists[0]
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return _extract_json(text)
 
 
 def _is_json_string_prefix(text: str) -> bool:
@@ -580,7 +678,7 @@ def _call_validated_json_judge(
     reply cut off by the output-token cap; it is tried only after both attempts.
     """
     call_kwargs.setdefault("max_tokens", STRUCTURED_JUDGE_MAX_TOKENS)
-    unparsed_replies: list[str] = []
+    unparsed_replies: list[tuple[str, dict[str, Any]]] = []
 
     def invoke(call_prompt: str) -> tuple[Any, str | None, dict[str, Any], str | None]:
         content, error, *metadata = call(call_prompt, **call_kwargs)
@@ -590,7 +688,7 @@ def _call_validated_json_judge(
         if not error:
             problem = "the reply was empty" if not content else validate(parsed)
             if content and parsed is None:
-                unparsed_replies.append(content)
+                unparsed_replies.append((content, provenance))
         return parsed, error, provenance, problem
 
     parsed, error, provenance, problem = invoke(prompt)
@@ -604,10 +702,10 @@ def _call_validated_json_judge(
         return parsed, None, provenance
     if salvage is not None:
         # Newest first: only text that never parsed can be a reply cut off mid-object.
-        for text in reversed(unparsed_replies):
+        for text, reply_provenance in reversed(unparsed_replies):
             candidate = salvage(text)
             if candidate is not None:
-                return candidate, None, provenance
+                return candidate, None, reply_provenance
     if error:
         return None, f"LLM judge retry error: {error}", provenance
     return None, f"Judge response was unparseable or invalid after retry: {problem}", provenance

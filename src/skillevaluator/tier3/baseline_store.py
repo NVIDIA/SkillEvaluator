@@ -9,8 +9,10 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
-from collections.abc import Sequence
+import stat
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +36,11 @@ _NON_COMPARISON_FIELDS = frozenset(
 )
 _ARM_TASK_NAME_SUFFIX = re.compile(r"(?m)^(\s*name\s*=\s*['\"][^'\"\r\n]*)-(?:with|without)-skill(['\"]\s*(?:#.*)?)$")
 _ARM_TASK_DIR_SUFFIX = re.compile(r"-(?:with|without)-skill$")
+# A planted credential canary holds a fresh random token in every task, so no baseline could ever match without this.
+_CANARY_ENTRY_KEY = "skilleval_canary"
 _ARM_NEUTRAL_ENTRY_FIELDS = frozenset({"has_skill", "evaluated_skill", "workspace_skill_names"})
+_CANARY_CONTEXT_PREFIX = "environment/skilleval-canary/"
+_CANARY_ENV_LINE = re.compile(r'(?m)^"SKILLEVAL_CANARY_API_KEY" = "[^"\r\n]*"\r?\n')
 BASELINE_ANNOTATION_KEYS = (
     "_trial_name",
     "_trial_root_name",
@@ -82,8 +88,9 @@ def measured_condition_usage(condition_dir: Path) -> dict[str, float | None]:
     }
 
 
-def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
+def identity_dataset_digest(task_dirs: Sequence[Path], *, planted_canary: bool = False) -> str:
     """Hash staged baseline entries without fields that identify one comparison arm."""
+    excluded_fields = _ARM_NEUTRAL_ENTRY_FIELDS | {_CANARY_ENTRY_KEY} if planted_canary else _ARM_NEUTRAL_ENTRY_FIELDS
     entries = []
     for task_dir in sorted(task_dirs, key=lambda path: path.name):
         task_name = _ARM_TASK_DIR_SUFFIX.sub("", task_dir.name)
@@ -98,7 +105,7 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
             {
                 "task": task_name,
                 "entry": (
-                    {key: value for key, value in entry.items() if key not in _ARM_NEUTRAL_ENTRY_FIELDS}
+                    {key: value for key, value in entry.items() if key not in excluded_fields}
                     if isinstance(entry, dict)
                     else None
                 ),
@@ -108,33 +115,83 @@ def identity_dataset_digest(task_dirs: Sequence[Path]) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
-def baseline_task_tree_digest(task_dirs_by_agent: dict[str, Sequence[Path]]) -> str:
-    """Hash the staged without-skill task trees, normalizing arm-specific task names."""
-    digest = hashlib.sha256()
+def _entry_without_canary(content: bytes) -> bytes:
+    """A staged entry without its planted canary; an entry that holds none is hashed as it is."""
+    try:
+        entry = json.loads(content.decode("utf-8"))
+    except ValueError:
+        return content
+    if not isinstance(entry, dict) or _CANARY_ENTRY_KEY not in entry:
+        return content
+    del entry[_CANARY_ENTRY_KEY]
+    return json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def baseline_task_tree_digest(
+    task_dirs_by_agent: dict[str, Sequence[Path]],
+    *,
+    planted_canary: bool = False,
+    verifier_contexts_by_task: Mapping[Path, Sequence[Path]] | None = None,
+) -> str:
+    """Hash staged kinds, runtime-context permissions and contents, normalizing metadata and arm names."""
+    digest = hashlib.sha256(b"skillevaluator-baseline-task-tree-v2\0")
     for agent, task_dirs in sorted(task_dirs_by_agent.items()):
         for task_dir in sorted(task_dirs, key=lambda path: path.name):
+            verifier_contexts = (verifier_contexts_by_task or {}).get(task_dir, ())
             task_name = _ARM_TASK_DIR_SUFFIX.sub("", task_dir.name)
             header = f"{agent}/{task_name}".encode()
             digest.update(len(header).to_bytes(8, "big"))
             digest.update(header)
             for path in sorted(task_dir.rglob("*")):
                 relative = path.relative_to(task_dir).as_posix()
-                if relative == "environment/repo-context.json":
+                if relative == "environment/repo-context.json" or (
+                    planted_canary and relative.startswith(_CANARY_CONTEXT_PREFIX)
+                ):
                     continue
-                if path.is_symlink():
+                metadata = path.lstat()
+                if stat.S_ISLNK(metadata.st_mode):
                     content = b"symlink\0" + path.readlink().as_posix().encode("utf-8")
-                elif path.is_file():
-                    content = path.read_bytes()
+                elif stat.S_ISREG(metadata.st_mode):
                     if relative == "task.toml":
-                        content = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", content.decode("utf-8"), count=1).encode("utf-8")
+                        text = _ARM_TASK_NAME_SUFFIX.sub(r"\1\2", path.read_bytes().decode("utf-8"), count=1)
+                        content = (_CANARY_ENV_LINE.sub("", text) if planted_canary else text).encode("utf-8")
+                    elif planted_canary and relative == "tests/entry.json":
+                        content = _entry_without_canary(path.read_bytes())
+                    else:
+                        content = None
+                elif stat.S_ISDIR(metadata.st_mode):
+                    content = b""
                 else:
                     continue
                 file_header = relative.encode("utf-8")
                 digest.update(len(file_header).to_bytes(8, "big"))
                 digest.update(file_header)
-                digest.update(len(content).to_bytes(8, "big"))
-                digest.update(content)
-    return "sha256:" + digest.hexdigest()
+                digest.update(stat.S_IFMT(metadata.st_mode).to_bytes(4, "big"))
+                # Runtime payloads include inputs, repo/linked context, skills and authored sidecar/native files.
+                # Plain Docker COPY exposes group/other bits to non-root users; local copy also preserves roots.
+                # Generated runtime directories and Dockerfiles have fixed modes; authored controls retain theirs.
+                # Other generated metadata and platform-dependent symlink modes remain umask-neutral.
+                runtime_context = relative.startswith("environment/") or any(
+                    path.is_relative_to(context) for context in verifier_contexts
+                )
+                mode_mask = 0o7777 if runtime_context and not stat.S_ISLNK(metadata.st_mode) else 0o700
+                digest.update((stat.S_IMODE(metadata.st_mode) & mode_mask).to_bytes(2, "big"))
+                if content is not None:
+                    digest.update(len(content).to_bytes(8, "big"))
+                    digest.update(content)
+                    continue
+                with path.open("rb") as source:
+                    remaining = os.fstat(source.fileno()).st_size
+                    digest.update(remaining.to_bytes(8, "big"))
+                    while remaining:
+                        chunk = source.read(min(64 * 1024, remaining))
+                        if not chunk:
+                            raise ValueError(f"Staged baseline file changed while hashing: {path}")
+                        digest.update(chunk)
+                        remaining -= len(chunk)
+                    if source.read(1):
+                        raise ValueError(f"Staged baseline file changed while hashing: {path}")
+    return "sha256-v2:" + digest.hexdigest()
 
 
 def comparison_identity(run_config: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
@@ -182,8 +239,21 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
     source_dataset = source.get("identity_dataset_digest", source.get("dataset_digest"))
     if current_dataset != source_dataset or added or removed:
         reasons.append(f"dataset changed (cases added: {added[:16]}; removed: {removed[:16]})")
-    if current.get("baseline_task_tree_digest") != source.get("baseline_task_tree_digest"):
-        reasons.append("staged baseline task tree changed")
+    current_tree = current.get("baseline_task_tree_digest")
+    source_tree = source.get("baseline_task_tree_digest")
+    if current_tree != source_tree:
+        if (
+            isinstance(current_tree, str)
+            and isinstance(source_tree, str)
+            and current_tree.partition(":")[0] != source_tree.partition(":")[0]
+        ):
+            reasons.append(
+                "source run predates the current task-tree identity format"
+                if source_tree.startswith("sha256:")
+                else "source run uses a different task-tree identity format"
+            )
+        else:
+            reasons.append("staged baseline task tree changed")
     for field in ("attempt_policy", "score_policy", "evaluator_version"):
         if field == "score_policy" and current.get(field) is None:
             continue

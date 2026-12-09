@@ -14,19 +14,87 @@ you a run will work before you spend compute. The run workflow itself is
 evaluation framework that executes each Tier 3 trial and provides its Docker,
 local, and cloud environment backends.
 
+## How SkillEvaluator uses Harbor
+
+Harbor works in tasks, trials and jobs. A task is a folder with an instruction,
+a `task.toml`, an `environment/` and `tests/`. A trial is one attempt at one task
+by one agent. A job is one `harbor run` over many trials. SkillEvaluator stages a
+task for each eval case, normally starts one job for each agent and arm
+(with-skill and without-skill), and collects what the jobs leave behind. With
+`--stop-on-pass` or a run budget (`--max-agent-tokens`, `--max-judge-calls`,
+`--max-attempts-total` or `--max-cost-usd`), each attempt runs as its own job
+instead, named with an `-attemptNNN` suffix.
+
+| Harbor provides | SkillEvaluator adds |
+| --- | --- |
+| The trial lifecycle (environment build, agent setup, agent run, verifier), its timeouts, and the queue that runs `--n-concurrent` trials at once | The tasks, built from `evals/evals.json` or taken from your native Harbor tasks, with the skill present in the with-skill arm only |
+| The agent installers, at the CLI versions SkillEvaluator pins | Its secure Docker and local environments and its agent wrappers, which it passes to Harbor with `--env` and `--agent` |
+| Each trial's logs, trajectory and verifier output | The grading code in each task's `tests/`, the scheduling across agents and arms, and the scores and reports built from the collected trials |
+
+One eval case becomes one task folder:
+
+| In the eval case | In the staged task |
+| --- | --- |
+| `prompt` | `instruction.md` |
+| The entry itself, plus the run settings the verifier needs | `tests/entry.json` |
+| Files declared in `files` | `environment/input/`, copied to `/workspace/input/` |
+| The skill, in the with-skill arm only | `environment/skills/<skill-name>/` |
+| Grading | `tests/test.sh`, which runs the grader that `grading.mode` selects and writes `reward.json`: `tests/skill_evaluator/eval.py` for `default`, `tests/skill_evaluator/custom_grader_runner.py` alone for `custom_only`, and `eval.py` followed by the custom grader runner for `default_plus_custom` when the task has a custom grader |
+
+Each run directory holds the staged tasks and Harbor's jobs next to the results.
+Both are deleted when collection finishes unless you pass `--harbor-keep-jobs`,
+which keeps them together:
+
+```text title="Retained with --harbor-keep-jobs"
+evals/results/20260709_141530_12345_a1b2c3d4e5f6/
+  _harbor-tasks/
+    codex/
+      with/
+        dataset.toml
+        case-001/
+          instruction.md
+          task.toml
+          environment/
+          tests/
+      without/
+  _harbor-jobs/
+    my-skill-codex-with/
+      result.json
+      case-001__k3m9x2q/
+        agent/
+        verifier/
+        trial.log
+    my-skill-codex-without/
+```
+
+A trial folder also holds its own `config.json`, `lock.json`, `result.json` and
+`artifacts/`, and an `exception.txt` when the trial failed. With
+`--stop-on-pass` or a run budget, `_harbor-jobs/` also holds each attempt's job,
+such as `my-skill-codex-with-case-001-attempt001/`, and the merged
+`my-skill-codex-with/` names its trial folders after those jobs, such as
+`my-skill-codex-with-case-001-attempt001__case-001__k3m9x2q/`. Open retained jobs
+with `harbor-view`, as in [Debug a run](#debug-a-run). The redacted copies that
+reports read stay in each arm's `trials/` directory, such as
+`codex/with-skill/trials/`, whether or not you keep the jobs; see
+[Reports & Results](/skills/skillevaluator/reports#tier-3-results-on-disk).
+A native Harbor task is copied into the same layout before the run; see
+[Custom Graders & Tasks](/skills/skillevaluator/custom-graders).
+
 ## Supported agents
 
 Pass agents as a comma-separated list with `-a/--agents`. Without that option,
 SkillEvaluator selects the provider-native default: `opencode` for NVIDIA Build,
-`codex` for OpenAI, and `claude-code` for Anthropic. Three agents are supported,
-with Hermes available as an explicit experimental option:
+`codex` for OpenAI and OpenAI-compatible gateways, and `claude-code` for
+Anthropic and Bedrock. Three agents are supported,
+with Hermes and pi available as explicit experimental options:
 
 | Agent | Notes |
 | --- | --- |
 | `claude-code` | Anthropic's Claude Code CLI. `claude` is an accepted alias. Harbor installs Claude Code 2.1.292. Claude 5.5 and later models run with `reasoning_effort=medium`; older models keep Claude Code's default effort. |
-| `codex` | OpenAI's Codex CLI. The OpenAI-provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
+| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
 | `opencode` | The OpenCode CLI. Harbor installs OpenCode 1.19.5. |
 | `hermes` | Experimental. Hermes v2026.9.24, Docker with NVIDIA Build only; no OpenRouter fallback. |
+| `pi` | Experimental, available from GitHub source. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
 
 ### Experimental Hermes
 
@@ -94,6 +162,9 @@ Docker and makes real API calls (including grading):
 SKILL_EVAL_HERMES_INTEGRATION=1 python -m pytest -m integration \
   tests/test_hermes_agent.py -k real_hermes
 ```
+
+### Pinned CLI installs
+
 The pinned CLI releases apply wherever Harbor installs the agent: Docker and
 the remote environments. [Local mode](#local-mode) runs the CLI already on your
 machine instead.
@@ -108,6 +179,8 @@ install error rather than a setup timeout. Each retry logs a warning that ends
 with the failed command's output. Claude Code on GKE, and Codex behind an
 OpenAI-compatible gateway, are retried the same way.
 
+### Claude Code execution settings
+
 Claude Code runs with background tasks turned off. Every staged task sets
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` in its environment, in every env mode,
 so a shell command finishes in the agent's turn or is stopped at Claude Code's
@@ -119,8 +192,9 @@ a trial that has already answered until the agent timeout. Neither
 background tasks back on. If a skill needs a single command to run
 longer, raise Claude Code's default in `evals/config.yml` with
 `harbor.runtime_env: {BASH_DEFAULT_TIMEOUT_MS: "240000"}` (milliseconds), and
-keep it below the trial's agent timeout: 300 seconds times
-`harbor.timeout_multiplier` for generated tasks.
+keep it below the trial's agent timeout: 300 seconds times the timeout
+multiplier (`--timeout-multiplier` or `harbor.timeout_multiplier`) for
+generated tasks.
 
 Claude Code also runs with its refusal model fallback turned off. When the
 model provider's safety classifier stops the selected model, Claude Code
@@ -148,6 +222,8 @@ does `validate --block-on-agent-eval`. On a route that serves the fallback
 model, such as the Anthropic API, the retry used to finish such an attempt,
 and the attempt was scored, so a run that completed before can now fail. See
 [Troubleshooting](/skills/skillevaluator/tier3-live-evaluation#troubleshooting) for what to do.
+
+### Agent names and models
 
 The `claude` alias is canonicalized to `claude-code` everywhere an agent
 name can appear — `-a/--agents`, `--agent-model`, and `harbor.agents` in
@@ -178,6 +254,37 @@ credential name (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`,
 `OPENAI_BASE_URL`) or references one with `${...}` is rejected at run time.
 See the two credential roles in [Providers & Credentials](/skills/skillevaluator/configuration).
 </Note>
+
+### Experimental pi
+
+The experimental Earendil Works pi Coding Agent is available with a
+[GitHub source install](/skills/skillevaluator/installation#install). Select
+`--agents pi` in Docker, [local mode](#local-mode), or a Harbor environment
+such as GKE, Daytona, or E2B. Managed backends have their own prerequisites
+and may require setup for the selected agent. SkillEvaluator pins pi 1.6.0
+when it installs the agent. Local mode reports a warning if the host CLI
+version differs from the pin.
+
+```bash title="Run pi on the OpenAI provider"
+skillevaluator doctor --agents pi
+skillevaluator tier3 evaluate ./my-skill --agents pi
+```
+
+pi works on the OpenAI, OpenAI-compatible, and Anthropic providers:
+OpenAI-compatible custom endpoints are wired through pi's models.json with an
+explicit API style, and the Anthropic provider requires the public Anthropic
+endpoint (a base URL is rejected before execution). Other providers, including
+Bedrock and NVIDIA Build, reject pi before execution. pi discovers the skills
+staged to `$HOME/.agents/skills`. Retained jobs include `trajectory.json` and
+`pi.txt`.
+
+MCP servers work through pi's native config: SkillEvaluator stages mcp.json in
+pi's isolated config dir (`PI_CODING_AGENT_DIR`), keeps HTTP headers as approved
+`${VAR}` references, and verifies after staging that `pi mcp list` reports every
+configured server — a trial fails at startup when pi did not read the config.
+Harbor 0.27.0's stock `pi-mcp-adapter` requires pi 0.84.1 or later and below
+0.86.0. SkillEvaluator uses pi 1.6.0 with a no-op extension at the path the
+launch line references. Pi loads the servers from its native `mcp.json`.
 
 ## One NVIDIA Build key for everything
 
@@ -253,38 +360,40 @@ Anthropic evaluator with `opencode` also does not support local mode.
 
 SkillEvaluator exposes 27 environment modes: 26 Harbor-native backends,
 including Docker, plus SkillEvaluator's own `local` host-execution mode.
-Docker is the default. The `tier3` extra installs `harbor[gke]==0.25.0`, including
-GKE/ACK dependencies. Install the environment extra shown below when another
-managed backend needs one.
+Docker is the default. On GitHub main, the `tier3` extra installs
+`harbor[gke]==0.27.0`, including GKE/ACK dependencies. The matrix shows the
+extras for that source build. With a PyPI install, use the Harbor version
+pinned by your [SkillEvaluator release](/skills/skillevaluator/installation-options#release-and-source-differences)
+when adding a backend extra.
 
 | Mode | Type | Harbor extra or system prerequisite |
 | --- | --- | --- |
 | `docker` | Harbor-native | No additional Python extra. Requires Docker Engine and Docker Compose v2 — see [Docker mode](#docker-mode). |
 | `kata` | Harbor-native | No additional Python extra. Requires a Linux host with `/dev/kvm` and a Kata Containers runtime registered with Docker — see [Kata mode](#kata-mode). |
-| `daytona` | Harbor-native | `harbor[daytona]==0.25.0` |
-| `e2b` | Harbor-native | `harbor[e2b]==0.25.0` |
-| `modal` | Harbor-native | `harbor[modal]==0.25.0` |
-| `runloop` | Harbor-native | `harbor[runloop]==0.25.0` |
-| `langsmith` | Harbor-native | `harbor[langsmith]==0.25.0` |
-| `ec2` | Harbor-native | `harbor[ec2]==0.25.0` |
-| `gke` | Harbor-native | `harbor[gke]==0.25.0` |
-| `ack` | Harbor-native | `harbor[gke]==0.25.0` |
+| `daytona` | Harbor-native | `harbor[daytona]==0.27.0` |
+| `e2b` | Harbor-native | `harbor[e2b]==0.27.0` |
+| `modal` | Harbor-native | `harbor[modal]==0.27.0` |
+| `runloop` | Harbor-native | `harbor[runloop]==0.27.0` |
+| `langsmith` | Harbor-native | `harbor[langsmith]==0.27.0` |
+| `ec2` | Harbor-native | `harbor[ec2]==0.27.0` |
+| `gke` | Harbor-native | `harbor[gke]==0.27.0` |
+| `ack` | Harbor-native | `harbor[gke]==0.27.0` |
 | `openshift` | Harbor-native | No Harbor Python extra; install and authenticate the OpenShift `oc` CLI. |
-| `novita` | Harbor-native | `harbor[novita]==0.25.0` |
+| `novita` | Harbor-native | `harbor[novita]==0.27.0` |
 | `apple-container` | Harbor-native | No Harbor Python extra; install the Apple `container` CLI. |
 | `singularity` | Harbor-native | No Harbor Python extra; install the `singularity` CLI Harbor invokes. |
-| `islo` | Harbor-native | `harbor[islo]==0.25.0` |
-| `tensorlake` | Harbor-native | `harbor[tensorlake]==0.25.0` |
-| `cwsandbox` | Harbor-native | `harbor[cwsandbox]==0.25.0` |
-| `wandb` | Harbor-native | `harbor[cwsandbox]==0.25.0` |
-| `use-computer` | Harbor-native | `harbor[use-computer]==0.25.0` |
-| `blaxel` | Harbor-native | `harbor[blaxel]==0.25.0` |
-| `beam` | Harbor-native | `harbor[beam]==0.25.0` |
-| `skypilot` | Harbor-native | `harbor[skypilot]==0.25.0` |
-| `hyperbrowser` | Harbor-native | `harbor[hyperbrowser]==0.25.0` |
-| `vercel` | Harbor-native | `harbor[vercel]==0.25.0` |
-| `runta` | Harbor-native | `harbor[runta]==0.25.0` |
-| `mosaic` | Harbor-native | `harbor[mosaic]==0.25.0` |
+| `islo` | Harbor-native | `harbor[islo]==0.27.0` |
+| `tensorlake` | Harbor-native | `harbor[tensorlake]==0.27.0` |
+| `cwsandbox` | Harbor-native | `harbor[cwsandbox]==0.27.0` |
+| `wandb` | Harbor-native | `harbor[cwsandbox]==0.27.0` |
+| `use-computer` | Harbor-native | `harbor[use-computer]==0.27.0` |
+| `blaxel` | Harbor-native | `harbor[blaxel]==0.27.0` |
+| `beam` | Harbor-native | `harbor[beam]==0.27.0` |
+| `skypilot` | Harbor-native | `harbor[skypilot]==0.27.0` |
+| `hyperbrowser` | Harbor-native | `harbor[hyperbrowser]==0.27.0` |
+| `vercel` | Harbor-native | `harbor[vercel]==0.27.0` |
+| `runta` | Harbor-native | `harbor[runta]==0.27.0` |
+| `mosaic` | Harbor-native | `harbor[mosaic]==0.27.0` |
 | `local` | SkillEvaluator | Your machine, under an OS sandbox policy — see [Local mode](#local-mode). |
 
 Installed packages can add more modes, for example an organization's internal
@@ -303,8 +412,9 @@ authentication (`auth=wandb`), using `WANDB_API_KEY` or the netrc file that
 `wandb login` writes. Because SkillEvaluator sets `auth` itself, `--ek auth=...`
 is rejected for both `cwsandbox` and `wandb`.
 
-Harbor 0.25 also defines `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`,
-`prime`, `smol`, `sbx`, `sail`, and `kernel`, but those backends are not exposed
+Harbor 0.27 also defines `cua-cloud`, `opensandbox`, `hf-sandbox`, `podman`,
+`prime`, `smol`, `sbx`, `sail`, `kernel`, `snowflake`, `boxd`, `superserve`,
+and `aca-sandbox`, but those backends are not exposed
 until SkillEvaluator can project the complete task bundle — skill, verifier, dependencies, and
 inputs — through a trusted image or backend-native provisioning path, with
 credentials and constructor options reviewed per backend. Selecting one of those
@@ -386,7 +496,7 @@ in-cluster service account and performs a bounded, namespaced pod-list probe
 before launching trials. `KUBERNETES_SERVICE_HOST` and
 `KUBERNETES_SERVICE_PORT` are forwarded only for this ACK client path.
 
-Harbor 0.25 Modal preflight requires `~/.modal.toml` or `MODAL_TOKEN_ID` plus
+Harbor Modal preflight requires `~/.modal.toml` or `MODAL_TOKEN_ID` plus
 `MODAL_TOKEN_SECRET`. SkillEvaluator validates and forwards an explicitly set
 `MODAL_CONFIG_PATH`, but Harbor's child-process preflight does not recognize a
 custom config path by itself; configure one of Harbor's supported credential
@@ -429,9 +539,9 @@ SkillEvaluator's runtime policy. The `cwsandbox` and `wandb` modes also reserve
 task's Compose configuration. Credentials continue to use the evaluator's
 controlled handoff.
 
-Other eligible, backend-specific constructor options are forwarded after
-validation. A key that the selected backend's Harbor 0.25.0 constructor does not
-accept is rejected before the run starts; for example, Harbor 0.24 removed
+Other eligible backend options are forwarded after validation. A key outside the
+selected backend's Harbor 0.27.0 options model is rejected before the run starts.
+For example, Harbor 0.24 removed
 Modal's `modal_sandbox_v2` option, so drop it from existing `--ek` flags. ACK
 scheduling options such as `node_selector` and `tolerations` are accepted, and
 `image_pull_secret` accepts only the name of an existing Kubernetes Secret
@@ -440,9 +550,10 @@ object—not credential contents. Credential-bearing options such as LangSmith's
 `--environment-kwarg` values and eligible non-Docker mode with `doctor` or
 `health-check` to preflight the configuration you intend to evaluate.
 
-Harbor 0.25 adds eligible `dockerd_wait_sec` for Daytona,
-`sandbox_timeout_secs` for E2B, `connection_pool_maxsize` for Runta, and
-`dind_image` for `cwsandbox` and `wandb`.
+Eligible options include `dockerd_wait_sec` for Daytona,
+`connection_pool_maxsize` for Runta, and `dind_image` for `cwsandbox` and `wandb`.
+E2B uses a fixed lease of 86,400 seconds by default. Set `sandbox_timeout_sec` to
+override it. The previous spelling, `sandbox_timeout_secs`, remains accepted.
 
 A few Harbor options contain provider-managed secret **references**, not secret
 values. These narrow shapes are allowed; every other credential-shaped kwarg,
@@ -493,8 +604,9 @@ directory, verifier, and trial paths as a Harbor-native backend.
 
 ### What a backend must provide
 
-- Support the Harbor release SkillEvaluator pins (`harbor==0.25.0`), including
-  its environment constructor options.
+- Support the Harbor release SkillEvaluator pins (`harbor==0.27.0`), including
+  its environment options. If the backend overrides `preflight`, the method
+  must accept the `kwargs` keyword Harbor passes.
 - Run the evaluator-staged image: build each task's `environment/Dockerfile` as
   written, or an equivalent image with the same layers. Do not substitute a
   generic image.
@@ -729,14 +841,25 @@ full process isolation, so it is the weaker of the two. Native Windows is
 hard-unsupported and fails closed before agent-runtime discovery —
 `SKILLEVALUATOR_LOCAL_SANDBOX=prefer` or `off` is not a bypass; the error
 directs you to WSL2 or `--env-mode docker`. Only `claude-code`, `codex`,
-and `opencode` can run in local mode.
+`opencode`, and the experimental `pi` can run in local mode.
 
 When the selected agent's CLI is missing, a local-mode run offers to install it
 under `SKILLEVALUATOR_RUNTIME_DIR`, at the release Harbor installs; without a
-terminal it prints the `npm install` command instead. Each trial checks the
-installed version against the selected model and fails before the agent starts
-when it is too old: Claude 5.5 and later models need Claude Code 2.1.280 or
-newer, and GPT-6 models need Codex 0.159.1 or newer.
+terminal it prints the `npm install` command instead. The installed version
+must also suit the selected model: Claude 5.5 and later models need Claude Code
+2.1.280 or newer, and GPT-6 models need Codex 0.159.1 or newer. The run
+preflight and `doctor --env-mode local` check the installed Claude Code and
+Codex CLIs against the models you selected and stop before any trial when one
+is too old; each trial repeats the check before its agent starts. OpenCode and
+pi have no model-based minimum version. Update the CLI, use
+`--env-mode docker`, or choose an older model with
+`--agent-model AGENT=MODEL`.
+
+Local mode runs OpenCode without `--dangerously-skip-permissions`, so OpenCode
+rejects each permission request that would ask for approval, which ends the
+agent's turn by default. Local OpenCode trials set
+`experimental.continue_loop_on_deny` so the agent continues after a denied tool
+call.
 
 The sandbox policy is controlled by environment variables:
 
@@ -892,9 +1015,9 @@ skillevaluator doctor --agents codex --env-mode docker
 | `<env-mode>` prerequisite | The selected `--env-mode` is usable — Docker Compose responds, the local sandbox and agent CLIs are ready, or the selected Harbor backend's prerequisites are met. |
 
 `doctor` also accepts `--agent-model AGENT=MODEL` (repeatable), so you can
-check the exact model plan a run would use. Add `--verify-models` to probe
-each agent's resolved model live against the provider's catalog — one extra
-pass, warn, or fail row per agent. A warning means the catalog result is
+check the exact model plan a run would use. With Harbor, add `--verify-models`
+to probe each agent's resolved model live against the provider's catalog. The
+probe adds a pass, warn, or fail row per agent. A warning means the catalog result is
 non-authoritative, such as a public NVIDIA Build listing or an OpenAI catalog
 permission failure that does not decide inference access. Browse catalog
 membership with `skillevaluator models` (top 10 by default; `--limit` and
@@ -903,6 +1026,11 @@ model before the measured matrix, opt into the extra Tier 3 execution with
 `--agent-runtime-preflight`. A different route used only by the
 standard grader is not exercised by that smoke and remains unproven until
 grading begins.
+
+With `--backend nemo-gym`, `doctor` checks whether the policy endpoint is
+reachable. `--verify-models` returns a warning that model verification is
+unsupported for that backend. See
+[NeMo Gym readiness](/skills/skillevaluator/nemo-gym).
 
 ### health-check
 

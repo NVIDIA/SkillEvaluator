@@ -78,6 +78,15 @@ class TokenBudgetRule(TypedDict):
     max_tokens: int
 
 
+class LineRepetitionRule(TypedDict):
+    """Deduction when fewer than min_unique_ratio of the non-empty SKILL.md lines are unique."""
+
+    points: int | float
+    message: str
+    suggestion: str
+    min_unique_ratio: int | float
+
+
 class TermsRule(TypedDict):
     """Deduction decided by whether the text contains any of the terms (whole word or phrase, any case)."""
 
@@ -124,6 +133,7 @@ class EfficiencyConfig(TypedDict):
     """Efficiency rules; a rule with points 0 is skipped."""
 
     token_budget: TokenBudgetRule
+    line_repetition: LineRepetitionRule
     action_verbs: SectionTermsRule
     buzzwords: TermsRule
     reference_names: ReferenceNameRule
@@ -332,6 +342,12 @@ def _validate_positive_int(value: object, source: str, location: str) -> int:
     return value
 
 
+def _validate_ratio(value: object, source: str, location: str) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+        raise QualityConfigError(f"{source}: {location} must be a number above 0 and at most 1")
+    return value
+
+
 # Sections made of named rules. Every rule takes points, message and suggestion, plus the
 # rule-specific keys listed here, each with the function that validates it.
 _RuleSettings = dict[str, Callable[[object, str, str], object]]
@@ -345,6 +361,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
     },
     "efficiency": {
         "token_budget": {"max_tokens": _validate_positive_int},
+        "line_repetition": {"min_unique_ratio": _validate_ratio},
         "action_verbs": {**_TERMS, "headings": _validate_headings},
         "buzzwords": _TERMS,
         "reference_names": {

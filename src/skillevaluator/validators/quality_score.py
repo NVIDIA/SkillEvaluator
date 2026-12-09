@@ -942,14 +942,18 @@ class QualityScoreValidator(ValidatorBase):
             )
 
         # Repetition (compare against non-empty lines to avoid false positives from blank lines)
+        repetition = self.quality_config["efficiency"]["line_repetition"]
         non_empty = [ln for ln in lines if ln.strip()]
         stripped = {ln.strip() for ln in non_empty}
-        if stripped and len(stripped) < len(non_empty) * 0.7:
+        ratio = repetition["min_unique_ratio"]
+        if repetition["points"] and stripped and len(stripped) < len(non_empty) * ratio:
+            # Round the measured share down so a finding never reports the minimum itself.
+            unique_percent = 100 * len(stripped) // len(non_empty)
             dim.deduct(
-                10,
+                repetition["points"],
                 "info",
-                "High line repetition detected",
-                "Remove duplicate instructions or use references",
+                f"{repetition['message']}: {unique_percent}% unique lines, minimum {ratio * 100:g}%",
+                repetition["suggestion"],
             )
 
         # Instruction clarity

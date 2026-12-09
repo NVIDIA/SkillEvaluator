@@ -691,6 +691,70 @@ def test_custom_digest_declares_only_the_efficiency_keys_the_file_sets(tmp_path:
     )
 
 
+PACKAGED_LINE_REPETITION = {
+    "points": 10,
+    "message": "High line repetition detected",
+    "suggestion": "Remove duplicate instructions or use references",
+    "min_unique_ratio": 0.7,
+}
+
+
+def test_packaged_line_repetition_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["efficiency"]["line_repetition"]
+
+    assert rule == PACKAGED_LINE_REPETITION
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_a_unique_ratio_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text("efficiency:\n  line_repetition:\n    min_unique_ratio: 0.5\n", encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "line_repetition": {**PACKAGED_LINE_REPETITION, "min_unique_ratio": 0.5},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+@pytest.mark.parametrize("ratio", ["1", "1.0", "0.5", "0.001"])
+def test_unique_ratio_accepts_numbers_above_zero_up_to_one(tmp_path: Path, ratio: str) -> None:
+    config = load_quality_config(
+        _write_config(tmp_path, f"efficiency:\n  line_repetition:\n    min_unique_ratio: {ratio}\n")
+    )
+
+    assert config["efficiency"]["line_repetition"]["min_unique_ratio"] == float(ratio)
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  line_repetition: 0.7\n", r"efficiency\.line_repetition must be a mapping"),
+        (
+            "efficiency:\n  line_repetition:\n    ratio: 0.7\n",
+            r"unknown key\(s\) in efficiency\.line_repetition: ratio "
+            r"\(allowed: message, min_unique_ratio, points, suggestion\)",
+        ),
+        ("efficiency:\n  line_repetition:\n    points: -5\n", r"\.points must be a non-negative"),
+        *(
+            (
+                f"efficiency:\n  line_repetition:\n    min_unique_ratio: {value}\n",
+                r"efficiency\.line_repetition\.min_unique_ratio must be a number above 0 and at most 1",
+            )
+            for value in ("0", "0.0", "-0.5", "1.01", "2", "true", '"0.7"', ".nan", ".inf", "")
+        ),
+    ],
+)
+def test_quality_config_rejects_invalid_line_repetition(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
 PACKAGED_DESCRIPTION_TOO_SHORT = {
     "points": 20,
     "message": "Description too short (recommend 50-150 chars)",
@@ -1093,7 +1157,13 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "name_too_short",
         "name_convention",
     }
-    assert set(packaged["efficiency"]) == {"token_budget", "action_verbs", "buzzwords", "reference_names"}
+    assert set(packaged["efficiency"]) == {
+        "token_budget",
+        "line_repetition",
+        "action_verbs",
+        "buzzwords",
+        "reference_names",
+    }
     assert set(packaged["correctness"]) == {
         "reserved_name",
         "resource_docs",

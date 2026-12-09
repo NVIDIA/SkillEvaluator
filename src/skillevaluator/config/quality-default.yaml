@@ -93,6 +93,13 @@ efficiency:
     message: "Large skill"
     suggestion: "Per agentskills.io, SKILL.md should be concise (~500 lines) — large skill bodies increase token cost after invocation; long or unfocused top-level descriptions can degrade agent routing accuracy. Keep required sections concise; move detailed examples, reference material, and supporting docs to the references/ directory"
     max_tokens: 5000
+  # Fewer than min_unique_ratio of the non-empty lines in SKILL.md are unique (frontmatter lines
+  # count). The finding appends the measured share and the minimum to the message.
+  line_repetition:
+    points: 10
+    message: "High line repetition detected"
+    suggestion: "Remove duplicate instructions or use references"
+    min_unique_ratio: 0.7
   # Check the first configured heading that appears, in list order.
   action_verbs:
     points: 15

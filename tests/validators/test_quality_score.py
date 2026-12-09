@@ -1783,6 +1783,108 @@ class TestEfficiencyTokenBudgetConfig:
         assert "recommended_max_tokens" not in QualityScoreResult(skill_name="test").to_dict()["metrics"]
 
 
+def _write_repetitive_skill(tmp_path: Path, unique_steps: int, repeats: int) -> Path:
+    """Write a skill with 6 + unique_steps + repeats non-empty lines, 5 + unique_steps of them unique.
+
+    The frontmatter fences repeat, so the fixed part has 6 non-empty lines and 5 unique ones.
+    """
+    skill_dir = tmp_path / "repeat-skill"
+    skill_dir.mkdir(parents=True)
+    steps = [f"- Run step {index}" for index in range(unique_steps)] + ["- Run step 0"] * repeats
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: repeat-skill\ndescription: Use for checking repeated lines\n---\n\n"
+        "# Repeat Skill\n\n## Instructions\n\n" + "\n".join(steps) + "\n",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+def _repetition_issues(result, text: str = "unique lines, minimum") -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _repetition_finding_ids(result, text: str = "unique lines, minimum") -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+class TestEfficiencyLineRepetitionConfig:
+    def test_packaged_rule_fires_only_below_70_percent_unique_lines(self, tmp_path: Path):
+        # 7 unique of 10 non-empty lines is exactly 70%; 7 of 11 is below it.
+        at_minimum = _validate_with(_write_repetitive_skill(tmp_path / "at", 2, 2), tmp_path)
+        below = _validate_with(_write_repetitive_skill(tmp_path / "below", 2, 3), tmp_path)
+
+        assert _repetition_issues(at_minimum) == []
+        (issue,) = _repetition_issues(below)
+        assert issue["message"] == "High line repetition detected: 63% unique lines, minimum 70%"
+        assert issue["suggestion"] == "Remove duplicate instructions or use references"
+        assert issue["deduction"] == 10
+        assert issue["severity"] == "info"
+
+    def test_packaged_finding_id_is_pinned(self, tmp_path: Path):
+        # The hard-coded rule gave SEF-854e0cd5d34458e8f046 for this skill. The message now
+        # carries the measured share, so the id changed once when the rule moved into the config.
+        result = _validate_with(_write_repetitive_skill(tmp_path, 2, 3), tmp_path)
+
+        assert _repetition_finding_ids(result) == ["SEF-7d45914201a87a32cb53"]
+
+    def test_measured_share_rounds_down_so_it_never_prints_the_minimum(self, tmp_path: Path):
+        # 39 of 56 lines is 69.64% unique: below 70%, printed as 69%.
+        result = _validate_with(_write_repetitive_skill(tmp_path, 34, 16), tmp_path)
+
+        (issue,) = _repetition_issues(result)
+        assert issue["message"] == "High line repetition detected: 69% unique lines, minimum 70%"
+
+    def test_custom_ratio_moves_the_threshold_in_both_directions(self, tmp_path: Path):
+        config = "efficiency:\n  line_repetition:\n    min_unique_ratio: {}\n"
+        repetitive = _write_repetitive_skill(tmp_path / "a", 2, 3)
+        varied = _write_repetitive_skill(tmp_path / "b", 2, 2)
+
+        lowered = _validate_with(repetitive, tmp_path, config.format(0.5))
+        raised = _validate_with(varied, tmp_path, config.format(0.725))
+
+        assert _repetition_issues(lowered) == []
+        (issue,) = _repetition_issues(raised)
+        assert issue["message"] == "High line repetition detected: 70% unique lines, minimum 72.5%"
+
+    def test_ratio_of_one_flags_any_repeated_line(self, tmp_path: Path):
+        config = "efficiency:\n  line_repetition:\n    min_unique_ratio: 1\n"
+
+        result = _validate_with(_write_repetitive_skill(tmp_path, 2, 0), tmp_path, config)
+
+        (issue,) = _repetition_issues(result)
+        assert issue["message"] == "High line repetition detected: 87% unique lines, minimum 100%"
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  line_repetition:\n    points: 4\n"
+            "    message: Too many repeated lines\n    suggestion: Say it once\n"
+        )
+        skill_dir = _write_repetitive_skill(tmp_path, 2, 3)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _repetition_issues(result)
+        assert issue["message"] == "Too many repeated lines: 63% unique lines, minimum 70%"
+        assert issue["suggestion"] == "Say it once"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_repetitive_skill(tmp_path, 2, 3)
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  line_repetition:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+            return [issue["message"] for issue in issues if "unique lines" not in issue["message"]]
+
+        assert _repetition_issues(disabled) == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 10
+
+
 def _write_described_skill(tmp_path: Path, description: str) -> Path:
     skill_dir = tmp_path / "described-skill"
     skill_dir.mkdir(parents=True)

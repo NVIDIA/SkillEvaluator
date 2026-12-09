@@ -711,6 +711,25 @@ def test_assert_skill_bounds_lookup_at_cwd_and_without_git(tmp_path: Path, monke
     assert skill_roots_from_paths([demo / "SKILL.md"], cwd=other) == [demo.resolve()]
 
 
+def test_assert_skill_resolves_evals_file_outside_cwd_and_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = _write_skill(tmp_path, "sample-skill")
+    evals_file = skill / "evals" / "evals.json"
+    evals_file.parent.mkdir()
+    evals_file.write_text("{}\n", encoding="utf-8")
+    script_file = skill / "scripts" / "a.py"
+    script_file.parent.mkdir()
+    script_file.write_text("# sample\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    monkeypatch.setattr("skillevaluator.testing._nearest_git_root", lambda _directory: None)
+
+    assert nearest_skill_root(script_file) == skill.resolve()
+    assert nearest_skill_root(evals_file) == skill.resolve()
+    assert_skill(script_file)
+    assert_skill(evals_file)
+
+
 @pytest.mark.parametrize("excluded", ["results", "evals"])
 def test_skill_roots_from_paths_outside_rootdir_ignores_ancestor_manifest(tmp_path: Path, excluded: str) -> None:
     _write_skill(tmp_path, "x")

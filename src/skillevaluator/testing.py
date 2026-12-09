@@ -169,7 +169,7 @@ def _own_skill_dir(directory: Path, *, stop: Path | None = None) -> Path | None:
     for ancestor in (directory, *directory.parents):
         if _has_skill_manifest(ancestor):
             return ancestor
-        if ancestor == stop or ancestor.name in SCAN_EXCLUDED_DIRS:
+        if ancestor == stop or (ancestor != directory and ancestor.name in SCAN_EXCLUDED_DIRS):
             return None
     return None
 

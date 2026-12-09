@@ -73,6 +73,11 @@ All notable changes to SkillEvaluator are documented in this file.
   its digest.
   [Tier 1 reference](docs/tier1-reference.mdx#the-checks)
 
+- The Markdown report's Finding Reconciliation table shows the source location
+  (`file:line`) under a finding that the per-check tables leave out because of
+  their ten-row limit. Reports with ten or fewer findings per check do not
+  change.
+
 ### Changed
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding

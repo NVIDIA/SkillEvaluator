@@ -110,7 +110,11 @@ def _markdown_inline_text(value: object, *, limit: int | None = None) -> str:
     flattened = " ".join(_markdown_safe_characters(text).split())
     if limit is not None:
         flattened = flattened[:limit]
-    escaped = html.escape(flattened, quote=False)
+    return _markdown_inert(html.escape(flattened, quote=False))
+
+
+def _markdown_inert(escaped: str) -> str:
+    """Replace the characters that start Markdown syntax in HTML-escaped text."""
     for character, entity in (
         ("#", "&#35;"),
         ("\\", "&#92;"),
@@ -146,6 +150,12 @@ def _dict_items(value: object) -> list[dict]:
 def _markdown_untrusted_table_cell(value: object, *, limit: int | None = None) -> str:
     """Return one inert table cell without double-escaping HTML entities."""
     return _markdown_inline_text(value, limit=limit).replace("|", "&#124;")
+
+
+def _markdown_untrusted_path_cell(value: str) -> str:
+    """Return a source location as one inert table cell that keeps the spaces of its path."""
+    escaped = html.escape(_markdown_safe_characters(value), quote=False)
+    return _markdown_inert(escaped).replace("|", "&#124;")
 
 
 def _markdown_safe_url(value: object) -> str | None:
@@ -334,7 +344,7 @@ class MarkdownReporter(ReporterBase):
                         (item for item in group["occurrences"] if item["file_path"] and item["line_number"]), None
                     )
                     if located is not None:
-                        location = _markdown_table_cell(f"{located['file_path']}:{located['line_number']}")
+                        location = _markdown_untrusted_path_cell(f"{located['file_path']}:{located['line_number']}")
                         message += f"<br><code>{location}</code>"
                 lines.append(
                     f"| `{group['finding_id']}` "

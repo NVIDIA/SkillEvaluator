@@ -226,6 +226,34 @@ class Finding:
         digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
         return f"SEF-{digest}"
 
+    @classmethod
+    def occurrence_id_for(
+        cls,
+        finding_id: str,
+        file_path: object,
+        line_number: object,
+        line_content: object = None,
+        *,
+        collection_skill_path: object = None,
+    ) -> str:
+        """Return the occurrence ID for ``finding_id`` at one location.
+
+        ``collection_skill_path`` is the finding's ``metadata["collection_skill_path"]``
+        when it records one; skills of a folder can share a name, so it is part
+        of the identity.
+        """
+        identity = "\x1f".join(
+            (
+                finding_id,
+                ("" if file_path is None else str(file_path)).replace("\\", "/"),
+                str(line_number) if line_number is not None else "",
+                cls._normalize_identity_text(line_content),
+                *([str(collection_skill_path)] if collection_skill_path else []),
+            )
+        )
+        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
+        return f"SEO-{digest}"
+
     def location_occurrence_id(self, file_path: object, line_number: object, line_content: object = None) -> str:
         """Return the occurrence ID this finding has at another location.
 
@@ -237,17 +265,9 @@ class Finding:
         # Skills of a folder can share a name, so the skill's folder path is part
         # of the location when a finding records it.
         skill_path = self.metadata.get("collection_skill_path") if isinstance(self.metadata, dict) else None
-        identity = "\x1f".join(
-            (
-                self.finding_id,
-                ("" if file_path is None else str(file_path)).replace("\\", "/"),
-                str(line_number) if line_number is not None else "",
-                self._normalize_identity_text(line_content),
-                *([str(skill_path)] if skill_path else []),
-            )
+        return self.occurrence_id_for(
+            self.finding_id, file_path, line_number, line_content, collection_skill_path=skill_path
         )
-        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:20]
-        return f"SEO-{digest}"
 
     @property
     def occurrence_id(self) -> str:
@@ -790,8 +810,8 @@ class ValidationResult:
         self.summary.medium_count += other.summary.medium_count
         self.summary.low_count += other.summary.low_count
 
-    def merge_with_prefix(self, other: ValidationResult, prefix: str) -> None:
-        """Merge another result, prefixing all errors/warnings with skill name."""
+    def merge_with_prefix(self, other: ValidationResult, prefix: str, *, skill_path: str = "") -> None:
+        """Merge another result with a display prefix and an optional catalog-relative skill path."""
         completeness = merge_completeness(
             self.metadata.get("skillspector_completeness"),
             other.metadata.get("skillspector_completeness"),
@@ -809,8 +829,9 @@ class ValidationResult:
             self.warnings.append(f"[{prefix}] {warning}")
 
         # Prefix findings with skill name in file_path
+        extra = {"collection_skill_path": skill_path} if skill_path else None
         for finding in other.findings:
-            self.findings.append(prefix_finding(finding, prefix))
+            self.findings.append(prefix_finding(finding, prefix, extra))
 
         # Carry over success_details (prefixed) so contributor info is preserved
         for detail in other.success_details:

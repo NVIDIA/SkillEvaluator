@@ -6,12 +6,21 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Add opt-in case/attempt interleaving for structured skill-interaction suites,
+  with a reproducible rotated configuration schedule, retained step evidence,
+  and cross-block checks of the actual retained outcome scorer. Stage only the
+  current case and retain dataset generation/review provenance, including native
+  YAML dates and timestamps. Native task suites and runs with run-wide budget
+  caps require sequential execution.
+
 - Add `discoverability.name_too_short` to the `--quality-config` file. It sets
   `points`, `message`, `suggestion` and `min_chars` for the check that a skill's
   folder name has at least five characters, and `points: 0` turns it off.
   Scores, deductions, severities and `finding_id`s do not change, because the
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
+
+- Tier 3 can run chosen eval cases with repeatable `--case` patterns (shell-style globs such as `api-*`) or `harbor.cases`, and can rerun the with-skill cases the selected agents failed, errored on, or left unscored in a retained run with `--rerun-failed RUN` (a run id, a path, or `latest`). The run records `case_selection.policy` as `by_id` or `rerun_failed`, with `selected_ids` and, for a rerun, a traceable `source_run` (`run_id`, `run_dir`, and recorded `dataset_digest`). Partial runs are labeled in the Tier 3 CLI summary, `tier3-benchmark.md`, Markdown, and HTML reports, stay publication-incomplete the same way `--max-cases` does, and `harbor.cases` is rejected by CI preflight alongside `harbor.max_cases`. `--case`, `--rerun-failed`, and `--max-cases` are mutually exclusive, and any of them overrides `harbor.cases` and `harbor.max_cases`.
 
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
@@ -39,6 +48,32 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- `report-diff BASE NEW` compares two JSON reports and lists findings a change
+  introduced, findings it fixed, unchanged findings whose severity rose
+  (`changed` in `--json` and `Severity raised` in text), and per-skill quality
+  score movement. `--fail-on-new` exits 1 only for new findings at or above
+  `--min-severity` (default `low`); raised severities stay out of `new` and do
+  not fail `--fail-on-new`, so CI can gate on `changed` in the JSON.
+  `--json PATH` writes the diff. Unreadable,
+  non-report, or incomplete input (an unfinished scan, a failed rubric run, a
+  live Tier 3 run that did not finish, a result rated incomplete, or quality
+  without a score) exits 2. With `--fail-on-new` it also exits 2 when no
+  validator ran in both reports, since no finding could be compared.
+  Findings from validator stages that only one report ran are excluded from
+  `new` and `fixed` with a warning. That includes SkillSpector LLM enrichment
+  (`SECURITY+llm`) when comparing an enriched scan with a static-only scan.
+  A version or quality configuration digest mismatch, or disjoint skill name
+  lists, warns and continues. A finding whose line moved stays unchanged.
+  Changing a measurement in its message counts as one fixed and one new
+  finding. Findings pair across checkouts when the reports identify the same
+  location relative to their scanned targets. Single-file scans can pair files
+  with the same basename from different directories.
+  [Command reference](docs/cli-reference.mdx#report-diff)
+- Catalog `quality-check` JSON records each member's folder relative to the
+  scanned root as `results[].quality_all[].collection_skill_path`.
+  `report-diff` pairs catalog quality scores on that path when both reports
+  record it, so a member whose label gains a parent folder still compares, and
+  falls back to pairing by skill name for older reports.
 - Add a shields.io badge report with `-r badge`. The run writes
   `<basename>.badge.json` with the quality score and grade, or `passed` /
   `failed` / `incomplete` when the run has no score, or `not run` when every
@@ -61,6 +96,43 @@ All notable changes to SkillEvaluator are documented in this file.
   the SkillEvaluator evaluation jobs. After you update the pin, your other
   jobs use the project's clone depth and dotenv behavior again; set
   `GIT_DEPTH: 0` on any job that needs full history.
+
+- Catalog `quality-check` JSON lists members that could not be scored (for
+  example, frontmatter over the YAML limits or an unreadable manifest) in
+  `results[].quality_unscored`, by folder path under the scanned root. Their
+  status stays `failed`. `report-diff` refuses such a report with exit 2
+  instead of listing that member's earlier quality findings as fixed, as it
+  already does for a single-skill report whose quality result has no score.
+- `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
+  `lint-scripts` on one skill folder list that skill once in the JSON `skills`
+  and `contributors` arrays, under its folder name, also when the run reports
+  no finding. A clean single-skill run used to write `[]` for `pii-scan`, one
+  entry named `skillspector` for `security-scan`, and one entry named `lint`
+  for `lint-scripts` on a skill without scripts. Their JSON `target_path` is
+  now the resolved absolute scan root instead of `null`, so `report-diff` pairs
+  their reports across checkout directories.
+- `security-scan` and `pii-scan` on a folder still stop at the first member
+  with a CRITICAL finding, but when members remain unscanned the report now
+  records `catalog traversal` in `incomplete_scans` and its JSON
+  `publication_status` is `incomplete` instead of `fail`. `report-diff`
+  refuses such a report with exit 2 instead of comparing only the members
+  scanned before the stop. A stop at the last member leaves the report
+  complete. While a CRITICAL finding remains, compare reports from each skill
+  scanned on its own, or from `validate` on the folder, which writes one
+  report per member.
+- In a folder report, a finding of a member that fails now records the
+  member's folder as `metadata.collection_skill_path`, as a passing member's
+  advisory finding already did, and `occurrence_id` includes that path when a
+  finding records it. The `occurrence_id` of every folder-report finding that
+  records the path, from a failing or a passing member, therefore changes once
+  from earlier reports; `finding_id` does not. `report-diff` pairs them
+  across the change, but a tool that stores occurrence IDs from earlier folder
+  reports will see these locations as new.
+
+- The Tier 3 feedback chat marks its instructions and run evidence for
+  Anthropic prompt caching on the native endpoint. When the repeated text
+  meets the model's minimum cacheable length, later turns can read it from
+  the provider's five-minute cache.
 
 ### Fixed
 
@@ -248,6 +320,12 @@ All notable changes to SkillEvaluator are documented in this file.
   and leaves out `null` values, both for `--url` and for an OpenAPI
   operation's query string. They went out as Python values, `True`, `None` and
   `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
+- The api-caller reference skill's `call_api.py` decodes a response body that
+  is not valid UTF-8 with the charset its `Content-Type` declares. It only
+  tried UTF-8, so an HTTP 200 reply declared `charset=ISO-8859-1` with a
+  non-ASCII character was reported as a failure with a decode error and no
+  body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
+  decoded as UTF-8 whatever charset it declares.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -308,9 +386,17 @@ All notable changes to SkillEvaluator are documented in this file.
   keeps quality results for healthy members of the same directory. Unreadable
   members, including manifests that disappear after discovery, fail validation
   without receiving a numeric quality score.
+- The text-analyzer reference skill counts a word in curly or low (`„` `‚`)
+  quotes, guillemets or Markdown `*` emphasis as the word itself in its top
+  words. Only ASCII quotes and brackets were stripped, so `yes` in curly
+  quotes or guillemets, or written `**yes**`, was counted apart from `yes`.
+  Asterisks are stripped only in matching pairs, so `*args` keeps its own.
 - Parallel catalog validation records worker exceptions, abrupt worker exits,
   and rejected jobs as failed members in the catalog summary. Completed
   members keep their reports, and the command still fails the validation gate.
+- The text-analyzer reference skill rejects `--file ""` with a usage error
+  and exit code 2. An empty path fell through to the inline-text branch and
+  stopped with an `AttributeError` traceback.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.
@@ -467,6 +553,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit
   and GitHub annotations now point to the correct file and line when a name
   consists only of whitespace.
+- Retain destructive-command findings when a recursive `rm` receives its first
+  deletion target through a backtick substitution, while preserving force-only
+  cleanup and unrelated command arguments.
 
 ### Documentation
 

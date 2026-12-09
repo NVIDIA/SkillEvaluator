@@ -1076,7 +1076,7 @@ def test_fake_gym_run_uses_config_agent_model_and_resources(
 
 @pytest.mark.parametrize(
     "harbor_config",
-    ["  resources:\n    storage_mb: 4096\n"],
+    ["  resources:\n    storage_mb: 4096\n", "  cases:\n    - case-001\n"],
 )
 def test_fake_gym_run_rejects_harbor_only_config_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harbor_config: str
@@ -1404,6 +1404,11 @@ def test_config_errors_let_cli_overrides_win(tmp_path: Path) -> None:
             "harbor.trial_retries is not supported with --backend nemo-gym yet",
             id="trial-retries",
         ),
+        pytest.param(
+            "harbor:\n  cases: [case-001]\n",
+            "harbor.cases is not supported with --backend nemo-gym yet",
+            id="cases",
+        ),
         pytest.param("plugin:\n  load: wrapper\n", "plugin.load is not supported with --backend nemo-gym", id="load"),
         pytest.param(
             "plugin:\n  lift_mode: effectiveness\n",
@@ -1418,6 +1423,32 @@ def test_config_errors_reject_settings_gym_does_not_read(tmp_path: Path, setting
     (tmp_path / "evals").mkdir()
     (tmp_path / "evals" / "config.yml").write_text(f"schema_version: 1\n{setting}", encoding="utf-8")
     assert nemo_gym_config_errors(tmp_path) == [error]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        pytest.param({}, ["harbor.cases is not supported with --backend nemo-gym yet"], id="config-only"),
+        pytest.param(
+            {"case_ids": ("case-002",)}, ["--case is not supported with --backend nemo-gym yet"], id="case-flag-wins"
+        ),
+        pytest.param(
+            {"rerun_failed": "latest"},
+            ["--rerun-failed is not supported with --backend nemo-gym yet"],
+            id="rerun-flag-wins",
+        ),
+        pytest.param({"max_cases": 1}, [], id="max-cases-flag-overrides"),
+    ],
+)
+def test_gym_preflight_reports_one_case_selection_error(tmp_path: Path, params: dict, expected: list[str]) -> None:
+    from skillevaluator.tier3.workflow import nemo_gym_preflight_errors
+
+    (tmp_path / "evals").mkdir()
+    (tmp_path / "evals" / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  cases: [case-001]\n", encoding="utf-8"
+    )
+    errors = nemo_gym_preflight_errors(tmp_path, {"agents": "codex", "env_mode": "docker", **params})
+    assert [error for error in errors if "case" in error or "rerun" in error] == expected
 
 
 def test_config_errors_accept_zero_trial_retries_and_an_empty_block(tmp_path: Path) -> None:
@@ -3342,6 +3373,8 @@ def test_gym_cli_probe_ignores_wrapped_option_prose_starting_with_tasks(tmp_path
         ("max_attempts_total", 1, "--max-attempts-total"),
         ("max_cost_usd", 1.0, "--max-cost-usd"),
         ("price_file", Path("prices.json"), "--price-file"),
+        ("case_ids", ["case-001"], "--case"),
+        ("rerun_failed", "latest", "--rerun-failed"),
     ],
 )
 def test_nemo_gym_rejects_unsupported_run_options(
@@ -3523,3 +3556,14 @@ def test_autopilot_skips_harbor_agent_preflight_for_nemo_gym(tmp_path: Path, mon
     assert len(seen) == 1
     assert seen[0]["backend"] == "nemo-gym"
     assert seen[0]["agents"] == "claude-code"
+
+
+@pytest.mark.parametrize(("max_cases", "rejected"), [(None, True), (1, False)])
+def test_gym_run_lets_max_cases_override_harbor_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_cases: int | None, rejected: bool
+) -> None:
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config="schema_version: 1\nharbor:\n  cases: [calc-001]\n")
+
+    result = _run_fake_gym(skill, tmp_path, max_cases=max_cases)
+
+    assert ("harbor.cases is not supported with --backend nemo-gym yet" in json.dumps(result)) is rejected

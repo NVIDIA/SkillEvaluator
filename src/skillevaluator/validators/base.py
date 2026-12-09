@@ -567,9 +567,10 @@ class ValidatorBase(ABC):
         )
 
         labels = self._member_labels(skill_path, skill_dirs)
-        for skill_dir in skill_dirs:
+        for index, skill_dir in enumerate(skill_dirs):
             skill_result = single_skill_validator(skill_dir)
             skill_name = labels[skill_dir]
+            skill_rel = skill_dir.relative_to(skill_path).as_posix()
 
             if skill_result.passed:
                 result.summary.files_scanned += skill_result.summary.files_scanned
@@ -607,10 +608,9 @@ class ValidatorBase(ABC):
                 # Advisories of a passing skill stay in the folder report,
                 # named after the skill and located by its path under the
                 # folder. Its successes are summarized above.
-                skill_rel = skill_dir.relative_to(skill_path).as_posix()
                 result.merge_advisories_with_prefix(skill_result, skill_name, skill_rel)
             else:
-                result.merge_with_prefix(skill_result, skill_name)
+                result.merge_with_prefix(skill_result, skill_name, skill_path=skill_rel)
 
             # Fail fast on CRITICAL findings (e.g., missing API keys). These are
             # typically configuration errors that affect all skills, so by
@@ -621,8 +621,8 @@ class ValidatorBase(ABC):
                 for f in skill_result.findings
                 if f.severity == Severity.CRITICAL and f.check_name not in self._FAIL_FAST_EXEMPT_CHECKS
             ]
-            if critical_findings and not _CONTINUE_ON_FAILURE.get():
-                # Return early with just this critical finding
+            if critical_findings and index + 1 < len(skill_dirs) and not _CONTINUE_ON_FAILURE.get():
+                result.mark_scan_incomplete("catalog traversal")
                 return result
 
         return result

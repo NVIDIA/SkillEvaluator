@@ -678,14 +678,23 @@ PROVIDER_ERROR_LOGS += [
         True,
         "codex-error-event",
     ),
-    # A reconnect that a later turn completed is not read as one in the reported reason, but a status of 401 in it
-    # still keeps the arm failed.
+    # A reconnect that a later turn completed is neither the reported reason nor a lasting cause, a status of 401 in
+    # it included; the same event in a turn that failed is a lasting cause.
     logged(
         "codex.txt",
         "\n".join([*CODEX_RECONNECT, '{"type":"error","message":"API Error: 429 rate limit"}']),
+        "API Error: 429",
+        False,
+        "codex-reconnect-naming-a-401",
+    ),
+    logged(
+        "codex.txt",
+        '{"type":"turn.started"}\n'
+        '{"type":"error","message":"unexpected status 401 Unauthorized: bad token"}\n'
+        '{"type":"turn.failed","error":{"message":"API Error: 429 rate limit"}}',
         "Unauthorized",
         True,
-        "codex-reconnect-naming-a-401",
+        "codex-error-in-a-turn-that-failed",
     ),
     # A reason starts at its first failure marker and is cut to 600 characters: a lasting word beyond that is not read.
     logged(

@@ -340,8 +340,8 @@ text, which has no event types, so
 a tool or test line in its log that quotes such a word still keeps the attempt
 failing, and so can a JSON event cut off mid-write or printed over several
 lines, because its text is checked as plain lines.
-A Codex `error` event that a later completed turn recovered (a reconnect) is
-not the reported reason, but it is checked like any other event.
+A Codex `error` event inside a turn that then completed (a reconnect) is neither
+the reported reason nor a lasting cause, whatever it says.
 
 The check reads those logs only. Harbor's own record of the failed command in
 `result.json` (`exception_info.exception_message`) is not read, and neither is

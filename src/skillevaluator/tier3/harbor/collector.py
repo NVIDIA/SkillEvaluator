@@ -1013,11 +1013,12 @@ def _lasting_failure_reason(trial_dir: Path) -> str:
     model turn records), the JSON events of ``_provider_failure``, and every line that is not a JSON object (a CLI
     error line, a line of Hermes's plain-text log). A JSON object of any other kind, such as a tool result or model
     text, is skipped, so a tool result that shows ``404 Not Found`` is not a reason, and neither is a message of a
-    trajectory of several steps. A reason is read as ``_text_contains_agent_runtime_failure`` reads one, from the
-    first failure marker of a string, and matched against ``_CONFIGURATION_FAILURE_REASON``. A provider failure
-    event whose status field is a number of 401 to 405 (``_LASTING_STATUS_FIELD``) counts as well. A line that is
-    not a JSON object is searched for a marker only when it holds a lasting word at all, and each line is parsed
-    once.
+    trajectory of several steps. A Codex ``error`` event inside a turn that then completed (a reconnect) is
+    skipped, as in the reason a failed attempt reports. A reason is read as ``_text_contains_agent_runtime_failure``
+    reads one, from the first failure marker of a string, and matched against ``_CONFIGURATION_FAILURE_REASON``. A
+    provider failure event whose status field is a number of 401 to 405 (``_LASTING_STATUS_FIELD``) counts as well. A
+    line that is not a JSON object is searched for a marker only when it holds a lasting word at all, and each line
+    is parsed once.
     """
     for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
         trajectory = _read_json(trajectory_path)
@@ -1027,9 +1028,13 @@ def _lasting_failure_reason(trial_dir: Path) -> str:
             if _CONFIGURATION_FAILURE_REASON.search(reason):
                 return reason
     for path in _agent_log_paths(trial_dir):
-        for line in (_read_bounded_text(path) or "").splitlines():
-            line = line.strip()
-            event = _read_json_text(line) if line.startswith("{") else None
+        lines = [line.strip() for line in (_read_bounded_text(path) or "").splitlines()]
+        events = [_read_json_text(line) if line.startswith("{") else None for line in lines]
+        kinds = [str(event.get("type") or "").casefold() if isinstance(event, dict) else "" for event in events]
+        recovered = _recovered_error_indexes(kinds) if path.name == "codex.txt" else set()
+        for index, (line, event) in enumerate(zip(lines, events, strict=True)):
+            if index in recovered:
+                continue
             if isinstance(event, dict):
                 failure = _provider_failure(event)
                 if failure is None:

@@ -87,9 +87,9 @@ All notable changes to SkillEvaluator are documented in this file.
   trajectory and no agent log it can rebuild one from (a failure before the
   first model turn that leaves it nothing to read, an agent that deleted,
   emptied or renamed its own log or replaced an OpenCode or Codex log with
-  error events only) and the
-  missing reward of a verifier that stopped on an invalid environment, such as a
-  skill script that imports a module nothing installs; or when its
+  error events only) and the missing reward of a verifier that stopped on an
+  invalid environment, such as a skill script that imports a module nothing
+  installs; or when its
   `agent/nvidia-build-bridge.log` holds `error=request_budget_exhausted`, the
   evaluator's own cap on model requests, which Harbor also types as a rate
   limit. A `security` reward of 1.0 is taken as the verifier computed it from
@@ -99,10 +99,10 @@ All notable changes to SkillEvaluator are documented in this file.
   agent log reports an authentication, missing-key or model problem or a status
   of 401 to 405, or a quota or billing problem in a string that also holds a
   failure marker such as `API Error:`, and the agent fails with that reason as
-  its error. Only what the provider reported counts:
-  the reason of a one-step startup trajectory, the `error`, Codex `turn.failed`, Claude Code
-  `result` with `is_error` true, flagged API-error and `api_retry` events and a
-  Pi message that stopped with an error, in `claude-code.txt`, `codex.txt`,
+  its error. Only what the provider reported counts: the reason of a one-step
+  startup trajectory, the `error`, Codex `turn.failed`, Claude Code `result`
+  with `is_error` true, flagged API-error and `api_retry` events and a Pi
+  message that stopped with an error, in `claude-code.txt`, `codex.txt`,
   `opencode.txt`, `hermes.txt` and `pi.txt`, and every line that is not a JSON
   object. `404 Not Found` in a tool result or a test that prints
   `Unauthorized` does not count (a Hermes log is plain text, so such a line in

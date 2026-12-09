@@ -30,6 +30,7 @@ Fix contract under test:
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -57,6 +58,7 @@ eval_template = _load_template_module()
 class _JSONResponse:
     def __init__(self, payload):
         self.payload = payload
+        self._stream = io.BytesIO(json.dumps(payload).encode())
 
     def __enter__(self):
         return self
@@ -64,8 +66,8 @@ class _JSONResponse:
     def __exit__(self, *_args):
         return False
 
-    def read(self):
-        return json.dumps(self.payload).encode()
+    def read(self, size=-1):
+        return self._stream.read(size)
 
 
 # ---------------------------------------------------------------------------
@@ -573,15 +575,9 @@ def test_template_refusal_fallback_target_matches_package(monkeypatch, value):
 def test_template_anthropic_request_uses_model_compatible_temperature(monkeypatch, model, expected_temperature):
     captured = {}
 
-    class Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return b'{"content":[{"type":"text","text":"Done"}]}'
+    class Response(io.BytesIO):
+        def __init__(self):
+            super().__init__(b'{"content":[{"type":"text","text":"Done"}]}')
 
     def fake_urlopen(request, timeout):
         assert timeout == 90

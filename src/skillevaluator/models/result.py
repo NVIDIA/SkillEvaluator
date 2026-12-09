@@ -810,8 +810,8 @@ class ValidationResult:
         self.summary.medium_count += other.summary.medium_count
         self.summary.low_count += other.summary.low_count
 
-    def merge_with_prefix(self, other: ValidationResult, prefix: str) -> None:
-        """Merge another result, prefixing all errors/warnings with skill name."""
+    def merge_with_prefix(self, other: ValidationResult, prefix: str, *, skill_path: str = "") -> None:
+        """Merge another result with a display prefix and an optional catalog-relative skill path."""
         completeness = merge_completeness(
             self.metadata.get("skillspector_completeness"),
             other.metadata.get("skillspector_completeness"),
@@ -829,8 +829,9 @@ class ValidationResult:
             self.warnings.append(f"[{prefix}] {warning}")
 
         # Prefix findings with skill name in file_path
+        extra = {"collection_skill_path": skill_path} if skill_path else None
         for finding in other.findings:
-            self.findings.append(prefix_finding(finding, prefix))
+            self.findings.append(prefix_finding(finding, prefix, extra))
 
         # Carry over success_details (prefixed) so contributor info is preserved
         for detail in other.success_details:

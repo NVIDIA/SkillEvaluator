@@ -23,7 +23,7 @@ from skillevaluator.reporting import JSONReporter
 from skillevaluator.reporting.report_diff import (
     ReportDiffError,
     SkillScoreDelta,
-    _finding_occurrence_ids,
+    _finding_occurrences,
     _split_label,
     diff_reports,
     load_report,
@@ -853,6 +853,102 @@ def test_file_target_path_keeps_the_filename() -> None:
     assert (len(checkout.new), len(checkout.fixed), checkout.unchanged_count) == (0, 0, 1)
 
 
+def test_directory_target_can_be_its_own_finding_location() -> None:
+    def scan(root: str) -> dict:
+        document = _document([_stable_at(root, 2), _stable_at(f"{root}/scripts/run.py", 3)])
+        document["target_path"] = root
+        return document
+
+    diff = diff_reports(scan("/work/base.v1"), scan("/work/head.v2"))
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2)
+
+
+@pytest.mark.parametrize(
+    ("base_target", "new_target"),
+    [
+        ("https://example.com/org/repo/tree/main/skills/alpha", "https://example.com/org/repo/tree/fix/typo/skills/alpha"),
+        ("alpha", "skills/alpha"),
+        ("alpha", "/work/head/skills/alpha"),
+    ],
+)
+def test_targets_with_shared_trailing_folders_locate_the_checkout(base_target: str, new_target: str) -> None:
+    base = _document([_stable_at("/work/base/skills/alpha/scripts/run.py", 3)])
+    new = _document([_stable_at("/work/head/skills/alpha/scripts/run.py", 3)])
+    base["target_path"], new["target_path"] = base_target, new_target
+
+    diff = diff_reports(base, new)
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 1)
+
+
+def test_differing_quality_config_digests_warn_in_terminal_and_json() -> None:
+    base = _document([_stable()])
+    new = _document([_stable(), _extra()])
+    base["quality_config"] = {"digest": "old-digest"}
+    new["quality_config"] = {"digest": "new-digest"}
+
+    diff = diff_reports(base, new)
+    assert len(diff.new) == 1
+    assert "quality configuration differs" in _text(diff)
+    assert any("quality configuration differs" in warning for warning in json.loads(render_json(diff))["warnings"])
+    assert json.loads(render_json(diff_reports(base, base)))["warnings"] == []
+
+
+@pytest.mark.parametrize("bad_value", ["alpha", 42, {"x": "alpha"}, True, None, [], ["alpha", 42]])
+def test_report_diff_rejects_malformed_quality_unscored(tmp_path: Path, bad_value: object) -> None:
+    path = tmp_path / "quality.json"
+    report = _document([_stable()])
+    report["results"][1]["quality_unscored"] = bad_value
+    _write(path, report)
+
+    with pytest.raises(ReportDiffError, match="quality_unscored must be a non-empty list of strings"):
+        load_report(path)
+
+
+def _member_report(member_path: str, label: str, *, line: int = 2, root: str = "") -> dict:
+    member = ValidationResult(validator_name="PII")
+    skill_file, notes = f"{root}SKILL.md", f"{root}notes.md"
+    finding = _stable_at(skill_file, line)
+    finding.metadata = {"occurrences": [{"file": skill_file, "line": line}, {"file": notes, "line": 7}]}
+    member.add_finding(finding)
+    catalog = ValidationResult(validator_name="PII")
+    catalog.merge_advisories_with_prefix(member, label, skill_path=member_path)
+    return json.loads(JSONReporter(include_timestamp=False).render_all([catalog]))
+
+
+def test_relative_catalog_finding_and_folded_location_survive_member_relabel() -> None:
+    base = _member_report("team-a/helper", "helper")
+    new = _member_report("team-a/helper", "team-a/helper")
+
+    diff = diff_reports(base, new)
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2)
+
+
+def test_relative_catalog_finding_and_folded_location_do_not_pair_between_members() -> None:
+    base = _member_report("team-a/helper", "helper")
+    new = _member_report("team-b/helper", "helper", line=3)
+
+    diff = diff_reports(base, new)
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (2, 2, 0)
+
+
+def test_catalog_label_does_not_match_a_literal_bracket_prefixed_file() -> None:
+    base = _member_report("team-a/helper", "helper")
+    literal = ValidationResult(validator_name="PII")
+    literal.add_finding(_stable_at("[helper] SKILL.md", 2))
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([literal]))
+
+    diff = diff_reports(base, new)
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 2, 0)
+
+
+def test_catalog_legacy_absolute_locations_pair_with_member_metadata() -> None:
+    base = _member_report("", "helper", root="/work/base/team-a/helper/")
+    new = _member_report("team-a/helper", "team-a/helper", root="/work/head/team-a/helper/")
+
+    for diff in (diff_reports(base, new), diff_reports(new, base)):
+        assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2)
+
+
 def test_standalone_single_file_scans_record_the_file_at_dot(tmp_path: Path) -> None:
     """A real ``pii-scan`` of one file records its findings at ``.``; renaming the file is new and fixed."""
     text = "# Notes\nCall Jane Doe at +1 415 555 0142 or jane.doe@northwind-mail.com.\n"
@@ -918,6 +1014,30 @@ def test_llm_enriched_security_run_is_not_compared_with_a_static_only_run(tmp_pa
     assert same.coverage_warning is None
 
 
+def test_attributed_llm_report_keeps_common_static_findings(tmp_path: Path) -> None:
+    static = _finding("unsafe_exec", "Unsafe exec", category="security", path="skills/my-skill/run.py", line=3)
+    llm_only = _finding("semantic_intent", "Hidden intent", category="security", line=5)
+    enriched = _security_document([static, llm_only], llm=True)
+    plain = _security_document([static], llm=False)
+    enriched["results"][0]["skillspector_finding_stages"] = True
+    raw_by_name = {row["check_name"]: row for row in enriched["results"][0]["findings"]}
+    raw_by_name["semantic_intent"]["metadata"] = {"skillspector_stage": "llm"}
+
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    _write(before, plain)
+    _write(after, enriched)
+    for base_path, new_path in ((before, after), (after, before)):
+        result = CliRunner().invoke(cli, ["report-diff", str(base_path), str(new_path), "--fail-on-new"])
+        assert result.exit_code == 0, result.output
+        assert "SECURITY+llm" in result.output
+        assert "Findings: 0 new, 0 fixed, 1 unchanged" in result.output
+
+    legacy = _security_document([static, llm_only], llm=True)
+    for base, new in ((enriched, legacy), (legacy, enriched)):
+        diff = diff_reports(base, new)
+        assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2)
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_marker_only_matches_llm_provenance(tmp_path: Path, legacy: bool) -> None:
     finding = _finding("semantic_intent", "Hidden intent", category="security", line=5)
@@ -949,16 +1069,17 @@ def test_skipped_llm_row_preserves_static_coverage() -> None:
 
 
 @pytest.mark.parametrize("root", ["skills/my-skill", "/repo/skills/my-skill"])
-def test_posix_backslash_in_a_filename_is_not_a_separator(tmp_path: Path, root: str) -> None:
-    """On POSIX ``a\\b.md`` and ``a/b.md`` are different files."""
+@pytest.mark.parametrize("new_line", [2, 7])
+def test_posix_backslash_in_a_filename_is_not_a_separator(tmp_path: Path, root: str, new_line: int) -> None:
+    """On POSIX a backslash in a folder name is distinct from a directory separator."""
     base = tmp_path / "before.json"
     new = tmp_path / "after.json"
-    _write(base, _document([_stable_at(f"{root}/a\\b.md", 2)]))
-    _write(new, _document([_stable_at(f"{root}/a/b.md", 7)]))
+    _write(base, _document([_stable_at(f"{root}/a\\b/guide.md", 2)]))
+    _write(new, _document([_stable_at(f"{root}/a/b/guide.md", new_line)]))
 
     diff = diff_reports(load_report(base), load_report(new))
-    assert [item.file_path for item in diff.new] == [f"{root}/a/b.md"]
-    assert [item.file_path for item in diff.fixed] == [f"{root}/a\\b.md"]
+    assert [item.file_path for item in diff.new] == [f"{root}/a/b/guide.md"]
+    assert [item.file_path for item in diff.fixed] == [f"{root}/a\\b/guide.md"]
     assert diff.unchanged_count == 0
 
     result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--fail-on-new"])
@@ -1860,8 +1981,7 @@ def test_ci_docs_describe_unscorable_frontmatter_as_failed() -> None:
 
     assert "| `results[].quality_unscored`" in rows
     assert "`report-diff` exits 2" in rows["| `results[].quality_unscored`"]
-    assert "too large to score, is marked incomplete" not in docs
-    assert "too large to score is not marked incomplete" in docs
+    assert "frontmatter is too large to score, the result has status `failed` and no score." in docs
 
 
 def test_json_output_escapes_a_surrogate_file_name(tmp_path: Path) -> None:
@@ -2445,7 +2565,7 @@ def test_folded_occurrences_of_a_folder_report_keep_per_validator_severity(tmp_p
     new = json.loads(JSONReporter(include_timestamp=False).render_all([pii, optional]))
 
     [raw] = next(result for result in new["results"] if result["validator"] == "PII")["findings"]
-    folded_ids = _finding_occurrence_ids(raw, raw["finding_id"])
+    folded_ids = [occurrence_id for occurrence_id, _ in _finding_occurrences(raw, raw["finding_id"])]
     assert folded_ids[1:] == [folded.location_occurrence_id(_SKILL, 10)]
     assert folded.location_occurrence_id(_SKILL, 10) != Finding.occurrence_id_for(raw["finding_id"], _SKILL, 10)
 
@@ -2827,8 +2947,8 @@ def test_same_skill_across_different_checkout_roots_pairs_with_no_skills_warning
     assert "different skills" not in gated.output
 
 
-def test_plain_folder_rescanned_in_place_compares_when_skill_names_follow_findings(tmp_path: Path) -> None:
-    """A plain folder names its ``skills`` after the files with findings, so a fix can change every name."""
+def test_plain_folder_rescanned_in_place_preserves_remaining_folded_finding(tmp_path: Path) -> None:
+    """Removing a folded PII occurrence leaves the remaining occurrence unchanged."""
     runner = CliRunner()
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -2845,15 +2965,9 @@ def test_plain_folder_rescanned_in_place_compares_when_skill_names_follow_findin
     (docs / "b.md").write_text("# B\nNo contact details here.\n", encoding="utf-8")
     new_path = scan(tmp_path / "reports-new")
 
-    base_names = {item["name"] for item in load_report(base_path)["skills"]}
-    new_names = {item["name"] for item in load_report(new_path)["skills"]}
-    assert base_names and new_names
-    assert base_names.isdisjoint(new_names)
-
     gated = runner.invoke(cli, ["report-diff", str(base_path), str(new_path), "--fail-on-new"])
     assert gated.exit_code == 0, gated.output
     assert "0 new, 1 fixed, 1 unchanged" in gated.output
-    assert "reports describe different skills" in gated.output
 
 
 @pytest.mark.parametrize(

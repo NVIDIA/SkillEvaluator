@@ -22,7 +22,7 @@ its PR-comment step posts a short summary and links to the report artifact.
 | `1` | Validation failed — a gating check failed, the run could not complete, or an unexpected internal error occurred | Read the report or log; fix the skill, or re-run and file an issue if the run itself failed |
 | `2` | Usage error — an unknown flag, a value outside an option's type or choices, or a target path that does not exist | Fix the pipeline, not the skill |
 
-Quality and security checks always gate the exit code. Deduplication findings gate when dedup runs unless you pass `--no-block-on-dedup`; the recommended keyless gate below selects `--tiers 1` to exclude deduplication and live agent evaluation. Live-evaluation results are advisory inside `validate` unless you pass `--block-on-agent-eval`. Reports record the effective choice for each stage. Without an explicit scope, `validate` runs all three stages for skills, including live-evaluation autopilot.
+Quality and security checks always gate the exit code. Deduplication findings gate when dedup runs unless you pass `--no-block-on-dedup`, except for a bundle, whose Tier 2 findings are advisory either way; the recommended keyless gate below selects `--tiers 1` to exclude deduplication and live agent evaluation. Live-evaluation results are advisory inside `validate` unless you pass `--block-on-agent-eval`. Reports record the effective choice for each stage. Deduplication without an embedding provider, and advisory live evaluation without an LLM provider, are skipped and leave the exit code at `0`, even with `--block-on-dedup`; `--block-on-agent-eval` makes live evaluation that cannot start fail the run. See [Require that a tier ran](#require-that-a-tier-ran). Without an explicit scope, `validate` runs all three stages for skills, including live-evaluation autopilot.
 
 ## The recommended gate
 
@@ -293,6 +293,8 @@ You do not have to turn on the strictest gate on day one. A path that works well
   Tier 1 security checks and `--llm-verify` to review findings for false positives.
   Select `--tiers 1,2` to check repeated content inside each skill. Deduplication
   findings gate by default. Add `--no-block-on-dedup` to keep them advisory.
+  If the provider secret is missing, Tier 2 is skipped and the job still passes;
+  [require that it ran](#require-that-a-tier-ran) if the job must fail then.
   [Providers & Credentials](/skills/skillevaluator/configuration)
 
   For overlap across the collection, run
@@ -353,7 +355,144 @@ else
 fi
 ```
 
-`quality-check` exits 1 when the skill is below the minimum score, after it has written the JSON report. `|| scan=$?` keeps a shell running under `bash -e` going past that exit 1, and any higher exit code, such as 2 for a missing target, stops the job. Removing the old report first means a run that writes nothing cannot reuse a stale file. `report-diff` exits 2 on a report whose scan did not finish instead of listing every earlier finding as fixed. A skill whose frontmatter is too large to score is not marked incomplete: its quality result says `failed` with no score, and a catalog report lists such members in `results[].quality_unscored`. `report-diff` exits 2 on either. On the first run, comparing the report with itself applies that same check before the report becomes the baseline. `--fail-on-new` exits 1 for a new finding at `low` or above. Adding `--min-severity high` leaves new info, low, and medium findings green. Severity is not part of a finding's identity, so a raised severity is listed under `changed` and does not fail `--fail-on-new`; gate on `changed` in the JSON to catch escalations. Exit 2 means an input is missing, is not a SkillEvaluator JSON report, or is incomplete, or that no validator ran in both reports, so nothing could be compared. Reports whose `skills` lists share no name, such as one skill checked out as `base/` and `head/`, warn and still compare. A validator that only the new report ran is excluded with a warning, so the first run after adding a check stores that check's findings in the baseline without listing them as new; review them in that run's report. The `if` above covers a missing `previous.json` by saving `reports/skillevaluator-quality.json` and skipping the diff. Replace the stored report after the diff exits 0, so accepted findings stay baselined until a later run drops them. `--json diff.json` writes the same new, fixed, changed, unchanged, and per-skill score data for the job log. Standalone check commands (`quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and `lint-scripts`) record the absolute scan root in `target_path`, so reports from different checkout directories pair cleanly. `validate` inside a Git clone with a remote records the remote URL, and `tier1` and `tier2` record the path as typed; those reports pair across checkouts when both record the same `target_path` and it appears once in each finding path. Otherwise reports pair through their `SKILL.md` finding paths, and a report with none shows its findings as new and fixed.
+`quality-check` can write a report and exit 1 when the score is below its
+minimum. The recipe captures that exit and stops on higher codes. Removing the
+previous output ensures the comparison uses a fresh report. Comparing the first
+report with itself verifies that it can be used as a baseline.
+When frontmatter is too large to score, the result has status `failed` and no score.
+An incomplete scan, a quality result without a score, or a catalog result
+listing unscored members in `results[].quality_unscored` exits 2.
+
+`--fail-on-new` exits 1 for a new finding at `low` or above. Use
+`--min-severity high` to gate on high and critical findings. Changes to a
+measurement embedded in a finding message appear as one new and one fixed
+finding. Severity increases at matched locations appear under `changed` in
+`--json diff.json`, so you can gate on them separately. When validator coverage
+differs, the first comparison after adding a check can baseline that check's
+findings. Review those findings in the new scan's report.
+
+[Report comparison options and path matching](/skills/skillevaluator/cli-reference#report-diff)
+
+## Require that a tier ran
+
+Deduplication and advisory live evaluation that cannot start are skipped, not
+failed. Without an embedding provider, `validate --tiers 1,2` still prints
+`PASS` and exits `0`, with or without `--block-on-dedup`: that flag decides
+whether Tier 2 findings gate, not whether Tier 2 runs.
+
+```text title="Summary without an embedding provider"
+✓ PASS   Passed required checks  ·  exit 0
+Tier 1: 11 of 11 checks passed; 0 failed, 0 incomplete, 0 skipped, 1 N/A
+Tier 2: 1 skipped, 0 N/A; no checks executed
+Tier 3: Not run (not requested)
+Publication eligibility: Incomplete
+```
+
+Tier 2 is skipped when the embedding provider is not configured, including a
+selected provider whose key is unset or empty, a provider name SkillEvaluator
+does not know, or an `openai-compatible` provider with no base URL, and when the
+`tier2` extra is not installed. A configured provider that rejects the key,
+cannot be reached, or has a base URL that is set but not a URL is different:
+Tier 2 is incomplete, not skipped. For a skill or a folder of skills with
+deduplication gating, the default, the run then exits `1`; with
+`--no-block-on-dedup` it exits `0` and the report still shows Tier 2 as
+incomplete. A bundle's Tier 2 findings are advisory, so a bundle run exits `0`
+either way and only the report shows Tier 2 as incomplete. Without an LLM
+provider, `--tiers 1,3` also exits `0` and reports Tier 3 as skipped.
+
+To fail the job when a stage did not run, pick the route for that stage:
+
+| Require | How | If the stage cannot run |
+| --- | --- | --- |
+| Tier 2, for a skill | Run `skillevaluator tier2 ./my-skill` as its own step. It takes one skill directory, so loop over a collection | Exits `1` with `Error: No provider is configured.` and writes no report |
+| Tier 2, for a bundle | Run `skillevaluator tier2 dedup-scan ./my-bundle`. `tier2 ./my-bundle` is a usage error (exit `2`) | Exits `1` without a provider when a bundled skill has content to compare |
+| Tier 3 | Add `--block-on-agent-eval` to `validate`, or run `skillevaluator tier3 ./my-skill`. This is the route for a job that requires Tier 3 to execute | `validate` exits `1` when Tier 3 cannot start, as without an LLM provider or without Docker, and when the skill has no usable `evals/evals.json`. `tier3` exits `1` when the run fails to complete |
+| Tier 2 or Tier 3 requested and not skipped or incomplete, from the saved reports | A `jq` check that names the tier, shown below. It does not show that Tier 3 executed | Exits `1` when a report does not list the tier, or when a result in any report was incomplete or skipped, except the two catalog comparisons that `validate` always records as skipped for a bundle |
+
+Run the check as a step after `validate`. It reads the saved reports for what
+the exit code of `validate` does not show: whether the run requested the tier,
+and whether a result in it was skipped or incomplete.
+
+```bash title="Fail unless the tier is in every report and no result was skipped or incomplete"
+shopt -s extglob
+jq -e -s --arg tier 2 'length > 0 and all(.[]; .gating.tiers[$tier] != null and all(.results[]; .status != "incomplete" and (.skipped != true or .optional_skip == true)))' \
+  reports/*/skillevaluator-output-!(*.badge|*.sarif).json
+```
+
+The `!(*.badge|*.sarif)` part of the pattern needs bash with `shopt -s extglob`.
+It leaves out the `.sarif.json` and `.badge.json` files that `-r sarif` and
+`-r badge` write next to a report. They match `skillevaluator-output-*.json` and
+have no `gating` field, so a plain `*` in their place makes the check fail.
+
+The check shows that the run requested the tier and that no result in the
+report was skipped or incomplete. It does not show that the tier executed. Set
+`--arg tier` to `2` or `3` for the tier the job requires. A `validate`
+report lists a tier in `gating.tiers` when the run requested it, also when that
+tier was skipped or incomplete. A report from a run that did not request the
+tier therefore has no entry and fails the check: a Tier 1-only run, or
+`--tiers 1,2 --no-dedup` checked for tier `2`. A report without a `gating` field
+fails too. The entry shows only that the tier was requested, which is why the
+check also reads every result.
+
+For Tier 3 the check is weaker, and a job that requires Tier 3 to execute should
+use `--block-on-agent-eval` instead. A Tier 3 that cannot start, as without an
+LLM provider or without Docker, is recorded as a skipped result, so
+`--arg tier 3` fails it. A skill whose task source `validate` cannot use is not.
+With an empty `evals/evals.json`, or one that does not parse or fails
+validation, `validate ./skills/my-skill --tiers 1,3` prints that no valid task
+source was found and exits `0` when Tier 1 passes. The saved report has the
+`"3"` entry in `gating.tiers`, a `total_skipped` of `0` and no incomplete
+result, so `--arg tier 3` exits `0` although no trial ran. The report names the
+cause in `tier3_applicability.reason_code`: `eval_dataset_required`. With
+`--block-on-agent-eval`, the same run exits `1`.
+
+A result passes the check unless it is incomplete or skipped, with one
+exception: a skipped result that carries `"optional_skip": true`. `validate`
+takes no catalog, so for a bundle it always records the two catalog comparisons,
+`Inter-Skill Deduplication` and `Inter-Plugin Deduplication`, as skipped with
+`No local catalog supplied`, also on a run where Tier 2 ran in full. Both carry
+`"optional_skip": true`, so a bundle whose Tier 2 ran passes. Every other skip
+fails the check: Tier 2 without a provider, a Tier 1 check left out with
+`--skip`, and a skipped advisory Tier 3. The last one fails the check for tier
+`2` as well, because the check reads every result in the report. A bundle with no
+skills fails it too: its content comparison is recorded as skipped with
+`Not applicable: no effective skill directories to compare` and without
+`optional_skip`.
+`total_skipped` is not a usable test here: it counts the two catalog
+comparisons, so it reads `2` on the report of a bundle whose Tier 2 ran and `0`
+on the report of a skill.
+
+The pattern depends on the target. A folder target such as `./skills` writes one
+report per skill (`reports/<skill>/skillevaluator-output-*.json`), so the
+pattern above fits it. A single skill or a bundle writes its report at the top
+of the directory (`reports/skillevaluator-output-!(*.badge|*.sarif).json`). A repository-root target
+(`.`) must write its reports outside the checkout. Run from the checkout,
+`-o reports` and `-o ../reports` exit `1` with "Report output must be outside
+the publication target", so pass an absolute directory such as
+`-o "$RUNNER_TEMP/reports"`. With the skills in `skills/`, the reports then sit
+one level deeper (`"$RUNNER_TEMP"/reports/*/*/skillevaluator-output-!(*.badge|*.sarif).json`). A
+pattern that matches no report makes `jq` exit `2`, so a wrong path fails the
+job.
+
+When Tier 2 is skipped, `overall_status` stays `passed`; the Tier 2 entry in
+`results[]` has `"skipped": true` and the reason in `skip_reason`, and
+`total_skipped` goes up by one. A Tier 2 whose provider rejects the key is not a
+skip: it shows only as `"status": "incomplete"` in `results[]` and leaves
+`total_skipped` as it was, which is why the check reads `status` as well as
+`skipped`. For a bundle, that run still exits `0` and `overall_status` stays
+`passed`, so the report is the only place the incomplete Tier 2 shows.
+
+Tier 1 checks that do not apply to a target show as N/A in the run summary and
+are not skipped results in the report. A rules folder or a Markdown-only skill
+therefore does not make the check fail. A target in which `validate` detects no
+supported content is different: its Tier 1 checks are recorded as skipped, so the
+check fails it although `validate` exits `0`. A run that uses `--skip` fails the
+check too, because each check it leaves out is a skipped result:
+`validate ./my-skill --tiers 1,2 --skip quality` reports `total_skipped` `1`.
+
+`publication_status` cannot answer this question. On a `--tiers 1,2` run it
+reads `incomplete` whether or not Tier 2 ran, because Tier 3 evidence is
+missing; `publication.reasons` says what. See the [JSON fields](#parse-the-json).
 
 ## Custom policy in CI
 
@@ -394,13 +533,17 @@ When the exit code is not enough — dashboards, custom thresholds, badge genera
 | `tier3.run_id` | string | Run-owned Tier 3 identity; duplicated in the Tier 3 summary for consistency checks |
 | `severity_counts` | object | Totals for `critical`, `high`, `medium`, `low` |
 | `total_errors`, `total_warnings` | number | Raw error and warning records across all validators; a finding that two validators report counts twice |
+| `total_skipped` | number | Results recorded as skipped, such as Tier 2 without an embedding provider, a Tier 1 check left out with `--skip`, the Tier 1 checks of a target in which `validate` detects no supported content, the two catalog comparisons that `validate` always records for a bundle, or an advisory Tier 3 skip. A Tier 1 check that does not apply to a rules folder or a Markdown-only skill shows as N/A and is not counted. None of these changes `overall_status`; see [Require that a tier ran](#require-that-a-tier-ran) |
+| `total_advisory_skipped` | number | The part of `total_skipped` that is a skipped advisory Tier 3 run |
+| `results[].skipped`, `results[].skip_reason` | boolean, string or null | `true` for a skipped result, with the reason in `skip_reason`; `false` and `null` otherwise |
+| `results[].optional_skip` | boolean | `true` on a skipped result that is skipped by design, such as a bundle's two catalog comparisons (`No local catalog supplied`); `false` on a skipped result that is not. Absent from a result that does not record it |
 | `finding_counts` | object | Reconciled counts: `raw_occurrences`, `distinct_occurrences`, `unique_findings`, `duplicates_removed`, `occurrences_grouped`, `raw_by_severity`, `unique_by_severity` |
 | `finding_groups` | array | One entry per unique finding: `finding_id`, highest `severity`, `message`, `validators`, and every location in `occurrences[]` with its `occurrence_id`, including each location a finding lists in `metadata.occurrences` when its check folds repeats of one value into it (the PII scan does) |
 | `message_counts` | object | `independent_errors` and `independent_warnings`: error and warning strings with no finding behind them, such as `gate_failures` and scanner or execution errors (strings that mirror a finding, and the `Workflow scope:` note for a stage that configuration skips, are not counted); `informational`: informational messages, not counting the `[OK]` line recorded for each passed check |
 | `results[].findings[].finding_id`, `results[].findings[].occurrence_id` | string | Stable finding and location identities (see below) |
 | `skills` | array | Per-skill `{ name, passed, issue_count }`; `passed` is false for a skill that failed or has a blocking finding, and an advisory finding alone leaves it true; `issue_count` counts raw finding records. `validate`, `tier1` and `tier2` on one skill folder list that skill once, under its folder name, also when a narrowed run such as `--checks schema` reports no finding. `quality-check`, `rubric-eval`, `security-scan`, `pii-scan` and `lint-scripts` on one skill folder do the same, also when the scan reports no finding |
 | `top_issues` | array | Top issues across every tier in the report, most severe first: `message` (a security finding is grouped under the text before its first `: `), highest `severity`, `total_count` of raw finding records (the unit of `skills[].issue_count`, so a PII finding that folds repeats of one value counts once although `finding_groups` lists each of its locations), `skills_affected`, `category` and `suggestion`. The HTML report data carries the same rows; the HTML summary panel lists the Tier 1 rows only |
-| `gating.tiers` | object | `validate`, `tier1` and `tier2` runs: one entry per tier that ran (`"1"`, `"2"`, `"3"`). `blocking` is `true` when any of the tier's checks gates the exit code, `validators` lists the checks, and `validator_policies` gives each check's own `{ validator, blocking }` |
+| `gating.tiers` | object | `validate`, `tier1` and `tier2` runs: one entry per tier that ran or was skipped (`"1"`, `"2"`, `"3"`); a skipped tier keeps its entry, so a key shows that a tier was requested, not that it ran. `blocking` is `true` when any of the tier's checks gates the exit code, `validators` lists the checks, and `validator_policies` gives each check's own `{ validator, blocking }` |
 | `quality_summary` | array | Quality details with `overall_score` (0–100) and `grade` (A–F); a folder target reports the collection average plus a `skill_count` |
 
 Every finding carries two stable IDs. `finding_id` (`SEF-` plus 20 hex
@@ -445,8 +588,8 @@ raw errors and warnings. Its raw finding count is in
 contributor totals still count raw records.
 
 `overall_status` and `overall_passed` describe the configured command gate. They
-can be green when an advisory tier did not run, so do not use them as a
-publication signal. Require `publication_status == "pass"` (or
+can be green when a tier was skipped, so do not use them to show that a tier ran
+or as a publication signal. Require `publication_status == "pass"` (or
 `publication.eligible == true`) before publishing a benchmark.
 
 A downstream job can apply a stricter score to the saved JSON reports.

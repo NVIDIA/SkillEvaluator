@@ -1868,13 +1868,9 @@ def test_verifier_refreshes_adc_token_on_401_for_vertex_openapi(monkeypatch: pyt
                 fp=io.BytesIO(b'{"error": {"message": "Token expired"}}'),
             )
         if auth_header == "Bearer refreshed-metadata-token":
-            resp = Mock()
-            resp.read.return_value = json.dumps(
-                {"choices": [{"message": {"content": "grading verdict from refreshed token"}}]}
-            ).encode("utf-8")
-            resp.__enter__ = Mock(return_value=resp)
-            resp.__exit__ = Mock(return_value=False)
-            return resp
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": "grading verdict from refreshed token"}}]}).encode()
+            )
         raise RuntimeError(f"Unexpected auth header: {auth_header}")
 
     monkeypatch.setattr(verifier.urllib.request, "urlopen", mock_urlopen)
@@ -1933,13 +1929,9 @@ def test_verifier_refreshes_adc_token_on_401_via_gcloud_cli(monkeypatch: pytest.
                 fp=io.BytesIO(b'{"error": {"message": "Token expired"}}'),
             )
         if auth_header == "Bearer refreshed-gcloud-token":
-            resp = Mock()
-            resp.read.return_value = json.dumps(
-                {"choices": [{"message": {"content": "grading verdict from gcloud token"}}]}
-            ).encode("utf-8")
-            resp.__enter__ = Mock(return_value=resp)
-            resp.__exit__ = Mock(return_value=False)
-            return resp
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": "grading verdict from gcloud token"}}]}).encode()
+            )
         raise RuntimeError(f"Unexpected auth header: {auth_header}")
 
     monkeypatch.setattr(verifier.urllib.request, "urlopen", mock_urlopen)

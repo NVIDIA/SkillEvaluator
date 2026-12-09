@@ -85,6 +85,7 @@ class DiffOccurrence:
     file_path: str | None
     line_number: int | None
     suggestion: str | None
+    member_location: tuple[str, str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +131,22 @@ class ReportDiff:
     # False when both reports list skill names and none appears in both.
     same_skills: bool = True
     changed: tuple[SeverityChange, ...] = ()
+    quality_config_warning: str | None = None
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """Warnings shown in both report formats."""
+        return tuple(
+            warning
+            for warning in (
+                self.version_warning,
+                self.score_warning,
+                self.coverage_warning,
+                self.skills_warning,
+                self.quality_config_warning,
+            )
+            if warning
+        )
 
 
 def load_report(path: Path | str) -> dict[str, Any]:
@@ -199,8 +216,12 @@ def _incomplete_reason(report: dict[str, Any]) -> str | None:
             raise ReportDiffError("not a SkillEvaluator JSON report: result validator must be a string")
         if validator in _QUALITY_VALIDATORS and not _is_skipped_result(row) and not _has_score(row.get("quality")):
             return "quality scoring did not produce a score"
-        unscored = [str(item) for item in _list(row.get("quality_unscored"))]
-        if unscored:
+        if "quality_unscored" in row:
+            unscored = row["quality_unscored"]
+            if not isinstance(unscored, list) or not unscored or any(not isinstance(item, str) for item in unscored):
+                raise ReportDiffError(
+                    "not a SkillEvaluator JSON report: quality_unscored must be a non-empty list of strings"
+                )
             return "quality scoring did not produce a score for: " + ", ".join(_one_line(item) for item in unscored)
     return None
 
@@ -251,10 +272,11 @@ def _list(value: object) -> list[Any]:
 
 def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     """Return locations added or removed, and quality scores paired per skill."""
-    base_coverage = _covered_validators(base)
-    new_coverage = _covered_validators(new)
-    base_locations, base_validators = _index_occurrences(base, "base", new_coverage)
-    new_locations, new_validators = _index_occurrences(new, "new", base_coverage)
+    split_llm = not (_has_legacy_llm(base) or _has_legacy_llm(new))
+    base_coverage = _covered_validators(base, split_llm)
+    new_coverage = _covered_validators(new, split_llm)
+    base_locations, base_validators = _index_occurrences(base, "base", new_coverage, split_llm)
+    new_locations, new_validators = _index_occurrences(new, "new", base_coverage, split_llm)
     covered_base = {
         key: item for key, item in base_locations.items() if _is_covered(base_validators[key], new_coverage)
     }
@@ -262,7 +284,7 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
     exact = {
         key
         for key in covered_base.keys() & covered_new.keys()
-        if not _named_apart(covered_base[key].file_path, covered_new[key].file_path)
+        if _location_key(covered_base[key]) == _location_key(covered_new[key])
     }
     added, removed, moved_pairs = _pair_by_file(
         [covered_base[key] for key in covered_base.keys() - exact],
@@ -291,6 +313,7 @@ def diff_reports(base: dict[str, Any], new: dict[str, Any]) -> ReportDiff:
         score_warning=score_warning,
         coverage_warning=_coverage_warning(base_coverage, new_coverage),
         skills_warning=skills_warning,
+        quality_config_warning=_quality_config_warning(base, new),
         comparable=base_coverage is None or new_coverage is None or bool(base_coverage & new_coverage),
         same_skills=skills_warning is None,
     )
@@ -315,22 +338,52 @@ def _pair_by_file(
     never pairs. Returns the new locations, the fixed locations, and the
     matched ``(base, new)`` pairs.
     """
-    base_keys: dict[int, tuple[str, str, str | None]] = {}
-    for item in base:
-        label, path = _split_label(item.file_path)
-        base_keys[id(item)] = (item.finding_id, label, _rewritten(path, rewrite))
-    new_keys = {id(item): (item.finding_id, *_split_label(item.file_path)) for item in new}
-    left_base, left_new, labelled = _pair_on(
-        base, new, lambda item: base_keys[id(item)], lambda item: new_keys[id(item)]
+    left_base, left_new, paired = _pair_on(
+        base, new, lambda item: _location_key(item, rewrite), _location_key
     )
+    legacy_base = [item for item in left_base if item.member_location is None]
+    legacy_new = [item for item in left_new if item.member_location is None]
+    known_base = [item for item in left_base if item.member_location is not None]
+    known_new = [item for item in left_new if item.member_location is not None]
+    legacy_base, legacy_new, relabelled = _pair_by_label(legacy_base, legacy_new, rewrite)
+    paired.extend(relabelled)
+    # When only one report retains member identity, its absolute labeled
+    # paths can still pair with older reports using the display labels.
+    known_base, legacy_new, relabelled = _pair_by_label(known_base, legacy_new, rewrite)
+    paired.extend(relabelled)
+    legacy_base, known_new, relabelled = _pair_by_label(legacy_base, known_new, rewrite)
+    paired.extend(relabelled)
+    return legacy_new + known_new, legacy_base + known_base, paired
+
+
+def _pair_by_label(
+    base: list[DiffOccurrence],
+    new: list[DiffOccurrence],
+    rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None,
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
+    """Pair a catalog artifact using its absolute path and compatible display labels."""
+    if not base or not new:
+        return base, new, []
+
+    base_keys: dict[int, tuple[Any, ...]] = {}
+    new_keys: dict[int, tuple[Any, ...]] = {}
+    for items, keys, path_rewrite in ((base, base_keys, rewrite), (new, new_keys, None)):
+        for item in items:
+            label, path = _split_label(item.file_path)
+            keys[id(item)] = (item.finding_id, label, _rewritten(path, path_rewrite))
+
     # Each leftover new label, under its short-name key, so a base location
     # can take the one new label it is a relabelling of.
-    new_labels: defaultdict[tuple[str, ...], set[str]] = defaultdict(set)
-    for item in left_new:
-        new_labels[_unlabelled(new_keys[id(item)])].add(new_keys[id(item)][1])
+    new_labels: defaultdict[tuple[Any, ...], set[str]] = defaultdict(set)
+    for item in new:
+        key = new_keys[id(item)]
+        if key[1]:
+            new_labels[_unlabelled(key)].add(key[1])
 
     def relabelled_key(item: DiffOccurrence) -> tuple[Any, ...]:
         finding_id, label, path = base_keys[id(item)]
+        if not label:
+            return (id(item),)
         written = _split_label(item.file_path)[1]
         matches = [
             other
@@ -338,13 +391,22 @@ def _pair_by_file(
             if _relabelled(label, written, other, path)
         ]
         # No match, or more than one, leaves the location unpaired.
+        if label in matches:
+            return (finding_id, label, path)
         return (finding_id, matches[0], path) if len(matches) == 1 else (id(item),)
 
-    removed, added, relabelled = _pair_on(left_base, left_new, relabelled_key, lambda item: new_keys[id(item)])
-    return added, removed, labelled + relabelled
+    return _pair_on(base, new, relabelled_key, lambda item: new_keys[id(item)])
 
 
-def _unlabelled(key: tuple[str, str, str | None]) -> tuple[str, ...]:
+def _location_key(
+    item: DiffOccurrence, rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+) -> tuple[str, str, str | None, bool]:
+    """Identify an artifact independently of occurrence-ID spelling and catalog display text."""
+    label, path = item.member_location or _split_label(item.file_path)
+    return (item.finding_id, label, _rewritten(path, rewrite), item.member_location is not None)
+
+
+def _unlabelled(key: tuple[str, str, str | None]) -> tuple[Any, ...]:
     """The pairing key with each member label cut to its short name.
 
     A qualified label (``[team-a/helper]``) and the short label it replaced
@@ -492,13 +554,9 @@ def _checkout_rewrite(
         return None if old_root == current_root else (old_root, current_root)
     if not base_paths or not new_paths or base_paths & new_paths:
         return None
-    if base_root and base_root == new_root and not _is_absolute(base_root):
-        located = _located_roots(base_root, base_paths, new_paths)
-        if located is not None:
-            # Both scans are rooted at the same folder: there is no checkout
-            # change, so a SKILL.md that moved inside it must not be paired
-            # back by the vote below.
-            return None if located[0] == located[1] else located
+    located = _located_roots(base_root, new_root, base_paths, new_paths)
+    if located is not None:
+        return None if located[0] == located[1] else located
     # A trie over reversed path parts: the node ``shared`` levels down holds
     # every new SKILL.md path ending in those parts, so the index and each
     # lookup cost one step per part instead of one tuple per suffix.
@@ -538,31 +596,18 @@ def _checkout_rewrite(
 _SELF_PATHS = frozenset({".", "./"})
 
 
-def _named_apart(base_path: str | None, new_path: str | None) -> bool:
-    """Whether one location id names two differently named absolute files.
-
-    A standalone scan of one file records its finding at ``.``, which becomes
-    the scanned file (see ``_occurrence``). Two such scans of different files
-    share the location id, so the name, not the id, tells them apart; the same
-    name under another checkout still pairs through the checkout rewrite.
-    """
-    if not _is_absolute(base_path) or not _is_absolute(new_path):
-        return False
-    return PurePosixPath(base_path).name != PurePosixPath(new_path).name
-
-
 def _scan_root_parts(target: str, paths: set[str]) -> tuple[str, ...]:
     """The directory a scan's absolute ``target_path`` roots its findings in.
 
     A standalone scan can target one file. Its parent directory is then the
     root, so the filename stays part of each finding path and a finding that
     moved to another file is not paired back. A target is a file when a
-    finding path equals it, or when it has a suffix and no finding sits under it.
+    finding path equals it or it has a suffix, provided no finding sits under it.
     """
     parts = PurePosixPath(target).parts
     prefix = target.rstrip("/") + "/"
     under = any(path.startswith(prefix) for path in paths)
-    if len(parts) > 1 and (target in paths or (PurePosixPath(target).suffix and not under)):
+    if len(parts) > 1 and not under and (target in paths or PurePosixPath(target).suffix):
         return parts[:-1]
     return parts
 
@@ -579,7 +624,7 @@ class _SuffixNode:
 
 
 def _located_roots(
-    target: str, base_paths: set[str], new_paths: set[str]
+    base_target: str, new_target: str, base_paths: set[str], new_paths: set[str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     """Scan roots found by locating a shared relative ``target_path`` in finding paths.
 
@@ -595,23 +640,23 @@ def _located_roots(
     whole search is linear in the total number of path parts (see
     ``_RootSearch``).
     """
-    if "://" in target:
-        try:
-            text = unquote(urlsplit(target).path)
-        except ValueError:
-            return None
-    else:
-        text = target
-    parts = tuple(part for part in PurePosixPath(text).parts if part not in ("/", "."))
-    if not parts or ".." in parts or not base_paths or not new_paths:
+    base_parts, new_parts = _target_parts(base_target), _target_parts(new_target)
+    if ".." in base_parts or ".." in new_parts or not base_paths or not new_paths:
+        return None
+    shared: list[str] = []
+    for old, current in zip(reversed(base_parts), reversed(new_parts), strict=False):
+        if old != current:
+            break
+        shared.append(old)
+    if not shared:
         return None
     # A match needs a part before and after the suffix in every finding path,
     # so a suffix longer than the shallowest path less two can never match.
     longest = min(len(PurePosixPath(path).parts) for path in base_paths | new_paths) - 2
-    largest = min(len(parts), longest)
+    largest = min(len(shared), longest)
     if largest < 1:
         return None
-    suffix = parts[-largest:]
+    suffix = tuple(reversed(shared[:largest]))
     prefixes: dict[tuple[int, str], int] = {}
     old, new = _RootSearch(suffix, base_paths, prefixes), _RootSearch(suffix, new_paths, prefixes)
     for size in range(largest, 0, -1):
@@ -621,6 +666,16 @@ def _located_roots(
         if old_root is not None and new_root is not None:
             return old_root, new_root
     return None
+
+
+def _target_parts(target: str) -> tuple[str, ...]:
+    """Path components of a target, including those recorded in Git report URLs."""
+    if "://" in target:
+        try:
+            target = unquote(urlsplit(target).path)
+        except ValueError:
+            return ()
+    return tuple(part for part in PurePosixPath(target).parts if part not in ("/", ".", "//"))
 
 
 class _RootSearch:
@@ -739,7 +794,9 @@ def _report_target(report: dict[str, Any]) -> str:
     target = _text(report.get("target_path"))
     if not target:
         return ""
-    if _WINDOWS_PATH_RE.match(target) or ("\\" in target and _has_windows_path(report)):
+    if _WINDOWS_PATH_RE.match(target) or (
+        not target.startswith("/") and "\\" in target and _has_windows_path(report)
+    ):
         return target.replace("\\", "/")
     return target
 
@@ -796,9 +853,8 @@ def reaches_threshold(severity: str, threshold: str) -> bool:
 
 def render_text(diff: ReportDiff, console: Console) -> None:
     """Print the human summary. Empty new, fixed, and changed sections are omitted."""
-    for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning, diff.skills_warning):
-        if warning:
-            _print_line(console, warning, style="yellow")
+    for warning in diff.warnings:
+        _print_line(console, warning, style="yellow")
     summary = f"Findings: {len(diff.new)} new, {len(diff.fixed)} fixed, {diff.unchanged_count} unchanged"
     if diff.changed:
         summary += f" ({len(diff.changed)} severity raised)"
@@ -824,11 +880,7 @@ def render_json(diff: ReportDiff) -> str:
         "fixed": [_occurrence_dict(item) for item in diff.fixed],
         "changed": [_changed_dict(item) for item in diff.changed],
         "unchanged_count": diff.unchanged_count,
-        "warnings": [
-            warning
-            for warning in (diff.version_warning, diff.score_warning, diff.coverage_warning, diff.skills_warning)
-            if warning
-        ],
+        "warnings": diff.warnings,
         "skills": [
             {"name": skill.name, "base_score": skill.base_score, "new_score": skill.new_score} for skill in diff.skills
         ],
@@ -920,10 +972,13 @@ def _index_occurrences(
     report: dict[str, Any],
     label: str,
     other_coverage: frozenset[str] | None,
+    split_llm: bool,
 ) -> tuple[dict[tuple[str, str], DiffOccurrence], dict[tuple[str, str], frozenset[str]]]:
     if not isinstance(report, dict) or "version" not in report or not isinstance(report.get("finding_groups"), list):
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
-    covered_severities, result_group_severities, result_contributors = _result_severities(report, other_coverage)
+    covered_severities, result_group_severities, result_contributors, member_locations = _result_severities(
+        report, other_coverage, split_llm
+    )
     stages = _stage_names(report)
     target = _report_target(report)
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
@@ -960,14 +1015,22 @@ def _index_occurrences(
                 covered_severities.get((finding_id, occurrence_id)),
                 result_group_severities.get(finding_id),
             )
-            item = _occurrence(group, finding_id, raw, occurrence_id, severity, target)
-            key = (item.finding_id, item.occurrence_id)
+            key = (finding_id, occurrence_id)
+            item = _occurrence(
+                group, finding_id, raw, occurrence_id, severity, target, member_locations.get(key)
+            )
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
                 indexed[key] = item
-            row_validators = _staged(_occurrence_validators(raw, group_validators), stages) | result_contributors.get(
-                key, frozenset()
-            )
+            contributors = result_contributors.get(key, frozenset())
+            reported = _occurrence_validators(raw, group_validators)
+            if split_llm:
+                # The grouped row cannot distinguish stages. Prefer the raw
+                # result for each stage-aware validator that reported it.
+                reported = frozenset(
+                    name for name in reported if name not in stages or not ({name, stages[name]} & contributors)
+                )
+            row_validators = _staged(reported, stages) | contributors
             validators_by_key[key] = validators_by_key.get(key, frozenset()) | row_validators
     return indexed, validators_by_key
 
@@ -975,27 +1038,33 @@ def _index_occurrences(
 def _result_severities(
     report: dict[str, Any],
     other_coverage: frozenset[str] | None,
-) -> tuple[dict[tuple[str, str], str], dict[str, str], dict[tuple[str, str], frozenset[str]]]:
+    split_llm: bool,
+) -> tuple[
+    dict[tuple[str, str], str],
+    dict[str, str],
+    dict[tuple[str, str], frozenset[str]],
+    dict[tuple[str, str], tuple[str, str | None]],
+]:
     """Collect per-occurrence severities and contributors from ``results[].findings[]``.
 
-    Returns ``(covered_occurrence_severities, all_group_severities,
-    occurrence_contributors)``. ``covered_occurrence_severities`` keeps only
+    ``covered_occurrence_severities`` keeps only
     validators covered by ``other_coverage`` so an uncovered validator cannot
     raise a comparable occurrence's severity through a shared group maximum.
     ``occurrence_contributors`` names every validator that ran and reported
     each occurrence; older reports keep only the first validator on a shared
-    occurrence, so the summary alone can miss a covered contributor.
+    occurrence, so the summary alone can miss a covered contributor. Catalog
+    member identity also comes from the per-validator finding.
     """
     covered_severities: dict[tuple[str, str], str] = {}
     group_severities: dict[str, str] = {}
     contributors: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    member_locations: dict[tuple[str, str], tuple[str, str | None]] = {}
     for row in _list(report.get("results")):
         if not isinstance(row, dict):
             continue
-        validator = _coverage_name(row, _text(row.get("validator")).strip())
-        row_validators = frozenset({validator}) if validator else frozenset()
+        validator = _text(row.get("validator")).strip()
+        coverage_name = _coverage_name(row, validator)
         skipped = _is_skipped_result(row)
-        covered = not skipped and _is_covered(row_validators, other_coverage)
         for finding in _list(row.get("findings")):
             if not isinstance(finding, dict):
                 continue
@@ -1006,25 +1075,43 @@ def _result_severities(
             _keep_higher_severity(group_severities, finding_id, severity)
             if skipped:
                 continue
-            for occurrence_id in _finding_occurrence_ids(finding, finding_id):
-                if validator:
-                    contributors[(finding_id, occurrence_id)].add(validator)
+            metadata = finding.get("metadata")
+            skill_path = metadata.get("collection_skill_path") if isinstance(metadata, dict) else None
+            name = coverage_name
+            if (
+                split_llm
+                and row.get("skillspector_finding_stages") is True
+                and (not isinstance(metadata, dict) or metadata.get("skillspector_stage") != "llm")
+            ):
+                name = validator
+            covered = _is_covered(frozenset({name}) if name else frozenset(), other_coverage)
+            for occurrence_id, path in _finding_occurrences(finding, finding_id):
+                key = (finding_id, occurrence_id)
+                if name:
+                    contributors[key].add(name)
                 if covered:
-                    _keep_higher_severity(covered_severities, (finding_id, occurrence_id), severity)
-    return covered_severities, group_severities, {key: frozenset(names) for key, names in contributors.items()}
+                    _keep_higher_severity(covered_severities, key, severity)
+                if isinstance(skill_path, str) and skill_path:
+                    member_locations[key] = (skill_path, _member_artifact(finding, path))
+    return (
+        covered_severities,
+        group_severities,
+        {key: frozenset(names) for key, names in contributors.items()},
+        member_locations,
+    )
 
 
-def _finding_occurrence_ids(finding: dict[str, Any], finding_id: str) -> list[str]:
-    """Return every occurrence ID one raw per-validator finding contributes."""
-    occurrence_ids: list[str] = []
+def _finding_occurrences(finding: dict[str, Any], finding_id: str) -> list[tuple[str, object]]:
+    """Return the ID and path of every occurrence one raw finding contributes."""
+    occurrences: list[tuple[str, object]] = []
     occurrence_id = finding.get("occurrence_id")
+    file_path = finding.get("file_path")
     if isinstance(occurrence_id, str) and occurrence_id:
-        occurrence_ids.append(occurrence_id)
+        occurrences.append((occurrence_id, file_path))
     metadata = finding.get("metadata")
     listed = metadata.get("occurrences") if isinstance(metadata, dict) else None
     if not isinstance(listed, list):
-        return occurrence_ids
-    file_path = finding.get("file_path")
+        return occurrences
     line_number = finding.get("line_number")
     skill_path = metadata.get("collection_skill_path")
     for item in listed:
@@ -1033,10 +1120,22 @@ def _finding_occurrence_ids(finding: dict[str, Any], finding_id: str) -> list[st
         item_file, item_line = item.get("file"), item.get("line")
         if item_file == file_path and item_line == line_number:
             continue
-        occurrence_ids.append(
-            Finding.occurrence_id_for(finding_id, item_file, item_line, collection_skill_path=skill_path)
-        )
-    return occurrence_ids
+        occurrence_id = Finding.occurrence_id_for(finding_id, item_file, item_line, collection_skill_path=skill_path)
+        occurrences.append((occurrence_id, item_file))
+    return occurrences
+
+
+def _member_artifact(finding: dict[str, Any], path: object) -> str | None:
+    """Remove the same display prefix from the primary location and any folded locations."""
+    if not isinstance(path, str):
+        return None
+    primary = finding.get("file_path")
+    artifact = finding["metadata"].get("artifact_path")
+    if isinstance(primary, str) and isinstance(artifact, str) and artifact and primary.endswith(artifact):
+        prefix = primary[: -len(artifact)]
+        if path.startswith(prefix):
+            return _slashed(path[len(prefix) :])
+    return _split_label(path)[1]
 
 
 def _keep_higher_severity(mapping: dict[Any, str], key: Any, severity: str) -> None:
@@ -1076,7 +1175,7 @@ def _occurrence_validators(raw: dict[str, Any], group_validators: frozenset[str]
     return frozenset(validators) if validators else group_validators
 
 
-def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
+def _covered_validators(report: dict[str, Any], split_llm: bool) -> frozenset[str] | None:
     """Validators that ran in ``report``, or ``None`` when ``results`` is absent.
 
     A cleanly skipped result does not count as coverage.
@@ -1092,25 +1191,32 @@ def _covered_validators(report: dict[str, Any]) -> frozenset[str] | None:
             continue
         validator = row.get("validator")
         if isinstance(validator, str) and validator.strip():
-            covered.add(_coverage_name(row, validator.strip()))
+            validator = validator.strip()
+            covered.add(_coverage_name(row, validator))
+            if split_llm and row.get("skillspector_finding_stages") is True:
+                covered.add(validator)
     return frozenset(covered)
 
 
 def _coverage_name(row: dict[str, Any], validator: str) -> str:
-    """The coverage key for one result row: its validator, plus its LLM stage.
-
-    ``SECURITY`` runs SkillSpector's static stage always and, with ``--llm``,
-    adds an LLM enrichment stage under the same validator name. A row that
-    records the stage or valid legacy provenance ran that stage, so it covers
-    ``SECURITY+llm`` rather than ``SECURITY``; a static-only report then does
-    not compare its findings with an LLM-enriched one as like for like.
-    """
+    """The coverage key for the LLM stage, or the validator name for a static row."""
     if validator and (
         row.get("skillspector_llm_stage") is True
         or sanitize_skillspector_llm_provenance(row.get("skillspector_llm_provenance")) is not None
     ):
         return f"{validator}+llm"
     return validator
+
+
+def _has_legacy_llm(report: dict[str, Any]) -> bool:
+    """Whether an enriched row predates per-finding stage attribution."""
+    for row in _list(report.get("results")):
+        if not isinstance(row, dict) or _is_skipped_result(row):
+            continue
+        validator = _text(row.get("validator")).strip()
+        if row.get("skillspector_finding_stages") is not True and _coverage_name(row, validator) != validator:
+            return True
+    return False
 
 
 def _stage_names(report: dict[str, Any]) -> dict[str, str]:
@@ -1205,6 +1311,7 @@ def _occurrence(
     occurrence_id: str,
     severity: str,
     target: str = "",
+    member_location: tuple[str, str | None] | None = None,
 ) -> DiffOccurrence:
     line_number = raw.get("line_number")
     if isinstance(line_number, bool) or not isinstance(line_number, int):
@@ -1223,6 +1330,7 @@ def _occurrence(
         file_path=file_path if isinstance(file_path, str) and file_path else None,
         line_number=line_number,
         suggestion=suggestion if isinstance(suggestion, str) else None,
+        member_location=member_location,
     )
 
 
@@ -1338,6 +1446,16 @@ def _version_warning(base: dict[str, Any], new: dict[str, Any]) -> str | None:
         f"({base_version} and {new_version}); "
         "finding IDs are stable within a release line but rule wording can change"
     )
+
+
+def _quality_config_warning(base: dict[str, Any], new: dict[str, Any]) -> str | None:
+    base_config, new_config = base.get("quality_config"), new.get("quality_config")
+    if not isinstance(base_config, dict) or not isinstance(new_config, dict):
+        return None
+    old, current = base_config.get("digest"), new_config.get("digest")
+    if isinstance(old, str) and isinstance(current, str) and old and current and old != current:
+        return "warning: quality configuration differs between reports; quality findings and scores may reflect policy changes"
+    return None
 
 
 def _version_text(value: object) -> str:

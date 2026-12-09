@@ -6062,7 +6062,13 @@ print(json.dumps({
                 Tools.skillspector,
                 "run",
                 side_effect=[
-                    ToolResult(success=True, stdout=json.dumps(report), stderr="", exit_code=0) for report in reports
+                    ToolResult(
+                        success=True,
+                        stdout=json.dumps(report),
+                        stderr="",
+                        exit_code=1 if report["risk_assessment"]["score"] > 50 else 0,
+                    )
+                    for report in reports
                 ],
             ),
         ):
@@ -6257,6 +6263,42 @@ print(json.dumps({
 
         assert "skillspector_llm_provenance" not in result.metadata
         assert "skillspector_provider_id" not in result.metadata
+
+    @pytest.mark.parametrize("blocking", [False, True])
+    def test_catalog_json_keeps_skillspector_stage_coverage(self, tmp_path: Path, monkeypatch, blocking: bool) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "openai")
+        monkeypatch.setenv("OPENAI_API_KEY", "provider-test-key")
+        root = tmp_path / "catalog"
+        _write_skill(root / "team" / "sample", {"SKILL.md": "---\nname: sample\n---\nSample instructions.\n"})
+        shared = {
+            "id": "STATIC",
+            "severity": "LOW",
+            "finding": "Static advisory",
+            "location": {"file": "SKILL.md", "start_line": 4},
+        }
+        enriched_only = {
+            "id": "ENRICHED",
+            "severity": "HIGH" if blocking else "LOW",
+            "finding": "Enrichment finding",
+            "location": {"file": "SKILL.md", "start_line": 4},
+        }
+        static = _skillspector_json_report([shared])
+        static["risk_assessment"] = {"score": 10, "severity": "LOW", "recommendation": "SAFE"}
+        enriched = _skillspector_json_report([shared, enriched_only], llm_requested=True, llm_available=True)
+        if not blocking:
+            enriched["risk_assessment"] = {"score": 20, "severity": "LOW", "recommendation": "SAFE"}
+
+        result = self._scan_with_skillspector_reports(root, [static, enriched], use_llm=True)
+
+        assert not result.is_incomplete
+        assert result.passed is not blocking
+        row = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
+        assert row["skillspector_llm_stage"] is True
+        assert row["skillspector_finding_stages"] is True
+        assert [(finding["message"], finding["metadata"]["skillspector_stage"]) for finding in row["findings"]] == [
+            ("Static advisory", "static"),
+            ("Enrichment finding", "llm"),
+        ]
 
     def test_partial_llm_verdicts_are_reported_as_partial(self, tmp_path: Path) -> None:
         """A verifier response covering only some findings must not claim full confirmation."""

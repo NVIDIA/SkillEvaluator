@@ -165,11 +165,15 @@ def _nearest_git_root(directory: Path) -> Path | None:
 
 
 def _own_skill_dir(directory: Path, *, stop: Path | None = None) -> Path | None:
-    """Return the nearest ancestor of *directory* with a manifest, without crossing an excluded dir or *stop*."""
+    """Find the enclosing skill or the owner of its artifact folder, respecting *stop*."""
     for ancestor in (directory, *directory.parents):
         if _has_skill_manifest(ancestor):
             return ancestor
-        if ancestor == stop or (ancestor != directory and ancestor.name in SCAN_EXCLUDED_DIRS):
+        if ancestor == stop:
+            return None
+        if ancestor.name in SCAN_EXCLUDED_DIRS:
+            if ancestor.name in SCAN_ARTIFACT_DIRS and _has_skill_manifest(ancestor.parent):
+                return ancestor.parent
             return None
     return None
 
@@ -221,6 +225,7 @@ def nearest_skill_root(path: str | Path, *, cwd: Path | None = None) -> Path | N
     eval fixture, a version snapshot) resolves to its enclosing skill. When no
     enclosing skill exists within the boundary, a skill that happens to live
     under an excluded folder name such as ``results`` is still resolved.
+    A nested checkout without a matching skill can fall back to its enclosing skill.
     """
     base = Path.cwd() if cwd is None else Path(cwd)
     candidate = Path(path)
@@ -241,9 +246,18 @@ def nearest_skill_root(path: str | Path, *, cwd: Path | None = None) -> Path | N
     if root is not None:
         return root
     own = _own_skill_dir(resolved_start, stop=boundary)
-    if own is None:
+    if own is not None:
+        return skill_root_for(candidate, cwd=own)
+
+    # A nested checkout can still be part of an enclosing skill. Use its
+    # outer boundary only when the checkout itself yielded no skill.
+    if not (boundary / ".git").exists():
         return None
-    return skill_root_for(candidate, cwd=own)
+    resolved_base = _resolved(base)
+    if _resolve_within(boundary, resolved_base) and not _resolve_within(boundary.parent, resolved_base):
+        return None
+    outer = _project_boundary(boundary.parent, base=base)
+    return skill_root_for(candidate, cwd=outer)
 
 
 def scan_skill_path(raw: str | Path, cwd: Path) -> tuple[list[Path], list[str]]:

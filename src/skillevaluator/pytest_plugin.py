@@ -105,6 +105,8 @@ def _selected_paths(config: pytest.Config) -> tuple[Path, ...] | None:
         # keep a targeted run (or a CI shard) to what it selected.
         return None
     if cli:
+        if "" in cli:
+            raise pytest.UsageError("--skillevaluator: empty path. Pass a path or omit the value.")
         base = config.invocation_params.dir
         selected = tuple(path if path.is_absolute() else base / path for path in map(Path, cli))
     elif ini_paths:
@@ -144,7 +146,10 @@ def _directory_identity(path: Path) -> object:
     return (info.st_dev, info.st_ino)
 
 
-def _stored_spelling(path: Path) -> Path:
+type _SpellingIndex = dict[Path, tuple[set[str], dict[str, str | None]]]
+
+
+def _stored_spelling(path: Path, *, index: _SpellingIndex | None = None) -> Path:
     """Spell *path* the way its directories are stored on disk.
 
     On a case-insensitive filesystem ``skills/ALPHA`` opens ``skills/alpha``,
@@ -155,20 +160,26 @@ def _stored_spelling(path: Path) -> Path:
     """
     if not path.is_absolute():
         return path
+    if index is None:
+        index = {}
     spelled = Path(path.anchor)
     for part in path.parts[1:]:
         if part in (".", ".."):
             spelled /= part
             continue
-        try:
-            entries = [entry.name for entry in spelled.iterdir()]
-        except OSError:
-            entries = []
+        if spelled not in index:
+            try:
+                entries = {entry.name for entry in spelled.iterdir()}
+            except OSError:
+                entries = set()
+            by_folded_name: dict[str, str | None] = {}
+            for name in entries:
+                folded = name.casefold()
+                by_folded_name[folded] = None if folded in by_folded_name else name
+            index[spelled] = entries, by_folded_name
+        entries, by_folded_name = index[spelled]
         if part not in entries:
-            folded = part.casefold()
-            matches = [entry for entry in entries if entry.casefold() == folded]
-            if len(matches) == 1:
-                part = matches[0]
+            part = by_folded_name.get(part.casefold()) or part
         spelled /= part
     return spelled
 
@@ -266,6 +277,7 @@ class SkillCheckCollector(pytest.Collector):
         roots: list[Path] = []
         seen: set[object] = set()
         skipped: dict[str, None] = {}
+        spellings: _SpellingIndex = {}
         for path in self.paths:
             path_roots, lines = _scan_path(self.config, path)
             skipped.update(dict.fromkeys(lines))
@@ -278,11 +290,12 @@ class SkillCheckCollector(pytest.Collector):
                 seen.add(identity)
                 # Whichever spelling comes first, the item and the checks use
                 # the stored one, so ``skills/ALPHA`` alone still reads ``alpha``.
-                roots.append(_stored_spelling(root))
+                roots.append(_stored_spelling(root, index=spellings))
         for line in skipped:
             # A skipped skill must not read as a passed one.
             warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)
-        names = _item_names(roots, self.rootdir)
+        rootdir = _stored_spelling(self.rootdir.resolve(), index=spellings)
+        names = _item_names(roots, rootdir)
         for skill_root, name in zip(roots, names, strict=True):
             yield SkillCheckItem.from_parent(
                 self,

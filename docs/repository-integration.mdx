@@ -287,38 +287,42 @@ Pass skill directories or files after `--skillevaluator`. A directory is
 scanned for skill roots: a directory that contains `SKILL.md`, or a lowercase
 `skill.md` that the schema check then flags. Manifests under `evals/`,
 `.versions/`, and the other folders the hooks skip are not separate skills.
-The scan does not follow symlinks either; pass a linked skill's path to check
-it. Each skill the scan leaves out this way, a linked skill or a skill under
-an `evals`, `results` or `versions` folder (or its dot form) that is not
-another skill's fixture folder, is reported as a `PytestWarning`, so a skipped
-skill does not look like a passed one. Dependency and VCS folders (`.venv`,
-`node_modules`, `.git`, `__pycache__`) are skipped without a warning and are
-not walked.
+Directory scans skip symlinks. Pass a linked skill or linked folder directly
+to check it. Pytest warns about skipped linked skills and linked folders that
+contain skills outside the scan. It also warns about skipped skills under
+`evals`, `results`, and `versions` folders or their dot-prefixed forms when
+those folders sit outside an enclosing skill. The scan prunes dependency and
+VCS folders (`.venv`, `node_modules`, `.git`, and `__pycache__`) without warning.
 The item id is `skill::<name>`, using the skill directory name. Two skills
 that share a directory name get distinct ids.
 
 ```bash
-pytest --skillevaluator skills/ --skillevaluator-min-score 70
+pytest --skillevaluator=skills/ --skillevaluator-min-score 70
 ```
 
 Put other pytest arguments before `--skillevaluator`. Paths after the flag are
 skill paths, not test files. `--skillevaluator-min-score` is the quality bar,
 from 0 through 100. The default is 70, the same bar as `quality-check` and
 the quality hook.
-A path that does not exist, or a path with no skills under it, is a usage
-error (pytest exit status 4) rather than an empty run. To rerun one skill,
+An empty path, a path that does not exist, or a path that yields no skills
+is a usage error (pytest exit status 4). To rerun one skill,
 select it with `-k <name>`; `skill::<name>` ids are not file paths.
 
-For skills outside the project, such as a sibling checkout, use the equals
-form. Pytest picks its rootdir and configuration file from path-like
-arguments before it loads plugins, so a spaced `--skillevaluator ../shared`
-can move the rootdir to the common parent and skip the project's
-`pytest.ini` or `testpaths`. The equals form keeps the value out of that
-lookup, and the run collects the same tests it would without the flag.
+Use the equals form to keep pytest's rootdir and configuration selection
+stable. Before pytest loads plugins, it can treat a space-separated skill
+path as a test path. This can change the configuration pytest loads when the
+skill path is outside the project or contains its own pytest configuration.
+Repeat `--skillevaluator=PATH` to select multiple paths. Use an absolute path
+or `"$HOME"` for a path under your home directory because the shell does not
+expand `~` after the equals sign.
 
 ```bash
-pytest --skillevaluator=../shared-skills
+pytest --skillevaluator=../shared-skills --skillevaluator=skills/
 ```
+
+Pytest discovers selected skills during configuration. Create the directories
+and manifests before running pytest or from a `pytest_configure` hook in
+`conftest.py`. A `pytest_sessionstart` hook runs after discovery.
 
 You can enable the checks for an ordinary pytest run by setting
 `skillevaluator_paths`. Without that key and without the flag, collection is

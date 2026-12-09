@@ -170,6 +170,34 @@ def test_case_aliases_of_one_skill_collect_once(pytester: pytest.Pytester) -> No
     result.stdout.no_fnmatch_line("*skill::ALPHA*")
 
 
+def test_collector_deduplicates_case_aliases_and_uses_stored_spelling(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator import testing
+
+    alpha = _write_skill(pytester.path, "alpha")
+    alias = alpha.with_name("ALPHA")
+    manifest = alpha / "SKILL.md"
+
+    def scan(path: Path, _cwd: Path) -> tuple[list[Path], list[str]]:
+        # Return a typed alias first, as a scanner may on a case-insensitive volume.
+        return [alias if path == manifest else alpha], []
+
+    stat = Path.stat
+
+    def case_alias_stat(path: Path, *, follow_symlinks: bool = True):
+        return stat(alpha if path == alias else path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(testing, "scan_skill_path", scan)
+    monkeypatch.setattr(Path, "stat", case_alias_stat)
+    result = pytester.runpytest_inprocess(
+        *_PLUGIN, "--skillevaluator=alpha/SKILL.md", "--skillevaluator=alpha", "--collect-only", "-q"
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    assert [line for line in result.stdout.lines if line.startswith("skill::")] == ["skill::alpha"]
+
+
 def test_uppercase_alias_first_collects_the_stored_spelling(pytester: pytest.Pytester) -> None:
     _write_skill(pytester.path / "skills", "alpha")
     if not (pytester.path / "skills" / "ALPHA").exists():
@@ -201,6 +229,56 @@ def test_stored_spelling_matches_the_directory_listing(tmp_path: Path) -> None:
         pytest.skip("needs a case-insensitive filesystem")
 
     assert pytest_plugin._stored_spelling(tmp_path / "SKILLS" / "ALPHA").parts[-2:] == ("skills", "alpha")
+
+
+def test_symlink_aliases_of_one_skill_collect_once(pytester: pytest.Pytester) -> None:
+    alpha = _write_skill(pytester.path / "skills", "alpha")
+    alias = alpha.with_name("alias")
+    try:
+        alias.symlink_to(alpha, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    result = _run(pytester, "--skillevaluator=skills/alias", "--skillevaluator=skills/alpha", "--collect-only", "-q")
+
+    assert result.ret == pytest.ExitCode.OK
+    assert result.stdout.lines.count("skill::alpha") == 1
+    assert "1 test collected" in result.stdout.str()
+
+
+def test_stored_spelling_indexes_shared_parent_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = tmp_path.resolve() / "skills"
+    parent.mkdir()
+    calls = 0
+    iterdir = Path.iterdir
+
+    def list_directory(path: Path):
+        nonlocal calls
+        if path == parent:
+            calls += 1
+            return iter(path / name for name in ("alpha", "beta", "Demo", "demo"))
+        return iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", list_directory)
+    index = {}
+
+    assert pytest_plugin._stored_spelling(parent / "ALPHA", index=index) == parent / "alpha"
+    assert pytest_plugin._stored_spelling(parent / "beta", index=index) == parent / "beta"
+    assert pytest_plugin._stored_spelling(parent / "Demo", index=index) == parent / "Demo"
+    assert pytest_plugin._stored_spelling(parent / "DEMO", index=index) == parent / "DEMO"
+    assert calls == 1
+
+
+def test_empty_equals_path_is_a_usage_error(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "inventory")
+    _write_skill(pytester.path / "sibling", "scheduling")
+    pytester.makeini("[pytest]\nskillevaluator_paths = skills\n")
+
+    result = _run(pytester, "--skillevaluator=", "--collect-only", "-q")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert "empty path" in result.stderr.str()
+    assert "skill::scheduling" not in result.stdout.str()
 
 
 def test_missing_path_is_a_usage_error(pytester: pytest.Pytester) -> None:
@@ -420,6 +498,28 @@ def test_duplicate_skill_directory_names_get_distinct_ids(pytester: pytest.Pytes
     output = result.stdout.str()
     assert "skill::a__demo" in output
     assert "skill::b__demo" in output
+
+
+def test_case_alias_of_rootdir_keeps_short_ids_for_duplicate_names(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "a", "demo")
+    _write_skill(pytester.path / "b", "demo")
+    root_alias = pytester.path.with_name(pytester.path.name.upper())
+    if not root_alias.exists():
+        pytest.skip("needs a case-insensitive filesystem")
+
+    result = _run(
+        pytester,
+        "--rootdir",
+        str(root_alias),
+        "--skillevaluator=a",
+        "--skillevaluator=b",
+        "--collect-only",
+        "-q",
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    assert "skill::a__demo" in result.stdout.lines
+    assert "skill::b__demo" in result.stdout.lines
 
 
 def test_skill_roots_from_a_directory_skip_eval_fixtures(tmp_path: Path) -> None:
@@ -768,6 +868,20 @@ def test_external_fixture_directory_resolves_like_its_manifest(tmp_path: Path) -
 
     assert skill_roots_from_paths([fixture / "SKILL.md"], cwd=rootdir) == [outer.resolve()]
     assert skill_roots_from_paths([fixture], cwd=rootdir) == [outer.resolve()]
+
+
+def test_nested_checkout_falls_back_to_the_enclosing_skill_when_needed(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path / "skills", "alpha")
+    vendor = skill / "vendor"
+    (vendor / ".git").mkdir(parents=True)
+    target = vendor / "notes.md"
+    target.write_text("Notes", encoding="utf-8")
+
+    assert skill_roots_from_paths([vendor], cwd=tmp_path) == [skill.resolve()]
+    assert skill_roots_from_paths([target], cwd=tmp_path) == [skill.resolve()]
+    assert nearest_skill_root(target, cwd=vendor) is None
+    nested = _write_skill(vendor, "demo")
+    assert skill_roots_from_paths([vendor], cwd=tmp_path) == [nested.resolve()]
 
 
 def test_collection_reuses_scan_and_bounds_artifact_search(pytester: pytest.Pytester, monkeypatch) -> None:

@@ -6,30 +6,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- Repositories that already run pytest can check skills as test items. Pass
-  `pytest --skillevaluator skills/` or set `skillevaluator_paths` in pytest
-  configuration. Each skill is one item, `skill::<name>`, and runs the same
-  offline schema, quality, and script-lint checks as the pre-commit hooks.
-  `skillevaluator.testing.assert_skill` checks one skill from an explicit test
-  and fails on a path that does not exist instead of checking its enclosing skill.
-  Skill lookup is bounded by the project root (the pytest rootdir/working
-  directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
-  manifests are ignored. A directory scan does not follow symlinks or enter
-  folders the hooks skip, and warns about each linked skill and each skill
-  under an `evals`, `results` or `versions` folder that it leaves out.
-  Dependency and VCS folders such as `.venv` and `node_modules` are skipped
-  without a warning.
-  A missing path or a path with no skills under it is a usage error (exit 4).
-  `skillevaluator_paths` adds skill items only to a run that names no test
-  paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
-  Pass a skill path outside the project as `--skillevaluator=PATH`, so pytest
-  keeps the project's rootdir and configuration.
-  The plugin makes no network or model call, and it collects nothing until
-  enabled. Pytest is not a SkillEvaluator dependency. The checks need pytest
-  7.2 or newer; on an older pytest, ordinary runs are unchanged and enabling
-  the checks is a usage error.
-  Discovery scans each selected directory once and stops searching an artifact folder at its first skill.
-  See [Pytest](docs/repository-integration.mdx#pytest).
 - Add `discoverability.name_too_short` to the `--quality-config` file. It sets
   `points`, `message`, `suggestion` and `min_chars` for the check that a skill's
   folder name has at least five characters, and `points: 0` turns it off.
@@ -47,6 +23,31 @@ All notable changes to SkillEvaluator are documented in this file.
   consistent relative paths across checks and retained reports.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+
+- Repositories that already run pytest can check skills as test items. Pass
+  `pytest --skillevaluator=skills/` or set `skillevaluator_paths` in pytest
+  configuration. Each skill is one item, `skill::<name>`, and runs the same
+  offline schema, quality, and script-lint checks as the pre-commit hooks.
+  `skillevaluator.testing.assert_skill` checks one skill from an explicit test
+  and fails on a path that does not exist instead of checking its enclosing skill.
+  Skill lookup is bounded by the project root (the pytest rootdir/working
+  directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
+  manifests are ignored. A directory scan does not follow symlinks or enter
+  folders the hooks skip, and warns about each linked skill and each skill
+  under an `evals`, `results` or `versions` folder that it leaves out.
+  Dependency and VCS folders such as `.venv` and `node_modules` are skipped
+  without a warning.
+  An empty or missing path, or a path that yields no skills, is a usage error (exit 4).
+  `skillevaluator_paths` adds skill items only to a run that names no test
+  paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
+  Pass skill paths as `--skillevaluator=PATH` to preserve pytest's rootdir and
+  configuration, including when a skill path has its own pytest configuration.
+  The plugin makes no network or model call, and it collects nothing until
+  enabled. Pytest is not a SkillEvaluator dependency. The checks need pytest
+  7.2 or newer; on an older pytest, ordinary runs are unchanged and enabling
+  the checks is a usage error.
+  Discovery scans each selected directory once and stops searching an artifact folder at its first skill.
+  See [Pytest](docs/repository-integration.mdx#pytest).
 
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.

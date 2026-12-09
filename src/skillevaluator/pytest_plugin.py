@@ -19,8 +19,12 @@ import re
 import warnings
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from skillevaluator.testing import SkippedSkill
 
 _NODE_PREFIX = "skill"
 _MIN_PYTEST = (7, 2)
@@ -82,10 +86,12 @@ def pytest_configure(config: pytest.Config) -> None:
     raise pytest.UsageError(f"--skillevaluator needs pytest>={minimum} (found {pytest.__version__}).")
 
 
-_SCAN_RESULTS = pytest.StashKey[dict[Path, tuple[list[Path], list[str]]]]() if _SUPPORTED else None
+_SCAN_RESULTS: pytest.StashKey[dict[Path, tuple[list[Path], list[SkippedSkill]]]] | None = (
+    pytest.StashKey() if _SUPPORTED else None
+)
 
 
-def _scan_path(config: pytest.Config, path: Path) -> tuple[list[Path], list[str]]:
+def _scan_path(config: pytest.Config, path: Path) -> tuple[list[Path], list[SkippedSkill]]:
     from skillevaluator.testing import scan_skill_path
 
     cache = config.stash.setdefault(_SCAN_RESULTS, {})
@@ -144,16 +150,6 @@ def _directory_identity(path: Path) -> object:
     except OSError:
         return path
     return (info.st_dev, info.st_ino)
-
-
-def _skipped_path_selected(line: str, selected: set[object]) -> bool:
-    """Whether the path a skipped-skill *line* names is also selected in this run.
-
-    Each line starts with the skipped path, then ``": "``. Passing that path
-    (a link, or the folder it points to) checks it, so the advice is followed.
-    """
-    head, sep, _ = line.partition(": ")
-    return bool(sep) and _directory_identity(Path(head)) in selected
 
 
 type _SpellingIndex = dict[Path, tuple[set[str], dict[str, str | None]]]
@@ -282,11 +278,11 @@ class SkillCheckCollector(pytest.Collector):
         self.rootdir = rootdir
 
     def collect(self) -> Iterable[SkillCheckItem]:
-        from skillevaluator.testing import skill_manifest
+        from skillevaluator.testing import _resolve_within, _resolved, skill_manifest
 
         roots: list[Path] = []
         seen: set[object] = set()
-        skipped: dict[str, None] = {}
+        skipped: dict[SkippedSkill, None] = {}
         spellings: _SpellingIndex = {}
         for path in self.paths:
             path_roots, lines = _scan_path(self.config, path)
@@ -301,12 +297,18 @@ class SkillCheckCollector(pytest.Collector):
                 # Whichever spelling comes first, the item and the checks use
                 # the stored one, so ``skills/ALPHA`` alone still reads ``alpha``.
                 roots.append(_stored_spelling(root, index=spellings))
-        selected = {_directory_identity(path) for path in self.paths}
-        for line in skipped:
-            if _skipped_path_selected(line, selected):
-                continue  # named directly in this run, so it is checked
-            # A skipped skill must not read as a passed one.
-            warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)
+        skipped_directories = {_directory_identity(skip.path) for skip in skipped if skip.requires_directory_scan}
+        scanned_directories: set[object] = set()
+        for path in self.paths:
+            identity = _directory_identity(path)
+            if identity in skipped_directories:
+                boundary = _resolved(path)
+                if any(_resolve_within(_resolved(root), boundary) for root in _scan_path(self.config, path)[0]):
+                    scanned_directories.add(identity)
+        for skip in skipped:
+            checked = scanned_directories if skip.requires_directory_scan else seen
+            if _directory_identity(skip.path) not in checked:
+                warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {skip}"), stacklevel=1)
         rootdir = _stored_spelling(self.rootdir.resolve(), index=spellings)
         names = _item_names(roots, rootdir)
         for skill_root, name in zip(roots, names, strict=True):

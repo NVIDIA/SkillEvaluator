@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -179,7 +180,7 @@ def test_collector_deduplicates_case_aliases_and_uses_stored_spelling(
     alias = alpha.with_name("ALPHA")
     manifest = alpha / "SKILL.md"
 
-    def scan(path: Path, _cwd: Path) -> tuple[list[Path], list[str]]:
+    def scan(path: Path, _cwd: Path) -> tuple[list[Path], list[testing.SkippedSkill]]:
         # Return a typed alias first, as a scanner may on a case-insensitive volume.
         return [alias if path == manifest else alpha], []
 
@@ -598,17 +599,55 @@ def test_directory_scan_warns_about_linked_folder_holding_skills(pytester: pytes
     result.stdout.fnmatch_lines(["*PytestWarning: --skillevaluator skipped *vendor: linked folder holding skills*"])
 
 
-def test_linked_folder_selected_in_the_same_run_is_not_reported(pytester: pytest.Pytester) -> None:
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "vendor",
+        pytest.param("vendor: copy", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX filename")),
+    ],
+)
+def test_linked_folder_selected_in_the_same_run_is_not_reported(pytester: pytest.Pytester, alias: str) -> None:
     skills = pytester.path / "skills"
     _write_skill(skills, "good-skill")
     _write_skill(pytester.path / "vendor", "bad", body=_BROKEN_SKILL_MD)
-    (skills / "vendor").symlink_to("../vendor", target_is_directory=True)
+    (skills / alias).symlink_to("../vendor", target_is_directory=True)
 
-    result = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/vendor", "-W", "error", "-v")
+    result = _run(pytester, "--skillevaluator=skills", f"--skillevaluator=skills/{alias}", "-W", "error", "-v")
 
     result.assert_outcomes(passed=1, failed=1)
     result.stdout.fnmatch_lines(["*skill::bad FAILED*"])
     result.stdout.no_fnmatch_line("*linked folder holding skills*")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX filename")
+def test_selected_path_prefix_does_not_hide_an_unselected_link_warning(pytester: pytest.Pytester) -> None:
+    skills = pytester.path / "skills"
+    _write_skill(skills, "vendor")
+    _write_skill(pytester.path / "vendor", "skipped")
+    (skills / "vendor: copy").symlink_to("../vendor", target_is_directory=True)
+
+    result = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/vendor", "-v")
+
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*vendor: copy: linked folder holding skills*"])
+
+
+def test_linked_manifest_warning_depends_on_its_owning_skill_being_collected(pytester: pytest.Pytester) -> None:
+    owner = pytester.path / "skills" / "owner"
+    _write_skill(owner, "nested")
+    target = _write_skill(pytester.path / "other", "target")
+    try:
+        (owner / "SKILL.md").symlink_to(target / "SKILL.md")
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    nested = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/owner", "-v")
+    nested.assert_outcomes(passed=1, warnings=1)
+    nested.stdout.fnmatch_lines(["*owner: linked skill not followed*"])
+
+    explicit = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/owner/SKILL.md", "-W", "error", "-v")
+    explicit.assert_outcomes(passed=1, failed=1)
+    explicit.stdout.fnmatch_lines(["*skill::owner FAILED*"])
 
 
 def test_linked_skill_selected_in_the_same_run_is_not_reported(pytester: pytest.Pytester) -> None:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from skillevaluator.constants import (
     QUALITY_DEFAULT_MIN_SCORE,
@@ -34,7 +35,18 @@ from skillevaluator.utils.tier2_paths import is_link_or_reparse
 __all__ = ["assert_skill"]
 
 
-def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
+class SkippedSkill(NamedTuple):
+    """Path and reason for skipping one skill or a folder holding skills."""
+
+    path: Path
+    reason: str
+    requires_directory_scan: bool = False
+
+    def __str__(self) -> str:
+        return f"{self.path}: {self.reason}"
+
+
+def _scan_manifests(directory: Path) -> tuple[list[Path], list[SkippedSkill]]:
     """Return ``(manifests, skipped)`` for a directory scan.
 
     The walk does not follow links and does not enter ``SCAN_EXCLUDED_DIRS``
@@ -85,22 +97,32 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
             except OSError:
                 continue
     found.sort(key=lambda path: path.as_posix())
-    skipped: list[str] = []
+    skipped: list[SkippedSkill] = []
     scanned = {_resolved(manifest.parent) for manifest in found}
     for link in sorted(links, key=lambda path: path.as_posix()):
         target = link.parent if link.name in SKILL_MANIFEST_VARIANTS else link
         if link.name not in SKILL_MANIFEST_VARIANTS and _resolved(target) in scanned:
             continue  # the linked skill is checked through its real path
-        skipped.append(f"{target}: linked skill not followed in a directory scan; pass the link path to check it")
+        skipped.append(
+            SkippedSkill(target, "linked skill not followed in a directory scan; pass the link path to check it")
+        )
     for folder in sorted(linked_folders, key=lambda path: path.as_posix()):
         skipped.append(
-            f"{folder}: linked folder holding skills not followed in a directory scan; pass the link path to check it"
+            SkippedSkill(
+                folder,
+                "linked folder holding skills not followed in a directory scan; pass the link path to check it",
+                requires_directory_scan=True,
+            )
         )
     for folder in sorted(excluded, key=lambda path: path.as_posix()):
         if _contains_manifest(folder):
             skipped.append(
-                f"{folder}: skills under a folder named {folder.name!r} are not checked; "
-                "the hooks and folder-mode validation skip that name too"
+                SkippedSkill(
+                    folder,
+                    f"skills under a folder named {folder.name!r} are not checked; "
+                    "the hooks and folder-mode validation skip that name too",
+                    requires_directory_scan=True,
+                )
             )
     return found, skipped
 
@@ -260,7 +282,7 @@ def nearest_skill_root(path: str | Path, *, cwd: Path | None = None) -> Path | N
     return skill_root_for(candidate, cwd=outer)
 
 
-def scan_skill_path(raw: str | Path, cwd: Path) -> tuple[list[Path], list[str]]:
+def scan_skill_path(raw: str | Path, cwd: Path) -> tuple[list[Path], list[SkippedSkill]]:
     candidate = Path(raw)
     if not candidate.is_absolute():
         candidate = cwd / candidate
@@ -308,10 +330,7 @@ def skipped_skills(paths: Sequence[str | Path], *, cwd: Path) -> list[str]:
     fixture folder. Files, and links named directly in *paths*, are not scans
     and report nothing.
     """
-    lines: list[str] = []
-    for raw in paths:
-        lines.extend(line for line in scan_skill_path(raw, cwd)[1] if line not in lines)
-    return lines
+    return list(dict.fromkeys(str(skip) for raw in paths for skip in scan_skill_path(raw, cwd)[1]))
 
 
 def skill_manifest(skill_root: Path) -> Path:

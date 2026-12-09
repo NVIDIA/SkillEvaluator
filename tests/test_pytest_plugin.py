@@ -436,6 +436,31 @@ def test_directory_scan_warns_about_linked_and_excluded_skills(pytester: pytest.
     )
 
 
+def test_directory_scan_warns_about_linked_folder_holding_skills(pytester: pytest.Pytester) -> None:
+    skills = pytester.path / "skills"
+    _write_skill(skills, "good-skill")
+    _write_skill(pytester.path / "vendor", "bad", body=_BROKEN_SKILL_MD)
+    link = skills / "vendor"
+    link.symlink_to("../vendor", target_is_directory=True)
+
+    assert skipped_skills([skills], cwd=pytester.path) == [
+        f"{link}: linked folder holding skills not followed in a directory scan; pass the link path to check it"
+    ]
+    result = _run(pytester, "--skillevaluator", "skills", "-v")
+    result.assert_outcomes(passed=1, warnings=1)
+    result.stdout.fnmatch_lines(["*PytestWarning: --skillevaluator skipped *vendor: linked folder holding skills*"])
+
+
+def test_skipped_skills_ignores_empty_and_in_tree_linked_folders(tmp_path: Path) -> None:
+    skills = tmp_path / "skills"
+    _write_skill(skills / "vendor", "good-skill")
+    (tmp_path / "empty").mkdir()
+    (skills / "empty").symlink_to("../empty", target_is_directory=True)
+    (skills / "alias").symlink_to("vendor", target_is_directory=True)
+
+    assert skipped_skills([skills], cwd=tmp_path) == []
+
+
 @pytest.mark.parametrize("folder", [".venv", "node_modules", ".git", "__pycache__"])
 def test_skipped_skills_does_not_report_dependency_or_vcs_folders(tmp_path: Path, folder: str) -> None:
     # A wheel install in an in-tree .venv ships the reference skills; they are not the user's skills.

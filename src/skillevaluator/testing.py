@@ -40,6 +40,7 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
     The walk does not follow links and does not enter ``SCAN_EXCLUDED_DIRS``
     folders, matching folder-mode validation and the hooks. *skipped* names
     each skill that rule leaves out: a link to a skill directory or manifest,
+    a linked folder outside the scan directory holding nested skills,
     and a skill under an excluded folder that is not some skill's own fixture
     folder (``alpha/evals/`` belongs to ``alpha``; ``skills/evals/x`` is skipped).
     Only ``SCAN_ARTIFACT_DIRS`` folders are reported, since those are where a
@@ -48,6 +49,8 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
     """
     found: list[Path] = []
     links: list[Path] = []
+    linked_folders: list[Path] = []
+    resolved_directory = _resolved(directory)
     excluded: list[Path] = []
     pending = [(directory, _has_skill_manifest(directory))]
     while pending:
@@ -61,6 +64,12 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
                 if is_link_or_reparse(entry):
                     if entry.name in SKILL_MANIFEST_VARIANTS or (entry.is_dir() and _has_skill_manifest(entry)):
                         links.append(entry)
+                    elif (
+                        entry.is_dir()
+                        and not _resolve_within(_resolved(entry), resolved_directory)
+                        and _contains_manifest(entry)
+                    ):
+                        linked_folders.append(entry)
                     continue
                 if entry.is_dir():
                     if entry.name in SCAN_EXCLUDED_DIRS:
@@ -81,6 +90,10 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
         if link.name not in SKILL_MANIFEST_VARIANTS and _resolved(target) in scanned:
             continue  # the linked skill is checked through its real path
         skipped.append(f"{target}: linked skill not followed in a directory scan; pass the link path to check it")
+    for folder in sorted(linked_folders, key=lambda path: path.as_posix()):
+        skipped.append(
+            f"{folder}: linked folder holding skills not followed in a directory scan; pass the link path to check it"
+        )
     for folder in sorted(excluded, key=lambda path: path.as_posix()):
         if _contains_manifest(folder):
             skipped.append(
@@ -274,7 +287,7 @@ def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Pa
 def skipped_skills(paths: Sequence[str | Path], *, cwd: Path) -> list[str]:
     """Describe skills a directory scan of *paths* leaves out.
 
-    Each line names a linked skill (links are not followed during a scan) or
+    Each line names a linked skill, a linked folder holding skills outside the scan directory, or
     a skill under a ``SCAN_EXCLUDED_DIRS`` folder that is not a skill's own
     fixture folder. Files, and links named directly in *paths*, are not scans
     and report nothing.

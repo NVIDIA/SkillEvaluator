@@ -86,8 +86,9 @@ def watch_loop(
         known = list(checked)
         pending: dict[Path, Stamps] = {}
         # Enclosing skills a nested rerun skipped while their own files were
-        # settling. They owe a check even if their files return to baseline.
-        stale: set[Path] = set()
+        # settling, and skills that printed a gone line while their checks
+        # ran. They owe a check even if their files return to baseline.
+        stale: set[Path] = _gone_during_checks(roots, checked)
         _, after = _scan(watch_paths)
         _advance(baseline, pending, checked, after)
         cycles = 0
@@ -128,12 +129,21 @@ def watch_loop(
                 stale.discard(root)
             checked = _run_checks(ready, gone=gone, min_score=min_score, console=console)
             known = [root for root in known if root not in ready] + checked
+            # A manifest restored with its old stamps before the next poll
+            # leaves the skill matching its baseline and still in ``roots``.
+            stale |= _gone_during_checks(ready, checked)
             if checked:
                 _, after = _scan(watch_paths)
                 _advance(baseline, pending, checked, after)
     except KeyboardInterrupt:
         return 0
     return 0
+
+
+def _gone_during_checks(ran: Sequence[Path], checked: Sequence[Path]) -> set[Path]:
+    """Return the roots in *ran* that ``_run_checks`` reported gone."""
+    printed = set(checked)
+    return {root for root in ran if root not in printed}
 
 
 def _with_enclosing(

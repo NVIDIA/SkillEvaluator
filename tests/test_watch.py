@@ -853,3 +853,40 @@ def test_a_nested_manifest_moved_out_and_back_unchanged_is_checked_again(
     assert console.lines.count(_gone(inner)) == 1
     gone_at = console.lines.index(_gone(inner))
     assert "PASS  inner  schema" in console.lines[gone_at + 1 :]
+
+
+def test_a_manifest_moved_away_during_a_check_and_restored_unchanged_is_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The second skill's manifest leaves while the first skill is checked, so
+    # the run prints a gone line for it. It is back with its old stamps before
+    # the next poll, so the skill is still discovered and matches its
+    # baseline, yet it must be checked again.
+    parent = tmp_path / "skills"
+    _write_skill(parent, "alpha")
+    beta = _write_skill(parent, "beta")
+    manifest = beta / "SKILL.md"
+    away = tmp_path / "beta-SKILL.md"
+    calls: list[tuple[str, str]] = []
+    passing = _passing_check(calls)
+
+    def run_check(check: str, root: Path, **kwargs: object) -> list[ValidationResult]:
+        if root.name == "alpha" and manifest.exists() and not calls:
+            manifest.rename(away)
+        return passing(check, root, **kwargs)
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+    phase = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if phase["n"] == 1:
+            away.rename(manifest)
+
+    console = _Capture()
+    code = watch_loop([parent], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=4)
+
+    assert code == 0
+    assert console.lines.count(_gone(beta)) == 1
+    gone_at = console.lines.index(_gone(beta))
+    assert "PASS  beta  schema" in console.lines[gone_at + 1 :]

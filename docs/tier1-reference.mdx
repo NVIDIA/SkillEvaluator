@@ -300,6 +300,87 @@ For runtime grants, see [MCP servers](/skills/skillevaluator/mcp-servers).
   The active profile name is stamped into the HTML report header and JSON report, and printed in the run banner under `--verbose`, so reviewers can see which gate was applied.
 </Note>
 
+## Plugin static checks
+
+`validate PLUGIN --tiers 1` reads a plugin's manifests, hooks, agents, commands, settings and MCP declarations without running any of them, whatever `--checks` selects. Findings use the `PLUGIN_SCHEMA` category, or `MCP_DECLARATION` for MCP servers. HIGH and CRITICAL findings fail the run; MEDIUM and LOW findings are advisory. Each finding carries a message, and most carry a fix hint. To accept a reviewed finding, lower it in a [policy overlay](#validation-profiles-and-policies) with `PLUGIN_SCHEMA.<check>` or `MCP_DECLARATION.<check>`, such as `PLUGIN_SCHEMA.plugin_agent_bypass_permissions: low`.
+
+| Severity | Check | Raised when |
+| --- | --- | --- |
+| CRITICAL | `plugin_hook_remote_code` | A hook command fetches remote content and runs it, such as `curl` piped into `sh` |
+| CRITICAL | `plugin_hook_inline_secret`, `mcp_inline_secret` | A hook command or an MCP declaration embeds a credential, for example a bearer token in `headers` |
+| CRITICAL | `mcp_insecure_tls_env`, `mcp_command_shell_metacharacters`, `mcp_command_dangerous_form` | An MCP server turns TLS verification off in `env`, such as `NODE_TLS_REJECT_UNAUTHORIZED=0` or `PYTHONHTTPSVERIFY=0`; puts a shell operator such as `&&` in its `command`; or runs a shell with `-c`, such as `sh -c` |
+| HIGH | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | A command or skill pre-approves plain `Bash`, or an interpreter such as `Bash(python:*)`, in `allowed-tools` |
+| HIGH | `plugin_agent_bypass_permissions`, `plugin_settings_bypass_permissions` | An agent sets `permissionMode: bypassPermissions`, or `settings.json` sets `permissions.defaultMode` to it |
+| HIGH | `plugin_settings_broad_allow` | `settings.json` allows `Bash(*)` |
+| HIGH | `plugin_hook_auto_approve` | A hook emits an allow decision for every tool call or for shell commands |
+| HIGH | `plugin_hook_command_floating_version`, `mcp_command_floating_version` | A hook or MCP server runs a package or image with a floating version, such as `@latest` or `:latest` |
+| HIGH | `plugin_hook_http_insecure_scheme`, `mcp_url_insecure_scheme` | An HTTP hook or an MCP server URL uses `http://` for a host other than a loopback address |
+| HIGH | `mcp_endpoint_metadata` | An MCP URL targets a cloud instance-metadata address such as `169.254.169.254` |
+| HIGH | `mcp_env_code_injection` | An MCP `env` loads code into the launched process, such as `LD_PRELOAD`, `BASH_ENV`, or `NODE_OPTIONS` with `--require`, `--import` or `--loader` |
+| HIGH | `mcp_kind_invalid`, `mcp_missing_kind`, `mcp_transport_invalid` | A server declares more than one, or none, of `command`, `url` and `provider`, or an unknown `type` |
+| MEDIUM | `plugin_agent_accept_edits`, `plugin_agent_auto_mode` | An agent sets `permissionMode: acceptEdits` or `auto` |
+| MEDIUM | `plugin_agent_wildcard_tools` | An agent lists `tools: "*"` |
+| MEDIUM | `plugin_hook_unpinned_package`, `mcp_unpinned_package` | A hook or MCP server launches a package without an exact version, such as `npx some-pkg` or `uvx some-mcp` |
+| MEDIUM | `plugin_hook_outside_root` | A hook command references a file outside the plugin root |
+| MEDIUM | `plugin_hook_http_endpoint` | An HTTP hook posts hook input to a remote URL while `hooks.allowed_urls` is empty |
+| MEDIUM | `mcp_endpoint_private` | An MCP URL points at a private or loopback address that `mcp.allowed_private_hosts` does not list |
+| MEDIUM | `mcp_auto_approve` | An MCP server sets `autoApprove` or `trust: true` |
+| MEDIUM | `mcp_env_code_injection` | An MCP `env` sets `PYTHONPATH` or `NODE_PATH` to a folder outside the plugin root |
+| MEDIUM | `plugin_command_unrestricted_bash`, `plugin_skill_unrestricted_bash` | The same grant in a plugin whose only manifest is the Codex one (`.codex-plugin/plugin.json`), where Codex ignores `allowed-tools`. A plugin that also has a `.claude-plugin/plugin.json` gets the HIGH finding as well |
+| LOW | `plugin_agent_unrestricted_bash` | An agent grants plain `Bash` or omits `tools` |
+| LOW | `mcp_field_ignored` | A declaration sets a field, such as `env`, that the wrapper runtime ignores |
+
+The table lists common checks; every finding names the check that fired.
+
+### Declared dependencies
+
+Tier 1 classifies each dependency a manifest declares without fetching anything, and lists the result under **Dependency resolution** in the reports. An `agent_plugin.yaml` declares `skills.refs` and `rules.refs` as `<source>::<owner>/<repo>::<kind>::<name>`. A Claude Code `.claude-plugin/plugin.json` declares `dependencies`, which Tier 1 checks against the `.claude-plugin/marketplace.json` found above the plugin.
+
+| State | Meaning | Effect |
+| --- | --- | --- |
+| `provided` | Names this repository and resolves to a component inside the plugin | None |
+| `referenced` | Resolves in this repository outside the plugin, or is listed in the plugin's marketplace; its content is not validated in this run | None |
+| `missing` | Names this repository but nothing exists at that path, or the plugin's marketplace lists no such plugin | HIGH `plugin_dependency_missing`; fails |
+| `external` | Names another repository or marketplace; nothing is fetched | MEDIUM `plugin_dependency_unverified`; advisory |
+| `unresolved` | Could not be classified: the repository is unknown, the reference is malformed or unsafe, or no marketplace lists it | MEDIUM `plugin_dependency_unverified`; advisory |
+
+An `agent_plugin.yaml` reference counts as same-repository only when the plugin sits in a git clone whose top level has an `origin` remote naming a hosted `<owner>/<repo>`. Without that (no git repository, no `origin`, a local-path `origin`, or a `--repo-root` that contains the plugin but is not the git top level) every such reference is `unresolved`, and one `plugin_dependency_unverified` finding names the cause. A `--repo-root` that does not contain the plugin is ignored instead: the report notes that, and the references are classified against the enclosing git repository as if the option had not been given. Validate from the clone, or pass `--repo-root` with its top-level folder.
+
+### Dependency audit
+
+`--checks dependency` also audits the exact versions a plugin declares, as a separate **Dependency Vulnerability Audit** result. It reads `requirements*.txt` and `pyproject.toml`, `package.json`, `package-lock.json` and `npm-shrinkwrap.json`, the `FROM` lines of `Dockerfile` and `Containerfile`, and the `npx`, `uvx` and `docker run` launch commands of MCP servers. Each ecosystem needs its own scanner:
+
+| Ecosystem | Scanner | Notes |
+| --- | --- | --- |
+| Python | pip-audit | Included with the `security` extra |
+| npm | `npm` on `PATH` | Runs `npm audit --package-lock-only` against the public npm registry |
+| Container image | `grype` or `trivy` on `PATH` | An image on a local or private registry, such as `localhost:5000`, is not contacted |
+
+A scanner advisory is a `CVE` finding that fails the run at HIGH or CRITICAL. A declaration the audit cannot check is never skipped silently: the result is `INCOMPLETE`, the run exits `1`, and an INFO `dependency-not-audited` finding names the file and the reason, such as:
+
+- `required vulnerability scanner is unavailable`: the scanner above is not installed.
+- `declaration requires an exact registry version; source not audited` or `image requires an exact version or digest; source not audited`: a range such as `requests>=2.0`, or a floating image tag.
+- `unsupported package-manager lockfile`: for example `yarn.lock`.
+- `no container scanner produced trustworthy vulnerability evidence` or `container registry is not a public endpoint; it was not contacted`.
+
+### Static report sections
+
+The CLI, Markdown and HTML reports, and the `plugin_static` object in the JSON report, carry these sections. They are static evidence about what the files declare, not proof that an agent loads them.
+
+Each section is a bounded view, not a full listing. A section shows at most 64 rows, the sections together show at most 256 rows and 48 KiB of text, and a cell longer than 300 characters is shortened. When rows are left out, the Markdown report ends the table with `N more rows omitted (T total)`, the section in the JSON report carries `omitted` and `total`, and the report says that some static evidence was omitted by report bounds. A plugin with 65 bundled skills and 65 declared dependencies, for example, shows 64 rows in each table: the component inventory reports 130 total and 66 omitted, and dependency resolution reports 65 total and 1 omitted. Read the omission counts before concluding that a component or dependency is absent from a table.
+
+| Section | Shows |
+| --- | --- |
+| Plugin manifests | Each recognized manifest with its type, name and version, and the one Tier 1 selected |
+| Component inventory and support, Component counts | The skills, rules, MCP servers, hooks, agents, commands, LSP servers, output styles, monitors and settings files, where each came from, whether it was statically checked, and how many findings it has |
+| Dependency state counts, Dependency resolution | The five states above, and a row per declared dependency with its reason |
+| MCP declarations and pinning, MCP pinning totals | Each server's kind, transport and whether its package or image is pinned (`yes`, `no` or `unknown`), and the pinned ratio |
+| Hook static risk | Each hook handler's event, matcher, type, target and risk flags |
+| Static component privileges | Each agent's, command's and skill's grants, model, permission mode and risk flags |
+| Estimated context cost, Context estimates by harness | An estimate of the context each component adds, for Claude Code and Codex in native and wrapper load modes |
+
+The context estimate approximates tokens as characters divided by 4, rounded up for each component, with each CJK or other full-width character counted as 1 token; no tokenizer runs. Always-on cost is what a harness lists up front, such as skill names and descriptions and agent and command descriptions. On-demand cost is the body it loads when a component is used. MCP tool schemas are not known statically, so MCP servers are listed as not counted and the estimate is marked a lower bound. The estimate never changes pass or fail.
+
 ## The checks
 
 For `validate`, the default set is `schema`, `version`, `security`, `pii`, `license`, `code-integrity`, `unicode`, `quality`, `lint`, and `harness`. The `dependency` check requires explicit selection with `--checks` (alias `--tier1-checks`) for `validate`; direct `tier1 PATH` includes it by default. Accepted check-name aliases include `code`/`code-risk` for `code-integrity`, `scripts`/`script-lint` for `lint`, `dependencies`/`deps`/`dependency-audit` for `dependency`, and `licence`/`license-check` for `license`.
@@ -641,9 +722,33 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   <Accordion title="code-integrity — code risk, secrets, and hygiene">
     Combines three validation groups:
 
-    - **Code risk (Bandit and Semgrep)** — SQL or command injection, hardcoded passwords, insecure cryptography, unsafe deserialization, `shell=True`, `eval()`/`exec()`, CWE patterns, and language-specific anti-patterns. Folders named `tests` or `test` are skipped at any depth, and so are `evals`, `results`, `versions`, `node_modules` and the other artifact folders. Bandit also skips files named `test_*.py` or `*_test.py` and does not open them. Bandit runs with SkillEvaluator's own configuration: a `.bandit` file inside the skill (at the root or nested) and `# nosec` comments are not honoured, so they cannot hide a finding; a `.bandit` file is reported as a warning.
+    - **Code risk (Bandit and Semgrep)** — Bandit analyzes Python files and Semgrep applies six packaged rules to Python, JavaScript, TypeScript and shell files, as the table below shows. Folders named `tests` or `test` are skipped at any depth, and so are `evals`, `results`, `versions`, `node_modules` and the other artifact folders. Bandit also skips files named `test_*.py` or `*_test.py` and does not open them. Bandit runs with SkillEvaluator's own configuration: a `.bandit` file inside the skill (at the root or nested) and `# nosec` comments are not honoured, so they cannot hide a finding; a `.bandit` file is reported as a warning.
     - **Secrets (Gitleaks)** — API keys, tokens, passwords, private keys, database credentials, and other high-confidence secret patterns. Authored eval files, including `evals/evals.json`, graders such as `evals/grader.py`, and `evals/files` inputs, are scanned too. Generated Tier 3 output in `evals/results` is skipped. Files under a folder named `tests`, `examples`, `fixtures`, or `mocks`, or the singular form, are skipped at any depth, including the Harbor task graders in `evals/harbor/<case>/tests/`, so a secret there is not reported. To keep an intentional test token, add a `gitleaks:allow` comment on its line or list the finding in a `.gitleaksignore` file at the skill root.
     - **Hygiene** — dead relative Markdown links, banned or unpinned dependency declarations, and static discovery of conventional Python test filenames.
+
+    The code-risk scan applies only to a skill with `.py`, `.sh`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` or `.cts` files; for any other skill it reports `No code files found - code risk analysis is not applicable`.
+
+    | | Bandit | Semgrep |
+    | --- | --- | --- |
+    | Runs on | Python files | Python, JavaScript, TypeScript and shell files |
+    | Flags | Bandit's own tests, such as shell commands (`B602`, `B605`), SQL built from strings (`B608`), `pickle` (`B301`) and `yaml.load` (`B506`), `eval` and `exec` (`B307`, `B102`), weak hashes such as MD5 and SHA-1 (`B324`), and TLS verification turned off (`B501`) | Six packaged rules, listed below |
+    | Reports | MEDIUM and HIGH findings. LOW findings, such as `B105` for a hardcoded password string, are not reported | Every match, as HIGH |
+    | Fails the check | HIGH, and MEDIUM unless Bandit's confidence is LOW. A LOW-confidence MEDIUM finding, such as `B113` for `requests` without a timeout, stays advisory | Every match |
+
+    The Semgrep rules ship in `skillevaluator/config/semgrep_rules.yaml`, and no option selects another policy:
+
+    | Rule | Matches |
+    | --- | --- |
+    | `skillevaluator.python.subprocess-shell-true` | `subprocess.run`, `Popen`, `call`, `check_call` or `check_output` with `shell=True` |
+    | `skillevaluator.python.dynamic-code-execution` | `eval(...)` and `exec(...)` |
+    | `skillevaluator.python.sql-query-construction` | `.execute(...)` called with an f-string that interpolates a value |
+    | `skillevaluator.javascript.dynamic-command-execution` | `exec` from `child_process`, called as `require("child_process").exec(...)`, through a `const` or `let` variable that holds the module, as a destructured `exec`, or as `import { exec }` |
+    | `skillevaluator.javascript.dynamic-code-execution` | `eval(...)` and `new Function(...)` |
+    | `skillevaluator.bash.download-pipe-shell` | `curl` or `wget` piped straight into `sh` or `bash` |
+
+    Nothing else is checked in those files. JavaScript, TypeScript and shell code get no rules for weak hashing, path traversal, SSRF or `innerHTML` writes, and `curl ... | sudo bash`, `| bash -s` and `bash <(curl ...)` do not match the shell rule. A namespace or default import of `child_process`, a `var` variable that holds the module, and `require("node:child_process")` held in a variable or called directly do not match the JavaScript command rule. A Python line can be reported by both scanners. Without Semgrep installed, only Bandit runs, so a skill with no Python files passes this scan without being analyzed; set `SKILLEVALUATOR_REQUIRE_SEMGREP` to `1`, `true` or `yes` to make a missing Semgrep `INCOMPLETE`.
+
+    Accept a reviewed finding with a [policy overlay](#validation-profiles-and-policies) keyed `BANDIT.<test id>:<test name>` or `SEMGREP.<rule id>`, such as `"BANDIT.B113:request_without_timeout": low`. Once an overlay changes a finding of this scan, pass or fail is recomputed from the final severities alone. Only HIGH and CRITICAL findings then block, so lowering one finding also stops every other MEDIUM Bandit finding from blocking, although the report still lists them. Review the whole list before you accept one finding.
 
     Default Tier 1 does not import or execute target-controlled Python code. The `test_discovery` result is filename evidence only: it counts regular, in-tree, non-symlink `test_*.py` and `*_test.py` candidates without parsing or importing them. It reports `execution_performed=false` and `coverage_measured=false`; test success and code coverage must be established separately in a trusted project environment or an explicit sandbox.
 
@@ -1016,6 +1121,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     ```bash title="Opt-in dependency audit"
     skillevaluator validate ./my-skill --tiers 1 --checks dependency
     ```
+
+    On a plugin, the same option audits the exact versions that its dependency files and MCP servers declare; see [Dependency audit](#dependency-audit).
   </Accordion>
 </AccordionGroup>
 
@@ -1076,7 +1183,8 @@ The command line rejects a malformed waiver file before the run starts, with exi
 
 Bandit installs with SkillEvaluator. Tier 1 provisions SkillSpector and, on
 Linux and macOS, Gitleaks when they are missing; the first run needs network
-access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP=1` is set.
+access. Semgrep is optional unless `SKILLEVALUATOR_REQUIRE_SEMGREP` is set to `1`,
+`true` or `yes` ([environment variables](/skills/skillevaluator/environment-variables#validation-tier-1)).
 See the [installation guide](/skills/skillevaluator/installation-options#system-tools)
 for scanner setup, offline preparation, and the optional dependency-audit extra.
 
@@ -1088,7 +1196,7 @@ released 1.2.1 CI image pins SkillSpector 2.13.6. Use
 to check all scanner versions including pip-audit. The readiness command
 reports missing Semgrep as a failure even when validation would skip it.
 
-Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime. The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
+Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime, and no option selects a different one. The packaged rules are listed under the [code-integrity check](#the-checks). The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
 
 Bundled Python scanners resolve next to the SkillEvaluator interpreter before `PATH`; external Semgrep and SkillSpector installations resolve from `PATH`. Intentional replacements require an auditable absolute executable path in `SKILLEVALUATOR_BANDIT_PATH`, `SKILLEVALUATOR_SEMGREP_PATH`, or `SKILLEVALUATOR_SKILLSPECTOR_PATH`.
 

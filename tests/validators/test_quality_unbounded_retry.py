@@ -374,6 +374,8 @@ def test_a_negation_of_something_else_does_not_hide_the_instruction(markdown: st
         pytest.param("Retry until success or until the limit is reached.", id="limit"),
         pytest.param("Retry until success, then return the error after the third failure.", id="then-return-the-error"),
         pytest.param("Retry until success unless the user cancels.", id="explicit-stop-condition"),
+        pytest.param("Poll the job until it succeeds or fails.", id="failure-is-a-stop-condition"),
+        pytest.param("Keep trying until it works or the user interrupts.", id="interruption-is-a-stop-condition"),
         pytest.param("Retry until success. Stop after three failed attempts.", id="next-sentence-stop-after"),
         pytest.param(
             "Retry until success. Give up after 5 minutes and return the error.", id="next-sentence-give-up-after"

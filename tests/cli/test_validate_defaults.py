@@ -321,21 +321,21 @@ _PASSED_ON = {"SCHEMA.name_consistency": "low", "PII.ssn": "low"}
 
 
 @pytest.mark.parametrize(
-    ("overrides", "validators", "tier2"),
+    ("name", "overrides", "validators", "tier2"),
     [
-        ({}, [_SCHEMA], False),
-        ({"SCHEMA.name_consistency": "low"}, [_SCHEMA, _PII], False),
-        (_PASSED_ON, [_SCHEMA, _PII, _UNICODE], True),
-        # A raised advisory stops the run as a failing finding does.
-        ({**_PASSED_ON, "SCHEMA.folder_hierarchy": "high"}, [_SCHEMA], False),
+        ("renamed", {}, [_SCHEMA], False),
+        ("renamed", {"SCHEMA.name_consistency": "low"}, [_SCHEMA, _PII], False),
+        ("renamed", _PASSED_ON, [_SCHEMA, _PII, _UNICODE], True),
+        # Schema passes before the policy; the raised advisory stops the run as a failing finding does.
+        ("sample", {"PII.ssn": "low", "SCHEMA.folder_hierarchy": "high"}, [_SCHEMA], False),
     ],
 )
 def test_fail_fast_stops_only_on_a_check_that_still_fails_under_the_policy(
-    monkeypatch, tmp_path, overrides, validators, tier2
+    monkeypatch, tmp_path, name, overrides, validators, tier2
 ):
     skill = tmp_path / "sample"
     skill.mkdir()
-    (skill / "SKILL.md").write_text("---\nname: renamed\ndescription: Test skill\n---\n# Sample\n\nSSN 219-09-9999\n")
+    (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test skill\n---\n# Sample\n\nSSN 219-09-9999\n")
     policy = tmp_path / "policy.yaml"
     policy.write_text(json.dumps({"severity_overrides": overrides}))
     calls = []

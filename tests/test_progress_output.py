@@ -60,18 +60,19 @@ class TestPerCheckProgress:
         assert output.count("done in") == 2
 
     @pytest.mark.parametrize(
-        ("overrides", "outcome"),
+        ("name", "overrides", "outcome"),
         [
-            ({}, "1 error(s)"),
-            ({"SCHEMA.name_consistency": Severity.LOW}, "ok"),
-            ({"SCHEMA.name_consistency": Severity.LOW, "SCHEMA.folder_hierarchy": Severity.HIGH}, "1 error(s)"),
+            ("renamed", {}, "1 error(s)"),
+            ("renamed", {"SCHEMA.name_consistency": Severity.LOW}, "ok"),
+            ("sample", {}, "ok"),
+            ("sample", {"SCHEMA.folder_hierarchy": Severity.HIGH}, "1 error(s)"),
         ],
     )
-    def test_completion_line_reports_outcome(self, tmp_path, progress_capture, overrides, outcome):
+    def test_completion_line_reports_outcome(self, tmp_path, progress_capture, name, overrides, outcome):
         """The outcome is the check's verdict under the policy, which --fail-fast stops on."""
         skill = tmp_path / "sample"
         skill.mkdir()
-        (skill / "SKILL.md").write_text("---\nname: renamed\ndescription: Test skill\n---\n# Sample\n\nBody.\n")
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test skill\n---\n# Sample\n\nBody.\n")
 
         commands.run_validation(skill, checks="schema", policy=ValidationPolicy(severity_overrides=overrides))
 
@@ -106,8 +107,18 @@ skills:
         assert "quality" not in output
         assert "lint" not in output
 
-    @pytest.mark.parametrize("lowered", [False, True])
-    def test_plugin_progress_covers_bundled_checks_and_duration(self, tmp_path, progress_capture, lowered):
+    @pytest.mark.parametrize(
+        ("heading", "override", "passed"),
+        [
+            ("", None, False),
+            ("", {"SCHEMA.body_heading": Severity.LOW}, True),
+            ("# A\n\n", None, True),
+            ("# A\n\n", {"SCHEMA.body_recommended_section": Severity.HIGH}, False),
+        ],
+    )
+    def test_plugin_progress_covers_bundled_checks_and_duration(
+        self, tmp_path, progress_capture, heading, override, passed
+    ):
         from skillevaluator.tier1.plugin_public import run_public_plugin_validation
 
         manifest = tmp_path / ".claude-plugin/plugin.json"
@@ -115,9 +126,9 @@ skills:
         manifest.write_text('{"name":"demo"}', encoding="utf-8")
         member = tmp_path / "skills/a/SKILL.md"
         member.parent.mkdir(parents=True)
-        member.write_text("---\nname: a\ndescription: Follow the workflow.\n---\nBody.\n", encoding="utf-8")
+        member.write_text(f"---\nname: a\ndescription: Follow the workflow.\n---\n{heading}Body.\n", encoding="utf-8")
 
-        policy = ValidationPolicy(severity_overrides={"SCHEMA.body_heading": Severity.LOW}) if lowered else None
+        policy = ValidationPolicy(severity_overrides=override) if override else None
         run_public_plugin_validation(tmp_path, checks="schema,quality", min_score=0, policy=policy)
 
         output = progress_capture.getvalue()
@@ -125,5 +136,5 @@ skills:
         assert "[2/3] schema ..." in output
         assert "[3/3] quality ..." in output
         assert output.count("done in") == 3
-        # The member's missing heading fails its schema check unless the policy lowers it.
-        assert bool(re.search(r"\[2/3\] schema done in [\d.]+s \(ok", output)) is lowered
+        # The member's schema verdict under the policy: a lowered finding passes, a raised advisory fails.
+        assert bool(re.search(r"\[2/3\] schema done in [\d.]+s \(ok", output)) is passed

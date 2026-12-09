@@ -510,6 +510,8 @@ def test_fail_fast_stops_after_any_failing_step_unless_continuing(
     # Staging leaves the tree scan incomplete, which no policy changes.
     stops = effect != "lowered" or step == "staging"
     assert (later in ran) is (continue_on_failure or not stops)
+    if step == "endpoint":  # the harness gate after the plugin steps judges under the policy too
+        assert ("harness" in ran) is (continue_on_failure or not stops)
     assert {f.severity for r in results for f in r.findings if f.category == "FIXTURE"} <= {severity}
     assert any(not result.passed for result in apply_policy(results, policy)) is stops
 

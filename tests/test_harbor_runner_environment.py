@@ -1442,7 +1442,7 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
 
 
 _APPROVED_WRAPPED, _APPROVED_SHELL_ONLY = "svc-key-aaaabbbb-7777", 'shell"key\\ü-aaaabbbb-6666'
-_APPROVED_NAMES = "SERVICE_KEY,SHELL_APPROVED_KEY"  # names, not credentials
+_APPROVED_NAMES = "SERVICE_KEY,SHELL_APPROVED_KEY,SERVICE_API_TOKEN"  # names, not credentials
 # The failure quotes both values, and the shell-only one (a quote, a backslash and a non-ASCII character) as it is
 # and in the two forms JSON writes it in, with and without \u escapes.
 _QUOTED_VALUES = [
@@ -1451,8 +1451,17 @@ _QUOTED_VALUES = [
     json.dumps(_APPROVED_SHELL_ONLY)[1:-1],
     json.dumps(_APPROVED_SHELL_ONLY, ensure_ascii=False)[1:-1],
 ]
-_QUOTING_FAILURE = f"{_APPROVED_NAMES} approved; request failed with {' and '.join(_QUOTED_VALUES)}"
+_UNKNOWN_VALUE = "svc-live-aaabbbcccdddeee"  # no variable holds it, so only the key shape of `NAME=value` masks it
+_QUOTING_FAILURE = (
+    f"{_APPROVED_NAMES} approved; debug: SERVICE_API_TOKEN={_UNKNOWN_VALUE}; "
+    f"request failed with {' and '.join(_QUOTED_VALUES)}"
+)
 _MARKER = re.compile(r"\u241f?<[^>]*>\u241f?")  # a masked value, with or without the separators around the label
+# The failure as the result shows it: each value in each form reads as the marker, the names and the words stay.
+_SHOWN = (
+    f"{_APPROVED_NAMES} approved; debug: SERVICE_API_TOKEN=<M>; "
+    f"request failed with {' and '.join(['<M>'] * len(_QUOTED_VALUES))}"
+)
 
 
 def _stage_failing_harbor_run(
@@ -1554,34 +1563,47 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
     texts["returned result"] = json.dumps(result, default=str)
     texts["console"] = console.getvalue()
     assert files <= {Path(name).name for name in texts}
-    assert [name for name, text in texts.items() if any(value in text for value in _QUOTED_VALUES)] == []
-    # The error that the result lists keeps its words. The launcher and the preflight mask every value of the
-    # environment they give Harbor, the variable that lists the names among them, so the names read as the marker.
+    assert [
+        name for name, text in texts.items() if any(value in text for value in (*_QUOTED_VALUES, _UNKNOWN_VALUE))
+    ] == []
+    # The error that the result lists keeps its words. The launcher and the preflight leave the variable that lists
+    # the names out of what they mask, so the names stay readable and `NAME=value` keeps its key-shape mask.
     (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
-    quoted = " and ".join(["<M>"] * len(_QUOTED_VALUES))
-    assert _MARKER.sub("<M>", error) == f"{error_prefix}<M> approved; request failed with {quoted}"
+    assert _MARKER.sub("<M>", error) == f"{error_prefix}{_SHOWN}"
     persisted = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
     assert persisted["execution_errors"] == result["execution_errors"]
 
 
+@pytest.mark.parametrize("stage", ["launch", "runtime preflight"])
 def test_run_harbor_eval_masks_short_values_in_the_launch_error_by_whether_harbor_receives_them(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path, stage: str
 ) -> None:
-    # Harbor receives the runtime_env values, which its launcher masks from four characters on. A value that only the
-    # shell holds needs eight, as in the collected copies.
-    failure = "four=wxyz; three=abc; seven=pq-r567; eight=pq-r5678"
+    # Harbor receives the runtime_env values, which its launcher and preflight mask from four characters on. A value
+    # that only the shell holds needs eight, as in the collected copies, and a flag of fewer than four characters is a
+    # word, in the console too. The user and the password of a URL with credentials are masked as whole words.
+    failure = "four=wxyz; three=abc; seven=pq-r567; eight=pq-r5678; flag=on; user zqj, password kx7, pair zqj:kx7; zqjx"
     skill = _stage_failing_harbor_run(
-        monkeypatch, tmp_path, failure, {"FOUR_NOTE": "${FOUR_NOTE}", "THREE_NOTE": "${THREE_NOTE}"}
+        monkeypatch, tmp_path, failure, {"FOUR_NOTE": "${FOUR_NOTE}", "THREE_NOTE": "${THREE_NOTE}", "FLAG": "${FLAG}"}
     )
     monkeypatch.setenv("FOUR_NOTE", "wxyz")
     monkeypatch.setenv("THREE_NOTE", "abc")
+    monkeypatch.setenv("FLAG", "on")
     monkeypatch.setenv("SEVEN_KEY", "pq-r567")
     monkeypatch.setenv("EIGHT_KEY", "pq-r5678")
-    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", f"{_APPROVED_NAMES},SEVEN_KEY,EIGHT_KEY")
-    result = _run_staged_harbor_run(skill, tmp_path)
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", f"{_APPROVED_NAMES},SEVEN_KEY,EIGHT_KEY,FLAG")
+    user, password = "zqj", "kx7"
+    monkeypatch.setenv("HTTPS_PROXY", f"http://{user}:{password}@pp.test:80")
+    console = io.StringIO()
+    reporter = PlainProgressReporter(stream=console, refresh_interval=3600)
+    result = _run_staged_harbor_run(
+        skill, tmp_path, agent_runtime_preflight=stage == "runtime preflight", progress_reporter=reporter
+    )
+    reporter.close()
 
     (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
-    assert _MARKER.sub("<M>", error).endswith("four=<M>; three=abc; seven=pq-r567; eight=<M>")
+    shown = "four=<M>; three=abc; seven=pq-r567; eight=<M>; flag=on; user <M>, password <M>, pair <M>; zqjx"
+    assert _MARKER.sub("<M>", error).endswith(shown)
+    assert "flag=on" in console.getvalue()
     persisted = json.loads((Path(result["run_dir"]) / "result.json").read_text(encoding="utf-8"))
     assert persisted["execution_errors"] == result["execution_errors"]
 
@@ -1612,8 +1634,7 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_of_a_private
     ((variant, arm_error),) = plan.launch_errors["opencode"].items()
     assert variant == "sumofparts"
     # The text that quoted the values keeps its words, and each value in each form reads as the marker.
-    quoted = " and ".join(["<M>"] * len(_QUOTED_VALUES))
-    assert _MARKER.sub("<M>", arm_error) == f"<M> approved; request failed with {quoted}"
+    assert _MARKER.sub("<M>", arm_error) == _SHOWN
 
 
 def test_run_harbor_eval_keeps_the_text_of_an_unexpected_worker_error_out_of_the_run_folder(

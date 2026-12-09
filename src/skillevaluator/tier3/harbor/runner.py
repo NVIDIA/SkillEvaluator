@@ -2983,15 +2983,18 @@ def _resolve_runtime_env(
     return resolved, errors
 
 
-def _credential_values(environment: Mapping[str, str]) -> set[str]:
+def _credential_values(environment: Mapping[str, str], *, every_value: bool = False) -> set[str]:
     """Return the credential values that ``environment`` holds, leaving out the allow-list variable.
 
     ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` holds the names of approved credentials, not a credential. Masking a name
     would also stop the key-shape mask of ``NAME=value`` from matching, which leaves the value readable.
+    ``every_value`` adds every other value of four or more characters, as Harbor's launcher and preflight mask them.
     """
-    return secret_values_from_environment(
-        {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
-    )
+    held = {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
+    values = secret_values_from_environment(held)
+    if every_value:
+        values |= {value for value in held.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    return values
 
 
 def _collector_secret_values(configured_runtime_env: Mapping[str, str], *environments: Mapping[str, str]) -> set[str]:
@@ -3005,6 +3008,7 @@ def _collector_secret_values(configured_runtime_env: Mapping[str, str], *environ
     approved_names = McpSecurityPolicy.from_environ().allowed_secrets
     values = {os.environ[name] for name in approved_names if os.environ.get(name)}
     values |= {value for name, value in configured_runtime_env.items() if name in approved_names}
+    values = {value for value in values if len(value) >= MIN_EXACT_SECRET_CHARS}  # a flag such as "on" is no credential
     for environment in environments:
         values |= _credential_values(environment)
     return values
@@ -4345,8 +4349,7 @@ def _run_harbor(
     # Preserve the historical exact-value protection for every selected child
     # value, and additionally protect detached credential URI/proxy userinfo
     # (including percent-decoded and schemeless proxy components).
-    secret_values = {value for value in run_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
-    secret_values.update(secret_values_from_environment(run_env))
+    secret_values = _credential_values(run_env, every_value=True)
     command = build_harbor_run_command(
         dataset_path=dataset,
         agent=agent,
@@ -6022,7 +6025,8 @@ def _run_harbor_eval_impl(
         harbor_config.get("runtime_env"),
         env_mode=env_mode,
     )
-    reporter.set_secret_values(secret_values_from_environment(provider_env) | set(configured_runtime_env.values()))
+    runtime_values = {value for value in configured_runtime_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    reporter.set_secret_values(secret_values_from_environment(provider_env) | runtime_values)
     reporter.emit(ProgressEvent(stage="model-resolution", state="complete", detail="agent models resolved"))
     reporter.start(
         Tier3RunPlan(

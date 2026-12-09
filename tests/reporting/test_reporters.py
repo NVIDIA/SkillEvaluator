@@ -22,6 +22,7 @@ from skillevaluator.evaluation.tier3_report import (
 from skillevaluator.models import Finding, Severity, ValidationResult
 from skillevaluator.publication_evidence import stamp_publication_evidence
 from skillevaluator.reporting import (
+    BadgeReporter,
     BenchmarkReporter,
     CLIReporter,
     HTMLReporter,
@@ -29,6 +30,7 @@ from skillevaluator.reporting import (
     MarkdownReporter,
     SARIFReporter,
 )
+from skillevaluator.reporting.badge_reporter import badge_payload
 from skillevaluator.reporting.sarif_reporter import _file_uri, _normalize_artifact_uri
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION
 from skillevaluator.tier1.commands import emit_reports
@@ -3371,3 +3373,196 @@ def test_reports_are_written_for_a_file_name_that_is_not_utf8(
     if report_format == "junit":
         assert 'file="skill/caf%E9.md"' in text
         assert "Unexpected 'caf\\xe9.md' in skill root" in text
+
+
+def _badge_result(score: float | None, status: str) -> ValidationResult:
+    result = ValidationResult(validator_name="QUALITY" if score is not None else "Security Scan")
+    if score is not None:
+        result.metadata["quality_scores"] = {"overall_score": score, "grade": "not-a-grade"}
+    if status == "failed":
+        result.add_error("gate failed")
+    elif status == "incomplete":
+        result.mark_scan_incomplete("semgrep")
+    return result
+
+
+def _assert_shields_endpoint(payload: dict) -> None:
+    assert list(payload) == ["schemaVersion", "label", "message", "color", "cacheSeconds"]
+    assert payload["schemaVersion"] == 1
+    assert isinstance(payload["label"], str)
+    assert isinstance(payload["message"], str)
+    assert isinstance(payload["color"], str)
+    assert payload["cacheSeconds"] == 3600
+
+
+@pytest.mark.parametrize(
+    ("score", "status", "color", "message"),
+    [
+        (95, "passed", "brightgreen", "95/100 A"),
+        (90, "passed", "brightgreen", "90/100 A"),
+        (84, "passed", "green", "84/100 B"),
+        (80, "passed", "green", "80/100 B"),
+        (72, "passed", "yellow", "72/100 C"),
+        (70, "passed", "yellow", "70/100 C"),
+        (55, "passed", "orange", "55/100 F"),
+        (50, "passed", "orange", "50/100 F"),
+        (30, "passed", "red", "30/100 F"),
+        (49.9, "passed", "red", "49.9/100 F"),
+        (88.8, "passed", "green", "88.8/100 B"),
+        (95, "failed", "red", "95/100 A"),
+        (95, "incomplete", "lightgrey", "95/100 A"),
+        (None, "passed", "green", "passed"),
+        (None, "failed", "red", "failed"),
+        (None, "incomplete", "lightgrey", "incomplete"),
+    ],
+)
+def test_badge_endpoint_score_color_and_headline(score: float | None, status: str, color: str, message: str) -> None:
+    payload = badge_payload([_badge_result(score, status)])
+    _assert_shields_endpoint(payload)
+    assert payload["color"] == color
+    assert payload["message"] == message
+    assert payload["label"] == ("skill quality" if score is not None else "skillevaluator")
+    rendered = json.loads(BadgeReporter().render_all([_badge_result(score, status)]))
+    assert rendered == payload
+    assert BadgeReporter().get_file_extension() == ".badge.json"
+
+
+def test_badge_shows_not_run_when_no_check_ran() -> None:
+    skipped = ValidationResult(validator_name="Security Scan")
+    skipped.metadata["skipped"] = True
+    for results in ([], [skipped]):
+        payload = badge_payload(results)
+        _assert_shields_endpoint(payload)
+        assert payload["label"] == "skillevaluator"
+        assert payload["message"] == "not run"
+        assert payload["color"] == "lightgrey"
+    # One executed check is enough for the headline to stand.
+    payload = badge_payload([skipped, ValidationResult(validator_name="PII Scan")])
+    assert (payload["message"], payload["color"]) == ("passed", "green")
+
+
+def test_badge_keeps_the_recorded_grade_at_the_rounding_boundary() -> None:
+    # 89.96 is stored as score 90.0 with grade B (graded before rounding); the badge must
+    # not regrade the rounded score as A.
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": 90.0, "grade": "B"}
+    assert badge_payload([result])["message"] == "90/100 B"
+    assert badge_payload([result])["color"] == "green"
+
+    folder = ValidationResult(validator_name="QUALITY")
+    folder.metadata["quality_scores_all"] = [
+        {"overall_score": 95.0, "grade": "A"},
+        {"overall_score": 90.0, "grade": "B"},
+    ]
+    assert badge_payload([folder])["message"] == "90/100 B (2 skills)"
+    assert badge_payload([folder])["color"] == "green"
+
+    missing = ValidationResult(validator_name="QUALITY")
+    missing.metadata["quality_scores"] = {"overall_score": 90.0}
+    assert badge_payload([missing])["message"] == "90/100 A"
+    assert badge_payload([missing])["color"] == "brightgreen"
+
+
+@pytest.mark.parametrize(
+    ("score", "grade", "message", "color"),
+    [
+        (90.0, "B", "90/100 B", "green"),
+        (80.0, "C", "80/100 C", "yellow"),
+        (70.0, "D", "70/100 D", "orange"),
+        (89.96, "B", "90/100 B", "green"),
+    ],
+)
+def test_badge_color_never_sits_above_the_recorded_grade(score: float, grade: str, message: str, color: str) -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": score, "grade": grade}
+    payload = badge_payload([result])
+    assert payload["message"] == message
+    assert payload["color"] == color
+
+
+def test_badge_colors_a_negative_score_red() -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": -1, "grade": "F"}
+    payload = badge_payload([result])
+    _assert_shields_endpoint(payload)
+    assert payload["message"] == "-1/100 F"
+    assert payload["color"] == "red"
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf"), True, "90", None])
+def test_badge_ignores_a_score_that_is_not_a_finite_number(score: object) -> None:
+    result = ValidationResult(validator_name="QUALITY")
+    result.metadata["quality_scores"] = {"overall_score": score, "grade": "A"}
+    payload = badge_payload([result])
+    _assert_shields_endpoint(payload)
+    assert payload["label"] == "skillevaluator"
+    assert payload["message"] == "passed"
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [{"overall_score": 90.0, "grade": "A"}, {"overall_score": 90.0, "grade": "B"}],
+        [{"overall_score": 90.0, "grade": "B"}, {"overall_score": 90.0, "grade": "A"}],
+        [{"overall_score": 90.0}, {"overall_score": 90.0, "grade": "B"}],
+        [{"overall_score": 90.0, "grade": "B"}, {"overall_score": 90.0}],
+    ],
+)
+def test_badge_breaks_score_ties_with_the_lower_recorded_grade(entries: list[dict[str, object]]) -> None:
+    folder = ValidationResult(validator_name="QUALITY")
+    folder.metadata["quality_scores_all"] = entries
+    assert badge_payload([folder])["message"] == "90/100 B (2 skills)"
+
+    separate = []
+    for entry in entries:
+        result = ValidationResult(validator_name="QUALITY")
+        result.metadata["quality_scores"] = entry
+        separate.append(result)
+    assert badge_payload(separate)["message"] == "90/100 B (2 skills)"
+    assert badge_payload(separate)["color"] == "green"
+
+
+def test_badge_multi_skill_uses_lowest_score_and_count() -> None:
+    separate = [
+        _badge_result(95, "passed"),
+        _badge_result(72, "passed"),
+        _badge_result(84, "passed"),
+    ]
+    payload = badge_payload(separate)
+    _assert_shields_endpoint(payload)
+    assert payload["label"] == "skill quality"
+    assert payload["message"] == "72/100 C (3 skills)"
+    assert payload["color"] == "yellow"
+
+    folder = ValidationResult(validator_name="QUALITY")
+    folder.metadata["quality_scores"] = {"overall_score": 88.0, "grade": "B", "skill_count": 2}
+    folder.metadata["quality_scores_all"] = [
+        {"overall_score": 96.0, "grade": "A"},
+        {"overall_score": 80.0, "grade": "B"},
+    ]
+    folder_payload = badge_payload([folder])
+    assert folder_payload["message"] == "80/100 B (2 skills)"
+    assert folder_payload["color"] == "green"
+
+    separate[1].add_error("quality gate failed")
+    failed = badge_payload(separate)
+    assert failed["message"] == "72/100 C (3 skills)"
+    assert failed["color"] == "red"
+
+
+def test_badge_failure_outranks_an_incomplete_scan() -> None:
+    failed = _badge_result(95, "failed")
+    incomplete = _badge_result(None, "incomplete")
+    payload = badge_payload([failed, incomplete])
+    assert payload["color"] == "red"
+    assert payload["message"] == "95/100 A"
+
+
+def test_plugin_renders_leave_the_badge_endpoint_unchanged() -> None:
+    from skillevaluator.reporting.plugin_runtime_render import _augment as augment_runtime
+    from skillevaluator.reporting.plugin_static_render import _augment as augment_static
+
+    reporter = BadgeReporter()
+    document = reporter.render_all([_badge_result(None, "passed")])
+    assert augment_static(reporter, document, [], None, {"name": "plugin"}) == document
+    assert augment_runtime(reporter, document, {"run_id": "run"}) == document

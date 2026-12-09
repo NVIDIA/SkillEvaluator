@@ -6,6 +6,10 @@ from __future__ import annotations
 import builtins
 import contextlib
 import json
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import click
@@ -77,6 +81,64 @@ def test_quickstart_quality_check_matches_documented_result(
     assert payload["overall_passed"] is (expected_exit_code == 0)
     assert payload["publication_status"] == ("incomplete" if expected_exit_code == 0 else "fail")
     assert "88.8/100" in result.output
+
+
+def test_quality_check_writes_badge_endpoint(tmp_path: Path) -> None:
+    """``-r badge`` writes a shields.io endpoint file for the reference skill."""
+    skill = Path(__file__).resolve().parents[1] / "src/skillevaluator/tier3/reference_skills/text-analyzer"
+    reports = tmp_path / "reports"
+
+    result = CliRunner().invoke(cli, ["quality-check", str(skill), "-r", "badge", "-o", str(reports)])
+
+    assert result.exit_code == 0, result.output
+    path = reports / "skillevaluator-quality.badge.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schemaVersion"] == 1
+    assert payload["label"] == "skill quality"
+    assert payload["message"] == "88.8/100 B"
+    assert payload["color"] == "green"
+    assert isinstance(payload["message"], str)
+    assert isinstance(payload["color"], str)
+    assert payload["cacheSeconds"] == 3600
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="The documentation recipe requires POSIX Bash and jq.",
+)
+def test_ci_quality_gate_recipe_reads_only_full_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The documented jq gate passes a mixed json,badge,sarif run and still reads the full report."""
+    monkeypatch.delenv("SKILLEVALUATOR_PROFILE", raising=False)
+    monkeypatch.delenv("SKILLEVALUATOR_PREVIOUS_VERSION", raising=False)
+    repo = Path(__file__).resolve().parents[1]
+    skill = tmp_path / "text-analyzer"
+    shutil.copytree(repo / "src/skillevaluator/tier3/reference_skills/text-analyzer", skill)
+    reports = tmp_path / "reports"
+    args = ["validate", str(skill), "--tiers", "1", "--no-llm", "--checks", "quality"]
+    result = CliRunner().invoke(cli, [*args, "-r", "json,badge,sarif", "-o", str(reports)])
+    assert result.exit_code == 0, result.output
+    assert len(list(reports.glob("skillevaluator-output-*.badge.json"))) == 1
+    assert len(list(reports.glob("skillevaluator-output-*.sarif.json"))) == 1
+
+    docs = (repo / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
+    recipe = re.search(r'```bash title="Gate on quality score with jq"\n(.*?)```', docs, re.DOTALL)
+    assert recipe is not None
+
+    def gate() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", "-c", recipe.group(1)], cwd=tmp_path, capture_output=True, text=True)
+
+    passed = gate()
+    assert passed.returncode == 0, passed.stderr
+
+    # A failing score in the full report still fails the gate.
+    [full_report] = [path for path in reports.glob("skillevaluator-output-*.json") if path.suffixes == [".json"]]
+    payload = json.loads(full_report.read_text(encoding="utf-8"))
+    for summary in payload["quality_summary"]:
+        summary["overall_score"] = 50
+    full_report.write_text(json.dumps(payload), encoding="utf-8")
+    failed = gate()
+    assert failed.returncode == 1
+    assert full_report.name in failed.stderr
 
 
 def test_top_level_help_groups_commands_by_workflow() -> None:

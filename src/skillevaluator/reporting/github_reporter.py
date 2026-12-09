@@ -117,7 +117,7 @@ def _raw_github_file_path(
     scan_root: Path | None,
 ) -> str | None:
     """Return a repository-relative POSIX path, or None when the path is outside the repo."""
-    if not isinstance(file_path, str) or not file_path.strip():
+    if not isinstance(file_path, str) or not file_path:
         return None
     native = _native_posix_path(file_path, scan_root)
     if native is None:
@@ -486,7 +486,7 @@ def _finding_annotation(
     has_artifact_path = not carried and isinstance(artifact_path, str) and bool(artifact_path.strip())
     raw_member_label = metadata.get("member_label")
     member_label = raw_member_label.strip() if isinstance(raw_member_label, str) else ""
-    has_file_path = isinstance(file_path, str) and bool(file_path.strip())
+    has_file_path = isinstance(file_path, str) and bool(file_path)
     if carried and has_file_path and _names_skill_root(file_path, scan_root):
         has_file_path = False
 
@@ -761,7 +761,8 @@ def _summary_message(counts: tuple[int, int, int, int], omitted: int, report_for
     text = f"{checked} {skill_word} checked, {passed} passed, {failed} failed, {incomplete} incomplete"
     if omitted:
         text += f". {omitted} more were not annotated (GitHub limits 10 errors, 10 warnings, and 10 notices per step)."
-        file_reports = ", ".join(fmt for fmt in report_formats if fmt not in {"cli", "github"})
+        # The badge holds only the score or headline, so it cannot show omitted findings.
+        file_reports = ", ".join(fmt for fmt in report_formats if fmt not in {"cli", "github", "badge"})
         if file_reports:
             text += f" See the requested file reports ({file_reports})."
         else:

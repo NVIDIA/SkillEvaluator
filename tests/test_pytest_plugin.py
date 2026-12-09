@@ -134,6 +134,30 @@ def test_repeated_flag_checks_every_path(pytester: pytest.Pytester) -> None:
     result.stdout.fnmatch_lines(["*skill::broken-skill FAILED*", "*skill::good-skill PASSED*"])
 
 
+def test_unresolved_alias_of_one_skill_collects_once(pytester: pytest.Pytester) -> None:
+    _write_skill(pytester.path / "skills", "alpha")
+    pytester.makeconftest(
+        """
+        from skillevaluator import pytest_plugin
+
+        scan_path = pytest_plugin._scan_path
+
+        def scan_with_alias(config, path):
+            roots, lines = scan_path(config, path)
+            if path.name == "alpha":
+                roots = [path / ".." / "alpha"]
+            return roots, lines
+
+        pytest_plugin._scan_path = scan_with_alias
+        """
+    )
+
+    result = _run(pytester, "--skillevaluator", "skills", "--skillevaluator", "skills/alpha", "-v")
+
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*skill::alpha PASSED*"])
+
+
 def test_case_aliases_of_one_skill_collect_once(pytester: pytest.Pytester) -> None:
     _write_skill(pytester.path / "skills", "alpha")
     if not (pytester.path / "skills" / "ALPHA").exists():

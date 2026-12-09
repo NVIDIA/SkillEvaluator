@@ -400,6 +400,8 @@ Check the [config file](./config/settings.yaml) for settings.
         result = HygieneValidator()._check_dead_links(skill_dir)
 
         assert result.errors == ["Dead link in SKILL.md: missing.md"]
+        # A single document given as the target keeps its file name in the message.
+        assert HygieneValidator()._check_dead_links(skill_dir / "SKILL.md").errors == result.errors
 
     def test_valid_relative_links_pass(self, tmp_path: Path):
         """Test that valid relative links pass."""

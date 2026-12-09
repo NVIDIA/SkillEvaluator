@@ -201,7 +201,9 @@ class HygieneValidator(ValidatorBase):
         if plugin_root is None:
             # A gate failure, unlike a plain error, stays when a policy rebuilds the result. The path
             # keeps two documents with the same name apart, since fail_gate drops a repeated message.
-            where = _link_display(document.relative_to(skill_path).as_posix())
+            # A single document given as the target is its own skill_path, so it keeps its file name.
+            relative = document.relative_to(skill_path).as_posix()
+            where = _link_display(document.name if relative == "." else relative)
             result.fail_gate(f"{label} in {where}: {target}")
             return
         result.add_structured_finding(

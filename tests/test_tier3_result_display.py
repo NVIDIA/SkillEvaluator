@@ -78,7 +78,7 @@ def test_case_summary_names_pass_at_k_difference_and_threshold() -> None:
 
     assert (
         "Pass@2 (supporting reliability: share of cases with a passing attempt, "
-        "attempt passes at Overall ≥ 0.60 if any scored goal and security checks also pass)" in output
+        "attempt passes at Overall ≥ 0.60 when no required goal or security check fails)" in output
     )
     assert "Pass-rate difference +25.0 percentage points" in output
 

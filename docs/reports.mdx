@@ -961,8 +961,10 @@ completed run directly:
   from them. A run credential has eight or more characters and is the
   provider's API key; the value of a variable named in
   `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as your shell exports it or as a
-  `harbor.runtime_env` entry of that name holds it (the names stay readable);
-  or, from a variable passed to Harbor, the value of one whose name contains
+  `harbor.runtime_env` entry of that name holds it (the entry's whole value, so
+  the bare value of a variable that it wraps in more text, as in
+  `Bearer ${CORP_VALUE}`, is masked only when that variable is named too; the
+  names stay readable in these files); or, from a variable passed to Harbor, the value of one whose name contains
   `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
   nothing may replace `_`; any case) or `token` not followed by `s`, or the
   user, the password, the `user:password` pair or all of a URL with credentials

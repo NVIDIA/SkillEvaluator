@@ -66,8 +66,10 @@ All notable changes to SkillEvaluator are documented in this file.
   from them. A run credential has at least eight characters and is the selected
   provider's API key; the value of a variable named in
   `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as the shell exports it or as a
-  `harbor.runtime_env` entry of that name holds it (the names are not masked);
-  or, from a variable passed to Harbor, the value of one whose name contains
+  `harbor.runtime_env` entry of that name holds it (the entry's whole value, so
+  the bare value of a variable that it wraps in more text is masked only when
+  that variable is named too; the names are not masked in these files); or,
+  from a variable passed to Harbor, the value of one whose name contains
   `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
   nothing may replace `_`; any case) or `token` not followed by `s`, or the
   user, the password, the `user:password` pair or all of a URL with credentials

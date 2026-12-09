@@ -247,6 +247,7 @@ def test_call_api_preserves_explicit_falsey_json_bodies(
         ("application/json; charset=ISO-8859-1", '{"name": "caf\u00e9"}'.encode(), {"name": "caf\u00e9"}),
         ("text/plain; charset=undefined", "caf\u00e9".encode(), "caf\u00e9"),
         ("application/json; charset=utf-7", b'{"expr": "1+1-0"}', {"expr": "1+1-0"}),
+        ("application/json", b"\xef\xbb\xbf" + '{"name": "caf\u00e9"}'.encode(), {"name": "caf\u00e9"}),
     ],
     ids=[
         "latin-1",
@@ -257,6 +258,7 @@ def test_call_api_preserves_explicit_falsey_json_bodies(
         "utf-8-labelled-latin-1",
         "utf-8-labelled-undefined",
         "ascii-labelled-utf-7",
+        "utf-8-bom-json",
     ],
 )
 @pytest.mark.parametrize("status", [200, 404])
@@ -282,6 +284,28 @@ def test_call_api_decodes_bodies_with_their_declared_charset(
     assert result["success"] is (status == 200)
     assert result["status_code"] == status
     assert result["data"] == expected
+
+
+@pytest.mark.parametrize(("name", "fetch"), [("call_api", "fetch_openapi_spec"), ("parse_openapi", "fetch_spec")])
+def test_openapi_specs_with_a_utf8_byte_order_mark_are_fetched(
+    name: str, fetch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script(name)
+    spec = {"openapi": "3.0.3", "info": {"title": "Caf\u00e9"}, "paths": {}}
+
+    def fake_urlopen(request: object, *, timeout: int):
+        response = _SuccessfulResponse()
+        response.url = request.full_url
+        response.read = lambda: b"\xef\xbb\xbf" + json.dumps(spec).encode()
+        return response
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(module, "urlopen", fake_urlopen, raising=False)
+
+    assert getattr(module, fetch)("https://example.invalid/openapi.json") == (
+        spec,
+        "https://example.invalid/openapi.json",
+    )
 
 
 def test_call_api_omits_body_only_when_data_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:

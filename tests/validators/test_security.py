@@ -8115,24 +8115,31 @@ def _cli_binary_refusal(issue: str) -> str:
 class TestSkillspectorLlmStagePaths:
     """Path values handed to the LLM stage, which runs outside the caller's directory."""
 
-    def test_values_their_reader_expands_are_left_alone(self, monkeypatch, tmp_path: Path) -> None:
+    def test_aws_config_path_expansion_is_left_to_the_sdk(self, monkeypatch, tmp_path: Path) -> None:
         from skillevaluator.validators.security import _skillspector_absolute_path_env
 
         monkeypatch.chdir(tmp_path)
+        absolute_certs = str(tmp_path / "system-certs")
         resolved = _skillspector_absolute_path_env(
             {
                 "AWS_CONFIG_FILE": "~/.aws/config",
                 "AWS_SHARED_CREDENTIALS_FILE": "$HOME/.aws/credentials",
+                "AWS_WEB_IDENTITY_TOKEN_FILE": "tokens/session$workload",
+                "SKILLSPECTOR_MODEL_REGISTRY": "registries/models$2026.yaml",
                 "SSL_CERT_FILE": "certs/ca.pem",
-                "SSL_CERT_DIR": os.pathsep.join(["certs", "~/certs", "/etc/ssl/certs"]),
+                "SSL_CERT_DIR": os.pathsep.join(["certs", "~/certs", absolute_certs]),
                 "PATH": "bin",
             }
         )
 
         assert resolved["AWS_CONFIG_FILE"] == "~/.aws/config"
         assert resolved["AWS_SHARED_CREDENTIALS_FILE"] == "$HOME/.aws/credentials"
+        assert resolved["AWS_WEB_IDENTITY_TOKEN_FILE"] == str(Path.cwd() / "tokens/session$workload")
+        assert resolved["SKILLSPECTOR_MODEL_REGISTRY"] == str(Path.cwd() / "registries/models$2026.yaml")
         assert resolved["SSL_CERT_FILE"] == str(Path.cwd() / "certs/ca.pem")
-        assert resolved["SSL_CERT_DIR"] == os.pathsep.join([str(Path.cwd() / "certs"), "~/certs", "/etc/ssl/certs"])
+        assert resolved["SSL_CERT_DIR"] == os.pathsep.join(
+            [str(Path.cwd() / "certs"), str(Path.cwd() / "~/certs"), absolute_certs]
+        )
         # Not a path-valued variable of the stage.
         assert resolved["PATH"] == "bin"
 

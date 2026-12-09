@@ -773,17 +773,17 @@ def _skillspector_operator_env(environ: Mapping[str, str]) -> dict[str, str]:
 def _skillspector_absolute_path_env(child_env: Mapping[str, str]) -> dict[str, str]:
     """Return *child_env* with relative path-valued variables resolved against the current directory.
 
-    A value that starts with ``~`` or holds ``$`` is left alone: its reader
-    expands it (the AWS SDK does for its config and credentials files), and a
-    directory prefix would break that.
+    The AWS SDK expands home and environment variables in its config and
+    shared credentials paths. Leave those expressions for the SDK.
     """
     resolved = dict(child_env)
     for name in _SKILLSPECTOR_PATH_ENV_NAMES & resolved.keys():
         # OpenSSL reads SSL_CERT_DIR as a list of directories.
         parts = resolved[name].split(os.pathsep) if name == "SSL_CERT_DIR" else [resolved[name]]
+        sdk_expands = name in {"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}
         resolved[name] = os.pathsep.join(
             part
-            if not part or Path(part).is_absolute() or part.startswith("~") or "$" in part
+            if not part or Path(part).is_absolute() or (sdk_expands and (part.startswith("~") or "$" in part))
             else str(Path.cwd() / part)
             for part in parts
         )

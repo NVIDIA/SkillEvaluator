@@ -192,7 +192,8 @@ class HygieneValidator(ValidatorBase):
         label = "Invalid local link" if invalid else "Dead link"
         target = _link_display(href) + (f" ({invalid})" if invalid else "")
         if plugin_root is None:
-            result.add_error(f"{label} in {_link_display(document.name)}: {target}")
+            # A gate failure, unlike a plain error, stays when a policy rebuilds the result.
+            result.fail_gate(f"{label} in {_link_display(document.name)}: {target}")
             return
         result.add_structured_finding(
             Finding(
@@ -280,7 +281,7 @@ class HygieneValidator(ValidatorBase):
             is_direct_reference = bool(direct_reference_separator and direct_reference_target.strip())
 
             if pkg_normalized in banned_normalized:
-                result.add_error(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
+                result.fail_gate(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
             elif not is_direct_reference and not re.search(r"[=<>!]", requirement_part):
                 result.add_warning(f"{req_file.name}:{line_num} - Unpinned: {pkg_name}")
 

@@ -64,6 +64,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The code-integrity check keeps failing on a dead or invalid local link or a
+  banned package when a `--policy` changes the severity of another finding in
+  the same check, such as `HYGIENE.symlink_outside_skill`, including a finding
+  in another skill of the same run. Before, the policy dropped those errors and
+  the check passed. Reports list them as gate failures, so they also appear
+  under BENCHMARK.md's blocking findings and as JUnit `gate_failure` cases.
 - The Tier 3 verifier retries a judge reply that is cut off on its HTTP
   providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
   connection closes before the declared length or the chunked body is complete,

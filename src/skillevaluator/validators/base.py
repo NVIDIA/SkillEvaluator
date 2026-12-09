@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import csv
 import os
 import posixpath
 import re
@@ -40,6 +41,7 @@ from skillevaluator.utils.path_security import matches_filesystem_name
 
 # Re-export for backward compatibility
 __all__ = [
+    "DelimitedColumns",
     "Finding",
     "Severity",
     "SuccessDetail",
@@ -123,6 +125,7 @@ def iter_scannable_files(
     excluded_files: Iterable[str] | None = None,
     *,
     include_shebang_scripts: bool = False,
+    ignore_case_for: Iterable[str] = (),
 ) -> list[Path]:
     """Walk ``root`` and return files matching any of ``extensions``.
 
@@ -157,6 +160,7 @@ def iter_scannable_files(
             case-sensitive filesystems (Linux), preserving the prior
             ``rglob("*.md")`` behavior of every Tier 1 call site this
             helper replaced.
+        ignore_case_for: Extensions that match in any letter case (``.CSV`` for ``.csv``), unlike the others.
         excluded_dirs: Directory names to skip at any depth. Pass an empty
             iterable to disable exclusion entirely (e.g. for diagnostic
             scans). ``None`` uses :data:`SCAN_EXCLUDED_DIRS`.
@@ -171,11 +175,13 @@ def iter_scannable_files(
     excluded = SCAN_EXCLUDED_DIRS if excluded_dirs is None else frozenset(excluded_dirs)
     excluded_basenames = SCAN_EXCLUDED_FILES if excluded_files is None else frozenset(excluded_files)
     ext_set = set(extensions)
+    any_case = tuple(ext.lower() for ext in ignore_case_for)
 
     if root.is_file():
         if matches_filesystem_name(root, excluded_basenames):
             return []
-        return [root] if root.suffix in ext_set or (include_shebang_scripts and _is_shebang_script(root)) else []
+        by_extension = root.suffix in ext_set or root.suffix.lower() in any_case
+        return [root] if by_extension or (include_shebang_scripts and _is_shebang_script(root)) else []
 
     # Prune excluded dirs during traversal instead of filtering rglob
     # output: a skill that has been through Tier 3 can hold tens of
@@ -190,7 +196,7 @@ def iter_scannable_files(
             d for d in dirnames if not matches_filesystem_name(base / d, excluded) and not os.path.isjunction(base / d)
         ]
         for name in filenames:
-            by_extension = name.endswith(suffixes)
+            by_extension = name.endswith(suffixes) or name.lower().endswith(any_case)
             if not by_extension and not (include_shebang_scripts and not Path(name).suffix):
                 continue
             candidate = base / name
@@ -277,6 +283,120 @@ def is_package_path_value(match: re.Match[str], line: str) -> bool:
         if slash < 0 or line.find(value, slash, suffix.start()) >= 0:
             return True
     return False
+
+
+class DelimitedColumns:
+    """The header of a delimited data file, to find which columns of a row hold a value.
+
+    The first record is the header, and *accept* says which column headers are approved. A value is attributed to
+    columns only on a record that fills one line, has as many fields as the header and is at most
+    :attr:`MAX_RECORD_CHARS` characters long, and only when the header fills one line too and the ``csv`` module
+    reads the file (it rejects a field over its size limit). A table in another delimiter can read as one column, or
+    as several when a cell holds the file's own delimiter (``Last, First;Timestamp;Account`` in a ``.csv``). So a file
+    of one column approves a header only as a single word, and no file approves a header cell that holds ``;``, ``|``
+    or a tab, or a comma in a ``.tsv``, once its blanks are trimmed, even when it is quoted. Only those characters are
+    recognized. A table split on another one (a colon, spaces) reads as one column, unless a name in its header
+    holds a comma in a ``.csv``: the header then reads as several columns, and the cell that holds a timestamp or
+    digest word is approved (``Last, First:Timestamp:Account``). So is a label that the comma of a table split on
+    ``;``, ``|`` or a tab leaves in a cell of its own (``Account;Name, Timestamp``), because only a cell that holds a
+    refused character is refused. In a ``.tsv`` these headers are one column, so they approve nothing. The first blank
+    record ends the table: a later one has its own header, so no column approves a value after it, but its rows are
+    still read cell by cell.
+    """
+
+    # Each question about a record searches it, so the cap keeps a row with many values from costing its width squared.
+    MAX_RECORD_CHARS = 65_536
+
+    def __init__(self, lines: list[str], delimiter: str, accept: Callable[[str], bool]) -> None:
+        self._lines = lines
+        self._delimiter = delimiter
+        self._accept = accept
+        self._header: list[str] | None = None
+        self._approved: list[bool] = []
+        self._spanning: set[int] = set()
+        self._blank_from = 0
+
+    def _read_structure(self) -> list[str]:
+        """Find the header, the first blank record and the records that span lines."""
+        self._header = []
+        reader = csv.reader(self._lines, delimiter=self._delimiter)
+        previous_end = 0
+        try:
+            for record_number, record in enumerate(reader):
+                first, previous_end = previous_end + 1, reader.line_num
+                if not "".join(record).strip():
+                    self._blank_from = self._blank_from or first
+                elif previous_end > first:
+                    self._spanning.update(range(first, previous_end + 1))
+                elif record_number == 0:
+                    self._header = record
+        except csv.Error:
+            self._header = []
+        # A header cell with one of these is not one label. A comma is refused only in a file that does not split on it,
+        # where it shows a table split on a comma; in a .csv a quoted comma is a name (``"Timestamp, UTC"``).
+        refused = ";|\t" if self._delimiter == "," else ",;|\t"
+        self._approved = [
+            self._accept(name)
+            and not any(char in name.strip() for char in refused)
+            and (len(self._header) > 1 or re.fullmatch(r"\w+", name.strip()) is not None)
+            for name in self._header
+        ]
+        return self._header
+
+    def _fields_of(self, line_number: int) -> tuple[str, str] | None:
+        """Return the fields of line *line_number* under approved headers and under the others, or None.
+
+        Each part joins its fields with a line break, which no field holds because a line has none. None means the
+        line has no attribution.
+        """
+        header = self._header if self._header is not None else self._read_structure()
+        line = self._lines[line_number - 1]
+        if not header or len(line) > self.MAX_RECORD_CHARS or line_number in self._spanning:
+            return None
+        try:
+            record = next(csv.reader([line], delimiter=self._delimiter))
+        except csv.Error:
+            return None
+        if len(record) != len(header):
+            return None
+        after_blank = self._blank_from and line_number >= self._blank_from
+        pairs = [(ok and not after_blank, f) for ok, f in zip(self._approved, record, strict=True)]
+        return "\n".join(f for ok, f in pairs if ok), "\n".join(f for ok, f in pairs if not ok)
+
+    def fields_without(self, line_number: int, phrases: list[str]) -> str | None:
+        """Return the fields of line *line_number* with none of *phrases*, one per line, or None without attribution."""
+        fields = self._fields_of(line_number)
+        return fields and "\n".join(f for part in fields for f in part.split("\n") if not any(p in f for p in phrases))
+
+    def cell_matches(
+        self, regex: re.Pattern[str], line_number: int, line: str, matches: list[re.Match[str]]
+    ) -> list[re.Match[str]]:
+        """Return the card or phone *matches* on line *line_number* that are not left out of the report.
+
+        Left out: a match whose fields all have approved headers, and a signed fraction such as ``+0.3741`` (no
+        country calling code starts with 0). In an attributed row a match that spans cells (the phone pattern reads
+        ``+14155550123``, a tab and ``42`` as one number) is replaced by what the pattern finds in each cell up to its
+        last one. A row without attribution keeps its matches whole.
+        """
+        fields = self._fields_of(line_number)
+        approved, other = fields or ("", "")
+        found, resume = [], 0
+        for match in matches:
+            value, start = match.group(), max(match.start(), resume)
+            if match.end() <= resume:
+                continue
+            if fields and self._delimiter in value and not any(value in part for part in fields):
+                resume = (line + self._delimiter).find(self._delimiter, match.end())
+                for cell in line[start:resume].split(self._delimiter):
+                    found.extend(regex.finditer(line, start, start + len(cell)))
+                    start += len(cell) + len(self._delimiter)
+            else:
+                found.append(match)
+        return [
+            m
+            for m in found
+            if not (re.fullmatch(r"\+0\.\d+", m.group()) or (m.group() in approved and m.group() not in other))
+        ]
 
 
 def find_layout_folder(path: Path, general: str, team: str) -> int | None:

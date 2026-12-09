@@ -1348,13 +1348,13 @@ def _redacted_servers(source: NativePluginSource) -> list[dict[str, Any]]:
 
 
 class ClaudeCodeAdapter(HarnessAdapter):
-    """Claude Code: a session plugin loaded with the documented ``--plugin-dir`` flag."""
+    """Stage a Claude Code session plugin for the selected Harbor launcher."""
 
     agent = "claude-code"
     adapter_id = "claude-code-plugin-dir"
     description = (
-        "stages the plugin under /skilleval/native/claude-code/plugin and loads it with --plugin-dir; "
-        "rules become user rules in $CLAUDE_CONFIG_DIR/rules/"
+        "stages the plugin under /skilleval/native/claude-code/plugin for the selected launcher "
+        "and installs its rules under $CLAUDE_CONFIG_DIR/rules/"
     )
     #: Plugin skills and commands run as ``<plugin>:<name>`` (``<plugin>`` is the staged manifest name).
     namespaces_plugin_names = True

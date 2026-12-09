@@ -4359,7 +4359,10 @@ def _trial_codex_private_dirs_ignore(job_path: Path) -> IgnoreCallback:
     ``codex-secrets`` and removes both only in a best-effort cleanup, so a
     timed-out or cancelled trial can leave them behind. The exclusion is limited
     to trial agent dirs: ``<trial>/agent``, and ``<trial>/steps/<step>/agent``
-    where Harbor's multi-step trials move it after each step. ``<step>`` is one
+    where Harbor's multi-step trials move it after each step. A POC container
+    trial using Fabric Codex also keeps a live custom-provider home inside its Fabric
+    artifacts. Omit that runtime directory from the aggregate while preserving
+    the raw job and the sibling Relay artifacts. ``<step>`` is one
     path component, or a step name the trial's ``result.json`` (or the attempt
     root's matching ``trial_results`` entry) declares, which may span several
     components. Every other path still passes through the secure copier's link
@@ -4403,15 +4406,26 @@ def _trial_codex_private_dirs_ignore(job_path: Path) -> IgnoreCallback:
             parts = Path(directory).relative_to(job_root).parts
         except ValueError:
             return set()
-        if len(parts) < 2 or parts[-1] != "agent" or not _LOCAL_CODEX_PRIVATE_AGENT_DIRS.intersection(names):
+        provider_state = ("fabric-artifacts", "harbor-codex", ".fabric", "codex")
+        is_provider_state = "custom-provider-home" in names and parts[-4:] == provider_state
+        if not is_provider_state and not _LOCAL_CODEX_PRIVATE_AGENT_DIRS.intersection(names):
             return set()
-        trial_relative = parts[1:]
-        is_trial_agent_dir = (
+        agent_parts = parts[:-4] if is_provider_state else parts
+        if len(agent_parts) < 2 or agent_parts[-1] != "agent":
+            return set()
+        trial_relative = agent_parts[1:]
+        if not (
             trial_relative == ("agent",)
             or (len(trial_relative) == 3 and trial_relative[0] == "steps")
             or (trial_relative[0] == "steps" and trial_relative in step_agent_dirs(parts[0]))
-        )
-        return _LOCAL_CODEX_PRIVATE_AGENT_DIRS.intersection(names) if is_trial_agent_dir else set()
+        ):
+            return set()
+        if is_provider_state:
+            from skillevaluator.tier3.harbor.fabric_agents import is_container_fabric_codex_trial
+
+            config = _read_json_mapping_no_follow(job_root / parts[0] / "config.json")
+            return {"custom-provider-home"} if is_container_fabric_codex_trial(config) else set()
+        return _LOCAL_CODEX_PRIVATE_AGENT_DIRS.intersection(names)
 
     return ignore
 

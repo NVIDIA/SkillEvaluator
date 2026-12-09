@@ -78,3 +78,28 @@ def test_partial_native_setup_cannot_be_reused_as_success(tmp_path):
         prepare_home(tmp_path, script, census)
     with pytest.raises(RuntimeError, match="did not complete"):
         prepare_home(tmp_path, script, census)
+
+
+@pytest.mark.parametrize(
+    ("agent", "excluded"),
+    [
+        ("fabric_native_agents:PrivateFabricCodex", True),
+        ("fabric_native_agents:NativeFabricCodex", True),
+        ("fabric_agents:SkillEvaluatorFabricCodex", True),
+        ("local_agents:SkillEvaluatorCodex", False),
+        ("fabric_native_agents:PrivateFabricClaudeCode", False),
+    ],
+)
+def test_fabric_codex_home_is_omitted_only_at_its_trial_path(tmp_path, agent, excluded):
+    trial = tmp_path / "trial"
+    trial.mkdir()
+    path = f"skillevaluator.tier3.harbor.{agent}"
+    (trial / "config.json").write_text(json.dumps({"agent": {"name": path}}))
+    ignore = runner._trial_codex_private_dirs_ignore(tmp_path)
+    suffix = "fabric-artifacts/harbor-codex/.fabric/codex"
+    for agent_dir in (trial / "agent", trial / "steps" / "step1" / "agent"):
+        assert ignore(str(agent_dir / suffix), ["custom-provider-home", "relay"]) == (
+            {"custom-provider-home"} if excluded else set()
+        )
+    for unrelated in (trial / "agent" / "other" / suffix, trial / "verifier" / suffix):
+        assert ignore(str(unrelated), ["custom-provider-home"]) == set()

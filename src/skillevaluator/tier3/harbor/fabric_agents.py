@@ -163,6 +163,21 @@ def fabric_launcher_path(agent: str, selected_path: str, *, local: bool) -> str:
     return (FABRIC_LOCAL_AGENT_IMPORT_PATHS if local else FABRIC_AGENT_IMPORT_PATHS)[agent]
 
 
+def is_container_fabric_codex_trial(config: dict[str, Any] | None) -> bool:
+    """Identify POC container launchers that place a custom Codex home under Fabric artifacts."""
+    from skillevaluator.tier3.plugin_native import NATIVE_FABRIC_AGENT_IMPORT_PATHS
+
+    agent = (config or {}).get("agent")
+    if not isinstance(agent, dict):
+        return False
+    paths = (
+        FABRIC_AGENT_IMPORT_PATHS["codex"],
+        NATIVE_FABRIC_AGENT_IMPORT_PATHS["codex"],
+        "skillevaluator.tier3.harbor.fabric_native_agents:PrivateFabricCodex",
+    )
+    return agent.get("name") in paths or agent.get("import_path") in paths
+
+
 def fabric_local_agent_kwargs(agent: str) -> dict[str, Any]:
     python = os.environ.get(FABRIC_HOST_PYTHON_ENV, "").strip()
     if not python:

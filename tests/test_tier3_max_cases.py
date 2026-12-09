@@ -1087,8 +1087,9 @@ def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
     assert "Ran 1 of 3 cases (by_id); score and lift cover only these cases." in normalized_validate_output
 
     # Now seed a completed retained run where only case-003 failed, and run `tier3 evaluate --rerun-failed latest`.
-    per_skill_root = results_root / "offline-skill"
-    prior = per_skill_root / "20261231_235959"
+    rerun_results_root = tmp_path / "rerun-results"
+    per_skill_root = rerun_results_root / "offline-skill"
+    prior = per_skill_root / "20000101_000000"
     prior.mkdir(parents=True)
     (prior / "run_config.json").write_text(
         json.dumps({"agents": {"claude-code": {"model": "claude-sonnet-4-6"}}}),
@@ -1137,7 +1138,7 @@ def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
             "--rerun-failed",
             "latest",
             "--results-dir",
-            str(results_root),
+            str(rerun_results_root),
             "--progress",
             "off",
         ],

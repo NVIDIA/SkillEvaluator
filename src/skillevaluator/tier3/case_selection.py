@@ -33,6 +33,10 @@ _INTERRUPTED_RUN_ARTIFACTS = (
 )
 
 
+class _TrialScanLimitExceeded(ValueError):
+    """The retained directory is too large to reconstruct complete trial groups."""
+
+
 @dataclass(frozen=True, slots=True)
 class RerunSource:
     """Validated metadata and failed case ids read from a retained source run."""
@@ -373,10 +377,14 @@ def _rebuilt_with_skill_cases(
     trials = _real_subpath(agent_dir, "with-skill", "trials") if agent_dir is not None else None
     rows: list[dict[str, Any]] = []
     if trials is not None:
-        for entry in sorted(islice(trials.iterdir(), _MAX_TRIAL_PATHS_SCANNED)):
-            if not _SAFE_TRIAL.fullmatch(entry.name) or entry.name in {".", ".."}:
+        with os.scandir(trials) as entries:
+            names = [entry.name for entry in islice(entries, _MAX_TRIAL_PATHS_SCANNED + 1)]
+        if len(names) > _MAX_TRIAL_PATHS_SCANNED:
+            raise _TrialScanLimitExceeded(f"trial path limit exceeded ({_MAX_TRIAL_PATHS_SCANNED} maximum)")
+        for name in sorted(names):
+            if not _SAFE_TRIAL.fullmatch(name) or name in {".", ".."}:
                 continue
-            trial = _real_subpath(trials, entry.name)
+            trial = _real_subpath(trials, name)
             if trial is None:
                 continue
             reward = _load_json(trial / "reward.json", root=agent_dir)
@@ -514,6 +522,8 @@ def read_rerun_source(
             payload = {}
         try:
             state, cases = _with_skill_cases(run_dir, name, payload, result)
+        except _TrialScanLimitExceeded as exc:
+            raise ValueError(f"Retained run {run_dir.name} cannot rebuild case outcomes for {name}: {exc}") from exc
         except (OSError, ValueError, RecursionError) as exc:
             raise ValueError(f"Retained run {run_dir.name} has unreadable case outcomes for {name}") from exc
         if state == "skipped":

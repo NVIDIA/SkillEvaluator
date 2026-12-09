@@ -763,11 +763,7 @@ def test_rebuilt_verdict_rounds_score_before_pass_threshold_comparison(tmp_path:
     assert case_selection.failed_case_ids(run, None) == ["case-fail"]
 
 
-def test_rebuilt_trials_reject_symlinked_intermediate_components_and_cap_scan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from skillevaluator.tier3 import case_summary
-
+def test_rebuilt_trials_reject_symlinked_intermediate_components(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     _write_trial(outside, "case-001__1", {"overall": 1.0, "entry_id": "case-001"})
 
@@ -780,19 +776,29 @@ def test_rebuilt_trials_reject_symlinked_intermediate_components_and_cap_scan(
     # Because with-skill symlink was rejected, case-001 is unscored rather than reading the outside pass.
     assert case_selection.failed_case_ids(run, None) == ["case-001"]
 
-    # Scan cap limits how many entries are read from trials.iterdir().
-    capped_run = _write_run(tmp_path / "capped", "20260101_120000", {})
-    capped_agent = capped_run / "opencode"
-    for idx in range(1, 5):
-        _write_trial(capped_agent, f"case-{idx:03d}__1", {"overall": 1.0, "entry_id": f"case-{idx:03d}"})
+
+def test_rebuilt_trials_reject_scan_that_can_split_a_logical_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.tier3 import case_summary
+
+    run = _write_run(tmp_path, "20260101_120000", {})
+    agent_dir = run / "opencode"
+    for step, score in enumerate((1.0, 0.0, 0.0)):
+        _write_trial(
+            agent_dir, f"case-001__step{step}", {"overall": score, "entry_id": "case-001", "trial_id": "trial-a"}
+        )
     _set_truncated_agent(
-        capped_run,
-        _agent({}, output_dir=str(capped_agent), truncated=True),
-        ["case-001", "case-002", "case-003", "case-004"],
+        run,
+        _agent({"case-002": {"passed": False}}, output_dir=str(agent_dir), truncated=True),
+        ["case-001", "case-002"],
     )
-    monkeypatch.setattr(case_summary, "_MAX_TRIAL_PATHS_SCANNED", 2)
-    # Only 2 of 4 passing trials can be scanned, leaving at least 2 cases unscored.
-    assert len(case_selection.failed_case_ids(capped_run, None)) >= 2
+    monkeypatch.setattr(case_summary, "_MAX_TRIAL_PATHS_SCANNED", 3)
+    assert case_selection.failed_case_ids(run, None) == ["case-001", "case-002"]
+
+    monkeypatch.setattr(case_summary, "_MAX_TRIAL_PATHS_SCANNED", 1)
+    with pytest.raises(ValueError, match=r"cannot rebuild case outcomes for opencode: trial path limit exceeded"):
+        case_selection.failed_case_ids(run, None)
 
 
 def test_resolve_retained_run_handles_legacy_interrupted_latest_link_and_expanduser_error(

@@ -378,6 +378,8 @@ For a bundle, Tier 3 is off unless you ask for it with `--tiers 1,3`, `--tier3` 
 | `--n-concurrent INTEGER` | unset | Concurrent trials per agent (built-in default `4`); see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--case TEXT` | unset | Run only cases whose ids match this pattern. Repeatable. Shell-style globs such as `api-*` are matched case-sensitively against case ids, in dataset order. An unknown id stops the run and lists the known ids. Mutually exclusive with `--max-cases` and `--rerun-failed`. `harbor.cases` is the config form; this flag overrides it and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run of any kind that ran an agent, including a previous `--case` or `--rerun-failed` run). The baseline arm reruns too unless `--skip-baseline` is set. Errors when the run is missing, a selected agent is not in it, nothing failed, or the dataset changed since that run and dropped a failed case (`Unknown failed case id`). Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--n-attempts INTEGER` | unset | Attempts per eval case (pass@k). |
 | `--pass-threshold FLOAT` | unset | Score threshold (0.0–1.0) for a case to count as passed. |
 | `--max-agent-tokens INTEGER` | unset | Maximum measured agent-model tokens. |
@@ -714,6 +716,8 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | `--n-concurrent INTEGER` | unset | Concurrent trials per agent (built-in default `4`); see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--case TEXT` | unset | Run only cases whose ids match this pattern. Repeatable. Shell-style globs such as `api-*` are matched case-sensitively against case ids, in dataset order. An unknown id stops the run and lists the known ids. Mutually exclusive with `--max-cases` and `--rerun-failed`. `harbor.cases` is the config form; this flag overrides it and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run of any kind that ran an agent, including a previous `--case` or `--rerun-failed` run). The baseline arm reruns too unless `--skip-baseline` is set. Errors when the run is missing, a selected agent is not in it, nothing failed, or the dataset changed since that run and dropped a failed case (`Unknown failed case id`). Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--model TEXT` | unset | Global agent model override. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable), e.g. `--agent-model codex=gpt-6.1-sol`. Accepts the `claude` alias for `claude-code`. |
 | `--custom-dockerfile-mode [preserve\|rebase]` | unset | How a custom `evals/environment/Dockerfile` is applied: `rebase` (built-in default) swaps its `FROM` line onto the eval base image; `preserve` keeps your `FROM` and appends the eval dependencies. |
@@ -907,8 +911,11 @@ through the `wrapper`, and the reason when `auto` fell back. See
 [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle) for the per-agent
 matrix and the limits of the evidence.
 
-Before any agent starts, the run checks the cases it will run (the dataset the wrapper will stage, cut to the first
-`--max-cases` or `harbor.max_cases` cases) and prints the arms each agent will launch and,
+Bundle case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id.
+
+Before any agent starts, the run checks the cases it will run (the dataset the wrapper will stage, cut to `--case` or
+`harbor.cases`, to the failed cases from `--rerun-failed`, or to the first `--max-cases` or `harbor.max_cases` cases)
+and prints the arms each agent will launch and,
 when `--n-attempts` is given, the trials they multiply to (cases, attempts and arms). It then prints a loading mode
 other than `wrapper` and any setup retries, each with its source: `--plugin-load` or `--trial-retries`, else
 `evals/config.yml`, which applies even when no option is given. `integration` without a

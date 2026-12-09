@@ -1478,7 +1478,7 @@ def _agent_eval_publication_aggregates_consistent(
 
 
 def agent_eval_case_selection_issue(payload: dict[str, Any] | None) -> str | None:
-    """Return why a run limited by ``max_cases`` cannot be publication evidence."""
+    """Return why a run limited to a subset of cases cannot be publication evidence."""
     if not isinstance(payload, dict):
         return None
     summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
@@ -1491,10 +1491,18 @@ def agent_eval_case_selection_issue(payload: dict[str, Any] | None) -> str | Non
     if any(value != selection for value in recorded) or not 0 < selected <= total:
         return "Tier 3 case selection metadata is missing, invalid, or contradictory."
     if selected < total:
-        return (
-            f"Tier 3 ran only the first {selected} of {total} cases (max_cases); "
-            "a partial suite is not publication evidence."
-        )
+        policy = selection.get("policy")
+        if policy == "by_id":
+            ran = f"ran only {selected} of {total} cases selected by id (--case or harbor.cases)"
+        elif policy == "rerun_failed":
+            from skillevaluator.tier3.case_selection import source_run_id
+
+            source_id = source_run_id(selection.get("source_run"))
+            source = f"run {source_id}" if source_id else "a prior run"
+            ran = f"reran only {selected} of {total} cases, those not passed in {source} (--rerun-failed)"
+        else:
+            ran = f"ran only the first {selected} of {total} cases (max_cases)"
+        return f"Tier 3 {ran}; a partial suite is not publication evidence."
     return None
 
 

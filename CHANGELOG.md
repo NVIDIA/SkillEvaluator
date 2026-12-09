@@ -64,6 +64,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Omit incidental OS metadata and Python tool caches from runtime skill copies
+  and decoy identities. Decoy manifests use the version-3 runtime digest and
+  older selections must be regenerated; publication source hashes are unchanged.
 - The Tier 3 verifier retries a judge reply that is cut off on its HTTP
   providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
   connection closes before the declared length or the chunked body is complete,

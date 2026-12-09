@@ -127,10 +127,14 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
 
     Latin punctuation ends a sentence only before whitespace, and not when a lowercase
     letter follows or an abbreviation such as ``e.g.`` precedes it. A line break alone
-    never ends a sentence, so wrapped text stays whole.
+    never ends a sentence, so wrapped text stays whole. A table cell with no text keeps a
+    span of its own, so the cell after it is not read as the one that follows the cell
+    before it.
     """
     spans: list[tuple[int, int]] = []
     start = 0
+    # Whether the text since ``start`` is a whole cell, not what is left of one after a sentence.
+    whole_cell = False
     for match in _SENTENCE_END_RE.finditer(text):
         end = match.end()
         marker = match.group()[0]
@@ -142,9 +146,10 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
                 continue
         # A table separator delimits a cell without becoming prose in either cell.
         span_end = match.start() if marker == "|" else end
-        if _NOT_SPACE_RE.search(text, start, span_end):
+        if _NOT_SPACE_RE.search(text, start, span_end) or (marker == "|" and whole_cell):
             spans.append((start, span_end))
         start = end
+        whole_cell = marker == "|"
     if _NOT_SPACE_RE.search(text, start):
         spans.append((start, len(text)))
     return spans

@@ -538,6 +538,30 @@ def test_a_description_that_opens_with_its_subject_is_not_reported(markdown: str
 
 
 @pytest.mark.parametrize(
+    "markdown",
+    [
+        pytest.param(
+            "Upload | Upload limit | Download limit\n--- | --- | ---\n"
+            "Retry until success. | | At most 3 download retries.",
+            id="blank-cell",
+        ),
+        pytest.param(
+            "| Upload | Upload limit | Download limit |\n| --- | --- | --- |\n"
+            "| Retry until success. | | At most 3 download retries. |",
+            id="blank-cell-with-outer-pipes",
+        ),
+        pytest.param(
+            "Step | Limit | Other\n--- | --- | ---\nRetry until success | | At most 3 times.",
+            id="blank-cell-after-an-instruction-without-a-full-stop",
+        ),
+    ],
+)
+def test_a_bound_past_a_blank_table_cell_does_not_bound_the_instruction(markdown: str) -> None:
+    """The blank cell is the one that follows the instruction, and it states no bound."""
+    assert _found(markdown) == [(3, "Retry until success")]
+
+
+@pytest.mark.parametrize(
     ("markdown", "expected"),
     [
         pytest.param("The agent must retry until success.", "retry until success", id="must"),

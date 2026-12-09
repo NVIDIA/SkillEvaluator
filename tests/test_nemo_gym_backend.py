@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import pytest
 from skillevaluator.evaluation.options import EvaluationOptions
 from skillevaluator.tier3.case_summary import ERROR, PASS, live_case_marks
 from skillevaluator.tier3.harbor.collector import collect_harbor_results
+from skillevaluator.tier3.harbor.progress import PlainProgressReporter
 from skillevaluator.tier3.nemo_gym.backend import (
     DEFAULT_EXECUTION_BACKEND,
     nemo_gym_bin,
@@ -2406,16 +2408,20 @@ def test_gym_run_masks_launch_credentials_and_their_json_forms_in_the_text_of_a_
     policy, token = 'q"uo\\te-ü-aaaabbbb-1111', 'tok"en\\ü-aaaabbbbcccc'
     docker_auth = '{"a":{"b":{"auth":"aaaabbbb"}}}'
     proxy_user, proxy_password = "proxyuser", "proxy-pass-1111"
+    short_user, short_password = "zqj", "kx7"  # under four characters: masked as whole words, as a URL's userinfo is
     monkeypatch.setenv(MODEL_API_KEY_ENV, policy)
     monkeypatch.setenv("DOCKER_AUTH_CONFIG", docker_auth)
     monkeypatch.setenv("HTTPS_PROXY", f"http://{proxy_user}:{proxy_password}@pp.test:80")
+    monkeypatch.setenv("HTTP_PROXY", f"http://{short_user}:{short_password}@pp.test:80")
     monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_KEY")  # a name, which stays readable
     values = [policy, docker_auth, proxy_user, proxy_password, f"{proxy_user}:{proxy_password}"]
     if stage != "credential refresh":
         values.append(token)  # the token exists only once the refresh has succeeded
     forms = list(dict.fromkeys(form for value in values for form in _json_forms(value)))
-    failure = f"SERVICE_KEY approved; failed with {', '.join(forms)}; mode on"
-    masked = f"SERVICE_KEY approved; failed with {', '.join(['<redacted>'] * len(forms))}; mode on"
+    short = [short_user, short_password, f"{short_user}:{short_password}"]
+    quoted = [*forms, *short]
+    failure = f"SERVICE_KEY approved; failed with {', '.join(quoted)}; mode on; {short_user}x"
+    masked = f"SERVICE_KEY approved; failed with {', '.join(['<redacted>'] * len(quoted))}; mode on; {short_user}x"
 
     def refresh(credentials, *, policy_uses_provider_key, timeout_s):
         if stage == "credential refresh":
@@ -2427,10 +2433,14 @@ def test_gym_run_masks_launch_credentials_and_their_json_forms_in_the_text_of_a_
 
     monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
     monkeypatch.setattr(runner, "_run_gym", launch)
-    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    console = io.StringIO()
+    reporter = PlainProgressReporter(stream=console, refresh_interval=3600)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1, progress_reporter=reporter)
+    reporter.close()
 
     published_texts = _published_gym_texts(Path(result["run_dir"]), result)
     assert {"result.json", "report.html", "summary.json"} <= {Path(name).name for name in published_texts}
+    published_texts["console"] = console.getvalue()
     leaked = [name for name, text in published_texts.items() if any(form in text for form in forms)]
     assert leaked == []
     # The text keeps its words, and so do the names. The warning of a run that could not be stopped holds it too.

@@ -62,9 +62,11 @@ All notable changes to SkillEvaluator are documented in this file.
   key shape, in the files under `<agent>/<arm>/trials/` (copies of logs,
   `result.json`, `config.json`, `exception.txt` and trajectories, the judge
   text in `reward.json` and the error text in `failure.json`), in each arm's
-  `summary.json` and in the run's `result.json`, and so in the reports built
-  from them. A run credential has at least eight characters and is the selected
-  provider's API key; the value of a variable named in
+  `summary.json` and in the run's `result.json` (its `execution_errors`
+  included, which list the launch errors of a failed Harbor job or agent
+  runtime preflight and of a failed NeMo Gym run or rollout), and so in the
+  reports built from them. A run credential has at least eight characters and
+  is the selected provider's API key; the value of a variable named in
   `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as the shell exports it or as a
   `harbor.runtime_env` entry of that name holds it (the entry's whole value, so
   the bare value of a variable that it wraps in more text is masked only when
@@ -78,14 +80,16 @@ All notable changes to SkillEvaluator are documented in this file.
   NeMo Gym run masks the same files by the same rule, with the variables that
   Gym receives (the judge's and the policy's credentials, the
   `harbor.runtime_env` entries and the host variables Gym takes) in place of
-  those passed to Harbor. Its runner also masks every other
-  `harbor.runtime_env` value of four or more characters, but only where it
-  writes text itself (`gym.log`, the failure text of a trial, the trajectories
-  and a step's `test-stdout.txt`), not in the judge text of `reward.json` or of
-  a trial's `result.json`. Apart from `gym.log`, what Gym writes under
-  `_nemo-gym/` is kept as Gym wrote it: `rollouts.jsonl` and the verifier files
-  that Gym leaves there (`reward.json`, `skill_evaluator_reward.json`,
-  `test-stdout.txt` and `trajectory.json`) hold every value as written. An
+  those passed to Harbor. Where its runner writes text itself it masks those
+  values and every other `harbor.runtime_env` value of four or more characters
+  (`gym.log`, the failure text of a trial, the launch errors that `result.json`
+  lists under `execution_errors` and the reports show, the trajectories and a
+  step's `test-stdout.txt`), but not such an ordinary value in the judge text of
+  `reward.json` or of a trial's `result.json`. Apart from `gym.log`, what Gym
+  writes under `_nemo-gym/` is kept as Gym wrote it: `rollouts.jsonl`,
+  `rollouts_failures.jsonl` and the verifier files that Gym leaves there
+  (`reward.json`, `skill_evaluator_reward.json`, `test-stdout.txt` and
+  `trajectory.json`) hold every value as written. An
   object key that holds such a value is masked in a trial's `result.json` and
   `config.json`; keys that then read alike are numbered (`#2`, `#3`) so that no
   entry is dropped, and a trajectory drops such an entry. Shorter values,
@@ -97,9 +101,12 @@ All notable changes to SkillEvaluator are documented in this file.
   characters, with a third inside the label for a shortest value of 8 to 10
   characters; the Gym runner's own masking marks failure text with a plain
   `<redacted>` and splits the label further when its shortest value has four or
-  five characters. The `_harbor-jobs/` directory kept by `--harbor-keep-jobs` is
-  not masked, and a reused baseline arm keeps the files of the earlier run as
-  they were.
+  five characters. The names in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` stay
+  readable in every text above except the launch errors of a failed Harbor job
+  or agent runtime preflight, where the runner masks every value of the
+  environment it gives Harbor, this variable's among them. The `_harbor-jobs/`
+  directory kept by `--harbor-keep-jobs` is not masked, and a reused baseline
+  arm keeps the files of the earlier run as they were.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

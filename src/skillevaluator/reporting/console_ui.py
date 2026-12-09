@@ -53,7 +53,7 @@ from skillevaluator.reporting.base import (
     source_validation_errors,
     source_validation_preview,
 )
-from skillevaluator.reporting.presentation import result_execution_status
+from skillevaluator.reporting.presentation import FixItem, result_execution_status, traversal_stop_fixes
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
     AMBER,
@@ -411,15 +411,6 @@ def tier3_case_rows(
 
 
 _FIX_ITEMS_SHOWN = 3
-
-
-@dataclass
-class FixItem:
-    """One "what to fix" entry: where it is, what is wrong, and the action(s) that fix it."""
-
-    where: str
-    problem: str
-    actions: list[str] = field(default_factory=list)
 
 
 def fix_section_rows(items: list[FixItem]) -> list[TierRow]:
@@ -1337,7 +1328,7 @@ def summarize_tier1(
     for r in broken:
         # The skills a stopped folder walk left unchecked follow the check's first item, within the cap.
         own = _tier1_fixes(r)
-        items += [*own[:1], *_traversal_stop_fixes(r), *own[1:]]
+        items += [*own[:1], *traversal_stop_fixes(r, _short_name(r.validator_name)), *own[1:]]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]
     setup_diagnostics = []
@@ -1388,32 +1379,6 @@ def _later_gate_fixes(result: ValidationResult) -> list[FixItem]:
     if not result.is_incomplete:
         return []
     return [_tier1_fix(result, gate) for gate in list(dict.fromkeys(result.gate_failures))[1:]]
-
-
-# The error a folder check records when it stops at a CRITICAL finding, and the hint it adds for validate.
-_TRAVERSAL_STOP = "Catalog traversal stopped at a finding the check raised as CRITICAL in "
-_CONTINUE_HINT = " Use --continue-on-failure to check every skill."
-
-
-def _traversal_stop_fixes(result: ValidationResult) -> list[FixItem]:
-    """Name the skills a failed check did not reach when its folder walk stopped at a CRITICAL finding.
-
-    The check's own item shows only that finding. A check that a policy left incomplete shows this
-    error in its incomplete item instead.
-    """
-    if "catalog traversal" not in result.incomplete_scans:
-        return []
-    return [
-        FixItem(
-            _short_name(result.validator_name),
-            _bounded_console_line(
-                f"stopped in {error[len(_TRAVERSAL_STOP) :].removesuffix(_CONTINUE_HINT)}", limit=_FIX_TEXT_LIMIT
-            ),
-            ["check every skill: --continue-on-failure"] if error.endswith(_CONTINUE_HINT) else [],
-        )
-        for error in map(str, result.independent_errors())
-        if error.startswith(_TRAVERSAL_STOP)
-    ]
 
 
 def _tier1_fixes(result: ValidationResult) -> list[FixItem]:

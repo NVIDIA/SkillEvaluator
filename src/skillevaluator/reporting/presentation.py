@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -17,6 +17,39 @@ from skillevaluator.subject_wording import reword
 if TYPE_CHECKING:
     from skillevaluator.models import ValidationResult
     from skillevaluator.reporting.base import PublicationAssessment
+
+
+@dataclass
+class FixItem:
+    """One "what to fix" entry: where it is, what is wrong, and the action(s) that fix it."""
+
+    where: str
+    problem: str
+    actions: list[str] = field(default_factory=list)
+
+
+# The error a folder check records when it stops at a CRITICAL finding, and the hint it adds for validate.
+_TRAVERSAL_STOP = "Catalog traversal stopped at a finding the check raised as CRITICAL in "
+_CONTINUE_HINT = " Use --continue-on-failure to check every skill."
+
+
+def traversal_stop_fixes(result: ValidationResult, where: str) -> list[FixItem]:
+    """Name the skills a failed check did not reach when its folder walk stopped at a CRITICAL finding.
+
+    The check's own item shows only that finding. A check that a policy left incomplete shows this
+    error in its incomplete item instead.
+    """
+    if "catalog traversal" not in result.incomplete_scans:
+        return []
+    return [
+        FixItem(
+            where,
+            f"stopped in {error[len(_TRAVERSAL_STOP) :].removesuffix(_CONTINUE_HINT)}",
+            ["check every skill: --continue-on-failure"] if error.endswith(_CONTINUE_HINT) else [],
+        )
+        for error in map(str, result.independent_errors())
+        if error.startswith(_TRAVERSAL_STOP)
+    ]
 
 
 def success_is_not_applicable(check: object, message: object, metadata: object = None) -> bool:

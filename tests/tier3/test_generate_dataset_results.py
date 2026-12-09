@@ -482,14 +482,32 @@ def test_notes_heading_after_questions_starts_a_notes_section():
             {"questions": ["What changed?"]},
         ),
         (
-            "## Questions\n- Scenarios:\n  1. Count words.\n  2) Count lines.\n  + Count bytes.\n",
-            {"questions": ["Scenarios:", "1. Count words.", "2) Count lines.", "+ Count bytes."]},
+            "## Questions\n- Scenarios:\n  1. Count words.\n  2) Count lines.\n  + Count bytes.\n  10. Count pages.\n",
+            {"questions": ["Scenarios:", "1. Count words.", "2) Count lines.", "+ Count bytes.", "10. Count pages."]},
         ),
         ("## Notes\nKeep answers\n  short.\n", {"notes": ["Keep answers short."]}),
         (
             "## Behaviors\n- Output has no <!-- markers\n## Questions\n- What changed?\n",
             {"behaviors": ["Output has no <!-- markers"], "questions": ["What changed?"]},
         ),
+        (
+            "## Questions\n- Remove every <!-- marker.\n- Draw it: parse --> count.\n## Behaviors\n- Lists them.\n",
+            {"questions": ["Remove every <!-- marker.", "Draw it: parse --> count."], "behaviors": ["Lists them."]},
+        ),
+        (
+            "## Questions\n- Q1\n```html\n<!-- open\n```\n## Behaviors\n- B1\n<!-- real -->\n",
+            {"questions": ["Q1", "```html", "<!-- open", "```"], "behaviors": ["B1"]},
+        ),
+        ("## Questions\n  What changed?\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        (
+            "## Questions\n    - How many words are in\n\tthis line?\n",
+            {"questions": ["How many words are in this line?"]},
+        ),
+        (
+            "## Questions\n- <!-- add one -->\n- What changed?\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n- Counts.\n",
+            {"questions": ["What changed?"], "behaviors": ["Counts."]},
+        ),
+        ("## Questions\n  - What changed\n  <!-- tip --> and why?\n", {"questions": ["What changed and why?"]}),
     ],
     ids=[
         "wrapped",
@@ -504,6 +522,12 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         "numbered-sub-items",
         "paragraph",
         "unclosed-comment",
+        "comment-marker-as-text",
+        "comment-marker-in-fence",
+        "uniform-indent",
+        "tab-after-spaces",
+        "comment-only-items",
+        "comment-keeps-indent",
     ],
 )
 def test_eval_hints_join_wrapped_items_and_skip_comments(text, expected):

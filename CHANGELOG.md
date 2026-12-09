@@ -137,9 +137,9 @@ All notable changes to SkillEvaluator are documented in this file.
 ### Fixed
 
 - `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
-  generation: an indented line right after a hint continues it, so a long
-  question is no longer cut off as the test prompt, and its second half no
-  longer becomes a prompt of its own in `--full` mode. HTML comments in
+  generation: a line indented deeper than the line that began a hint continues
+  it, so a long question is no longer cut off as the test prompt, and its second
+  half no longer becomes a prompt of its own in `--full` mode. HTML comments in
   `EVAL.md` are skipped instead of read as questions or behaviors.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and

@@ -83,9 +83,11 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
         if result.managed_install_failed:
             from skillevaluator.utils.scanner_install import REJECTED_DOWNLOAD_REASONS
 
-            if any(reason in detail for reason in REJECTED_DOWNLOAD_REASONS):
-                # The manual install fetches the same release without this check.
-                detail = f"{detail}. Do not install it by hand: the download is not the pinned release. Try again later"
+            if detail.endswith(REJECTED_DOWNLOAD_REASONS):
+                # A manual install does not check what it fetches against the pin.
+                detail = (
+                    f"{detail}. No manual install is suggested for a download that fails this check. Try again later"
+                )
             else:
                 detail = f"{detail}. {tool.get_install_hint()}"
         return (label, "fail", detail)

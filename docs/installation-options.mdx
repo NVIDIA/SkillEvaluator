@@ -247,11 +247,11 @@ Missing required scanner evidence is reported as `INCOMPLETE`.
   Readiness reports missing Semgrep as a failed probe even when validation
   would skip it under your current policy. Like the first scanner run, the
   check downloads a missing SkillSpector or Gitleaks, so it needs network
-  access the first time. If SkillEvaluator cannot download or install the
-  pinned scanner artifact, the row reports the error and names the command to
-  install that scanner yourself. A download that fails its checksum or exceeds
-  the size limit gets no command: a manual install would fetch the same
-  release without that check.
+  access the first time. If SkillEvaluator cannot download or save the pinned
+  scanner artifact, the row reports the error and names the command to install
+  that scanner yourself. A download that fails its checksum or exceeds the
+  size limit gets no command: a manual install does not check what it fetches
+  against the pinned checksum.
 </Accordion>
 
 <Accordion title="Prepare scanners for offline runs">

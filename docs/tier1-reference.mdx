@@ -1203,7 +1203,9 @@ released 1.2.1 CI image pins SkillSpector 2.13.6. Use
 to check all scanner versions including pip-audit. The readiness command
 reports missing Semgrep as a failure even when validation would skip it. It
 provisions a missing SkillSpector or Gitleaks as the first run does, and names
-the command to install the scanner yourself when that download fails.
+the command to install the scanner yourself when that download fails. A
+download that arrives but fails its checksum or exceeds the size limit gets
+no command.
 
 Semgrep uses a policy packaged with the installed distribution, with metrics and version checks disabled; Tier 1 never fetches a registry policy at runtime, and no option selects a different one. The packaged rules are listed under the [code-integrity check](#the-checks). The other public Tier 1 configuration also ships inside the package under `skillevaluator/config/`: `pii_patterns.yaml`, `unicode_smuggle_patterns.yaml`, `license_config.yaml`, and `profiles/default.yaml`.
 

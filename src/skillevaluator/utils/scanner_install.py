@@ -12,6 +12,7 @@ SkillEvaluator. The runtime directory also holds the pinned Gitleaks binary.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import os
 import platform
@@ -53,8 +54,8 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 _MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 
-# Why a download that arrived is not used. The release it came from is not the pinned one,
-# so installing that release by hand would skip the check that just failed.
+# How the message for a download that arrived but is not used ends. A manual install does not
+# check what it fetches against the pin, so the readiness row suggests none for these.
 REJECTED_DOWNLOAD_REASONS = ("download failed checksum verification", "download exceeded the size limit")
 
 
@@ -75,7 +76,8 @@ def _download_verified(url: str, sha256: str, name: str) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
             payload = response.read(_MAX_DOWNLOAD_BYTES + 1)
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
+        # A reply cut short or one that is not HTTP raises HTTPException, which is not an OSError.
         reason = getattr(exc, "reason", exc)
         detail = getattr(reason, "strerror", None) or str(reason)
         raise _InstallError(f"couldn't download {name} ({detail.lower()})") from exc

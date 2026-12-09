@@ -138,10 +138,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `doctor --tier 1` and `health-check --tier 1` name the command to install
   SkillSpector or Gitleaks yourself when SkillEvaluator cannot download or
-  install the pinned scanner artifact. The row preserves the provisioning error.
+  save the pinned scanner artifact. The row preserves the provisioning error.
   A download that fails its checksum or exceeds the size limit gets no install
-  command, because a manual install would fetch the same release without that
-  check. Other rows, statuses and exit codes are unchanged. The
+  command, because a manual install does not check what it fetches against
+  the pinned checksum. A download that breaks off or gets a reply that is not
+  HTTP is now reported as a failed download instead of ending in a traceback.
+  Other rows, statuses and exit codes are unchanged. The
   readiness documentation now states that the probe downloads a missing
   SkillSpector or Gitleaks as the first Tier 1 run does, and the Tier 1
   reference records that SkillSpector intentionally stays outside the

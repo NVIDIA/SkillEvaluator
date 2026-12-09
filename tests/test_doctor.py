@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -194,7 +195,9 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     [
         ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
         ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
-        ("SkillSpector", "couldn't save SkillSpector 2.13.7 (permission denied)"),
+        ("SkillSpector", "SkillSpector install failed: [Errno 13] Permission denied: '/runtime/skillspector'"),
+        # The reason of a failed request can repeat the wording of a rejected download.
+        ("Gitleaks", "couldn't download Gitleaks 8.30.0 (download exceeded the size limit)"),
     ],
 )
 def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
@@ -223,13 +226,13 @@ def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeyp
     ],
 )
 def test_tier1_rejected_download_names_no_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
-    """A manual install would fetch the release that was just rejected, without the check."""
+    """A manual install does not check what it fetches against the pinned checksum."""
     tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
 
     status, detail = _rows(tier="1", checks="security,code")[label]
 
     assert status == "fail"
-    assert detail == f"{error}. Do not install it by hand: the download is not the pinned release. Try again later"
+    assert detail == f"{error}. No manual install is suggested for a download that fails this check. Try again later"
     assert "Install with" not in detail
     assert tools[label].get_install_hint() not in detail
     assert readiness.doctor(tier="1", checks="security,code") == 1
@@ -262,6 +265,24 @@ def test_rejected_download_reasons_are_the_installer_messages(monkeypatch) -> No
         messages.append(str(raised.value))
 
     assert messages == [f"Scanner 1.0 {reason}" for reason in scanner_install.REJECTED_DOWNLOAD_REASONS]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [http.client.IncompleteRead(b"half", 4), http.client.BadStatusLine("not http"), ConnectionResetError("reset")],
+    ids=["cut-short", "not-http", "reset"],
+)
+def test_a_download_that_breaks_off_is_a_download_failure(monkeypatch, failure) -> None:
+    """A reply that ends early or is not HTTP is reported like any failed download, not raised."""
+    from skillevaluator.utils import scanner_install
+
+    def broken(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", broken)
+
+    with pytest.raises(scanner_install._InstallError, match=r"^couldn't download Scanner 1\.0 "):
+        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
 
 
 def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:

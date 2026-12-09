@@ -696,16 +696,12 @@ def test_quoted_instruction_is_a_bounded_single_line(tmp_path: Path) -> None:
 def test_quoted_instruction_has_no_terminal_controls_or_credentials(tmp_path: Path) -> None:
     skill_dir = _write_skill(
         tmp_path,
-        "1. Retry \x1b[31mthe call\x1b[0m\x07 with api_key=sk-live-0123456789abcdef0123456789abcdef until success.",
+        "1. Retry \x1b[31mthe call\x1b[0m\x07 with token=s3cr3t until success.",
     )
 
     [finding] = _unbounded_findings(_validate(skill_dir, tmp_path))
 
-    assert "\x1b" not in finding.message
-    assert "\x07" not in finding.message
-    assert "0123456789abcdef" not in finding.message
-    assert finding.message.startswith(f'{MESSAGE}: "Retry the call with api_key=')
-    assert finding.message.endswith('until success" on line 12')
+    assert finding.message == f'{MESSAGE}: "Retry the call with token=<redacted> until success" on line 12'
 
 
 def test_folder_run_reports_each_skill_separately(tmp_path: Path) -> None:

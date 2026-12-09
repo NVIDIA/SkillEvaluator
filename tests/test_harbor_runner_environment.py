@@ -1507,6 +1507,20 @@ def _stage_failing_harbor_run(
     return skill
 
 
+def _run_staged_harbor_run(skill: Path, tmp_path: Path, **overrides) -> dict:
+    """Run the staged skill on one agent in Docker mode, as the launch-error tests do."""
+    options = {
+        "skip_baseline": True,
+        "n_attempts": 1,
+        "n_concurrent": 1,
+        "max_agents": 1,
+        "output_dir": tmp_path / "results",
+        "env_mode": "docker",
+        "agent_runtime_preflight": False,
+    }
+    return runner.run_harbor_eval(skill, ["opencode"], **{**options, **overrides})
+
+
 @pytest.mark.parametrize(
     ("stage", "error_prefix", "files"),
     [
@@ -1524,17 +1538,8 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
     skill = _stage_failing_harbor_run(monkeypatch, tmp_path)
     console = io.StringIO()
     reporter = PlainProgressReporter(stream=console, refresh_interval=3600)
-    result = runner.run_harbor_eval(
-        skill,
-        ["opencode"],
-        skip_baseline=True,
-        n_attempts=1,
-        n_concurrent=1,
-        max_agents=1,
-        output_dir=tmp_path / "results",
-        env_mode="docker",
-        agent_runtime_preflight=stage == "runtime preflight",
-        progress_reporter=reporter,
+    result = _run_staged_harbor_run(
+        skill, tmp_path, agent_runtime_preflight=stage == "runtime preflight", progress_reporter=reporter
     )
     reporter.close()
 
@@ -1573,17 +1578,7 @@ def test_run_harbor_eval_masks_short_values_in_the_launch_error_by_whether_harbo
     monkeypatch.setenv("SEVEN_KEY", "pq-r567")
     monkeypatch.setenv("EIGHT_KEY", "pq-r5678")
     monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", f"{_APPROVED_NAMES},SEVEN_KEY,EIGHT_KEY")
-    result = runner.run_harbor_eval(
-        skill,
-        ["opencode"],
-        skip_baseline=True,
-        n_attempts=1,
-        n_concurrent=1,
-        max_agents=1,
-        output_dir=tmp_path / "results",
-        env_mode="docker",
-        agent_runtime_preflight=False,
-    )
+    result = _run_staged_harbor_run(skill, tmp_path)
 
     (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
     assert _MARKER.sub("<M>", error).endswith("four=<M>; three=abc; seven=pq-r567; eight=<M>")
@@ -1612,17 +1607,7 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_of_a_private
         configure_run=lambda **_kwargs: None,
     )
     monkeypatch.setattr(runner, "_private_runtime_hooks", lambda: hooks)
-    runner.run_harbor_eval(
-        skill,
-        ["opencode"],
-        skip_baseline=True,
-        n_attempts=1,
-        n_concurrent=1,
-        max_agents=1,
-        output_dir=tmp_path / "results",
-        env_mode="docker",
-        agent_runtime_preflight=False,
-    )
+    _run_staged_harbor_run(skill, tmp_path)
 
     ((variant, arm_error),) = plan.launch_errors["opencode"].items()
     assert variant == "sumofparts"
@@ -1642,17 +1627,7 @@ def test_run_harbor_eval_keeps_the_text_of_an_unexpected_worker_error_out_of_the
     monkeypatch.setattr(runner, "_run_agent_pair", crash)
     # The error is raised as it is; the command prints its text, and no file of the run holds it.
     with pytest.raises(RuntimeError, match="request failed with"):
-        runner.run_harbor_eval(
-            skill,
-            ["opencode"],
-            skip_baseline=True,
-            n_attempts=1,
-            n_concurrent=1,
-            max_agents=1,
-            output_dir=tmp_path / "results",
-            env_mode="docker",
-            agent_runtime_preflight=False,
-        )
+        _run_staged_harbor_run(skill, tmp_path)
 
     held = [
         path

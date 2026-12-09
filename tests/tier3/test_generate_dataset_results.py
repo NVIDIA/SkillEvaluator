@@ -457,6 +457,82 @@ def test_notes_heading_after_questions_starts_a_notes_section():
     assert hints["notes"] == ["Keep answers short."]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("## Questions\n- How many words are in\n  this line?\n", {"questions": ["How many words are in this line?"]}),
+        (
+            "## Behaviors\n* Reports the count\n\tas one number\n\tonly.\n",
+            {"behaviors": ["Reports the count as one number only."]},
+        ),
+        ("## Questions\nWhat changed?\nHow many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        ("## Questions\n- What changed?\n\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        ("## Questions\n- What changed?\n  - How many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        (
+            "## Questions\n- What changed?\n  ### Tips\n  How many words?\n",
+            {"questions": ["What changed?", "How many words?"]},
+        ),
+        (
+            "## Questions\n- What changed?\n## Behaviors\n  Reports the count.\n",
+            {"questions": ["What changed?"], "behaviors": ["Reports the count."]},
+        ),
+        ("## Questions\n<!-- One prompt per bullet. -->\n- What changed?\n", {"questions": ["What changed?"]}),
+        (
+            "<!--\n## Questions\n- An example?\n-->\n## Questions\n- What changed? <!-- tip -->\n",
+            {"questions": ["What changed?"]},
+        ),
+        (
+            "## Questions\n- Scenarios:\n  1. Count words.\n  2) Count lines.\n  + Count bytes.\n",
+            {"questions": ["Scenarios:", "1. Count words.", "2) Count lines.", "+ Count bytes."]},
+        ),
+        ("## Notes\nKeep answers\n  short.\n", {"notes": ["Keep answers short."]}),
+        (
+            "## Behaviors\n- Output has no <!-- markers\n## Questions\n- What changed?\n",
+            {"behaviors": ["Output has no <!-- markers"], "questions": ["What changed?"]},
+        ),
+    ],
+    ids=[
+        "wrapped",
+        "tab-wrapped",
+        "unindented",
+        "blank-line",
+        "nested",
+        "deeper-heading",
+        "after-heading",
+        "comment",
+        "multi-line-comment",
+        "numbered-sub-items",
+        "paragraph",
+        "unclosed-comment",
+    ],
+)
+def test_eval_hints_join_wrapped_items_and_skip_comments(text, expected):
+    assert {section: lines for section, lines in _extract_eval_hints(text).items() if lines} == expected
+
+
+def test_main_keeps_wrapped_eval_lines_whole(tmp_path):
+    skill = tmp_path / "demo"
+    evals = skill / "evals"
+    evals.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Count the words in supplied text.\n---\n# Demo\nCount words.\n",
+        encoding="utf-8",
+    )
+    (evals / "EVAL.md").write_text(
+        "## Questions\n<!-- One prompt per bullet. -->\n- How many words are in this paragraph about\n"
+        "  the printing press?\n\n## Behaviors\n- The response reports one number\n  and no word list.\n",
+        encoding="utf-8",
+    )
+
+    generate_dataset.main([str(skill), "--no-llm", "--full"])
+
+    cases = json.loads((evals / "evals.json").read_text(encoding="utf-8"))["evals"]
+    prompts = [case["prompt"] for case in cases]
+    assert prompts[0] == "How many words are in this paragraph about the printing press?"
+    assert "the printing press?" not in prompts
+    assert "The response reports one number and no word list." in cases[0]["assertions"]
+
+
 @pytest.mark.parametrize("extra_args", [[], ["--full"]])
 @pytest.mark.parametrize(
     ("heading", "line", "field"),

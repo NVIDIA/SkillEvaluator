@@ -414,23 +414,20 @@ _NOTES_HEADING = re.compile(
 
 
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
-    """Extract structured hints from developer eval guidance for template-based generation.
+    """Sort developer eval guidance into hint lists for template-based generation.
 
-    Looks for markdown sections like ## Questions, ## Behaviors, ## Edge Cases
-    and returns lists of strings for each. Falls back to treating the whole
-    content as general hints if no sections are found.
+    Lines join the section of the heading above; an indented line continues a hint; HTML comments are skipped.
     """
     hints: dict[str, list[str]] = {"questions": [], "behaviors": [], "notes": [], "negatives": []}
     if not eval_prompt:
         return hints
 
-    current_section = "notes"
-    for line in eval_prompt.split("\n"):
+    current_section, continues = "notes", False
+    for line in re.sub(r"<!--.*?-->", "", eval_prompt, flags=re.DOTALL).split("\n"):
         stripped = line.strip()
-        lower = stripped.lower()
-        if lower.startswith("## ") or lower.startswith("# "):
-            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", lower.lstrip("# ")).strip()
-            current_section = "notes"
+        if stripped.startswith(("## ", "# ")):
+            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", stripped.lower().lstrip("# ")).strip()
+            current_section, continues = "notes", False
             if not _NOTES_HEADING.search(heading):
                 if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
                     current_section = "negatives"
@@ -439,10 +436,13 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
                 elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
                     current_section = "behaviors"
             continue
-        if stripped.startswith("- ") or stripped.startswith("* "):
+        if stripped.startswith(("- ", "* ")):
             hints[current_section].append(stripped.lstrip("-* ").strip())
+        elif continues and line[:1] in " \t" and not re.match(r"$|#|[-*+]\s|\d+[.)]\s", stripped):
+            hints[current_section][-1] += f" {stripped}"
         elif stripped and not stripped.startswith("#"):
             hints[current_section].append(stripped)
+        continues = stripped[:1] not in ("", "#")
 
     return hints
 

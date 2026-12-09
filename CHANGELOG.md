@@ -312,6 +312,11 @@ All notable changes to SkillEvaluator are documented in this file.
   Saved report counts (`work_limit.actual`, `actual_chunks`, and `chunks_collected`)
   now record the first excess chunk (limit + 1), rather than the offending file's
   complete chunk count.
+- Context deduplication counts Markdown lines the way its Markdown parser does.
+  A form feed, vertical tab or Unicode line separator inside a line counted as
+  a line break, so every later section was reported one line late and a
+  heading just above a fenced code block could be folded into the section
+  before it.
 - Tier 3 pass summaries group recovered timeout attempts once instead of
   rescanning every recovery for every case. Pass rates and the accounting of
   recovered, missing, and intentionally skipped attempts stay unchanged.

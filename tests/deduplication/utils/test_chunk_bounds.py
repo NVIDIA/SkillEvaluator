@@ -110,3 +110,11 @@ def test_packed_short_tail_keeps_source_range_across_blank_lines():
     tail = next(chunk for chunk in chunks if "IMPORTANT_TAIL" in chunk.text)
     assert tail.end_line == len(text.splitlines())
     assert max(len(chunk.text) for chunk in chunks) <= 3000
+
+
+@pytest.mark.parametrize("separator", ["\f", "\u2028"])
+def test_split_pieces_count_lines_like_the_markdown_parser(separator):
+    text = f"# Guide\nshort{separator}note\n" + "x" * 2995 + "\nend\n"
+    chunks = chunk_file(collected(text))
+    assert [(c.start_line, c.end_line) for c in chunks] == [(1, 2), (3, 4)]
+    assert chunks[0].text == f"# Guide\nshort{separator}note"

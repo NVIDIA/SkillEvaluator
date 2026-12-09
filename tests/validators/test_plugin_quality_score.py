@@ -23,6 +23,7 @@ from skillevaluator.reporting.json_reporter import JSONReporter
 from skillevaluator.reporting.plugin_evidence import build_plugin_evidence
 from skillevaluator.reporting.plugin_static import project_plugin_static
 from skillevaluator.reporting.plugin_static_render import render_plugin_static_reports
+from skillevaluator.tier1.commands import run_validation
 from skillevaluator.tier1.plugin_public import run_public_plugin_validation
 from skillevaluator.validators.plugin_quality_score import HOOK_RULES, PluginQualityScorer
 from skillevaluator.validators.private_plugin_schema import validate_inventory_schema
@@ -351,6 +352,34 @@ def test_invalid_config_is_a_usage_error(tmp_path, text, problem):
     )
     assert result.exit_code == 2
     assert "Invalid value for '--plugin-quality-config'" in result.output and problem in result.output
+
+
+@pytest.mark.parametrize(
+    ("skills", "extra"),
+    [((".",), []), (("first", "second"), []), (("first", "second"), ["--workers", "2"])],
+    ids=["skill", "catalog", "parallel-catalog"],
+)
+def test_validate_refuses_the_option_for_a_skill_or_a_catalog(tmp_path, skills, extra):
+    """The file holds the rules for a plugin's own parts, and no skill run reads it, so it is refused up front."""
+    target, reports = tmp_path / "target", tmp_path / "reports"
+    for name in skills:
+        (target / name).mkdir(parents=True)
+        text = SKILL.replace("name: demo", f"name: {(target / name).resolve().name}")
+        (target / name / "SKILL.md").write_text(text, encoding="utf-8")
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text("discoverability:\n  readme_missing:\n    points: 0\n", encoding="utf-8")
+    command = ["validate", str(target), "--tiers", "1", "--no-llm", "--checks", "quality", "-r", "json"]
+
+    result = CliRunner().invoke(cli, [*command, "-o", str(reports), "--plugin-quality-config", str(config), *extra])
+
+    output = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
+    assert result.exit_code == 2, result.output
+    assert "--plugin-quality-config requires a plugin target (--type plugin)" in output
+    assert "takes --quality-config" in output
+    assert not reports.exists()
+    # The library entry point refuses the file as well instead of dropping it.
+    with pytest.raises(ValueError, match="plugin quality config requires a plugin target"):
+        run_validation(target / skills[0], checks="quality", plugin_quality_config=config)
 
 
 def low_scoring_plugin(root: Path) -> Path:

@@ -388,7 +388,7 @@ def run_validation(
     applied centrally in :func:`emit_reports` via the policy.
 
     *plugin_quality_config* is an optional rules file for the report-only quality
-    score of a plugin's own parts; it has no effect on other content types.
+    score of a plugin's own parts; any other content type refuses it.
     *pii_waivers* is an optional PII waiver file applied by the ``pii`` check.
     *skillspector_baseline* is an audited SkillSpector suppression baseline
     applied to the ``security`` check; it is never discovered from the target.
@@ -434,6 +434,8 @@ def run_validation(
         )
     if skillspector_baselines:
         raise ValueError("Scoped SkillSpector baselines require a plugin target.")
+    if plugin_quality_config is not None:
+        raise ValueError("A plugin quality config requires a plugin target.")
     enabled = _enabled_checks(checks)
     skipped = skipped_checks(skip)
     results: list[ValidationResult] = []

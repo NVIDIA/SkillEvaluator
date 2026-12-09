@@ -2578,7 +2578,7 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     default=None,
     cls=GroupedOption,
     help_group=_TIER1_GROUP,
-    help="Override the packaged plugin-quality-default.yaml, the rules of a plugin's own report-only quality score.",
+    help="Override the packaged plugin-quality-default.yaml (a plugin's own report-only score); plugin targets only.",
 )
 @click.option(
     "--pii-waivers",
@@ -3069,6 +3069,12 @@ def validate(
     block_on_agent_eval_effective = False if block_on_agent_eval is None else block_on_agent_eval
 
     plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
+    if plugin_quality_config is not None and not plugin_scan:
+        # No skill run reads the plugin's rules, so a skill or a catalog is refused before any job starts.
+        raise click.UsageError(
+            "--plugin-quality-config requires a plugin target (--type plugin); "
+            "a skill, or each skill of a catalog, takes --quality-config."
+        )
     scoped_baselines = dict(skillspector_baseline_for)
     if scoped_baselines:
         if not plugin_scan:

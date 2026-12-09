@@ -140,6 +140,29 @@ FABRIC_LOCAL_AGENT_IMPORT_PATHS = {
 }
 
 
+def fabric_launcher_path(agent: str, selected_path: str, *, local: bool) -> str:
+    """Preserve the plugin arm selected by the evaluator when switching launchers."""
+    from skillevaluator.tier3.loose_parts import LOOSE_PARTS_AGENT_IMPORT_PATHS
+    from skillevaluator.tier3.plugin_native import (
+        NATIVE_AGENT_IMPORT_PATHS,
+        NATIVE_FABRIC_AGENT_IMPORT_PATHS,
+        PRIVATE_AGENT_IMPORT_PATHS,
+        PluginLoadError,
+    )
+
+    if selected_path in LOOSE_PARTS_AGENT_IMPORT_PATHS.values():
+        raise PluginLoadError("The Fabric POC does not support the loose-parts launcher")
+    if any(name == agent and path == selected_path for (name, _), path in NATIVE_AGENT_IMPORT_PATHS.items()):
+        if local:
+            raise PluginLoadError("Native plugin loading through Fabric requires a task container")
+        return NATIVE_FABRIC_AGENT_IMPORT_PATHS[agent]
+    if any(name == agent and path == selected_path for (name, _), path in PRIVATE_AGENT_IMPORT_PATHS.items()):
+        module = "skillevaluator.tier3.harbor.fabric_native_agents"
+        suffix = {"claude-code": "ClaudeCode", "codex": "Codex"}[agent]
+        return f"{module}:Private{'Local' if local else ''}Fabric{suffix}"
+    return (FABRIC_LOCAL_AGENT_IMPORT_PATHS if local else FABRIC_AGENT_IMPORT_PATHS)[agent]
+
+
 def fabric_local_agent_kwargs(agent: str) -> dict[str, Any]:
     python = os.environ.get(FABRIC_HOST_PYTHON_ENV, "").strip()
     if not python:

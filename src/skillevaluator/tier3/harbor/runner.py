@@ -1951,12 +1951,14 @@ def build_harbor_run_command(
 
     if fabric_agents.fabric_launcher_enabled() and agent in fabric_agents.FABRIC_AGENT_IMPORT_PATHS:
         agent_index = command.index("--agent") + 1
-        if env_mode == ENV_MODE_LOCAL:
-            command[agent_index] = fabric_agents.FABRIC_LOCAL_AGENT_IMPORT_PATHS[agent]
-            agent_kwargs = fabric_agents.fabric_local_agent_kwargs(agent)
-        else:
-            command[agent_index] = fabric_agents.FABRIC_AGENT_IMPORT_PATHS[agent]
-            agent_kwargs = fabric_agents.fabric_agent_kwargs(agent)
+        command[agent_index] = fabric_agents.fabric_launcher_path(
+            agent, command[agent_index], local=env_mode == ENV_MODE_LOCAL
+        )
+        agent_kwargs = (
+            fabric_agents.fabric_local_agent_kwargs(agent)
+            if env_mode == ENV_MODE_LOCAL
+            else fabric_agents.fabric_agent_kwargs(agent)
+        )
     for name, value in sorted(agent_kwargs.items()):
         command.extend(["--ak", encode_environment_kwarg(name, value)])
     if agent == "hermes":

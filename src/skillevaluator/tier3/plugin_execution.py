@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -558,6 +559,59 @@ def collect_native_evidence(hooks: NativeRuntimeHooks, jobs_dir: Path, skill_nam
     return evidence
 
 
+def _claude_trial_init(native: Any, logs: Path) -> dict[str, Any] | None:
+    from skillevaluator.tier3.harbor.collector import _read_bounded_text, _read_json
+
+    config = _read_json(logs.parent / "config.json")
+    agent = config.get("agent") if isinstance(config, dict) else None
+    fabric_path = native.NATIVE_FABRIC_AGENT_IMPORT_PATHS["claude-code"]
+    if not isinstance(agent, dict) or fabric_path not in (agent.get("name"), agent.get("import_path")):
+        prefix = native.read_harness_log_prefix(logs / "claude-code.txt", _MAX_AGENT_LOG_BYTES)
+        return native.claude_init_event(prefix) if prefix is not None else None
+
+    # Harbor writes the returned SDK document under a per-invocation filename.
+    # An ambiguous or missing result cannot confirm a component was loaded.
+    import json
+
+    specs = list(islice(logs.glob("fabric-run-*.json"), 2))
+    results = list(islice(logs.glob("fabric-result-*.json"), 2))
+    if len(specs) != 1 or len(results) != 1:
+        return None
+    spec, result_path = specs[0], results[0]
+    token = spec.stem.removeprefix("fabric-run-")
+    if (
+        len(token) != 32
+        or any(char not in "0123456789abcdef" for char in token)
+        or result_path.name != f"fabric-result-{token}.json"
+        or spec.is_symlink()
+        or not spec.is_file()
+    ):
+        return None
+    text = _read_bounded_text(result_path, max_bytes=_MAX_AGENT_LOG_BYTES)
+    if text is None:
+        return None
+    try:
+        result = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    output = result.get("output") if isinstance(result, dict) else None
+    if not isinstance(output, dict) or output.get("harness") != "claude":
+        return None
+    events = output.get("events")
+    for row in events[:5000] if isinstance(events, list) else ():
+        message = row.get("message") if isinstance(row, dict) and row.get("type") == "SystemMessage" else None
+        if isinstance(message, dict) and message.get("subtype") == "init":
+            data = message.get("data")
+            if (
+                isinstance(data, dict)
+                and data.get("type") == "system"
+                and data.get("subtype") == "init"
+                and isinstance(data.get("plugins"), list)
+            ):
+                return data
+    return None
+
+
 def _trial_census(
     native: Any,
     agent: str,
@@ -572,12 +626,8 @@ def _trial_census(
         return {**native.fallback_census(agent, "native", declared), "fallback": True}
     census = native.restrict_census(raw, declared, agent=agent)
     harness = plan.get("harness") or {}
-    log = logs / "claude-code.txt"
-    if agent == "claude-code" and harness.get("plugin") and log.is_file() and not log.is_symlink():
-        with log.open("rb") as handle:
-            text = handle.read(_MAX_AGENT_LOG_BYTES).decode("utf-8", errors="replace")
-        if (init := native.claude_init_event(text)) is not None:
-            if init_events is not None:
-                init_events[logs.parent] = init
-            census = native.apply_claude_init_evidence(census, declared, init, plugin=harness["plugin"])
+    if agent == "claude-code" and harness.get("plugin") and (init := _claude_trial_init(native, logs)) is not None:
+        if init_events is not None:
+            init_events[logs.parent] = init
+        census = native.apply_claude_init_evidence(census, declared, init, plugin=harness["plugin"])
     return census

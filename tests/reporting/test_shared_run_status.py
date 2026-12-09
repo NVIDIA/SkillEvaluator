@@ -2,6 +2,7 @@
 # Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 from __future__ import annotations
 
+import copy
 import json
 import re
 
@@ -206,6 +207,57 @@ def test_markdown_marks_a_retained_tier3_message_by_its_status(verdict, heading,
     lines = MarkdownReporter().render_all([retained]).splitlines()
     assert heading in lines
     assert f"- {mark}agent_eval: Tier 3 evaluation complete: verdict {verdict.upper()}" in lines
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_load(blocking):
+    from skillevaluator.evaluation.tier3_report import _validation_result_from_payload, build_agent_eval_payload
+    from skillevaluator.reporting.cli import CLIReporter
+    from skillevaluator.reporting.json_reporter import JSONReporter
+    from skillevaluator.reporting.retained import RetainedReportError, retained_results
+    from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
+    from skillevaluator.tier3.harbor.run_budget import BudgetController
+
+    budget = BudgetController(max_agent_tokens=10, planned=4)
+    budget.admit(agent="agent", arm="with", case_id="case", attempt=1)
+    budget.record_usage({"total_tokens": 20})
+    budget.admit(agent="agent", arm="with", case_id="case", attempt=2)
+    scores, baseline = dict.fromkeys(DEFAULT_METRICS, 1.0), dict.fromkeys(DEFAULT_METRICS, 0.5)
+    condition = {"execution_status": "succeeded", "expected_attempts": 1, "scored_attempts": 1}
+    agent = {
+        "model": "test-model",
+        "execution_status": "succeeded",
+        "expected_attempts": 2,
+        "scored_attempts": 2,
+        "with_skill": scores,
+        "without_skill": baseline,
+        "rewards": [{**scores, "entry_id": "case", "trial_id": "case__attempt1"}],
+        "rewards_baseline": [{**baseline, "entry_id": "case", "trial_id": "case__attempt1"}],
+        "conditions": {"with_skill": dict(condition), "without_skill": dict(condition)},
+    }
+    payload = build_agent_eval_payload(
+        "demo", {"agent": agent}, run_config={"budget": budget.metadata()}, use_llm_judge=False
+    )
+    result = _validation_result_from_payload(payload)
+    result.metadata["gating"] = {"tier": 3, "blocking": blocking}
+    assert (payload["execution_status"], payload["verdict"], result.passed) == ("succeeded", "incomplete", True)
+    assert resolve_run_status([result]).of(result) == Status.INCOMPLETE
+    cli = re.sub(r"\x1b\[[0-9;]*m", "", CLIReporter().render_all([result]))
+    assert "planned attempts not run" in " ".join(cli.split())
+
+    report = json.loads(JSONReporter().render_all([result]))
+    assert report["results"][0]["status"] == "incomplete"
+    assert report["overall_status"] == ("incomplete" if blocking else "passed")
+    assert retained_results(copy.deepcopy(report))
+    # A report written before this change recorded the run as passed, and the
+    # run as failed when Tier 3 blocks. It still loads, and reads incomplete.
+    report["results"][0]["status"] = "passed"
+    report["overall_status"] = "failed" if blocking else "passed"
+    [retained] = retained_results(copy.deepcopy(report))
+    assert resolve_run_status([retained]).of(retained) == Status.INCOMPLETE
+    report["results"][0]["status"] = "failed"
+    with pytest.raises(RetainedReportError, match="Result status contradicts evidence"):
+        retained_results(report)
 
 
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():

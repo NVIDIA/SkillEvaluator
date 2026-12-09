@@ -214,6 +214,25 @@ def _typed_metadata(metadata: dict) -> None:
         _require(all(type(value) is bool for value in benchmark.values()), "Invalid benchmark policy")
 
 
+def _budget_stop_recorded_as_passed(result: ValidationResult, expected_status: str, recorded_status: object) -> bool:
+    """Return whether *result* is a passed, budget-stopped Tier 3 run that an older report recorded as passed.
+
+    Reports written before such a run read as incomplete recorded it as passed.
+    """
+    agent = result.metadata.get("agent_eval")
+    agent = agent if isinstance(agent, dict) else {}
+    summary = agent.get("summary")
+    verdict = agent.get("verdict") or (summary.get("verdict") if isinstance(summary, dict) else None)
+    return (
+        recorded_status == "passed"
+        and expected_status == "incomplete"
+        and is_tier3_result(result)
+        and result.passed
+        and agent.get("execution_status") == "succeeded"
+        and verdict == "incomplete"
+    )
+
+
 def retained_results(
     payload: dict, *, copy_metadata: bool = True, allowed_tiers: set[int] | None = None
 ) -> list[ValidationResult]:
@@ -229,6 +248,7 @@ def retained_results(
     rows = payload.get("results")
     _require(isinstance(rows, list) and 0 < len(rows) <= 1000, "Report requires nonempty results")
     results = []
+    budget_stops_recorded_as_passed: list[ValidationResult] = []
     seen: dict[tuple[str, str | None], set[str | None]] = {}
     mappings = {
         "quality": "quality_scores",
@@ -422,7 +442,14 @@ def retained_results(
                 f"Invalid Tier {tier} gating",
             )
         expected_status = result_status(result).value
-        _require(row.get("status", expected_status) == expected_status, "Result status contradicts evidence")
+        recorded_status = row.get("status", expected_status)
+        budget_stop_recorded_as_passed = _budget_stop_recorded_as_passed(result, expected_status, recorded_status)
+        _require(
+            recorded_status == expected_status or budget_stop_recorded_as_passed,
+            "Result status contradicts evidence",
+        )
+        if budget_stop_recorded_as_passed:
+            budget_stops_recorded_as_passed.append(result)
         verdict_consistent = (
             is_cleanly_skipped(result)
             if expected_status == "skipped"
@@ -449,7 +476,13 @@ def retained_results(
         )
     overall = resolve_run_status(results).headline.value
     if "overall_status" in payload:
-        _require(payload["overall_status"] == overall, "Overall status contradicts retained results")
+        # Such a report also recorded a required budget-stopped run as failed.
+        recorded_failed = (
+            overall == "incomplete"
+            and payload["overall_status"] == "failed"
+            and any(not passes_required_gate(r) for r in budget_stops_recorded_as_passed)
+        )
+        _require(payload["overall_status"] == overall or recorded_failed, "Overall status contradicts retained results")
     if "total_validators" in payload:
         _require(
             type(payload["total_validators"]) is int and payload["total_validators"] == len(results),

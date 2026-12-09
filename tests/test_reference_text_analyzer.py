@@ -49,10 +49,13 @@ def test_top_words_keep_numbers_and_inner_punctuation() -> None:
 
 def test_top_words_strip_typographic_quotes_and_emphasis() -> None:
     stats = _load_analyzer().analyze(
-        "yes \u201cYes\u201d \u2018yes\u2019 \u00abyes\u00bb \u2039yes\u203a **yes** *yes*. don\u2019t \u201cdon\u2019t\u201d"
+        "yes \u201cYes\u201d \u2018yes\u2019 \u00abyes\u00bb \u2039yes\u203a **yes** *yes*. \u201eyes\u201c \u201ayes\u2018 "
+        "\u201c**yes**\u201d don\u2019t \u201cdon\u2019t\u201d"
     )
+    code = _load_analyzer().analyze("*args **kwargs char* *.txt")
 
-    assert stats["top_words"] == [{"word": "yes", "count": 7}, {"word": "don\u2019t", "count": 2}]
+    assert stats["top_words"] == [{"word": "yes", "count": 10}, {"word": "don\u2019t", "count": 2}]
+    assert [entry["word"] for entry in code["top_words"]] == ["*args", "**kwargs", "char*", "*.txt"]
 
 
 def test_starter_eval_text_statistics_are_unchanged() -> None:

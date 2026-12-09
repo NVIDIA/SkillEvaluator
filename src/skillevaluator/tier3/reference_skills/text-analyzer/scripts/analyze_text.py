@@ -21,8 +21,16 @@ from pathlib import Path
 _SENTENCE_END = re.compile("(?<![.!?])[.!?]+(?:[\"')\\]}\u201d\u2019\u00bb\u203a*_]|\\[\\^?\\d+\\])*(?:\\s+|$)")
 
 # Stripped from both ends of a word before it counts in the top words: ASCII
-# punctuation, typographic quotes, guillemets and Markdown emphasis asterisks.
-_WORD_EDGE_CHARS = ".,;:!?\"'()[]{}*\u201c\u201d\u2018\u2019\u00ab\u00bb\u2039\u203a"
+# punctuation, typographic quotes (including the low German-style openers) and
+# guillemets. Markdown emphasis asterisks are stripped only in matching pairs.
+_WORD_EDGE_CHARS = ".,;:!?\"'()[]{}\u201c\u201d\u2018\u2019\u201e\u201a\u00ab\u00bb\u2039\u203a"
+
+
+def _top_word_token(word: str) -> str:
+    """Lower-case a word and strip edge punctuation and balanced `*` emphasis (**yes** but not *args)."""
+    token = word.lower().strip(_WORD_EDGE_CHARS)
+    stars = min(len(token) - len(token.lstrip("*")), len(token) - len(token.rstrip("*")))
+    return token[stars:-stars].strip(_WORD_EDGE_CHARS) if stars else token
 
 
 def analyze(text: str) -> dict:
@@ -36,7 +44,7 @@ def analyze(text: str) -> dict:
 
     avg_word_len = round(sum(len(w) for w in words) / max(word_count, 1), 2)
 
-    tokens = (w.lower().strip(_WORD_EDGE_CHARS) for w in words)
+    tokens = (_top_word_token(w) for w in words)
     freq = Counter(t for t in tokens if any(ch.isalnum() for ch in t))
     top_words = freq.most_common(5)
 

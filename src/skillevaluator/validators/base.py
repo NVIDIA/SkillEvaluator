@@ -567,7 +567,7 @@ class ValidatorBase(ABC):
         )
 
         labels = self._member_labels(skill_path, skill_dirs)
-        for skill_dir in skill_dirs:
+        for index, skill_dir in enumerate(skill_dirs):
             skill_result = single_skill_validator(skill_dir)
             skill_name = labels[skill_dir]
 
@@ -622,7 +622,15 @@ class ValidatorBase(ABC):
                 if f.severity == Severity.CRITICAL and f.check_name not in self._FAIL_FAST_EXEMPT_CHECKS
             ]
             if critical_findings and not _CONTINUE_ON_FAILURE.get():
-                # Return early with just this critical finding
+                # The stop reads severities before a policy or LLM verification
+                # changes them, so the skills it leaves unchecked fail the result
+                # even when that CRITICAL is later lowered.
+                if unchecked := [labels[later] for later in skill_dirs[index + 1 :]]:
+                    shown = ", ".join(unchecked[:5]) + (f" and {len(unchecked) - 5} more" if len(unchecked) > 5 else "")
+                    result.fail_gate(
+                        f"Stopped at a CRITICAL finding in {skill_name}; {len(unchecked)} more skill(s) not "
+                        f"checked: {shown}. Use --continue-on-failure to check every skill."
+                    )
                 return result
 
         return result

@@ -64,6 +64,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- A Tier 1 check of several skills in one run, such as an installed-skill
+  collection under `.claude/skills`, that stops at a CRITICAL finding without
+  `--continue-on-failure` now fails with a gate that names the skills it did
+  not check. Before, a `--policy` that lowered that finding let the run pass
+  although those skills were never checked.
 - The Tier 3 verifier retries a judge reply that is cut off on its HTTP
   providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
   connection closes before the declared length or the chunked body is complete,

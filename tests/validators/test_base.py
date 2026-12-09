@@ -19,6 +19,7 @@ from skillevaluator.validators.base import (
     iter_scannable_files,
     path_resolves_inside,
 )
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 
 class TestValidationResult:
@@ -370,6 +371,15 @@ class TestValidatorBase:
 
         assert seen == visited
         assert not result.passed
+        stopped = visited == ["skill-a"]
+        stop = (
+            "Stopped at a CRITICAL finding in skill-a; 1 more skill(s) not checked: skill-b. "
+            "Use --continue-on-failure to check every skill."
+        )
+        assert result.gate_failures == ([stop] if stopped else [])
+        # A policy that lowers the CRITICAL leaves the unchecked skill failing the result.
+        (overlaid,) = apply_policy([result], ValidationPolicy(severity_overrides={"SECURITY.*": Severity.LOW}))
+        assert overlaid.passed is not stopped
 
     @pytest.mark.parametrize("failing_neighbor", [False, True])
     def test_validate_folder_or_skill_keeps_advisories_of_passing_skills(self, tmp_path, failing_neighbor):

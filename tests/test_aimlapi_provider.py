@@ -149,7 +149,8 @@ def test_aimlapi_chat_key_is_sent_to_api_host_and_dropped_on_cross_host_redirect
     assert not any(name.lower().startswith("x-aimlapi") for request in requests for name in request.headers)
 
 
-def test_aimlapi_requests_carry_no_openai_organization_or_project(monkeypatch) -> None:
+@pytest.mark.parametrize("copy_client", [False, True], ids=["original", "copied"])
+def test_aimlapi_requests_ignore_ambient_openai_headers(monkeypatch, copy_client: bool) -> None:
     from skillevaluator.embedding.client import EmbeddingClient
 
     requests: list[httpx.Request] = []
@@ -180,28 +181,37 @@ def test_aimlapi_requests_carry_no_openai_organization_or_project(monkeypatch) -
     for name in ("SKILL_EVAL_LLM_BASE_URL", "OPENAI_BASE_URL", "SKILL_EVAL_LLM_MODEL", "SKILL_EVAL_EMBEDDING_MODEL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    monkeypatch.setenv("SKILL_EVAL_EMBEDDING_PROVIDER", "aimlapi")
     monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
     monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
     monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Legacy-Route: openai-default")
 
-    LLMClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0).chat(
-        [{"role": "user", "content": "hi"}]
-    )
-    EmbeddingClient(http_client=httpx.Client(transport=httpx.MockTransport(handler)), max_retries=0).embed(["hi"])
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        llm = LLMClient(http_client=http_client, max_retries=0)
+        embedding = EmbeddingClient(http_client=http_client, max_retries=0)
+        if copy_client:
+            llm._client = llm._get_client().with_options(timeout=5)
+            embedding._client = embedding._get_client().with_options(timeout=5)
+        llm.chat([{"role": "user", "content": "hi"}])
+        embedding.embed(["hi"])
 
     assert [request.url.path for request in requests] == ["/v1/chat/completions", "/v1/embeddings"]
     for request in requests:
         assert request.url.host == "api.aimlapi.com"
-        names = {name.lower() for name in request.headers}
-        assert "openai-organization" not in names
-        assert "openai-project" not in names
+        assert request.headers["Authorization"] == f"Bearer {_KEY}"
+        assert "OpenAI-Organization" not in request.headers
+        assert "OpenAI-Project" not in request.headers
+        assert "X-Legacy-Route" not in request.headers
 
 
 def test_skillspector_bridge_routes_aimlapi_through_openai_adapter(monkeypatch) -> None:
-    for name in ("SKILLSPECTOR_PROVIDER", "SKILLSPECTOR_MODEL", "SKILL_EVAL_LLM_MODEL", "OPENAI_API_KEY"):
+    for name in ("SKILLSPECTOR_PROVIDER", "SKILLSPECTOR_MODEL", "SKILL_EVAL_LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
     monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example/v1")
 
     child_env, provider = _skillspector_provider_env()
 

@@ -138,9 +138,9 @@ For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `S
 
     Default model: `openai/gpt-6.1-sol`; Tier 2 embeddings default to `text-embedding-3-small`, the same IDs as the [AI/ML API recipe](#provider-recipes). The endpoint is fixed to `https://api.aimlapi.com/v1`: `SKILL_EVAL_LLM_BASE_URL` and `SKILL_EVAL_EMBEDDING_BASE_URL` do not override it, and `AIMLAPI_API_KEY` is sent only to that endpoint. `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` are not sent to it. `AIMLAPI_API_KEY` alone does not select this provider; set `SKILL_EVAL_LLM_PROVIDER=aimlapi`.
 
-    `SKILL_EVAL_LLM_MODEL` accepts a model the [AI/ML API catalog](https://api.aimlapi.com/v1/models) lists with type `openai/chat-completions`; `skillevaluator models` shows only those. Exact IDs: [chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol), [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small).
+    When overriding `SKILL_EVAL_LLM_MODEL`, choose a model that supports Chat Completions and structured output. `skillevaluator models` lists Chat Completions models from the provider catalog. SkillEvaluator has verified the default chat model. For the default IDs, see the [chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol) and [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small).
 
-    Tier 3 Harbor agents do not accept this provider. `tier3 validate-grader` and `--backend nemo-gym` use it for the judge (and nemo-gym for the policy model) at the fixed endpoint. For Tier 3 live agents, use the [AI/ML API recipe](#provider-recipes) through `openai-compatible`.
+    `tier3 validate-grader` and `--backend nemo-gym` use this provider for judging at the fixed endpoint. With NeMo Gym, select an agent explicitly with `--agents` and follow the [policy model setup](/skills/skillevaluator/nemo-gym#connect-your-model). For Tier 3 Harbor agents, use the [AI/ML API recipe](#provider-recipes) through `openai-compatible`.
   </Tab>
   <Tab title="Bedrock" language="bedrock">
     ```bash title="Amazon Bedrock setup"
@@ -189,7 +189,7 @@ When `SKILL_EVAL_LLM_PROVIDER` is unset and exactly one of these credentials is 
 - `OPENAI_API_KEY` → `openai`
 - `ANTHROPIC_API_KEY` → `anthropic`
 
-`AIMLAPI_API_KEY` is not used for auto-selection; the `aimlapi` provider runs only when `SKILL_EVAL_LLM_PROVIDER=aimlapi` is set.
+To select AI/ML API, set `SKILL_EVAL_LLM_PROVIDER=aimlapi` for chat and judging or `SKILL_EVAL_EMBEDDING_PROVIDER=aimlapi` for embeddings only. `AIMLAPI_API_KEY` by itself leaves provider selection unchanged.
 
 If none of those variables is set, LLM-backed commands fail with a configuration error. If more than one is exported, resolution also fails — `SKILL_EVAL_LLM_PROVIDER` is required when multiple public provider credentials are configured; there is no silent preference order.
 

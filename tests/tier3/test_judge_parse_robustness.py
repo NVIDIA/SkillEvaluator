@@ -496,6 +496,21 @@ def test_template_last_resort_judge_follows_the_selected_provider(judge_env, pro
     assert eval_template._selected_judge_model() == _TIER3_JUDGE_CHAT_DEFAULTS[provider]
 
 
+def test_template_aimlapi_authorization_is_only_for_the_initial_request(judge_env):
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    judge_env.setenv("SKILL_EVAL_LLM_MODEL", provider_config.CHAT_DEFAULT_AIMLAPI)
+    judge_env.setenv("SKILL_EVAL_LLM_BASE_URL", provider_config.AIMLAPI_BASE_URL)
+    judge_env.setenv("SKILL_EVAL_LLM_API_KEY", "aimlapi-test-key")
+    requests = _replay(judge_env, [{"choices": [{"message": {"content": "Done"}}]}])
+
+    assert eval_template.call_public_llm("prompt") == ("Done", None)
+
+    (request,) = requests
+    assert request.full_url == f"{provider_config.AIMLAPI_BASE_URL}/chat/completions"
+    assert request.get_header("Authorization") == "Bearer aimlapi-test-key"
+    assert "Authorization" not in request.headers
+
+
 @pytest.mark.parametrize(
     "model",
     [

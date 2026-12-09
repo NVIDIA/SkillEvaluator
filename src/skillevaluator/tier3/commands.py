@@ -937,7 +937,12 @@ def readiness_rows(
         except ValueError as exc:
             agent_list = []
             agent_selection_error = str(exc)
-            if provider.provider == "aimlapi":
+            if provider.provider == "aimlapi" and gym_backend:
+                agent_selection_error = (
+                    f"No automatic NeMo Gym agent is configured for provider '{provider.provider}'. "
+                    "Select one with --agents."
+                )
+            elif provider.provider == "aimlapi":
                 agent_selection_error = (
                     "aimlapi does not support live agents. For Tier 3 use "
                     "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "

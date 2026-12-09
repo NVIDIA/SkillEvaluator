@@ -70,12 +70,20 @@ All notable changes to SkillEvaluator are documented in this file.
   failed attempt is never scored and stays in `recovered_trial_failures` under
   its own type. A transient failure is not recovered, and the agent fails with
   its own errors as before, when the case never passes, when the attempt
-  recorded a failing `security` reward or when its
+  recorded a failing `security` reward that is a finding or when its
   `agent/nvidia-build-bridge.log` shows `request_budget_exhausted` (the
   evaluator's own cap on model requests, which Harbor also types as a rate
-  limit). A recovered attempt whose agent log reason names an authentication,
-  missing-key or model problem still fails the agent, with that reason as its
-  error. The HTML **Attempt Details** row reads
+  limit). A `security` 0 is not a finding when the verifier had nothing to
+  scan: it records the error `No trajectory or reconstructible agent log`, no
+  trajectory holds steps, and the agent logs it does not convert
+  (`hermes.txt`, `hermes-session.jsonl` and `pi.txt`) hold only failure
+  reports. A tool call that a converter for Claude Code, Codex or OpenCode
+  skips, such as a Codex command that started and never completed, counts as
+  nothing to scan. Every agent log line that holds a failure marker is read,
+  and a recovered attempt whose agent log reason names an authentication,
+  missing-key, model, quota or billing problem, or a bare status of 401 to 405,
+  still fails the agent, with that reason as its error; `ResourceExhausted`
+  stays transient. The HTML **Attempt Details** row reads
   `A1: transient failure, recovered`, and the reports count it as a failed
   attempt, not a timeout. `tier3 evaluate` and the Attempt Details hint and
   tooltips say that Harbor typed it as a transient provider or network

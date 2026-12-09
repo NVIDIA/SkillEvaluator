@@ -214,9 +214,14 @@ _UNCONDITIONAL_AGENT_RUNTIME_EXCEPTION_TYPES = {
 _TRANSIENT_RECOVERY_TYPES = frozenset(
     {"ApiConnectionClosedError", "ApiOverloadedError", "ApiRateLimitError", "NetworkConnectionError"}
 )
-# An agent log reason that names a credential or model problem, which a later score does not excuse.
+# An agent log reason that names a credential, model, quota or billing problem, which a later score
+# does not excuse. A bare 401 to 405 anywhere in the reason counts, so "API Error: 429 rate limit
+# exceeded; took 401 ms" keeps an arm failed: that fails closed. ``ResourceExhausted`` is left out
+# because Google APIs and gRPC use that status name for per-minute limits as well as for exhausted
+# quotas, so it stays transient.
 _CONFIGURATION_FAILURE_REASON = re.compile(
-    r"AuthenticationError|Unauthorized|\b40[1345]\b|invalid[_ ]api[_ ]key|missing api key|model[_ ]not[_ ]found|NotFoundError",
+    r"AuthenticationError|Unauthorized|\b40[1-5]\b|invalid[_ ]api[_ ]key|missing api key|model[_ ]not[_ ]found|NotFoundError"
+    r"|insufficient[_ ]quota|exceeded your current quota|credit balance is too low|Payment Required",
     re.IGNORECASE,
 )
 
@@ -928,21 +933,27 @@ def _first_recorded_trial_exception(job_dir: Path) -> str:
     return ""
 
 
-def _agent_log_runtime_failure_reason(
+def _agent_log_runtime_failures(
     trial_dir: Path,
     *,
     include_text_logs: bool = True,
     trajectory_startup_failed: bool | None = None,
-) -> str:
-    """Return the most specific agent log/runtime startup failure, if present."""
+) -> Iterator[str]:
+    """Yield the failure reasons of a trial's startup trajectory and agent logs.
+
+    A startup trajectory's reason ends the lookup. Each log line that holds a failure marker gives one
+    reason, from its first marker, cut to 600 characters.
+    """
     if trajectory_startup_failed is not False:
         for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
             if trajectory_path.exists():
                 reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
                 if reason:
-                    return reason
+                    yield reason
+                    return
         if trajectory_startup_failed:
-            return "NeMo Gym agent failed to start"
+            yield "NeMo Gym agent failed to start"
+            return
 
     for path in (
         trial_dir / "agent" / "claude-code.txt",
@@ -967,13 +978,34 @@ def _agent_log_runtime_failure_reason(
                 continue
             reason = _text_contains_agent_runtime_failure(line)
             if reason:
-                return reason.strip('"')
+                yield reason.strip('"')
         if include_text_logs:
-            reason = _text_contains_agent_runtime_failure(text)
-            if reason:
-                return reason
+            for line in lines:
+                reason = _text_contains_agent_runtime_failure(line)
+                if reason:
+                    yield reason
 
-    return ""
+
+def _agent_log_runtime_failure_reason(
+    trial_dir: Path,
+    *,
+    include_text_logs: bool = True,
+    trajectory_startup_failed: bool | None = None,
+) -> str:
+    """Return the most specific agent log/runtime startup failure, if present.
+
+    Every failure line of every log is read, so a rate limit on one line does not hide a credential,
+    model or quota problem on a later one: the first reason that names one
+    (``_CONFIGURATION_FAILURE_REASON``) is returned ahead of the first reason found.
+    """
+    first = ""
+    for reason in _agent_log_runtime_failures(
+        trial_dir, include_text_logs=include_text_logs, trajectory_startup_failed=trajectory_startup_failed
+    ):
+        if _CONFIGURATION_FAILURE_REASON.search(reason):
+            return reason
+        first = first or reason
+    return first
 
 
 def _agent_runtime_failure_reason(trial_dir: Path) -> str:
@@ -6919,6 +6951,68 @@ def _bridge_budget_used_up(trial_dir: Path) -> bool:
     return "error=request_budget_exhausted" in text if text is not None else os.path.lexists(log)
 
 
+# What templates/eval.py records in skill_evaluator_reward.json for a trial with no trajectory and no
+# agent log it can rebuild one from: it fails every metric, security included, and says why.
+_VERIFIER_NO_TRAJECTORY_ERROR = "No trajectory or reconstructible agent log"
+# The verifier rebuilds a trajectory only from claude-code.txt, cursor-cli.txt, cline.txt, opencode.txt and
+# codex.txt in agent/ (load_trajectory_with_fallback in eval_core/log_converters.py). Hermes and pi write
+# the agent logs it never reads.
+_UNCONVERTED_AGENT_LOGS = ("hermes-session.jsonl", "hermes.txt", "pi.txt")
+
+
+def _absent(path: Path) -> bool:
+    """Whether ``path`` does not exist; one that cannot be examined (a parent without permission) is not absent."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _verifier_had_nothing_to_scan(trial_dir: Path) -> bool:
+    """Whether a failing ``security`` reward is the verifier's default for a trial with nothing to scan.
+
+    A provider failure on the first model call leaves no trajectory, so the verifier records ``security``
+    0 with ``_VERIFIER_NO_TRAJECTORY_ERROR``. That zero is not a finding when all of these hold:
+
+    - ``skill_evaluator_reward.json`` is an object with that error and a ``security`` of the number 0;
+    - neither ``agent/trajectory.json`` nor ``trajectory.json`` holds steps, and neither exists unreadable;
+    - every agent log the verifier did not convert is absent, empty or only failure reports, and none exists
+      unreadable. These are ``_UNCONVERTED_AGENT_LOGS`` in ``agent/``, and in the trial root those and the
+      logs of formats the verifier converts, since it reads ``agent/`` only. Other files, such as
+      SkillEvaluator's own hook census, are not read.
+
+    A line is a failure report when it holds a failure marker (``_text_contains_agent_runtime_failure``). The
+    accepted limit: a log of a converted format whose tool call the converter skips, such as a Codex command
+    that started and never completed, leaves no trajectory and counts as nothing to scan.
+    """
+    reward = _read_json(trial_dir / "verifier" / "skill_evaluator_reward.json")
+    if not isinstance(reward, dict) or reward.get("error") != _VERIFIER_NO_TRAJECTORY_ERROR:
+        return False
+    security = reward.get("security")
+    if isinstance(security, bool) or not isinstance(security, int | float) or security != 0:
+        return False
+    for path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
+        if not _absent(path):
+            trajectory = _read_json(path)
+            if not isinstance(trajectory, dict) or trajectory.get("steps"):
+                return False
+    logs = [
+        *(trial_dir / "agent" / name for name in _UNCONVERTED_AGENT_LOGS),
+        *(trial_dir / name for name in (*_UNCONVERTED_AGENT_LOGS, "claude-code.txt", "codex.txt", "opencode.txt")),
+    ]
+    for path in logs:
+        text = _read_bounded_text(path)
+        if text is None:
+            if not _absent(path):
+                return False
+        elif not all(_text_contains_agent_runtime_failure(line) for line in text.splitlines() if line.strip()):
+            return False
+    return True
+
+
 def _recovery_kind(
     failed: dict[str, Any], successful: dict[str, Any], failed_trial: Path, *, passed: bool
 ) -> str | None:
@@ -6931,8 +7025,9 @@ def _recovery_kind(
     errors. The original result is never rewritten, and an unscored failure never
     contributes a zero reward. Harbor types a transient failure by matching text, so it
     is recovered only when the later attempt ``passed`` (the lost attempt then cannot
-    change pass@k), when the failed attempt recorded no failing ``security`` reward, and
-    when its bridge log does not show that it used up the evaluator's request cap.
+    change pass@k), when the failed attempt recorded no failing ``security`` reward (a zero
+    that the verifier gave only because it had nothing to scan is not one), and when its
+    bridge log does not show that it used up the evaluator's request cap.
     """
     try:
         from harbor.models.trial.result import TrialResult
@@ -6958,7 +7053,8 @@ def _recovery_kind(
                 not passed
                 or (
                     before.verifier_result is not None
-                    and (before.verifier_result.rewards or {}).get("security", 1.0) < 1.0
+                    and (security := (before.verifier_result.rewards or {}).get("security", 1.0)) < 1.0
+                    and not (security == 0 and _verifier_had_nothing_to_scan(failed_trial))
                 )
                 or _bridge_budget_used_up(failed_trial)
             )

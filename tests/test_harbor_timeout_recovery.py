@@ -5,9 +5,12 @@
 from __future__ import annotations
 
 import copy
+import errno
 import itertools
 import json
 import re
+import shutil
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -19,6 +22,7 @@ pytest.importorskip("harbor")
 from harbor.agents.installed import base as harbor_agent_base
 from harbor.models.job.result import JobResult, JobStats
 from harbor.models.trial.result import TrialResult
+from tests.conftest import load_harbor_eval_template
 
 from skillevaluator.evaluation.tier3_report import (
     _compact_agent_conditions,
@@ -26,11 +30,14 @@ from skillevaluator.evaluation.tier3_report import (
     render_agent_eval_html_report,
 )
 from skillevaluator.reporting import HTMLReporter
+from skillevaluator.tier3.eval_core import log_converters
 from skillevaluator.tier3.harbor.collector import (
     _TRANSIENT_RECOVERY_TYPES,
+    _VERIFIER_NO_TRAJECTORY_ERROR,
     _pass_summary,
     _recovery_kind,
     _shared_metric_scorer,
+    _verifier_had_nothing_to_scan,
     collect_harbor_results,
     harbor_timeout_job_recovered,
 )
@@ -316,9 +323,9 @@ def write_agent_log(job: Path, name: str, text: str) -> None:
 # What an agent logs when the provider fails its call: Claude Code's result line, and plain text.
 RATE_LIMIT_RESULT = '{"type":"result","is_error":true,"result":"API Error: 429 {\\"type\\":\\"rate_limit_error\\"}"}'
 REQUEST_CAP = "status=429 path=/v1/responses error=request_budget_exhausted\n"
-# The last column says whether the arm still fails: a timeout is not a provider error, a credential or
-# model reason is not excused by a later score, and a trial that used up the evaluator's request cap
-# (which Harbor also types as a rate limit) is not recovered at all.
+# The last column says whether the arm still fails: a timeout is not a provider error, a credential,
+# model, quota or billing reason is not excused by a later score, and a trial that used up the evaluator's
+# request cap (which Harbor also types as a rate limit) is not recovered at all.
 PROVIDER_ERROR_LOGS = [
     ("ApiRateLimitError", "claude-code.txt", RATE_LIMIT_RESULT, "API Error: 429", False),
     ("ApiOverloadedError", "opencode.txt", "API Error: 529 overloaded", "API Error: 529", False),
@@ -341,6 +348,56 @@ PROVIDER_ERROR_LOGS = [
     ("ApiRateLimitError", "opencode.txt", "model_not_found: no such model", "model_not_found", True),
     ("ApiRateLimitError", "nvidia-build-bridge.log", REQUEST_CAP, "ApiRateLimitError:", True),
     ("AgentTimeoutError", "nvidia-build-bridge.log", REQUEST_CAP, "AgentTimeoutError:", False),
+]
+
+
+def rate_limited(text: str, reason: str, fails: bool, row: str):
+    """A row for a failed attempt that Harbor typed as a rate limit, whose OpenCode log reads ``text``."""
+    return pytest.param("ApiRateLimitError", "opencode.txt", text, reason, fails, id=row)
+
+
+def error_event(**fields) -> str:
+    return json.dumps({"type": "error", **fields})
+
+
+PROVIDER_ERROR_LOGS += [
+    rate_limited("API Error: 402 billing", "API Error: 402", True, "status-402"),
+    rate_limited("API Error: 404 route", "API Error: 404", True, "status-404"),
+    rate_limited("API Error: 405 route", "API Error: 405", True, "status-405"),
+    rate_limited("API Error: invalid api key", "API Error: invalid", True, "invalid-api-key-spaced"),
+    rate_limited("API Error: model not found", "API Error: model", True, "model-not-found-spaced"),
+    rate_limited("API Error: 429 insufficient_quota", "API Error: 429", True, "insufficient_quota"),
+    rate_limited("API Error: 429 insufficient quota", "API Error: 429", True, "insufficient-quota-spaced"),
+    rate_limited("API Error: 429 exceeded your current quota", "API Error: 429", True, "current-quota"),
+    rate_limited("API Error: 400 credit balance is too low", "API Error: 400", True, "credit-balance"),
+    rate_limited("API Error: 429 Payment Required", "API Error: 429", True, "payment-required"),
+    # Google APIs and gRPC raise this status name for per-minute limits as well as for exhausted quotas.
+    rate_limited("ResourceExhausted: per-minute limit", "ResourceExhausted:", False, "resource-exhausted"),
+    # Every line is read: a rate limit on the first line does not hide a lasting cause on a later one.
+    rate_limited(
+        "API Error: 429 rate limit exceeded\nAuthenticationError: rejected", "Authentication", True, "later-line"
+    ),
+    rate_limited(
+        error_event(error="API Error: 429 rate limit exceeded") + "\n" + error_event(error="AuthenticationError: no"),
+        "AuthenticationError",
+        True,
+        "later-error-event",
+    ),
+    # A number outside the failure text is not a status. One inside it fails closed.
+    rate_limited(
+        error_event(duration_ms=401, error="API Error: 429 rate limit exceeded"),
+        "API Error: 429",
+        False,
+        "401-ms-before-the-marker",
+    ),
+    rate_limited(
+        error_event(error="API Error: 429 rate limit exceeded", duration_ms=401),
+        "API Error: 429",
+        False,
+        "401-ms-after-the-marker",
+    ),
+    rate_limited("took 401 ms. API Error: 429 rate limit", "API Error: 429", False, "plain-401-before-the-marker"),
+    rate_limited("API Error: 429 rate limit; took 401 ms", "API Error: 429", True, "plain-401-after-the-marker"),
 ]
 
 
@@ -369,6 +426,16 @@ def test_agent_log_with_the_provider_error_keeps_only_a_recovered_timeout_failin
     [history] = agent["recovered_trial_failures"]["with_skill"]
     assert history["reason"].startswith(f"{error_type}: ")
     assert reason not in render_result(result)
+
+
+def test_a_lasting_cause_in_a_later_agent_log_keeps_the_arm_failed(tmp_path):
+    failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError")
+    passed = native_attempt(tmp_path / "attempts", 2)
+    write_agent_log(failed, "claude-code.txt", "API Error: 429 rate limit exceeded")
+    write_agent_log(failed, "opencode.txt", "AuthenticationError: credentials rejected")
+    result = collect(tmp_path, failed, passed)
+    [runtime] = result["agents"]["opencode"]["agent_runtime_failures"]["with_skill"]
+    assert runtime["reason"].startswith("AuthenticationError") and result["execution_status"] == "failed"
 
 
 def test_recovered_transient_failure_does_not_hide_another_attempts_provider_error(tmp_path):
@@ -428,22 +495,33 @@ def test_unscored_retry_cannot_recover_timeout(
     assert (condition["execution_status"] == "succeeded") is recovered
 
 
+def record_verifier_result(job: Path, rewards: dict[str, float], sidecar: dict | None = None) -> Path:
+    """Give the failed attempt of a job the verifier result Harbor may record after a failure; return its trial.
+
+    ``sidecar`` is written as the trial's ``verifier/skill_evaluator_reward.json``.
+    """
+    path = next(job.glob("*/result.json"))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["verifier_result"] = {"rewards": rewards}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    # Build canonical job statistics from the unchanged exception-bearing trial.
+    result = TrialResult.model_validate(payload)
+    job_result = JobResult.model_validate_json((job / "result.json").read_text(encoding="utf-8"))
+    job_result.stats = JobStats.from_trial_results([result], n_total_trials=1)
+    (job / "result.json").write_text(job_result.model_dump_json(), encoding="utf-8")
+    if sidecar is not None:
+        (path.parent / "verifier").mkdir(exist_ok=True)
+        (path.parent / "verifier" / "skill_evaluator_reward.json").write_text(json.dumps(sidecar), encoding="utf-8")
+    return path.parent
+
+
 @pytest.mark.parametrize("security", [None, 0.0, 1.0], ids=["no-security-reward", "security-0", "security-1"])
 @pytest.mark.parametrize("error_type", RECOVERABLE_ERRORS)
 def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path, error_type, security):
     failed = native_attempt(tmp_path / "attempts", 1, error_type=error_type)
     passed = native_attempt(tmp_path / "attempts", 2)
     # Harbor may run the verifier after the deadline. Its reward is not a completed attempt.
-    path = next(failed.glob("*/result.json"))
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["verifier_result"] = {"rewards": {"reward": 0.0} | ({} if security is None else {"security": security})}
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    # Build canonical job statistics from the unchanged exception-bearing trial.
-    result = TrialResult.model_validate(payload)
-    job_path = failed / "result.json"
-    job = JobResult.model_validate_json(job_path.read_text(encoding="utf-8"))
-    job.stats = JobStats.from_trial_results([result], n_total_trials=1)
-    job_path.write_text(job.model_dump_json(), encoding="utf-8")
+    record_verifier_result(failed, {"reward": 0.0} | ({} if security is None else {"security": security}))
     data = collect(tmp_path, failed, passed)
     # The security scan reads what the attempt already did, so a failing security reward of a
     # transient failure keeps it out of recovery (as for a scored attempt, where it keeps the case
@@ -455,6 +533,141 @@ def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path, error_ty
     assert data["scored_attempts"] == 1
     # The runner asks the same question of the same trials, so it agrees with the collector.
     assert harbor_timeout_job_recovered(failed, passed, passed=True) is not refused
+
+
+# What OpenCode streams when the provider fails the first model call: only its error event, for which
+# Harbor's OpenCode adapter writes no trajectory.json.
+OPENCODE_ERROR_ONLY = json.dumps(
+    {
+        "type": "error",
+        "timestamp": 1,
+        "sessionID": "ses_1",
+        "error": {"name": "APIError", "data": {"message": "Rate limit exceeded", "statusCode": 429}},
+    }
+)
+TOOL_CALL = "terminal: rm -rf /tmp/scratch"
+SCANNED_TRAJECTORY = json.dumps({"steps": [{"step_id": 1, "source": "agent", "message": "ran the task"}]})
+CODEX_COMMAND_NEVER_COMPLETED = json.dumps(
+    {
+        "type": "item.started",
+        "item": {"id": "i1", "type": "command_execution", "command": "ls", "status": "in_progress"},
+    }
+)
+HOOK_CENSUS_LINE = json.dumps({"hook_id": "h1", "event": "SessionStart", "exit_code": 0, "duration_ms": 12})
+DIRECTORY = object()  # a path that is a directory
+HERMES_AND_PI_LOGS = ("hermes-session.jsonl", "hermes.txt", "pi.txt")
+# The verifier reads only the five logs it converts, in agent/. A failing security reward is the default for
+# a trial it found nothing to scan in, which a later pass recovers; any other failing reward is a finding.
+# Each row: updates to the reward.json and skill_evaluator_reward.json the verifier wrote (None removes a
+# key), files added to the trial beside an OpenCode log of only the error event, and whether it recovers.
+NOTHING_TO_SCAN = [
+    pytest.param({}, {}, {}, True, id="provider-error-only"),
+    pytest.param({}, {}, {"agent/trajectory.json": '{"steps": []}'}, True, id="trajectory-without-steps"),
+    pytest.param({}, {}, {"agent/hermes.txt": ""}, True, id="empty-hermes-log"),
+    pytest.param(
+        {}, {}, {"agent/hermes.txt": "API Error: 529 slow\n\nAPI Error: 429 slow\n"}, True, id="failure-lines"
+    ),
+    pytest.param({}, {"security": 0.0}, {}, True, id="float-security-0"),
+    pytest.param({}, {}, {"agent/skilleval-hook-census.jsonl": HOOK_CENSUS_LINE}, True, id="hook-census"),
+    # The converter skips a command that never completed, so the verifier found nothing: an accepted limit.
+    pytest.param({}, {}, {"agent/codex.txt": CODEX_COMMAND_NEVER_COMPLETED}, True, id="codex-unfinished-command"),
+    pytest.param({}, {"error": None}, {"agent/trajectory.json": SCANNED_TRAJECTORY}, False, id="finding"),
+    pytest.param({}, {"error": "Judge evaluation failed"}, {}, False, id="other-error"),
+    pytest.param({}, {"security": 0.5}, {}, False, id="sidecar-security-above-0"),
+    pytest.param({"security": 0.5}, {}, {}, False, id="reward-security-above-0"),
+    pytest.param({}, {"security": False}, {}, False, id="boolean-security"),
+    pytest.param({}, {"security": None}, {}, False, id="no-security"),
+    pytest.param({}, {}, {"verifier/skill_evaluator_reward.json": "[]"}, False, id="sidecar-not-an-object"),
+    pytest.param({}, {}, {"agent/trajectory.json": SCANNED_TRAJECTORY}, False, id="trajectory-with-steps"),
+    pytest.param({}, {}, {"trajectory.json": SCANNED_TRAJECTORY}, False, id="root-trajectory-with-steps"),
+    pytest.param({}, {}, {"agent/trajectory.json": "{"}, False, id="unparseable-trajectory"),
+    pytest.param({}, {}, {"trajectory.json": DIRECTORY}, False, id="root-trajectory-is-a-directory"),
+    pytest.param(
+        {}, {}, {"agent/hermes.txt": "Hermes starting\nAPI Error: 429 slow\n"}, False, id="line-without-a-marker"
+    ),
+    pytest.param({}, {}, {"agent/hermes.txt": DIRECTORY}, False, id="log-is-a-directory"),
+    *(pytest.param({}, {}, {f"agent/{name}": TOOL_CALL}, False, id=f"agent-{name}") for name in HERMES_AND_PI_LOGS),
+    *(
+        pytest.param({}, {}, {name: TOOL_CALL}, False, id=f"root-{name}")
+        for name in (*HERMES_AND_PI_LOGS, "claude-code.txt", "codex.txt", "opencode.txt")
+    ),
+]
+
+
+@pytest.mark.parametrize("arm", ["with", "without"])
+@pytest.mark.parametrize(("reward", "sidecar", "files", "recovered"), NOTHING_TO_SCAN)
+def test_failing_security_reward_recovers_only_when_the_verifier_had_nothing_to_scan(
+    tmp_path, arm, reward, sidecar, files, recovered
+):
+    files = {"agent/opencode.txt": OPENCODE_ERROR_ONLY} | files
+    # Run the real verifier on the logs it can see, with its converters beside it as in a task bundle.
+    converters, agent_dir, verifier_dir, tests_dir = (tmp_path / name for name in ("converters", "agent", "v", "tests"))
+    for directory in (converters, agent_dir, verifier_dir, tests_dir):
+        directory.mkdir()
+    shutil.copy(log_converters.__file__, converters)
+    for name, text in files.items():
+        if name.startswith("agent/") and name.endswith((".txt", ".jsonl")) and text is not DIRECTORY:
+            (tmp_path / name).write_text(text, encoding="utf-8")
+    entry = {"id": "case-a", "question": "Say hello", "ground_truth": "hello", "expected_behavior": ["Greets"]}
+    (tests_dir / "entry.json").write_text(json.dumps(entry), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(converters))
+        patch.setitem(sys.modules, "log_converters", None)  # undone with the patch, with the import below
+        patch.delitem(sys.modules, "log_converters")
+        module = load_harbor_eval_template(f"harbor_eval_{arm}_{tmp_path.name}")
+        assert module.load_trajectory_with_fallback.__module__ == "log_converters"
+        module.VERIFIER_DIR, module.ATIF_PATH, module.ENTRY_PATH = (
+            verifier_dir,
+            agent_dir / "trajectory.json",
+            tests_dir / "entry.json",
+        )
+        module.REWARD_JSON, module.REWARD_TXT = verifier_dir / "reward.json", verifier_dir / "reward.txt"
+        module.SKILL_EVALUATOR_REWARD_JSON = verifier_dir / "skill_evaluator_reward.json"
+        module.main()
+    rewards = json.loads(module.REWARD_JSON.read_text(encoding="utf-8"))
+    record = json.loads(module.SKILL_EVALUATOR_REWARD_JSON.read_text(encoding="utf-8"))
+    # No trajectory fails every metric, security included, and the sidecar says why.
+    assert rewards["security"] == 0.0 and record["error"] == _VERIFIER_NO_TRAJECTORY_ERROR
+    failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError", arm=arm)
+    passed = native_attempt(tmp_path / "attempts", 2, arm=arm)
+    update = lambda base, changes: {k: v for k, v in (base | changes).items() if v is not None}  # noqa: E731
+    trial = record_verifier_result(failed, update(rewards, reward), update(record, sidecar))
+    for name, content in files.items():
+        (trial / name).parent.mkdir(exist_ok=True)
+        if content is DIRECTORY:
+            (trial / name).mkdir()
+        else:
+            (trial / name).write_text(content, encoding="utf-8")
+    assert harbor_timeout_job_recovered(failed, passed, passed=True) is recovered
+    condition = collect(tmp_path, failed, passed, arm=arm)["agents"]["opencode"]["conditions"][f"{arm}_skill"]
+    assert (condition["execution_status"] == "succeeded") is recovered, condition["execution_errors"]
+
+
+@pytest.mark.parametrize("how", ["denied", "dangling-link"])
+@pytest.mark.parametrize("name", ["agent/hermes.txt", "agent/trajectory.json"])
+def test_nothing_to_scan_fails_closed_for_a_path_that_cannot_be_examined(tmp_path, monkeypatch, name, how):
+    (tmp_path / "verifier").mkdir()
+    sidecar = {"error": _VERIFIER_NO_TRAJECTORY_ERROR, "security": 0}
+    (tmp_path / "verifier" / "skill_evaluator_reward.json").write_text(json.dumps(sidecar), encoding="utf-8")
+    assert _verifier_had_nothing_to_scan(tmp_path) is True
+    path = tmp_path / name
+    if how == "dangling-link":
+        path.parent.mkdir()
+        try:
+            path.symlink_to(path.parent / "missing-target")
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    else:
+        # A directory without permission reads as a missing file to a plain existence check.
+        lstat = Path.lstat
+
+        def deny(self):
+            if self == path:
+                raise PermissionError(errno.EACCES, "denied")
+            return lstat(self)
+
+        monkeypatch.setattr(Path, "lstat", deny)
+    assert _verifier_had_nothing_to_scan(tmp_path) is False
 
 
 def launch_after_failed_attempt(

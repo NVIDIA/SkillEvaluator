@@ -120,6 +120,8 @@ from skillevaluator.tier3.harbor.adapter import (
 from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle, RetentionOutcome
 from skillevaluator.tier3.harbor.collector import (
     TRUNCATED_AGGREGATE_ATTEMPT_PREFIX,
+    _exact_artifact_values,
+    _mask_exact_values,
     _score_definition_for_policy,
     collect_harbor_results,
     harbor_job_passed,
@@ -6451,7 +6453,8 @@ def _run_harbor_eval_impl(
 
     def _persist_pre_execution_failure(errors: list[str]) -> dict[str, Any]:
         """Retain redacted probe provenance for failures after run reservation."""
-        published_errors, error_total = _published_execution_errors(errors)
+        masked_errors = _mask_exact_values(errors, _exact_artifact_values(runtime_secret_values))
+        published_errors, error_total = _published_execution_errors(masked_errors)
         failed_result: dict[str, Any] = {
             "skill_name": publication_name,
             "execution_status": "failed",
@@ -7113,6 +7116,8 @@ def _run_harbor_eval_impl(
         _emit_run_finished("failed", "agent execution failed")
         raise unexpected_worker_error
 
+    # The launch errors join the result after the collector returns, so they are masked here with the set it uses.
+    errors = _mask_exact_values(errors, _exact_artifact_values(runtime_secret_values))
     reporter.emit(ProgressEvent(stage="collection", state="running"))
     try:
         results = collect_harbor_results(

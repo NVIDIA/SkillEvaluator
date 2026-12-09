@@ -1056,7 +1056,13 @@ def run_nemo_gym_eval(
     runtime_values, _runtime_errors = _resolve_runtime_env(harbor_config.get("runtime_env"), env_mode=env_mode)
     # As on Harbor: credentials plus every configured runtime_env value, which may be an allowlisted secret.
     # Short values are flags such as "on"; redacting them would corrupt ordinary words in gym.log.
-    runtime_secret_values = {value for value in runtime_values.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    # It also holds every value the collector masks (a variable approved by name counts even when no entry passes
+    # it or an entry wraps it), so no text this runner writes keeps one that the collected copies mask.
+    runtime_secret_values = {
+        value
+        for value in (*runtime_values.values(), *_collector_secret_values(runtime_values, judge_process_env))
+        if len(value) >= MIN_EXACT_SECRET_CHARS
+    }
     reporter.set_secret_values(secret_values_from_environment(judge_process_env) | runtime_secret_values)
     agent_runtime_env = {name: f"${{{name}}}" for name in runtime_values}
 
@@ -1213,8 +1219,9 @@ def run_nemo_gym_eval(
         # arms that finished are still collected, so the failed run keeps their scores.
         cleanup_error: GymCleanupError | None = None
         # What the collector masks in the copies it persists, over every arm (the policy credential can differ per
-        # launch). It is the rule a Harbor run uses, not the broader per-arm ``secrets`` that gym.log, the job text and
-        # the progress display use, so an ordinary runtime_env value cannot rewrite an identifier in reward.json.
+        # launch). It is the rule a Harbor run uses, not the broader per-arm ``secrets`` that gym.log, the job text,
+        # the launch errors and the progress display use, so an ordinary runtime_env value cannot rewrite an
+        # identifier in reward.json. Each arm's ``secrets`` holds the whole set of the arms before it.
         collected_secret_values: set[str] = set()
         for agent in agents:
             reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail="NeMo Gym"))
@@ -1227,6 +1234,8 @@ def run_nemo_gym_eval(
                 arm_errors: list[str] = []
                 launch_env: dict[str, str] = {}
                 secrets = secret_values_from_environment(judge_process_env) | runtime_secret_values
+                # The credential of an earlier launch is in the set, and a short value stays out, as above.
+                secrets |= {value for value in collected_secret_values if len(value) >= MIN_EXACT_SECRET_CHARS}
                 rollouts_path = gym_root / f"{agent}-{arm}" / "rollouts.jsonl"
                 log_path = rollouts_path.with_name("gym.log")
                 if cleanup_error is not None:

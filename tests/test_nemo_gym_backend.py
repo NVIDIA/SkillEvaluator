@@ -2229,6 +2229,89 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
     assert all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
 
 
+def test_gym_run_masks_approved_values_in_the_failure_text_of_a_failed_rollout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skillevaluator.tier3.nemo_gym import runner
+
+    config = 'schema_version: 1\nharbor:\n  runtime_env:\n    SERVICE_KEY: "Bearer ${SERVICE_KEY}"\n'
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    wrapped, shell_only = "svc-key-aaaabbbb-7777", "shell-key-aaaabbbb-6666"
+    launch_tokens = ["tok-arm1-aaaabbbbcccc", "tok-arm2-aaaabbbbcccc"]  # the provider token of each launch
+    values = [wrapped, shell_only, *launch_tokens]
+    tokens = iter(launch_tokens)
+    approved = "SERVICE_KEY,SHELL_APPROVED_KEY,SERVICE_MODE"  # names, which stay readable
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", approved)
+    # The entry wraps SERVICE_KEY as "Bearer <value>", so its bare value is no entry; SHELL_APPROVED_KEY is in none.
+    monkeypatch.setenv("SERVICE_KEY", wrapped)
+    monkeypatch.setenv("SHELL_APPROVED_KEY", shell_only)
+    monkeypatch.setenv("SERVICE_MODE", "on")  # approved too, but a flag: too short to mask in text
+
+    def refresh(credentials, *, policy_uses_provider_key, timeout_s):
+        return {**credentials, "OPENAI_API_KEY": next(tokens)}, timeout_s  # a token minted for each launch
+
+    monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
+    failure = f"{approved} approved; request failed with {wrapped} and {shell_only}; mode on"
+    real_run_gym = runner._run_gym
+    kept: dict[Path, str] = {}  # what Gym writes in its own folder, which the run leaves as it was written
+    launched: list[str] = []  # the token of each launch, in order
+
+    def replay(command, *, cwd, **kwargs):
+        # The failure quotes the token of this launch and of each earlier one. Gym prints it, and the runner writes
+        # it to gym.log through its own redactor.
+        launched.append(kwargs["env"]["OPENAI_API_KEY"])
+        text = failure + "".join(f"; launch token {token}" for token in launched)
+        real_run_gym([sys.executable, "-c", f"print({text!r})"], cwd=cwd, **kwargs)
+        # No rollout comes back, and Gym records why in the failures file beside the rollouts.
+        output = Path(command[command.index("--output") + 1])
+        tasks = sorted(path.name for path in Path(command[3]).iterdir() if (path / "task.toml").is_file())
+        kept[output] = ""
+        kept[output.with_name("rollouts_failures.jsonl")] = "".join(
+            json.dumps({"_ng_task_id": {"taskset": Path(command[3]).name, "task_id": task}, "error": text}) + "\n"
+            for task in tasks
+        )
+        for path in (output, output.with_name("rollouts_failures.jsonl")):
+            path.write_text(kept[path], encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "_run_gym", replay)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    run_dir = Path(result["run_dir"])
+
+    # Every file the run publishes, gym.log included, and the returned result hold none of the values.
+    suffixes = {".json", ".txt", ".log", ".html", ".md"}
+    published = [
+        path
+        for path in run_dir.rglob("*")
+        if path.is_file()
+        and path.suffix in suffixes
+        and ("_nemo-gym" not in path.relative_to(run_dir).parts or path.name == "gym.log")
+    ]
+    published_texts = {str(path.relative_to(run_dir)): path.read_text(encoding="utf-8") for path in published}
+    published_texts["returned result"] = json.dumps(result, default=str)
+    names = {Path(name).name for name in published_texts}
+    assert {"result.json", "report.html", "failure.json", "summary.json", "gym.log"} <= names
+    leaked = [name for name, text in published_texts.items() if any(value in text for value in values)]
+    assert leaked == []
+    # The approved names stay readable where the failure is shown: in gym.log and in the result's execution errors.
+    shown = f"{approved} approved; request failed with "
+    gym_logs = sorted(run_dir.glob("_nemo-gym/*/gym.log"))
+    assert len(gym_logs) == 2
+    for log, markers in zip(gym_logs, (3, 4), strict=True):  # the values, and one token per launch so far
+        first_line = log.read_text(encoding="utf-8").splitlines()[0]
+        assert first_line.startswith(shown) and first_line.count("<redact") == markers, first_line
+        assert "; mode on; launch token " in first_line, first_line
+    assert result["execution_status"] == "failed"
+    launch_errors = [error for error in result["execution_errors"] if error.startswith("codex ")]
+    assert launch_errors == [
+        f"codex {arm}-skill: NeMo Gym returned 0/1 rollouts for case calc-001: {shown}<redacted> and <redacted>; mode on"
+        + "; launch token <redacted>" * count
+        for arm, count in (("with", 1), ("without", 2))
+    ]
+    # Gym's own folder keeps the failures as Gym wrote them.
+    assert len(kept) == 4 and all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
+
+
 @pytest.mark.parametrize("multiline", [False, True])
 def test_published_turn_diagnostics_mask_configured_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multiline: bool

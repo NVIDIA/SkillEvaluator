@@ -1437,6 +1437,93 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     }
 
 
+@pytest.mark.parametrize(
+    ("stage", "error_prefix", "files"),
+    [
+        ("launch", "opencode with-skill Harbor run failed: ", {"result.json", "report.html"}),
+        ("runtime preflight", "opencode runtime preflight failed: ", {"result.json"}),
+    ],
+)
+def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    stage: str,
+    error_prefix: str,
+    files: set[str],
+) -> None:
+    skill = tmp_path / "demo"
+    (skill / "evals").mkdir(parents=True)
+    (skill / "evals" / "evals.json").write_text("[]\n", encoding="utf-8")
+    wrapped, shell_only = "svc-key-aaaabbbb-7777", "shell-key-aaaabbbb-6666"
+    approved = "SERVICE_KEY,SHELL_APPROVED_KEY"  # names, not credentials
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", approved)
+    # The entry wraps SERVICE_KEY as "Bearer <value>", so its bare value is no entry; SHELL_APPROVED_KEY is in none.
+    monkeypatch.setenv("SERVICE_KEY", wrapped)
+    monkeypatch.setenv("SHELL_APPROVED_KEY", shell_only)
+    runtime_env = {"SERVICE_KEY": "Bearer ${SERVICE_KEY}"}
+    config = {"harbor": {"task_source": "evals_json", "runtime_env": runtime_env}}
+
+    def emit_tasks(_skill_path, tasks_dir, **_kwargs):
+        task = tasks_dir / "case-001"
+        task.mkdir(parents=True)
+        return [task]
+
+    # Harbor's output quotes both values, in the launch and in the runtime preflight.
+    failure = f"{approved} approved; request failed with {wrapped} and {shell_only}"
+    monkeypatch.setattr(runner, "resolve_llm_provider", _provider)
+    monkeypatch.setattr(runner, "load_evals_config", lambda _path: (config, None))
+    monkeypatch.setattr(runner, "find_evals_file", lambda _path: skill / "evals" / "evals.json")
+    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(runner, "generate_harbor_tasks", emit_tasks)
+    # The launcher builds its error from the tail of Harbor's output, masked with the values of its own environment.
+    monkeypatch.setattr(
+        runner,
+        "_run_bounded_harbor_process",
+        lambda *_args, **_kwargs: runner._BoundedHarborProcessResult(1, failure, False),
+    )
+    monkeypatch.setattr(
+        runtime_preflight,
+        "run_agent_runtime_preflight",
+        lambda *, agent, model, **_kwargs: runtime_preflight.PreflightResult(False, agent, model, failure, "job"),
+    )
+    monkeypatch.setattr(
+        runtime_preflight,
+        "probe_model",
+        lambda selected_provider: runtime_preflight.ModelProbeResult(
+            True, selected_provider.provider, selected_provider.model, "available"
+        ),
+    )
+    result = runner.run_harbor_eval(
+        skill,
+        ["opencode"],
+        skip_baseline=True,
+        n_attempts=1,
+        n_concurrent=1,
+        max_agents=1,
+        output_dir=tmp_path / "results",
+        env_mode="docker",
+        agent_runtime_preflight=stage == "runtime preflight",
+    )
+
+    run_dir = Path(result["run_dir"])
+    assert result["execution_status"] == "failed"
+    # Every file the run writes, and the returned result, hold neither value.
+    texts = {
+        str(path.relative_to(run_dir)): path.read_text(encoding="utf-8")
+        for path in run_dir.rglob("*")
+        if path.is_file() and path.suffix in {".json", ".html", ".md", ".txt", ".log"}
+    }
+    texts["returned result"] = json.dumps(result, default=str)
+    assert files <= {Path(name).name for name in texts}
+    assert [name for name, text in texts.items() if wrapped in text or shell_only in text] == []
+    # The error that the result lists keeps its text, and each masked value reads as the marker.
+    (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
+    assert error.startswith(error_prefix) and " approved; request failed with " in error
+    assert error.count("<redact") >= 2
+    persisted = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert persisted["execution_errors"] == result["execution_errors"]
+
+
 @pytest.mark.parametrize("grading_mode", ["default", "default_plus_custom"])
 @pytest.mark.parametrize(
     "judge_alias",

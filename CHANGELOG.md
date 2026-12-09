@@ -118,6 +118,14 @@ All notable changes to SkillEvaluator are documented in this file.
   complete. While a CRITICAL finding remains, compare reports from each skill
   scanned on its own, or from `validate` on the folder, which writes one
   report per member.
+- In a folder report, a finding of a member that fails now records the
+  member's folder as `metadata.collection_skill_path`, as a passing member's
+  advisory finding already did, and `occurrence_id` includes that path when a
+  finding records it. The `occurrence_id` of every folder-report finding that
+  records the path, from a failing or a passing member, therefore changes once
+  from earlier reports; `finding_id` does not. `report-diff` pairs them
+  across the change, but a tool that stores occurrence IDs from earlier folder
+  reports will see these locations as new.
 
 - The Tier 3 feedback chat marks its instructions and run evidence for
   Anthropic prompt caching on the native endpoint. When the repeated text

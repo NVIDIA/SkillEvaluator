@@ -296,6 +296,16 @@ All notable changes to SkillEvaluator are documented in this file.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit
   and GitHub annotations now point to the correct file and line when a name
   consists only of whitespace.
+- A policy overlay that lowers one Bandit finding, such as
+  `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
+  blocking Bandit findings of that check into warnings. A MEDIUM finding with
+  MEDIUM or HIGH confidence, such as `B307` for `eval()`, fails the check, but
+  once an overlay changed any finding of the check it became a warning and the
+  run passed, also when the changed finding came from another skill of a
+  folder whose skills are checked together. Lowering that finding itself to `low` still
+  makes it advisory. Each Bandit finding records Bandit's confidence as
+  `bandit_confidence` in its metadata, and a MEDIUM finding that fails the
+  check also records `fail_on_medium: true`.
 
 ## 1.4.0 - 2026-12-02
 

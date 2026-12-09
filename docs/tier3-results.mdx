@@ -1368,8 +1368,10 @@ A word that the security-finding scan limit cuts in
 half is replaced with `<truncated>`, keeping a URL's scheme and host. The
 evidence is then cut to 500 characters, or 300 for prompt and response text.
 
-`token_efficiency` is a standalone report signal, not a dimension source. It
-never changes a dimension score or the overall verdict.
+`token_efficiency` is a standalone statistic, not a dimension source. It never
+changes a dimension score or the overall verdict, and no report prints it; the
+[Metrics Reference](/skills/skillevaluator/metrics-reference#token_efficiency-report-only)
+says where it is written.
 
 The report's **Measured Agent Resources** table separately compares prompt plus
 completion tokens and Harbor's measured agent execution seconds. Cache tokens

@@ -215,7 +215,7 @@ execution environments are covered in
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` | `4000` characters | Maximum length of the verbatim `SKILL.md` section in LLM generation prompts for `create-eval-dataset` and autopilot. The excerpt starts at the beginning of the file and includes frontmatter. The prompt includes the parsed skill name and description separately. A longer file is cut at the budget, and the command prints the characters used and the total. Set a whole number from `1` to `1000000`; an empty value counts as unset, and any other value stops LLM generation with an error instead of using the default. Template generation (`--no-llm`) and trajectory refinement do not read it. See [SKILL.md prompt budget](/skills/skillevaluator/eval-datasets#skillmd-prompt-budget). |
+| `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` | `4000` characters | Maximum length of the verbatim `SKILL.md` section in LLM generation prompts for `create-eval-dataset` and autopilot. The excerpt starts at the beginning of the file and includes frontmatter. The prompt includes the parsed skill name and description separately, and the budget does not shorten them. A longer file is cut at the budget, and the command prints the characters used and the total. Set a whole number from `1` to `1000000`; an empty value counts as unset, and any other value stops LLM generation with an error instead of using the default. Template generation (`--no-llm`) and trajectory refinement do not read it. See [SKILL.md prompt budget](/skills/skillevaluator/eval-datasets#skillmd-prompt-budget). |
 
 ### Output-pattern check limits
 

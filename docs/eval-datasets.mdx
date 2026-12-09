@@ -553,11 +553,12 @@ supported negative heading (see below).
 
 ### SKILL.md prompt budget
 
-LLM generation includes a verbatim `SKILL.md` section in its prompt. By
-default, the section contains the first 4,000 characters of the file,
-including frontmatter. The prompt also includes the parsed skill name and
-description separately. With the default budget, later sections such as
-examples, edge cases or "when not to use" may be outside the excerpt.
+LLM generation includes a verbatim `SKILL.md` section in its prompt. The
+budget caps that section and nothing else. By default, the section contains
+the first 4,000 characters of the file, including frontmatter. The prompt also
+includes the parsed skill name and description separately, in full, whatever
+the budget. With the default budget, later sections such as examples, edge
+cases or "when not to use" may be outside the excerpt.
 [Tier 1](/skills/skillevaluator/tier1-reference) recommends keeping `SKILL.md`
 within about 5,000 tokens, roughly 20,000 characters, so a skill near that
 size is cut to about its first fifth by default.
@@ -578,7 +579,8 @@ request fails and generation falls back to templates, the record leaves
 `skill_md_truncated` out. Trajectory refinement does not send `SKILL.md`, so
 the budget does not apply to it.
 
-Set `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` to send more or less of the file:
+Set `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` to put more or less of the file in
+that section:
 
 ```bash title="Send up to 20,000 characters of SKILL.md"
 SKILL_EVAL_DATASET_SKILL_MD_BUDGET=20000 skillevaluator create-eval-dataset ./my-skill --full --grounding skill

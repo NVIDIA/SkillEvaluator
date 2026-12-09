@@ -83,6 +83,22 @@ All notable changes to SkillEvaluator are documented in this file.
   schema now shows the provider's message instead of `HTTP 400: Bad Request`,
   and an "invalid model" or "model not found" answer moves it to the next
   configured fallback model, as it already did for a call without a schema.
+- Tier 3 masks the exact value of a run credential, even one that matches no
+  known key shape, in the files a run keeps: the trial copies, each arm's
+  `summary.json` and `result.json` (with the launch errors in
+  `execution_errors`), and so the reports built from them. A run credential has
+  eight or more characters and is the provider's API key, the value of a
+  variable named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, or, from a variable
+  passed to Harbor, a credential-named value or the credentials of a URL. It is
+  matched as written and in the forms JSON writes it in. A NeMo Gym run does the
+  same for the variables Gym receives. The text that Harbor's launcher and
+  preflight and the Gym runner write masks every value of four or more
+  characters that the run passes, so a value such as `true` erases words there.
+  Shorter values, placeholder keys in the collected copies, values escaped twice
+  and the paths that `result.json` records are not matched, and an unexpected
+  Harbor worker error is printed unmasked. See
+  [Masked run values](docs/reports.mdx#masked-run-values) for the exact list,
+  the lengths and the other limits.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

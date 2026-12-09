@@ -123,6 +123,7 @@ def _failed_trial(
     case: str,
     *,
     exception_type: str = "AgentTimeoutError",
+    message: str = TIMEOUT,
     output_tokens: int | None = 321,
     log: str | None = CLEAN_LOG,
     log_name: str = "opencode.txt",
@@ -134,10 +135,10 @@ def _failed_trial(
             name,
             case,
             agent_result={"n_output_tokens": output_tokens} if output_tokens is not None else None,
-            exception_info={"exception_type": exception_type, "exception_message": TIMEOUT},
+            exception_info={"exception_type": exception_type, "exception_message": message},
         ),
     )
-    (trial / "exception.txt").write_text(f"{exception_type}: {TIMEOUT}\n", encoding="utf-8")
+    (trial / "exception.txt").write_text(f"{exception_type}: {message}\n", encoding="utf-8")
     if log is not None:
         (trial / "agent").mkdir(parents=True, exist_ok=True)
         (trial / "agent" / log_name).write_text(log, encoding="utf-8")
@@ -237,10 +238,12 @@ def test_baseline_timeout_still_fails_the_agent_and_run_by_default(tmp_path: Pat
     assert "warnings" not in results
 
 
-def test_tolerated_agent_stays_scored_on_its_with_skill_arm(tmp_path: Path) -> None:
-    launch_errors = _two_agent_jobs(tmp_path / "jobs")
+@pytest.mark.parametrize("run_value", [None, "svc-live-aaaabbbbcccc-1111"], ids=["plain", "run-value-in-message"])
+def test_tolerated_agent_stays_scored_on_its_with_skill_arm(tmp_path: Path, run_value: str | None) -> None:
+    # A run value in the timeout message is masked in the failure rows and in the timeout check alike.
+    launch_errors = _two_agent_jobs(tmp_path / "jobs", **({"message": f"{TIMEOUT} ({run_value})"} if run_value else {}))
 
-    results = _collect(tmp_path, launch_errors)
+    results = _collect(tmp_path, launch_errors, **({"secret_values": {run_value}} if run_value else {}))
 
     opencode = results["agents"]["opencode"]
     assert results["execution_status"] == "succeeded"

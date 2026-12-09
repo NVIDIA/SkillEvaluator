@@ -104,6 +104,7 @@ from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_JUDGE_CONTROL_ENV_VARS,
     _VERIFIER_JUDGE_MODEL_ENV_VARS,
     _VERIFIER_RETRY_ENV_VARS,
+    McpSecurityPolicy,
     _native_entry_id,
     _native_verifier_build_contexts,
     _prevalidate_baseline_skill_candidates,
@@ -119,7 +120,10 @@ from skillevaluator.tier3.harbor.adapter import (
 from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle, RetentionOutcome
 from skillevaluator.tier3.harbor.collector import (
     TRUNCATED_AGGREGATE_ATTEMPT_PREFIX,
+    _exact_artifact_values,
+    _mask_exact_values,
     _score_definition_for_policy,
+    _with_json_forms,
     collect_harbor_results,
     harbor_job_passed,
     harbor_timeout_job_recovered,
@@ -2934,8 +2938,6 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
         return True
     if not is_sensitive_key(name):
         return False
-    from skillevaluator.tier3.harbor.adapter import McpSecurityPolicy
-
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
@@ -2979,6 +2981,37 @@ def _resolve_runtime_env(
         else:
             resolved[name] = value
     return resolved, errors
+
+
+def _credential_values(environment: Mapping[str, str], *, every_value: bool = False) -> set[str]:
+    """Return the credential values that ``environment`` holds, leaving out the allow-list variable.
+
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` holds the names of approved credentials, not a credential. Masking a name
+    would also stop the key-shape mask of ``NAME=value`` from matching, which leaves the value readable.
+    ``every_value`` adds every other value of four or more characters, as Harbor's launcher and preflight mask them.
+    """
+    held = {name: value for name, value in environment.items() if name != "SKILLEVALUATOR_ALLOWED_MCP_SECRETS"}
+    values = secret_values_from_environment(held)
+    if every_value:
+        values |= {value for value in held.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    return values
+
+
+def _collector_secret_values(configured_runtime_env: Mapping[str, str], *environments: Mapping[str, str]) -> set[str]:
+    """Return the run values that the collector masks in the copies it persists.
+
+    These are the values of the variables that the operator approved by name in
+    ``SKILLEVALUATOR_ALLOWED_MCP_SECRETS`` (as set in the host, so the bare credential counts when a runtime_env
+    entry wraps it in a template, and as a runtime_env entry), and what each of ``environments`` holds under a
+    credential name or as a URL with credentials.
+    """
+    approved_names = McpSecurityPolicy.from_environ().allowed_secrets
+    values = {os.environ[name] for name in approved_names if os.environ.get(name)}
+    values |= {value for name, value in configured_runtime_env.items() if name in approved_names}
+    values = {value for value in values if len(value) >= MIN_EXACT_SECRET_CHARS}  # a flag such as "on" is no credential
+    for environment in environments:
+        values |= _credential_values(environment)
+    return values
 
 
 def _selected_host_environment(names: set[str] | frozenset[str], source: Mapping[str, str]) -> dict[str, str]:
@@ -4316,8 +4349,7 @@ def _run_harbor(
     # Preserve the historical exact-value protection for every selected child
     # value, and additionally protect detached credential URI/proxy userinfo
     # (including percent-decoded and schemeless proxy components).
-    secret_values = {value for value in run_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
-    secret_values.update(secret_values_from_environment(run_env))
+    secret_values = _credential_values(run_env, every_value=True)
     command = build_harbor_run_command(
         dataset_path=dataset,
         agent=agent,
@@ -5996,7 +6028,8 @@ def _run_harbor_eval_impl(
         harbor_config.get("runtime_env"),
         env_mode=env_mode,
     )
-    reporter.set_secret_values(secret_values_from_environment(provider_env) | set(configured_runtime_env.values()))
+    runtime_values = {value for value in configured_runtime_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+    reporter.set_secret_values(secret_values_from_environment(provider_env) | runtime_values)
     reporter.emit(ProgressEvent(stage="model-resolution", state="complete", detail="agent models resolved"))
     reporter.start(
         Tier3RunPlan(
@@ -6094,8 +6127,8 @@ def _run_harbor_eval_impl(
     except (EnvironmentBackendError, ValueError) as exc:
         reporter.emit(ProgressEvent(stage="credential-validation", state="failed", detail=str(exc)))
         return {"error": [str(exc)]}
-    runtime_secret_values = set().union(
-        *(secret_values_from_environment(plan.subprocess_env) for plan in runtime_plans.values())
+    runtime_secret_values = _collector_secret_values(
+        configured_runtime_env, *(plan.subprocess_env for plan in runtime_plans.values())
     )
 
     # Probe each exact agent route before reserving output space, building images,
@@ -6173,7 +6206,7 @@ def _run_harbor_eval_impl(
     runtime_secret_values.update(
         selected_provider.api_key for selected_provider, _labels in probe_targets.values() if selected_provider.api_key
     )
-    reporter.set_secret_values(runtime_secret_values)
+    reporter.set_secret_values(_with_json_forms(runtime_secret_values))
 
     with ThreadPoolExecutor(max_workers=min(len(probe_targets), 4)) as probe_pool:
         probe_futures = {
@@ -6428,7 +6461,8 @@ def _run_harbor_eval_impl(
 
     def _persist_pre_execution_failure(errors: list[str]) -> dict[str, Any]:
         """Retain redacted probe provenance for failures after run reservation."""
-        published_errors, error_total = _published_execution_errors(errors)
+        masked_errors = _mask_exact_values(errors, _exact_artifact_values(runtime_secret_values))
+        published_errors, error_total = _published_execution_errors(masked_errors)
         failed_result: dict[str, Any] = {
             "skill_name": publication_name,
             "execution_status": "failed",
@@ -7090,6 +7124,13 @@ def _run_harbor_eval_impl(
         _emit_run_finished("failed", "agent execution failed")
         raise unexpected_worker_error
 
+    # The launch errors join the result after the collector returns, so they are masked here with the set it uses.
+    # The errors of a private comparison arm reach the result through the plan.
+    exact_values = _exact_artifact_values(runtime_secret_values)
+    errors = _mask_exact_values(errors, exact_values)
+    if comparison_plan is not None:
+        for arm_errors in comparison_plan.launch_errors.values():
+            arm_errors.update(_mask_exact_values(arm_errors, exact_values))
     reporter.emit(ProgressEvent(stage="collection", state="running"))
     try:
         results = collect_harbor_results(
@@ -7115,6 +7156,7 @@ def _run_harbor_eval_impl(
             grading_mode=grading_mode,
             tolerate_baseline_timeouts=tolerate_baseline_timeouts,
             budget_not_run=active_budget.not_run if active_budget is not None else [],
+            secret_values=runtime_secret_values,
         )
     except Exception:
         reporter.emit(ProgressEvent(stage="collection", state="failed", detail="result collection failed"))

@@ -178,7 +178,7 @@ def native_attempt(
     return job
 
 
-def collect(root: Path, *attempt_jobs: Path, stop_on_pass: bool = True, arm: str = "with"):
+def collect(root: Path, *attempt_jobs: Path, stop_on_pass: bool = True, arm: str = "with", secret_values=None):
     """Collect the attempt jobs of one arm; a baseline run has no with-skill jobs, so only its own condition is meaningful."""
     _merge_attempt_jobs(list(attempt_jobs), root / "jobs" / f"demo-opencode-{arm}")
     return collect_harbor_results(
@@ -192,6 +192,7 @@ def collect(root: Path, *attempt_jobs: Path, stop_on_pass: bool = True, arm: str
         expected_case_ids=["case-a"],
         case_id_by_task_selector={"case-a": "case-a"},
         stop_on_pass=stop_on_pass,
+        secret_values=secret_values,
     )
 
 
@@ -840,6 +841,32 @@ def test_a_lasting_cause_replaces_only_the_reason_of_its_own_attempt_and_is_stor
     assert "aabbccaabbcc" not in json.dumps(result)
 
 
+def test_a_lasting_cause_that_quotes_a_run_value_is_stored_masked(tmp_path, monkeypatch):
+    value = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    attempts = tmp_path / "attempts"
+    rejected = native_attempt(attempts, 1, error_type="ApiRateLimitError")
+    passed = native_attempt(attempts, 2)
+    write_agent_log(rejected, "opencode.txt", f"AuthenticationError: the key {value} was rejected")
+    stored = []
+    recover = collector._recovered_timeout_attempts
+
+    def record(*args, **kwargs):
+        recovered = recover(*args, **kwargs)
+        stored.extend(copy.deepcopy(kwargs["runtime_failures"]))
+        return recovered
+
+    monkeypatch.setattr(collector, "_recovered_timeout_attempts", record)
+    result = collect(tmp_path, rejected, passed, secret_values=[value])
+    (reason,) = [failure["reason"] for failure in stored]
+    assert re.fullmatch(r"AuthenticationError: the key \S*<redacted>\S* was rejected", reason), reason
+    assert value not in json.dumps(result)
+    assert not [
+        path
+        for path in (tmp_path / "results").rglob("*")
+        if path.is_file() and value in path.read_text("utf-8", "replace")
+    ]
+
+
 @pytest.mark.parametrize("location", ["agent", "trial"])
 def test_a_startup_trajectory_that_names_a_lasting_cause_keeps_the_arm_failed(tmp_path, location):
     failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError")
@@ -1056,7 +1083,11 @@ def test_the_lasting_check_runs_once_for_a_candidate_and_never_for_another_trial
     write_agent_log(failed, "opencode.txt", PROVIDER_429)
     calls = []
     check = collector._lasting_failure_reason
-    monkeypatch.setattr(collector, "_lasting_failure_reason", lambda trial: calls.append(trial) or check(trial))
+    monkeypatch.setattr(
+        collector,
+        "_lasting_failure_reason",
+        lambda trial, **kwargs: calls.append(trial) or check(trial, **kwargs),
+    )
     collect(tmp_path, failed, passed, stop_on_pass=stop_on_pass)
     assert len(calls) == checks
 

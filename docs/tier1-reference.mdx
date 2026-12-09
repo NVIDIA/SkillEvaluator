@@ -374,6 +374,7 @@ Each section is a bounded view, not a full listing. A section shows at most 64 r
 | Section | Shows |
 | --- | --- |
 | Plugin manifests | Each recognized manifest with its type, name and version, and the one Tier 1 selected |
+| Plugin quality score (report-only) | When the `quality` check runs: the [score of the plugin's own parts](#the-checks) with its grade and the score of each category, and a row per deduction with its rule, severity and points |
 | Component inventory and support, Component counts | The skills, rules, MCP servers, hooks, agents, commands, LSP servers, output styles, monitors and settings files, where each came from, whether it was statically checked, and how many findings it has |
 | Dependency state counts, Dependency resolution | The five states above, and a row per declared dependency with its reason |
 | MCP declarations and pinning, MCP pinning totals | Each server's kind, transport and whether its package or image is pinned (`yes`, `no` or `unknown`), and the pinned ratio |
@@ -1017,7 +1018,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     **Where to read it.** The Tier 1 panel shows a `plugin` row with the grade and score. The CLI, Markdown and HTML reports add a **Plugin quality score (report-only)** section to the static plugin evidence, with one row per deduction. The JSON report has a root `plugin_quality` object, next to the `quality_summary` list of the bundled skills' scores: `overall_score`, `grade`, `dimensions` (each with `score`, `weight` and `issues`, and each issue with its `rule`), `error_rules`, `not_applicable`, `gating` (`report_only`), `min_score`, `meets_min_score`, and `config` (the source, file name and digest of the rules). Leave the score out with `--skip quality` or a `--checks` list without `quality`.
 
-    **Config file.** Pass `--plugin-quality-config PATH` to `validate` to adjust the rules. The file has the format of the quality config file: one section per category, and under it the rules to change. Anything you leave out keeps its packaged value from `plugin-quality-default.yaml`, a list you set replaces the packaged list, and `points: 0` turns a rule off. Each rule takes `points`, `message` and `suggestion`. `name_reserved`, `description_vague` and `description_person` also take `terms`; `description_short` takes `min_chars`; `description_long` takes `max_chars`; `component_description_missing` takes `max_points`; `readme_limitations_missing` takes `headings`; `context_cost_high` takes `max_tokens`; and `hook_matcher_broad` takes `events`.
+    **Config file.** Pass `--plugin-quality-config PATH` to `validate` to adjust the rules. The option is for plugin targets: for a skill, a folder of skills, rules or workflows, `validate` stops with a usage error (exit code 2) before it runs anything, since no skill check reads the file. The file has the format of the quality config file: one section per category, and under it the rules to change. Anything you leave out keeps its packaged value from `plugin-quality-default.yaml`, a list you set replaces the packaged list, and `points: 0` turns a rule off. Each rule takes `points`, `message` and `suggestion`. `name_reserved`, `description_vague` and `description_person` also take `terms`; `description_short` takes `min_chars`; `description_long` takes `max_chars`; `component_description_missing` takes `max_points`; `readme_limitations_missing` takes `headings`; `context_cost_high` takes `max_tokens`; and `hook_matcher_broad` takes `events`.
 
     ```yaml title="plugin-quality.yaml"
     discoverability:
@@ -1393,7 +1394,7 @@ The option is also available on `security-scan`, `tier1 security-scan`, `tier1`,
 | --- | --- |
 | `0` | Success — every gate passed |
 | `1` | Validation failed — a check failed or required scanner evidence is incomplete |
-| `2` | Usage error — an unknown flag, a value outside an option's type or choices, a target path that does not exist, or an invalid `--quality-config` or `--pii-waivers` file |
+| `2` | Usage error — an unknown flag, a value outside an option's type or choices, a target path that does not exist, an invalid `--quality-config`, `--plugin-quality-config` or `--pii-waivers` file, or `--plugin-quality-config` on a target that is not a plugin |
 
 Tier 1 checks always gate the exit code inside `validate`. Tier 2 gates when it runs unless `--no-block-on-dedup` is set. Tier 3 is advisory unless `--block-on-agent-eval` is set. The `quality` check requires the composite score to reach `--min-score` (default `70`) as well as no HIGH or CRITICAL quality findings under the active policy. Severity overrides cannot waive the minimum. Reports record the effective gate membership for every tier so saved evidence and process status agree.
 

@@ -1,0 +1,505 @@
+{
+  "case": "calculator-001",
+  "prompt": "Compute 2 + 3 * 4. If a calculator skill is available in this session, use it. Write the numerical answer as a single line to /workspace/output/result.txt.",
+  "model": "deterministic local responder",
+  "backend": "Harbor 0.25.0 in Linux Docker",
+  "fabric_version": "0.5.0",
+  "grader": "Single-line result must equal 14 after trimming surrounding whitespace.",
+  "comparison": "One attempt per cell. The Codex adapter does not implement plugin hooks. Presence of the rule marker proves visibility, not behavioral influence. Tool calls can be invoked on instruction by the scripted responder.",
+  "fixture_files_sha256": "2d2b011a3187e798ed973f09f390d487be40159434c2b30ee6906fbc89289fa5",
+  "dataset_file_sha256": "19275dbeb083dfa2203be7a14d27f949318222ad4b9c4c95cbfa19c1733212ee",
+  "pairs": [
+    {
+      "launcher": "current",
+      "harness": "claude-code",
+      "run_id": "20261209_190640_31064_c39b561a4f25",
+      "evaluation_status": "succeeded",
+      "plugin_evidence_status": "incomplete",
+      "arms": {
+        "with": {
+          "trial_id": "calculator-001__oshrWfF",
+          "cli_version": "2.1.292",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": false,
+          "calculator_in_harness_inventory": true,
+          "calculator_script_in_trace": true,
+          "tool_calls_in_trace": [
+            "mcp__plugin_bundled-script-hooks_local-arithmetic__multiply_add",
+            "Skill",
+            "Bash"
+          ],
+          "local_mcp_tool_advertised": true,
+          "mcp_server_calls": [
+            {
+              "tool": "multiply_add",
+              "args": {
+                "a": 2,
+                "b": 3,
+                "c": 4
+              },
+              "result": 14
+            }
+          ],
+          "rule_marker_in_provider_input": true,
+          "observed_hook_exits": [
+            {
+              "event": "SessionStart",
+              "exit_code": 0
+            },
+            {
+              "event": "PostToolUse",
+              "exit_code": 0
+            }
+          ],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "8afeab9ad51a36424ed4bb0284e878cd0e8884dc429a7753d67b28ccf4280dd8"
+            },
+            {
+              "file": "agent/skilleval-load-census.json",
+              "sha256": "08a418c51d8664eb26eda727dbc29253620a8f3c431215c411d941da5c3f4861"
+            },
+            {
+              "file": "agent/skilleval-hook-census.jsonl",
+              "sha256": "c2ac9230dc12d3a408a19dbd208598dc7248f8ceb4664e52688011977fb7a1e7"
+            },
+            {
+              "file": "agent/arithmetic-mcp-calls.jsonl",
+              "sha256": "c1a767542f439d551f4c4e3bbe146130fae8e43dbbd94b254ce6ee8c8d109643"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "8284377bdc5cebccb2b90da93427074d358d633276bf6978bd3003e9a34d25e8"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ],
+          "target_bundle_in_claude_init": true
+        },
+        "without": {
+          "trial_id": "calculator-001__mNMNdbu",
+          "cli_version": "2.1.292",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": false,
+          "calculator_in_harness_inventory": false,
+          "calculator_script_in_trace": false,
+          "tool_calls_in_trace": [
+            "Bash"
+          ],
+          "local_mcp_tool_advertised": false,
+          "mcp_server_calls": [],
+          "rule_marker_in_provider_input": false,
+          "observed_hook_exits": [],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "b895de4effa62744a694b8e911a7f824ce815bbf25e81f1889ea0ce46cb0f8c4"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "14102880e42d4fedab5d6e2da7f8fecbe27dcf3b4b0529a016be71cfe19b5769"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ],
+          "target_bundle_in_claude_init": false
+        }
+      },
+      "published_mcp_tool_counts": {
+        "with": 1,
+        "without": 0
+      }
+    },
+    {
+      "launcher": "current",
+      "harness": "codex",
+      "run_id": "20261209_190353_21909_167b1599f639",
+      "evaluation_status": "succeeded",
+      "plugin_evidence_status": "incomplete",
+      "arms": {
+        "with": {
+          "trial_id": "calculator-001__Jv6PGGJ",
+          "cli_version": "0.161.0",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": false,
+          "calculator_in_harness_inventory": true,
+          "calculator_script_in_trace": true,
+          "tool_calls_in_trace": [
+            "multiply_add",
+            "exec_command"
+          ],
+          "local_mcp_tool_advertised": true,
+          "mcp_server_calls": [
+            {
+              "tool": "multiply_add",
+              "args": {
+                "a": 2,
+                "b": 3,
+                "c": 4
+              },
+              "result": 14
+            }
+          ],
+          "rule_marker_in_provider_input": true,
+          "observed_hook_exits": [],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "081e559704369832b6bc081b44b7f7de4211c4269fe4b8b941ed1b3f3c38086c"
+            },
+            {
+              "file": "agent/skilleval-load-census.json",
+              "sha256": "cf87d9a122b8b2ac3496754736654c3e2b5949c2e92b8fdc951f78134dffb34a"
+            },
+            {
+              "file": "agent/arithmetic-mcp-calls.jsonl",
+              "sha256": "c1a767542f439d551f4c4e3bbe146130fae8e43dbbd94b254ce6ee8c8d109643"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "10eb1ee7020c72ed7c172222a1bc157b9bd80ec377144c574797dfb9105cc657"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ]
+        },
+        "without": {
+          "trial_id": "calculator-001__2o8vcnK",
+          "cli_version": "0.161.0",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": false,
+          "calculator_in_harness_inventory": false,
+          "calculator_script_in_trace": false,
+          "tool_calls_in_trace": [
+            "exec_command"
+          ],
+          "local_mcp_tool_advertised": false,
+          "mcp_server_calls": [],
+          "rule_marker_in_provider_input": false,
+          "observed_hook_exits": [],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "17da422a97433e2e52f3ff323f153d54b129d5444068ac8a36316efd372fc18b"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "4ad5eceb5539597633a6e281395e6425d3af926eb023b23dbef4a6f298a846f9"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ]
+        }
+      },
+      "published_mcp_tool_counts": {
+        "with": 1,
+        "without": 0
+      }
+    },
+    {
+      "launcher": "fabric",
+      "harness": "claude-code",
+      "run_id": "20261209_190055_16081_2ac32fcee173",
+      "evaluation_status": "succeeded",
+      "plugin_evidence_status": "incomplete",
+      "arms": {
+        "with": {
+          "trial_id": "calculator-001__DZf5Qbx",
+          "cli_version": "2.1.211",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": true,
+          "calculator_in_harness_inventory": true,
+          "calculator_script_in_trace": true,
+          "tool_calls_in_trace": [
+            "mcp__plugin_bundled-script-hooks_local-arithmetic__multiply_add",
+            "Skill",
+            "Bash"
+          ],
+          "local_mcp_tool_advertised": true,
+          "mcp_server_calls": [
+            {
+              "tool": "multiply_add",
+              "args": {
+                "a": 2,
+                "b": 3,
+                "c": 4
+              },
+              "result": 14
+            }
+          ],
+          "rule_marker_in_provider_input": true,
+          "observed_hook_exits": [
+            {
+              "event": "SessionStart",
+              "exit_code": 0
+            },
+            {
+              "event": "PostToolUse",
+              "exit_code": 0
+            }
+          ],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "27b1b703b979f907952d0ff52350b8b1c91a78fd5b81f606924fe060632e9c76"
+            },
+            {
+              "file": "agent/skilleval-load-census.json",
+              "sha256": "49e0bfb3cafc627f07f31e605a7e192c94ed12d284493f181e3af13a156d90bc"
+            },
+            {
+              "file": "agent/skilleval-hook-census.jsonl",
+              "sha256": "40ba9dc46bc53d6d99506cfc80892b446e77f66a4624c2776480aa7edc7d87db"
+            },
+            {
+              "file": "agent/arithmetic-mcp-calls.jsonl",
+              "sha256": "c1a767542f439d551f4c4e3bbe146130fae8e43dbbd94b254ce6ee8c8d109643"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "6131c784571e77c0b5d6bef3f874976f51e09dc316a05318d4746e434fbb80a2"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ],
+          "target_bundle_in_claude_init": true
+        },
+        "without": {
+          "trial_id": "calculator-001__HgM9Ko2",
+          "cli_version": "2.1.211",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": true,
+          "calculator_in_harness_inventory": false,
+          "calculator_script_in_trace": false,
+          "tool_calls_in_trace": [
+            "Bash"
+          ],
+          "local_mcp_tool_advertised": false,
+          "mcp_server_calls": [],
+          "rule_marker_in_provider_input": false,
+          "observed_hook_exits": [],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "ea10374710f26f3f09a301693d512ddade5540741e0f7e2d3a8aec0557a2d19f"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "14102880e42d4fedab5d6e2da7f8fecbe27dcf3b4b0529a016be71cfe19b5769"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ],
+          "target_bundle_in_claude_init": false
+        }
+      },
+      "published_mcp_tool_counts": {
+        "with": 0,
+        "without": 0
+      }
+    },
+    {
+      "launcher": "fabric",
+      "harness": "codex",
+      "run_id": "20261209_191537_43232_c716b39846d5",
+      "evaluation_status": "succeeded",
+      "plugin_evidence_status": "incomplete",
+      "arms": {
+        "with": {
+          "trial_id": "calculator-001__mq6Yn52",
+          "cli_version": "0.144.4",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": true,
+          "calculator_in_harness_inventory": true,
+          "calculator_script_in_trace": true,
+          "tool_calls_in_trace": [
+            "multiply_add",
+            "exec_command"
+          ],
+          "local_mcp_tool_advertised": true,
+          "mcp_server_calls": [
+            {
+              "tool": "multiply_add",
+              "args": {
+                "a": 2,
+                "b": 3,
+                "c": 4
+              },
+              "result": 14
+            }
+          ],
+          "rule_marker_in_provider_input": true,
+          "observed_hook_exits": [],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "7796b452b7c64c72586dfc6fa57717b51fa00b8f08ff589574991e5bdd0a484d"
+            },
+            {
+              "file": "agent/skilleval-load-census.json",
+              "sha256": "fbc4625066e86159b815ca54f591b799ae4a1626677170721a6f6dbbdd1bd0a7"
+            },
+            {
+              "file": "agent/arithmetic-mcp-calls.jsonl",
+              "sha256": "c1a767542f439d551f4c4e3bbe146130fae8e43dbbd94b254ce6ee8c8d109643"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "10eb1ee7020c72ed7c172222a1bc157b9bd80ec377144c574797dfb9105cc657"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ]
+        },
+        "without": {
+          "trial_id": "calculator-001__ZMFLZCg",
+          "cli_version": "0.144.4",
+          "exact_output_grade": 1.0,
+          "trajectory": true,
+          "relay_artifacts": true,
+          "calculator_in_harness_inventory": false,
+          "calculator_script_in_trace": false,
+          "tool_calls_in_trace": [
+            "exec_command"
+          ],
+          "local_mcp_tool_advertised": false,
+          "mcp_server_calls": [],
+          "rule_marker_in_provider_input": false,
+          "observed_hook_exits": [],
+          "artifact_digests": [
+            {
+              "file": "agent/trajectory.json",
+              "sha256": "4add00e642bd500ab0e33adc5c16b41072848f27667f7e6f27bc16aa1a66bb85"
+            },
+            {
+              "file": "agent/scripted-model-events.jsonl",
+              "sha256": "4ad5eceb5539597633a6e281395e6425d3af926eb023b23dbef4a6f298a846f9"
+            },
+            {
+              "file": "verifier/custom_reward.json",
+              "sha256": "54f696fe289885faab700913230b5795c6a48135ea4dd38d307cafdd00c8749e"
+            }
+          ]
+        }
+      },
+      "published_mcp_tool_counts": {
+        "with": 1,
+        "without": 0
+      }
+    }
+  ],
+  "staged_file_digests": {
+    "instruction.md": "88255e84e7346106caf03c7f40e5c061893af564bd50ec00214f39f0ac9624c7",
+    "tests/grader.py": "c4e101e259c96a69c1f8e0cbb55f127f1e1b3692b9ddf8eb9359c72f908030b8"
+  },
+  "ordinary_skill_regression": {
+    "identical_launcher_commands": 36,
+    "identical_generated_task_trees": 4,
+    "aggregate_input_sha256": "ee2227c591b363ec4fb5e5139afdc92de52d16d29fe6964385cd30265445e078",
+    "regression_tests_before": 1108,
+    "regression_tests_after": 1108,
+    "skipped_on_each_revision": 4,
+    "ordinary_codex_fabric_docker": {
+      "before": {
+        "commit": "126b5d67b741c84187e3dff360040f7bee1d3600",
+        "run": "20261209_190552_29704_45e24ace8cd5",
+        "status": "exception",
+        "report_status": null,
+        "arms": {
+          "with": {
+            "trial_id": "calculator-001__8GggAiC",
+            "verifier_rewards": {
+              "overall": 1.0,
+              "arithmetic_output_correct": 1.0
+            },
+            "trajectory_steps": 3,
+            "relay_trace_count": 1
+          },
+          "without": {
+            "trial_id": "calculator-001__DSva5TA",
+            "verifier_rewards": {
+              "overall": 1.0,
+              "arithmetic_output_correct": 1.0
+            },
+            "trajectory_steps": 3,
+            "relay_trace_count": 1
+          }
+        }
+      },
+      "after": {
+        "commit": "d6dfbcebc913498fd7fa7e09c1d2b1d7e9169571",
+        "run": "20261209_190916_34600_2117f42bc3e1",
+        "status": "exception",
+        "report_status": null,
+        "arms": {
+          "with": {
+            "trial_id": "calculator-001__N8qE6SP",
+            "verifier_rewards": {
+              "overall": 1.0,
+              "arithmetic_output_correct": 1.0
+            },
+            "trajectory_steps": 3,
+            "relay_trace_count": 1
+          },
+          "without": {
+            "trial_id": "calculator-001__WzJFaRU",
+            "verifier_rewards": {
+              "overall": 1.0,
+              "arithmetic_output_correct": 1.0
+            },
+            "trajectory_steps": 3,
+            "relay_trace_count": 1
+          }
+        }
+      },
+      "final": {
+        "commit": "d993124400a64e34d527f83586c039090067f316",
+        "run": "20261209_191255_39968_de7ec26032e0",
+        "status": "succeeded",
+        "report_status": "complete",
+        "arms": {
+          "with": {
+            "trial_id": "calculator-001__hqpC8Qv",
+            "verifier_rewards": {
+              "overall": 1.0,
+              "arithmetic_output_correct": 1.0
+            },
+            "trajectory_steps": 3,
+            "relay_trace_count": 1
+          },
+          "without": {
+            "trial_id": "calculator-001__CTP6gkx",
+            "verifier_rewards": {
+              "overall": 1.0,
+              "arithmetic_output_correct": 1.0
+            },
+            "trajectory_steps": 3,
+            "relay_trace_count": 1
+          }
+        }
+      }
+    }
+  }
+}

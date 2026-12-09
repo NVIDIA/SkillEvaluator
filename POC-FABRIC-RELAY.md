@@ -58,6 +58,33 @@ The documentation pass also reran the pushed POC branch's Harbor environment, ar
 
 Overview of the exercised Linux POC paths. The detailed matrix identifies partial checks, including budget enforcement, resource enforcement and prior-revision comparison, and the limits of the secret scan.
 
+### Native plugin launcher qualification
+
+On December 9, 2026, we exercised one calculator task in fresh Harbor Docker trials. Each launcher ran the same prompt, inputs and exact-output verifier with and without the target plugin. The fixture combined the bundled-script-hooks test plugin, the calculator skill, an arithmetic rule and a local stdio MCP server exposing `multiply_add`. The baseline could solve the arithmetic with plain Python. A successful grade alone therefore says nothing about plugin use.
+
+The runs used Harbor 0.25.0 and, on the Fabric route, Fabric 0.5.0 with Relay. The current launcher ran Claude Code 2.1.292 and Codex 0.161.0. Fabric’s SDKs ran Claude Code 2.1.211 and Codex 0.144.4. A deterministic local responder drove the real CLIs through the model bridge. This tested sandbox setup, tool calls, hook execution, trace collection and grading. A provider-backed quality or Skill Lift comparison still requires a credentialed run.
+
+| Launcher and harness | With the plugin | Without the plugin | Grade (with / without) |
+|---|---|---|---|
+| Current Harbor · Claude Code | ran calc.py, MCP returned 14, SessionStart hook exited 0, PostToolUse hook exited 0, rule visible | Plain Python, no target skill, hook, rule marker or MCP call | 1 / 1 |
+| Current Harbor · Codex | ran calc.py, MCP returned 14, plugin hooks unsupported, rule visible | Plain Python, no target skill, hook, rule marker or MCP call | 1 / 1 |
+| Fabric + Relay · Claude Code | ran calc.py, MCP returned 14, SessionStart hook exited 0, PostToolUse hook exited 0, rule visible | Plain Python, no target skill, hook, rule marker or MCP call | 1 / 1 |
+| Fabric + Relay · Codex | ran calc.py, MCP returned 14, plugin hooks unsupported, rule visible | Plain Python, no target skill, hook, rule marker or MCP call | 1 / 1 |
+
+A rule was counted as visible only when its unique marker appeared in a request to the scripted responder. This case did not test how a model would behave differently because of the rule. The MCP server recorded the tool arguments and returned value independently of the agent trace. The per-arm receipts include the harness versions, trial IDs, tool calls, hook exit codes, grades, and artifact checksums. [Eight trial receipts](poc-assets/plugin-launcher-receipts.json)
+
+All four plugin reports marked execution as succeeded and evidence as incomplete. The current Claude and Codex reports and the Fabric Codex report each counted one successful MCP call in treatment and zero in control. Some components had only staging evidence in the reports. Fabric Claude’s report also missed the trace used for behavior scoring. The independent receipts above show what ran.
+
+**Where the Claude trace went.** Fabric Claude’s raw Relay trajectory contains six steps with the plugin, including `multiply_add`, `Skill` and `Bash`. The control has three steps. Both sandbox grades were 1. Harbor 0.25 rejected the Anthropic `cache_control` field on the first prompt’s second content block when SkillEvaluator validated the traces for publication. Consequently the plugin report counted zero behavioral trials and omitted the MCP call. Removing only that field from private copies made both pass validation. SkillEvaluator’s behavior scorer then recovered one successful `multiply_add` call from the treatment. The original traces and grades were retained. The collector’s `invalid_single_step_trajectory` message refers to the Harbor trial layout. Relay 0.11.3 strips provider-only fields from ATIF display content. Fabric 0.5 requires Relay below 0.11, so the remaining check is to run a compatible Harbor/Fabric/Relay combination and verify the published report. [Relay 0.11.3 exporter](https://github.com/NVIDIA/NeMo-Relay/blob/2811816612ac7a784182423ced2ff8950f96af32/crates/core/src/observability/atif.rs#L640-L653) · [Relay exporter regression test](https://github.com/NVIDIA/NeMo-Relay/blob/84b688b97674e238029d468474ac4b1f5d7c38a3/crates/observability/tests/unit/atif_projection_tests.rs#L7873-L7890)
+
+**Codex MCP attribution.** Relay records the Codex tool as `multiply_add`. The Fabric SDK result additionally identifies its server as `local-arithmetic`. The evaluator now joins the two within the same trial by call ID, tool name and arguments, preserving failed calls and declining ambiguous matches. Replaying the aggregated files recovered one successful tool call with the plugin and zero in the control.
+
+**How the fix works.** The launcher now preserves the plugin evaluator’s choice of treatment or baseline. Claude installs the target in an isolated per-trial profile alongside Relay. SkillEvaluator explicitly passes the staged plugin’s supported stdio servers into Fabric with strict MCP configuration enabled. Codex applies native setup in the temporary `CODEX_HOME` that Fabric actually opens, then launches the SDK’s bundled CLI. The Codex POC uses Fabric 0.5’s binary override. For all three POC Fabric Codex container launchers, aggregate jobs now omit the SDK’s live provider home. This keeps scratch symlinks out of the aggregate and preserves the raw Harbor job, Relay trajectory and evaluator evidence. The existing Harbor Codex launcher also needed the launch matcher from SkillEvaluator main to recognize a command prefixed with empty credential assignments.
+
+**Ordinary skill evaluation.** Against the original POC, all 36 generated launcher commands and four complete calculator task trees were byte-identical. Eight offline CLI startups showed the calculator only in the skill-enabled arm on both revisions. In separate ordinary Codex + Fabric Docker runs, all revisions earned 1/1 in each arm. Only the skill-enabled arm invoked the bundled script. The original and intermediate branches failed after grading on a scratch symlink. The aggregation fix published a complete report with both trajectories and the same grades. The broader ordinary regression suite passed 1,108 tests with four skips on each side after environment-related retries.
+
+**Scope.** This qualifies native plugins in Docker for these two harnesses and this case. Remote or credential-referenced plugin MCP configurations, the loose-parts comparison and native plugin runs in local mode remain outside this qualification.
+
 ### Linux POC run scores
 
 The table shows rounded scores. Skill Lift was calculated from underlying values, so subtracting displayed values can differ by 0.01. A dash means that result was not recorded.
@@ -167,7 +194,7 @@ run/
 - **1 · Canonical evidence requires Relay on the tested Fabric path.** Telemetry-off runs yield fallback zero scores. Fabric/Harbor should provide a native canonical trajectory or document and enforce the dependency.
 - **2 · Missing evidence is counted as scored.** SkillEvaluator should mark attempts unscored with an explicit evidence error, exclude them from valid-score denominators, and make the report incomplete when expected evidence is absent.
 - **3 · Runtime environment values are lost.** The Fabric subclass needs to forward `harbor.runtime_env` through the supported environment transport and test both agent and MCP visibility, including secret handling.
-- **4 · A six-step Claude trajectory was discarded during collection.** The collector returned `invalid_single_step_trajectory` despite the trace containing six steps. Root cause not investigated. SkillEvaluator needs to reproduce the rejection, identify the actual failing condition and retain valid Relay trajectories.
+- **4 · A six-step Claude trajectory was discarded during collection.** The collector returned `invalid_single_step_trajectory` despite the trace containing six steps. The original Linux trace was not diagnosed. A later Docker plugin trial reproduced the same collector label and isolated an unsupported prompt cache field. [Plugin trial and validation replay](#native-plugin-launcher-qualification)
 - **5 · Duplicate and oversized traces.** SkillEvaluator should deduplicate retained ATIF and implement a validated compact form. Relay should expose a minimal trajectory mode, and the Harbor/Fabric integration should pass through observability settings.
 
 ### Startup, isolation and compatibility

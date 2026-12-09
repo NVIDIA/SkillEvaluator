@@ -70,24 +70,29 @@ All notable changes to SkillEvaluator are documented in this file.
   failed attempt is never scored and stays in `recovered_trial_failures` under
   its own type. A transient failure is not recovered, and the agent fails with
   its own errors as before, when the case never passes, when the attempt
-  recorded a failing `security` reward that is a finding or when its
-  `agent/nvidia-build-bridge.log` shows `request_budget_exhausted` (the
-  evaluator's own cap on model requests, which Harbor also types as a rate
-  limit). A `security` 0 is not a finding when the verifier had nothing to
-  scan: it records the error `No trajectory or reconstructible agent log`, no
-  trajectory holds steps, and the agent logs it does not convert
-  (`hermes.txt`, `hermes-session.jsonl` and `pi.txt`) hold only failure
-  reports. A tool call that a converter for Claude Code, Cursor CLI, Cline,
-  Codex or OpenCode skips, such as a Codex command that started and never
-  completed, counts as nothing to scan. Every agent log line that holds a failure marker is read,
-  after the failure a startup trajectory records, and a recovered attempt whose
-  agent log reason names an authentication, missing-key, model, quota or billing
-  problem, or a bare status of 401 to 405, still fails the agent, with that
-  reason as its error; `ResourceExhausted` stays transient. The HTML **Attempt Details** row reads
-  `A1: transient failure, recovered`, and the reports count it as a failed
-  attempt, not a timeout. `tier3 evaluate` and the Attempt Details hint and
-  tooltips say that Harbor typed it as a transient provider or network
-  failure. Harbor picks these types by matching the failed command's output
+  recorded no verifier result, when it recorded a failing `security` reward that
+  is a finding or when its `agent/nvidia-build-bridge.log` shows
+  `request_budget_exhausted` (the evaluator's own cap on model requests, which
+  Harbor also types as a rate limit). A `security` 0 is not a finding when the
+  verifier had nothing to scan: it records the error `No trajectory or
+  reconstructible agent log`, the agent is OpenCode, and the output Harbor kept
+  of the failed command (the exception message in `result.json`, whole when its
+  stdout is 1000 characters or fewer) rebuilds to no steps. The agent's own log
+  files are not read for this, because the agent can delete or rewrite them
+  before the verifier runs, and a `security` 0 of Codex, Claude Code, Hermes or
+  pi stays a finding. A tool call the OpenCode converter skips, such as one still
+  running when the process ended, counts as nothing to scan. A transient failure
+  whose agent log reports an authentication, missing-key, model, quota or
+  billing problem, or a bare status of 401 to 405, is not recovered either, and
+  the agent fails with that reason as its error. Only what the provider reported
+  counts: a startup trajectory's reason, `error` events, a Claude Code `result`
+  with `is_error` true, a Codex `turn.failed` and lines that are not JSON
+  objects, so `404 Not Found` in a tool result or a test that prints
+  `Unauthorized` does not. `ResourceExhausted` stays transient. The HTML
+  **Attempt Details** row reads `A1: transient failure, recovered`, and the
+  reports count it as a failed attempt, not a timeout. `tier3 evaluate` and the
+  Attempt Details hint and tooltips say that Harbor typed it as a transient
+  provider or network failure. Harbor picks these types by matching the failed command's output
   (the whole event stream for OpenCode, only the error events plus stderr and
   non-JSON lines for Codex and Claude Code), so an agent command that exits
   non-zero after output that matches one of the patterns, such as

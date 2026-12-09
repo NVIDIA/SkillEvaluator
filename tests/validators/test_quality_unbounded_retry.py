@@ -533,6 +533,12 @@ def test_a_description_that_opens_with_its_subject_is_not_reported(markdown: str
             "Upload the file and retry until success.", "retry until success", id="subject-word-inside-the-clause"
         ),
         pytest.param("Theatre staff retry forever.", "retry forever", id="word-that-starts-like-a-subject-word"),
+        pytest.param("a) Retry until success.", "Retry until success", id="lettered-step"),
+        pytest.param("A) Keep polling forever.", "Keep polling forever", id="capital-lettered-step"),
+        pytest.param(
+            "(a) Retry the upload until success.", "Retry the upload until success", id="lettered-step-in-brackets"
+        ),
+        pytest.param("[a] Retry until success.", "Retry until success", id="lettered-step-in-square-brackets"),
         pytest.param("It is important to retry until success.", "retry until success", id="it-is-no-subject-word"),
         pytest.param(
             "An unlimited number of times, retry the call.",

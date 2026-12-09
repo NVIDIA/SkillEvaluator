@@ -64,8 +64,11 @@ _CLAUSE_BREAK_RE = re.compile(rf"{_STATEMENT_BREAK_RE.pattern}|[,\uff0c]")
 # default", "The event loop runs forever". The words are English articles, demonstratives,
 # possessives and quantifiers, "they" and "there". For this reading a colon (also U+FF1A)
 # starts a new clause too, so "The fix is simple: retry until success" stays an instruction.
+# A word before a closing bracket is the marker of a lettered step, as in "a) Retry until
+# success" or "(a) Retry until success", not a subject.
 _SUBJECT_RE = re.compile(
-    r"(?:the|an?|this|that|these|those|its|their|our|most|many|some|several|all|they|there)(?!\w)", re.IGNORECASE
+    r"(?:the|an?|this|that|these|those|its|their|our|most|many|some|several|all|they|there)(?![\w)\]])",
+    re.IGNORECASE,
 )
 _SUBJECT_CLAUSE_BREAK_RE = re.compile(rf"{_CLAUSE_BREAK_RE.pattern}|[:\uff1a]")
 # A word of obligation between that subject and the action makes the clause an instruction

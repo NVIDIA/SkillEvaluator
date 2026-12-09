@@ -1790,6 +1790,12 @@ def summarize_tier3(
         rows = [TierRow("agent", agent_segments)]
     if payload.get("verdict") == "inconclusive" or summary.get("verdict") == "inconclusive":
         rows.append(TierRow("verdict", [(reword("INCONCLUSIVE: skill never activated"), TEXT)]))
+    selection = payload.get("case_selection") or summary.get("case_selection")
+    if selection is not None:
+        from skillevaluator.tier3.case_selection import partial_case_selection_line
+
+        if selection_line := partial_case_selection_line(selection):
+            rows.append(TierRow("cases", [(selection_line, AMBER)], fit="wrap"))
     budget = payload.get("budget")
     if isinstance(budget, dict):
         from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason, budget_line

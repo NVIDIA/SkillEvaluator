@@ -598,6 +598,28 @@ def test_directory_scan_warns_about_linked_folder_holding_skills(pytester: pytes
     result.stdout.fnmatch_lines(["*PytestWarning: --skillevaluator skipped *vendor: linked folder holding skills*"])
 
 
+def test_linked_folder_selected_in_the_same_run_is_not_reported(pytester: pytest.Pytester) -> None:
+    skills = pytester.path / "skills"
+    _write_skill(skills, "good-skill")
+    _write_skill(pytester.path / "vendor", "bad", body=_BROKEN_SKILL_MD)
+    (skills / "vendor").symlink_to("../vendor", target_is_directory=True)
+
+    result = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/vendor", "-W", "error", "-v")
+
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*skill::bad FAILED*"])
+    result.stdout.no_fnmatch_line("*linked folder holding skills*")
+
+
+def test_linked_skill_selected_in_the_same_run_is_not_reported(pytester: pytest.Pytester) -> None:
+    _mixed_skill_folder(pytester.path)
+
+    result = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/linked-bad", "-v")
+
+    result.assert_outcomes(failed=1, passed=1, warnings=2)
+    result.stdout.no_fnmatch_line("*linked skill not followed*")
+
+
 def test_skipped_skills_ignores_empty_and_in_tree_linked_folders(tmp_path: Path) -> None:
     skills = tmp_path / "skills"
     _write_skill(skills / "vendor", "good-skill")

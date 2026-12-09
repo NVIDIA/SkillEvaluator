@@ -146,6 +146,16 @@ def _directory_identity(path: Path) -> object:
     return (info.st_dev, info.st_ino)
 
 
+def _skipped_path_selected(line: str, selected: set[object]) -> bool:
+    """Whether the path a skipped-skill *line* names is also selected in this run.
+
+    Each line starts with the skipped path, then ``": "``. Passing that path
+    (a link, or the folder it points to) checks it, so the advice is followed.
+    """
+    head, sep, _ = line.partition(": ")
+    return bool(sep) and _directory_identity(Path(head)) in selected
+
+
 type _SpellingIndex = dict[Path, tuple[set[str], dict[str, str | None]]]
 
 
@@ -291,7 +301,10 @@ class SkillCheckCollector(pytest.Collector):
                 # Whichever spelling comes first, the item and the checks use
                 # the stored one, so ``skills/ALPHA`` alone still reads ``alpha``.
                 roots.append(_stored_spelling(root, index=spellings))
+        selected = {_directory_identity(path) for path in self.paths}
         for line in skipped:
+            if _skipped_path_selected(line, selected):
+                continue  # named directly in this run, so it is checked
             # A skipped skill must not read as a passed one.
             warnings.warn(pytest.PytestWarning(f"--skillevaluator skipped {line}"), stacklevel=1)
         rootdir = _stored_spelling(self.rootdir.resolve(), index=spellings)

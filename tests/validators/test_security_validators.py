@@ -533,12 +533,21 @@ class TestCodeRiskValidator:
 
     @pytest.mark.parametrize(
         ("severity", "confidence", "blocks"),
-        [("HIGH", "LOW", True), ("MEDIUM", "HIGH", True), ("MEDIUM", "MEDIUM", True), ("MEDIUM", "LOW", False)],
+        [
+            ("HIGH", "HIGH", True),
+            ("HIGH", "LOW", True),
+            ("MEDIUM", "HIGH", True),
+            ("MEDIUM", "MEDIUM", True),
+            ("MEDIUM", "LOW", False),
+        ],
     )
     def test_bandit_gate_follows_severity_and_confidence(
         self, skill_with_security_issues: Path, mock_tool_available, severity: str, confidence: str, blocks: bool
     ):
-        """tier1-reference.mdx: LOW findings are filtered by -ll; MEDIUM with LOW confidence stays advisory."""
+        """tier1-reference.mdx: LOW findings are filtered by -ll; MEDIUM with LOW confidence stays advisory.
+
+        An overlay that sets the finding to ``medium`` lets a HIGH finding through and leaves a MEDIUM one as it was.
+        """
         validator = CodeRiskValidator(use_semgrep=False)
 
         mock_result = MagicMock()
@@ -565,6 +574,9 @@ class TestCodeRiskValidator:
         assert "-ll" in bandit_run.call_args.args[0]
         assert result.passed is not blocks
         assert [finding.check_name for finding in result.findings] == ["B113:request_without_timeout"]
+        policy = ValidationPolicy(severity_overrides={"BANDIT.B113:request_without_timeout": Severity.MEDIUM})
+        [result] = apply_policy([result], policy)
+        assert result.passed is (severity == "HIGH" or not blocks)
 
     def test_overlay_lowering_one_bandit_finding_keeps_the_other_medium_findings_blocking(
         self, skill_with_security_issues: Path, mock_tool_available

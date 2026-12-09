@@ -314,7 +314,7 @@ class BenchmarkReporter(ReporterBase):
             lines.extend(tolerated_lines)
             if completed["recovered_attempts"]:
                 lines.append(
-                    f"Recovered timeout attempts: {completed['recovered_attempts']}; failed history is retained and excluded from scoring."
+                    f"Recovered {'failed' if completed['recovered_transient_attempts'] else 'timeout'} attempts: {completed['recovered_attempts']}; failed history is retained and excluded from scoring."
                 )
             lines.append("")
         elif tolerated_lines:

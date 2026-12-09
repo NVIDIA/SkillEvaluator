@@ -372,7 +372,9 @@ class ComparisonRuntime:
                 records = arm_rows.get(arm, ())
                 rewards = [dict(record.reward) for record in records if isinstance(record.reward, Mapping)]
                 recovered = (
-                    collector._recovered_timeout_attempts(job, rewards, n_attempts=self.n_attempts)
+                    collector._recovered_timeout_attempts(
+                        job, rewards, n_attempts=self.n_attempts, pass_threshold=self.pass_threshold
+                    )
                     if self.stop_on_pass and job.is_dir()
                     else []
                 )

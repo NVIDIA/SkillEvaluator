@@ -179,6 +179,9 @@ def test_task_line_breaks_survive_persistence(
     [
         ("call_api", ("--url", "https://example.invalid", "--headers", "not-json"), "Invalid input"),
         ("call_api", (), "No URL provided"),
+        ("call_api", ("--url", "http://[::1/items", "--params", '{"limit": 5}'), "Invalid input: Invalid IPv6 URL"),
+        ("call_api", ("--url", "http://[::1/items", "--params", '{"limit": null}'), "Invalid input: Invalid IPv6 URL"),
+        ("call_api", ("--url", "http://[not-an-ip]/items", "--params", '{"limit": 5}'), "Invalid input"),
         ("parse_openapi", (), "Usage:"),
         ("tasks", ("add",), "Error: Content is required"),
         ("tasks", ("add", "--content", " \n "), "Error: Content is required"),
@@ -290,11 +293,22 @@ def test_call_api_keeps_caller_content_type_for_json_bodies(
     ],
     ids=["scalars", "booleans", "lists", "nulls-dropped", "nothing-to-encode"],
 )
-@pytest.mark.parametrize("existing_query", ["", "page=1"], ids=["bare-url", "url-with-query"])
+@pytest.mark.parametrize(
+    ("existing_query", "fragment"),
+    [("", ""), ("page=1", ""), ("", "#top"), ("page=1", "#top"), ("", "#a?b")],
+    ids=[
+        "bare-url",
+        "url-with-query",
+        "url-with-fragment",
+        "url-with-query-and-fragment",
+        "url-with-question-mark-in-fragment",
+    ],
+)
 def test_call_api_encodes_json_query_values(
     params: dict[str, object],
     query: str,
     existing_query: str,
+    fragment: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _load_script("call_api")
@@ -306,7 +320,7 @@ def test_call_api_encodes_json_query_values(
         return _SuccessfulResponse()
 
     base = "https://example.invalid/v1/items"
-    url = base + (f"?{existing_query}" if existing_query else "")
+    url = base + (f"?{existing_query}" if existing_query else "") + fragment
     full_query = "&".join(part for part in (existing_query, query) if part)
 
     monkeypatch.setattr(module, "urlopen", fake_urlopen)
@@ -317,4 +331,5 @@ def test_call_api_encodes_json_query_values(
 
     assert module.build_url_from_spec(spec, "/items", params) == base + (f"?{query}" if query else "")
     assert len(requests) == 1
-    assert requests[0].full_url == base + (f"?{full_query}" if full_query else "")
+    assert requests[0].full_url == base + (f"?{full_query}" if full_query else "") + fragment
+    assert requests[0].selector == "/v1/items" + (f"?{full_query}" if full_query else "")

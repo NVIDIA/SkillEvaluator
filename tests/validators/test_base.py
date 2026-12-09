@@ -3,6 +3,7 @@
 
 """Tests for the refactored ValidatorBase class."""
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -335,6 +336,8 @@ class TestValidatorBase:
         ("check_name", "continue_on_failure", "visited"),
         [
             ("configuration", False, ["skill-a"]),
+            # No scope: the command, such as pii-scan, has no --continue-on-failure to suggest.
+            ("configuration", None, ["skill-a"]),
             ("configuration", True, ["skill-a", "skill-b"]),
             ("per-skill", False, ["skill-a", "skill-b"]),
         ],
@@ -366,20 +369,72 @@ class TestValidatorBase:
         class PerSkillValidator(ConcreteValidator):
             _FAIL_FAST_EXEMPT_CHECKS = frozenset({"per-skill"})
 
-        with continue_on_failure_scope(continue_on_failure):
+        with contextlib.ExitStack() as stack:
+            if continue_on_failure is not None:
+                stack.enter_context(continue_on_failure_scope(continue_on_failure))
             result = PerSkillValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
 
         assert seen == visited
         assert not result.passed
         stopped = visited == ["skill-a"]
-        stop = (
-            "Stopped at a CRITICAL finding in skill-a; 1 more skill(s) not checked: skill-b. "
-            "Use --continue-on-failure to check every skill."
-        )
-        assert result.gate_failures == ([stop] if stopped else [])
-        # A policy that lowers the CRITICAL leaves the unchecked skill failing the result.
+        stop = "Stopped at a finding the check raised as CRITICAL in skill-a; 1 more skill(s) not checked: skill-b."
+        if continue_on_failure is False:
+            stop += " Use --continue-on-failure to check every skill."
+        assert result.independent_errors() == ([stop] if stopped else [])
+        assert result.incomplete_scans == (["catalog traversal"] if stopped else [])
+        assert result.gate_failures == []
+        # A policy that lowers the CRITICAL leaves the unchecked skill failing the result, and names it.
         (overlaid,) = apply_policy([result], ValidationPolicy(severity_overrides={"SECURITY.*": Severity.LOW}))
         assert overlaid.passed is not stopped
+        assert overlaid.status == ("incomplete" if stopped else "passed")
+        assert overlaid.errors == ([stop] if stopped else [])
+
+    @pytest.mark.parametrize(
+        ("members", "critical", "stop"),
+        [
+            pytest.param(
+                [f"skill-{n}" for n in range(1, 9)],
+                "skill-1",
+                "Stopped at a finding the check raised as CRITICAL in skill-1; 7 more skill(s) not checked: "
+                "skill-2, skill-3, skill-4, skill-5, skill-6 and 2 more.",
+                id="five-names-and-the-rest-counted",
+            ),
+            pytest.param(["skill-a", "skill-b", "skill-c"], "skill-c", None, id="stop-at-the-last-skill"),
+            pytest.param(
+                ["one/skill", "two/skill"],
+                "one/skill",
+                "Stopped at a finding the check raised as CRITICAL in one/skill; "
+                "1 more skill(s) not checked: two/skill.",
+                id="same-folder-name",
+            ),
+        ],
+    )
+    def test_validate_folder_or_skill_names_the_skills_a_stop_leaves_unchecked(self, tmp_path, members, critical, stop):
+        """The stop names at most five unchecked skills by their collision-safe labels, and only when one is left."""
+        root = tmp_path / "skills"
+        for member in members:
+            (root / member).mkdir(parents=True)
+            (root / member / "SKILL.md").write_text(f"---\nname: {Path(member).name}\n---", encoding="utf-8")
+
+        def validate_single(path):
+            result = ValidationResult()
+            if path.relative_to(root).as_posix() == critical:
+                result.add_structured_finding(
+                    Finding(
+                        category="SECURITY",
+                        severity=Severity.CRITICAL,
+                        check_name="configuration",
+                        message="Critical",
+                        file_path="SKILL.md",
+                    )
+                )
+            return result
+
+        result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
+
+        assert not result.passed
+        assert result.independent_errors() == ([stop] if stop else [])
+        assert result.incomplete_scans == (["catalog traversal"] if stop else [])
 
     @pytest.mark.parametrize("failing_neighbor", [False, True])
     def test_validate_folder_or_skill_keeps_advisories_of_passing_skills(self, tmp_path, failing_neighbor):

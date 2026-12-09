@@ -59,8 +59,10 @@ __all__ = [
 # When enabled (via ``run_validation`` honoring ``--continue-on-failure``),
 # batch folder validation records every skill instead of stopping at the first
 # CRITICAL finding. Defaults to SkillEvaluator's historical stop-on-critical behavior.
-_CONTINUE_ON_FAILURE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "skillevaluator_continue_on_failure", default=False
+# ``None`` means no scope was entered: the command, such as ``pii-scan``, offers no
+# ``--continue-on-failure``, so a stop does not suggest it.
+_CONTINUE_ON_FAILURE: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "skillevaluator_continue_on_failure", default=None
 )
 
 
@@ -623,13 +625,17 @@ class ValidatorBase(ABC):
             ]
             if critical_findings and not _CONTINUE_ON_FAILURE.get():
                 # The stop reads severities before a policy or LLM verification
-                # changes them, so the skills it leaves unchecked fail the result
-                # even when that CRITICAL is later lowered.
+                # changes them. The skills it leaves unchecked make the scan
+                # incomplete, which still fails the result when that finding is
+                # later lowered, and the error that names them is kept.
                 if unchecked := [labels[later] for later in skill_dirs[index + 1 :]]:
+                    result.mark_scan_incomplete("catalog traversal")
                     shown = ", ".join(unchecked[:5]) + (f" and {len(unchecked) - 5} more" if len(unchecked) > 5 else "")
-                    result.fail_gate(
-                        f"Stopped at a CRITICAL finding in {skill_name}; {len(unchecked)} more skill(s) not "
-                        f"checked: {shown}. Use --continue-on-failure to check every skill."
+                    offers_flag = _CONTINUE_ON_FAILURE.get() is False
+                    hint = " Use --continue-on-failure to check every skill." if offers_flag else ""
+                    result.add_error(
+                        f"Stopped at a finding the check raised as CRITICAL in {skill_name}; "
+                        f"{len(unchecked)} more skill(s) not checked: {shown}.{hint}"
                     )
                 return result
 

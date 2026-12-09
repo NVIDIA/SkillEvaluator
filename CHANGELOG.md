@@ -78,9 +78,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - A Tier 1 check of several skills in one run, such as an installed-skill
   collection under `.claude/skills`, that stops at a CRITICAL finding without
-  `--continue-on-failure` now fails with a gate that names the skills it did
-  not check. Before, a `--policy` that lowered that finding let the run pass
-  although those skills were never checked.
+  `--continue-on-failure` now reports an incomplete scan (`catalog traversal`)
+  and names the skills it did not check. Before, a `--policy` that lowered that
+  finding let the run pass although those skills were never checked.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

@@ -904,6 +904,10 @@ def test_partial_case_selection_label_appears_in_cli_markdown_benchmark_and_html
     # 4. tier3-benchmark.md
     benchmark_out = BenchmarkReporter(skill_name="demo", report_scope="tier3").render_all([validation])
     assert expected_label.replace("_", "\\_") in benchmark_out
+    # The count also sits under the first line, so the top never reads as a full-suite pass.
+    header = benchmark_out.split("# Skill Benchmark:", 1)[0]
+    assert header.startswith("> **Tier 3")
+    assert expected_label.replace("_", "\\_") in header
 
     # 5. HTML report
     html_out = HTMLReporter(report_scope="tier3", tabs=[{"id": "tier3", "label": "Tier 3"}]).render_all([validation])

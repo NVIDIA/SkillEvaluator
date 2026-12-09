@@ -229,8 +229,15 @@ class BenchmarkReporter(ReporterBase):
                 if completed
                 else "> **Tier 3: No complete agent result**"
             )
+        # A partial run (max_cases, by_id, rerun_failed) repeats its case count
+        # under the first line, so the top of the file never reads as a full-suite result.
+        selection = (ae or {}).get("case_selection") or _mapping((ae or {}).get("summary")).get("case_selection")
+        selection_line = partial_case_selection_line(selection)
+        tier3_header = [tier3_callout]
+        if selection_line:
+            tier3_header += [">", f"> {_publication_safe_inline(selection_line)}"]
         lines: list[str] = (
-            [tier3_callout, "", f"# Skill Benchmark: {skill_name}", ""]
+            [*tier3_header, "", f"# Skill Benchmark: {skill_name}", ""]
             if self.report_scope == "tier3"
             else [
                 f"# Skill Benchmark: {skill_name}",

@@ -1223,6 +1223,11 @@ when `--json` cannot be written. Incomplete evidence includes a validator or
 run with status `incomplete`, an entry in `incomplete_scans`, a failed rubric
 judging stage, a Tier 3 run that did not finish, a quality result with no score,
 or catalog members listed in `quality_unscored`.
+`security-scan` and `pii-scan` on a folder stop at the first member with a
+CRITICAL finding. When members remain unscanned, the report records
+`catalog traversal` in `incomplete_scans` and `report-diff` refuses it. While
+a CRITICAL finding remains, compare reports from each skill scanned on its
+own, or from `validate` on the folder, which writes one report per member.
 
 Findings from validator stages that ran in just one report are excluded from
 `new` and `fixed` with a coverage warning. SkillSpector LLM enrichment

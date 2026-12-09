@@ -109,6 +109,15 @@ All notable changes to SkillEvaluator are documented in this file.
   for `lint-scripts` on a skill without scripts. Their JSON `target_path` is
   now the resolved absolute scan root instead of `null`, so `report-diff` pairs
   their reports across checkout directories.
+- `security-scan` and `pii-scan` on a folder still stop at the first member
+  with a CRITICAL finding, but when members remain unscanned the report now
+  records `catalog traversal` in `incomplete_scans` and its JSON
+  `publication_status` is `incomplete` instead of `fail`. `report-diff`
+  refuses such a report with exit 2 instead of comparing only the members
+  scanned before the stop. A stop at the last member leaves the report
+  complete. While a CRITICAL finding remains, compare reports from each skill
+  scanned on its own, or from `validate` on the folder, which writes one
+  report per member.
 
 - The Tier 3 feedback chat marks its instructions and run evidence for
   Anthropic prompt caching on the native endpoint. When the repeated text

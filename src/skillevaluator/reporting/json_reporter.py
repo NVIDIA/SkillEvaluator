@@ -42,7 +42,6 @@ from skillevaluator.reporting.finding_summary import (
     summarize_messages,
 )
 from skillevaluator.reporting.harness_compatibility import harness_compatibility
-from skillevaluator.reporting.plugin_static import plugin_quality_score
 from skillevaluator.reporting.run_status import Status, resolve_run_status, result_status
 from skillevaluator.skillspector_diagnostics import sanitize_completeness
 from skillevaluator.skillspector_provenance import sanitize_skillspector_provenance_metadata
@@ -330,10 +329,6 @@ class JSONReporter(ReporterBase):
         quality_results = [r.metadata["quality_scores"] for r in results if r.metadata.get("quality_scores")]
         if quality_results:
             data["quality_summary"] = quality_results
-
-        # The score of a plugin's own parts stays apart from its bundled skills' scores above.
-        if (plugin_quality := plugin_quality_score(results)) is not None:
-            data["plugin_quality"] = plugin_quality
 
         # Findings alone cannot distinguish a completed failing rubric from
         # an unavailable or malformed judge response. Persist the validator's

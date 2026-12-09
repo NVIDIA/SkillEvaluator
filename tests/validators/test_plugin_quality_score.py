@@ -22,6 +22,7 @@ from skillevaluator.reporting.console_ui import summarize_tier1
 from skillevaluator.reporting.json_reporter import JSONReporter
 from skillevaluator.reporting.plugin_evidence import build_plugin_evidence
 from skillevaluator.reporting.plugin_static import project_plugin_static
+from skillevaluator.reporting.plugin_static_render import render_plugin_static_reports
 from skillevaluator.tier1.plugin_public import run_public_plugin_validation
 from skillevaluator.validators.plugin_quality_score import HOOK_RULES, PluginQualityScorer
 from skillevaluator.validators.private_plugin_schema import validate_inventory_schema
@@ -387,7 +388,7 @@ def test_score_is_report_only_and_separate_from_bundled_skill_scores(tmp_path):
         set(issue) == {"severity", "message", "suggestion", "deduction"} for issue in skill_issues
     )
 
-    report = json.loads(JSONReporter().render_all(results))
+    report = json.loads(render_plugin_static_reports(results, reporters=[JSONReporter()])["json"])
     assert report["overall_passed"] is True
     assert report["plugin_quality"] == block
     assert set(block) == {
@@ -406,7 +407,8 @@ def test_score_is_report_only_and_separate_from_bundled_skill_scores(tmp_path):
         "config",
     }
     assert [entry["skill_name"] for entry in report["quality_summary"]] == ["demo"]
-    assert "plugin_quality" not in json.loads(JSONReporter().render_all(schema_only))
+    schema_only_report = render_plugin_static_reports(schema_only, reporters=[JSONReporter()])["json"]
+    assert "plugin_quality" not in json.loads(schema_only_report)
 
 
 def test_score_is_shown_in_the_static_plugin_section_and_the_tier1_panel(tmp_path):

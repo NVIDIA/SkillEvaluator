@@ -576,6 +576,37 @@ def test_private_metadata_is_read_once_per_result_for_the_six_outputs():
     assert [result.metadata.reads for result in results] == [1, 1, 1, 1]
 
 
+def test_plugin_quality_score_reaches_the_json_report_from_the_one_projection():
+    class CountedMetadata(dict):
+        reads = 0
+
+        def get(self, key, *default):
+            if key == "plugin_quality":
+                self.reads += 1
+            return super().get(key, *default)
+
+    issue = {"rule": "author_missing", "severity": "info", "deduction": 5, "message": "No author"}
+    score = {
+        "overall_score": 98.2,
+        "grade": "A",
+        "dimensions": {"correctness": {"score": 95.0, "weight": 0.35, "issues": [issue]}},
+        "not_applicable": [],
+    }
+    results = bundle()
+    # On the last result, so a reader has to look at every result before it finds the score.
+    results[-1].metadata["plugin_quality"] = score
+    for result in results:
+        result.metadata = CountedMetadata(result.metadata)
+    output = renderers().render_plugin_static_reports(results, reporters=reporters())
+
+    assert [result.metadata.reads for result in results] == [1, 1, 1, 1]
+    report = json.loads(output["json"])
+    assert report["plugin_quality"] == score
+    assert "quality_score" in [section["key"] for section in report["plugin_static"]["sections"]]
+    # The reporter on its own adds no second copy; the score comes with the static evidence.
+    assert "plugin_quality" not in json.loads(JSONReporter(include_timestamp=False).render_all(results))
+
+
 def test_nonfinite_extreme_and_shaped_values_stay_unknown_without_stringifying_objects():
     class Unprintable:
         def __str__(self):

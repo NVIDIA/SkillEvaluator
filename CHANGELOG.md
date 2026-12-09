@@ -411,6 +411,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `validate`, `quality-check`, `rubric-eval` and the pre-commit hooks reject a
   `--min-score` outside 0 to 100 with a usage error (exit `2`), as `tier1` already
   did. A negative value previously turned the quality gate off and still passed.
+- The FILE CHANGES evidence given to Tier 3 judges shows a deletion made with
+  `Edit` or `MultiEdit` (`new_string: ""`), as it already did for OpenCode's
+  `edit` and `multiedit`. The entry listed only the file path, so a judge could
+  not tell a deletion from an edit whose replacement text was missing.
 - The api-caller reference skill's `parse_openapi.py` lists an operation whose
   JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
   property, or a property with a null `description`. It stopped with a

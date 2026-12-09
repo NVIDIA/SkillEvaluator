@@ -32,7 +32,7 @@ import tokenize
 import unicodedata
 import zlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -46,6 +46,7 @@ from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
     HOME_PATH_SUBMITTER_ENV_VARS,
     LINE_COMMENT_PREFIXES,
+    PII_DELIMITED_EXTENSIONS,
     PII_SCANNABLE_EXTENSIONS,
     SCAN_EXCLUDED_DIRS,
     SCAN_EXCLUDED_FILES,
@@ -89,6 +90,7 @@ from skillevaluator.utils.secure_fs import (
 from skillevaluator.utils.structured_data import preflight_json_structure, reject_duplicate_object_pairs
 from skillevaluator.utils.tool_runner import Tools, parse_json_output
 from skillevaluator.validators.base import (
+    DelimitedColumns,
     Finding,
     Severity,
     ValidationResult,
@@ -6769,6 +6771,12 @@ class SecurityValidator(ValidatorBase):
     _PAYMENT_LABEL_WORDS = frozenset(
         {"card", "cards", "cc", "ccn", "pan", "credit", "debit", "payment", "visa", "mastercard", "amex"}
     )
+    # A column header holds these anywhere in a word (``creditcard``); ``cc`` and ``pan`` must be whole words.
+    _PAYMENT_HEADER_PARTS = _PAYMENT_LABEL_WORDS - {"cc", "pan"}
+    # A column header with one of these anywhere (``timestamp_utc``, ``sha256sum``) names a timestamp or digest.
+    _HEADER_NUMBER_LABEL_PATTERN = re.compile(
+        r"(?i)time[ _-]?stamp|epoch|unix|(?:micro|nano)seconds?|md5|sha[ _-]?\d|hash|digest|checksum"
+    )
     # A timestamp or digest label that directly precedes a value
     # (``timestamp_microseconds: ``, ``"sha256": "``, ``checksum=``). An
     # underscore separates words, so snake_case prefixes such as
@@ -6891,6 +6899,14 @@ class SecurityValidator(ValidatorBase):
         return False
 
     @classmethod
+    def _is_non_payment_header(cls, header: str) -> bool:
+        """Return whether a column header names a timestamp or digest (``timestamp_utc``) and has no payment word."""
+        words = re.split(r"[\W_]+", cls._CAMEL_CASE_BOUNDARY.sub("_", header).lower())
+        return cls._HEADER_NUMBER_LABEL_PATTERN.search(header) is not None and not any(
+            word in ("cc", "pan") or any(part in word for part in cls._PAYMENT_HEADER_PARTS) for word in words
+        )
+
+    @classmethod
     def _cue_text_variants(cls, text: str) -> tuple[str, ...]:
         """Return *text* with underscores as spaces, unsplit and camelCase-split.
 
@@ -6908,54 +6924,74 @@ class SecurityValidator(ValidatorBase):
         return any(pattern.search(text) for text in variants)
 
     @classmethod
-    def _lacks_geospatial_context(
-        cls, line: str, context: str, pair_start: int | None = None, label_start: int = 0
-    ) -> bool:
-        """Return whether GPS-shaped pairs on *line* have no geospatial cue.
+    @functools.lru_cache(maxsize=2)
+    def _geospatial_verdicts(cls, line: str, context: str) -> tuple[bool, bool]:
+        """Return whether a pair lacks a cue when a technical label comes before it, and when none does.
+
+        Both answers hold for every pair on *line*, so a wide row decides them once. *context* holds *line*, so a
+        line without a cue in its context has none of its own, and most rows are decided by the first two searches.
+        """
+        nearby = cls._cue_text_variants(context)
+        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby):
+            return False, False
+        if not cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, nearby):
+            return True, True
+        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, cls._cue_text_variants(line)):
+            return True, False
+        return True, cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby)
+
+    @classmethod
+    def _holds_technical_label(cls, text: str, start: int = 0) -> bool:
+        """Return whether *text*, searched from index *start*, holds a technical coordinate or vector label."""
+        return any(
+            pattern.search(variant, start)
+            for variant in cls._cue_text_variants(text)
+            for pattern in (cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, cls._TECHNICAL_VECTOR_CONTEXT_PATTERN)
+        )
+
+    @classmethod
+    def _pairs_lacking_geospatial_context(cls, line: str, context: str, pairs: Sequence[re.Match[str]]) -> list[bool]:
+        """Return for each GPS-shaped match in *pairs* on *line* whether it has no geospatial cue.
 
         Precise vectors, poses, quaternions, and waypoints have the same shape
         as coordinates, so a pair needs a cue. *context* is the file name, up to
         two lines before *line*, and *line*. Keys and file names often use
         snake_case or camelCase, so underscores and case changes separate words.
-        Vector labels such as ``waypoint`` count only before the pair at
-        *pair_start*; a GPS cue after a separator can limit that label segment.
+        Vector labels such as ``waypoint`` count only before a pair; a GPS cue
+        after a separator (``;`` or ``|``) can limit that label segment.
+
+        The labels of the text since the last separator are carried along the
+        row, so a row of many pairs costs time in proportion to its width. A
+        label holds no digit and a pair ends in one, so no label spans a pair.
         """
-        local = cls._cue_text_variants(line)
-        # A technical label labels the pair only when it comes before it, so
-        # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
-        label_end = len(line) if pair_start is None else pair_start
-        label_segment = line[label_start:label_end]
-        last_separator = max(label_segment.rfind(";"), label_segment.rfind("|"))
-        tail = label_segment[last_separator + 1 :]
-        tail_variants = cls._cue_text_variants(tail)
-        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
-            cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
-        ):
-            label_segment = tail
-        label = cls._cue_text_variants(label_segment)
-        nearby = cls._cue_text_variants(context)
-        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, local):
-            return False
-        inherits_technical_label = False
-        if label_start and ";" not in line[label_start:label_end] and "|" not in line[label_start:label_end]:
-            previous_separator = max(line.rfind(";", 0, label_start), line.rfind("|", 0, label_start))
-            previous_label = cls._cue_text_variants(line[previous_separator + 1 : label_start])
-            inherits_technical_label = cls._search_cue(
-                cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, previous_label
-            ) or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, previous_label)
-        if (
-            cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, label)
-            or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, label)
-            or inherits_technical_label
-        ):
-            return not cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby)
-        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, local):
-            return False
-        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby):
-            return False
-        if cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby):
-            return True
-        return not cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, nearby)
+        labelled, plain = cls._geospatial_verdicts(line, context)
+        if labelled == plain:
+            return [plain] * len(pairs)
+        lacking = []
+        previous_end = 0
+        inherited = False  # a technical label is in the text from the last separator to the previous pair
+        for pair in pairs:
+            # A technical label labels the pair only when it comes before it, so
+            # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
+            between = line[previous_end : pair.start()]
+            last_separator = max(between.rfind(";"), between.rfind("|"))
+            if last_separator < 0:
+                technical = cls._holds_technical_label(between) or (previous_end > 0 and inherited)
+                start, skip = max(previous_end - 1, 0), min(previous_end, 1)
+            else:
+                tail = between[last_separator + 1 :]
+                tail_variants = cls._cue_text_variants(tail)
+                cued = cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
+                    cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
+                )
+                technical = cls._holds_technical_label(tail if cued else between)
+                start, skip, inherited = previous_end + last_separator + 1, 0, False
+            lacking.append(labelled if technical else plain)
+            if not inherited:
+                # Search what is new since the last pair or separator, with the digit before it as context.
+                inherited = cls._holds_technical_label(line[start : pair.end()], skip)
+            previous_end = pair.end()
+        return lacking
 
     @classmethod
     def _geojson_coordinate_lines(cls, lines: list[str]) -> frozenset[int]:
@@ -7152,6 +7188,8 @@ class SecurityValidator(ValidatorBase):
             return []
 
         lines = content.split("\n")
+        delimiter = PII_DELIMITED_EXTENSIONS.get(file_path.suffix.lower())
+        columns = DelimitedColumns(lines, delimiter, self._is_non_payment_header) if delimiter else None
         author_emails = self._frontmatter_author_emails(file_path, lines)
         skill_root = file_path.parent if skill_root is None else skill_root
         is_root_manifest = skill_root in (file_path.parent, file_path)
@@ -7175,6 +7213,7 @@ class SecurityValidator(ValidatorBase):
                 comment_lines,
                 ownership_spans,
                 waive=waive,
+                columns=columns,
             )
         return findings
 
@@ -7234,6 +7273,7 @@ class SecurityValidator(ValidatorBase):
         ownership_spans: dict[int, list[tuple[int, int]]] | None = None,
         *,
         waive: Callable[[str, int, str], bool] | None = None,
+        columns: DelimitedColumns | None = None,
     ) -> None:
         """Check all lines against a single compiled PII pattern.
 
@@ -7241,7 +7281,8 @@ class SecurityValidator(ValidatorBase):
         filtered before that choice, so a value that is not reported (a version
         literal, the Proton profile, an unrelated home directory, a number that
         is not a card number, or a waived value) does not hide another value on
-        the same line.
+        the same line. ``columns`` is the header of a delimited data file: in an attributed row a card or phone
+        candidate is read cell by cell, not reported in a timestamp or digest column, and excepted only by its own cell.
         """
         protected_usernames = protected_usernames or set()
         author_emails = author_emails or {}
@@ -7269,11 +7310,17 @@ class SecurityValidator(ValidatorBase):
                 )
 
             matches = list(regex.finditer(scan_line))
+            if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
+                matches = columns.cell_matches(regex, line_num, line, matches)
             if excepted_card_digits:
                 matches = [
                     match for match in matches if re.sub(r"[\s-]", "", match.group()) not in excepted_card_digits
                 ]
-            if not matches or any(exc in line for exc in line_exceptions):
+            if matches and any(exc in line for exc in line_exceptions):
+                # In an attributed row of a delimited file, a phrase hides only a value in its own field.
+                clean = columns.fields_without(line_num, line_exceptions) if columns is not None else None
+                matches = [match for match in matches if clean is not None and match.group() in clean]
+            if not matches:
                 continue
             if category in ("credit_cards", "phone_numbers"):
                 matches = [match for match in matches if not self._is_numeric_pii_false_positive(category, match, line)]
@@ -7286,13 +7333,8 @@ class SecurityValidator(ValidatorBase):
                     geojson_lines = self._geojson_coordinate_lines(lines)
                 if line_num not in geojson_lines:
                     context = "\n".join((file_path.name, *lines[max(0, line_num - 3) : line_num]))
-                    previous_end = 0
-                    kept_matches = []
-                    for pair in matches:
-                        if not self._lacks_geospatial_context(line, context, pair.start(), label_start=previous_end):
-                            kept_matches.append(pair)
-                        previous_end = pair.end()
-                    matches = kept_matches
+                    lacking = self._pairs_lacking_geospatial_context(line, context, matches)
+                    matches = [pair for pair, lacks in zip(matches, lacking, strict=True) if not lacks]
                     if not matches:
                         continue
             if category == "ip_addresses":
@@ -7479,4 +7521,6 @@ class SecurityValidator(ValidatorBase):
         Evaluation-artifact directories (``evals/``, ``results/``, ``versions/`` and the dot-prefixed variants) are
         skipped at any depth: their agent transcripts and score files hold digit sequences that match PII patterns.
         """
-        return iter_scannable_files(skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True)
+        return iter_scannable_files(
+            skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True, ignore_case_for=PII_DELIMITED_EXTENSIONS
+        )

@@ -864,6 +864,9 @@ def test_table_cell_count_is_never_underestimated() -> None:
         "- item\n\n  | a | b | c |\n  |:-:|--:|---|\n  | 1 |\n",
         _sparse_tables(1),
         "Text\n\n---\n\nMore text | with a pipe\n",
+        # A narrow table, then wide ones that follow a heading with no blank line between.
+        "a|b\n-|-\n" + (_sparse_tables(1).rstrip("\n") + "\n# h\n") * 3,
+        "a|b\n-\n" + (_sparse_tables(1).rstrip("\n") + "\n# h\n") * 3,
     ]
     for document in documents:
         tokens = markdown_module._PROSE_PARSER.parse(document)
@@ -871,6 +874,40 @@ def test_table_cell_count_is_never_underestimated() -> None:
         assert markdown_module._table_cells_upper_bound(document) >= actual, document[:40]
     # A thematic break is no delimiter row.
     assert markdown_module._table_cells_upper_bound("Text\n\n---\n" + "line\n" * 50) == 0
+
+
+def test_wide_tables_after_a_narrow_one_without_a_blank_line_are_read_in_bounded_time() -> None:
+    wide = _sparse_tables(1).rstrip("\n") + "\n# h\n"
+    markdown = "a|b\n-\n" + wide * 8 + "\nRetry until success.\n"
+    started = time.process_time()
+
+    found = _found(markdown)
+
+    assert [text for _line, text in found] == ["Retry until success"]
+    assert time.process_time() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        pytest.param("Retry until success.\n\n> | a | b |\n> |---|---|\n> | x | y |\n>", id="quoted-table"),
+        pytest.param("Retry until success.\n\n> | a |\n> |---|\n>", id="quoted-header-only-table"),
+    ],
+)
+def test_a_document_that_ends_in_a_block_quote_after_a_table_is_read(markdown: str) -> None:
+    """The table rule of the parser fails on this ending; the read must not."""
+    assert _found(markdown) == [(1, "Retry until success")]
+
+
+def test_a_fault_of_the_table_rule_falls_back_to_reading_without_table_structure(monkeypatch) -> None:
+    from skillevaluator.validators import markdown as markdown_module
+
+    def broken(_content: str):
+        raise IndexError("string index out of range")
+
+    monkeypatch.setattr(markdown_module._PROSE_PARSER, "parse", broken)
+
+    assert _found("Retry until success.\n\n| a |\n|---|\n| x |\n") == [(1, "Retry until success")]
 
 
 def test_an_ordinary_table_keeps_its_row_structure_and_a_very_large_one_does_not() -> None:

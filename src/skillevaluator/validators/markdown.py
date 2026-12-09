@@ -422,8 +422,10 @@ def _prose_text(inline: Token) -> str:
 def _table_cells_upper_bound(content: str) -> int:
     """Return at least as many cells as the table rule would create for *content*, in one pass.
 
-    A delimiter row is taken to give every line after it, up to a blank line, one cell for
-    each of its columns. That counts lines the rule would leave out of the table, never fewer.
+    Every line up to the next blank line is taken to hold one cell for each column of the
+    widest delimiter row seen since the last blank line. A table can end and another begin
+    without a blank line between them, so each line is looked at as a delimiter row. That
+    counts lines the rule would leave out of a table, never fewer cells than it creates.
     """
     cells = 0
     columns = 0
@@ -432,11 +434,13 @@ def _table_cells_upper_bound(content: str) -> int:
         stripped = line.lstrip(" \t>")
         if not stripped:
             columns = 0
-        elif columns:
-            cells += columns
-        elif "-" in stripped and ("|" in stripped or "|" in previous) and _TABLE_DELIMITER_CHARS.issuperset(stripped):
-            columns = stripped.count("|") + 1
-            # The header row above the delimiter row.
+        else:
+            if "-" in stripped and ("|" in stripped or "|" in previous) and _TABLE_DELIMITER_CHARS.issuperset(stripped):
+                width = stripped.count("|") + 1
+                if width > columns:
+                    # The header row above this delimiter row is as wide.
+                    cells += width - columns
+                    columns = width
             cells += columns
         previous = stripped
     return cells
@@ -461,8 +465,17 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
     row: list[str] = []
     row_line = 0
     # Without table structure a row is a line of its paragraph, as any other text.
-    structured = _table_cells_upper_bound(content) <= _MAX_PROSE_TABLE_CELLS
-    tokens = (_PROSE_PARSER if structured else _MARKDOWN_PARSER).parse(content)
+    tokens = None
+    if _table_cells_upper_bound(content) <= _MAX_PROSE_TABLE_CELLS:
+        try:
+            # The table rule reads past the end of a document that ends inside a block quote
+            # without a line break, so give it one. Line numbers do not change.
+            tokens = _PROSE_PARSER.parse(content if content.endswith("\n") else f"{content}\n")
+        except Exception:
+            # A fault of the table rule must not stop the check: read without table structure.
+            tokens = None
+    if tokens is None:
+        tokens = _MARKDOWN_PARSER.parse(content)
     for index, token in enumerate(tokens):
         if token.type in {"list_item_open", "blockquote_open"}:
             sections.append(sections[-1])

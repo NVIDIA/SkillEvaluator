@@ -236,6 +236,13 @@ def _rubric_failed(item: dict[str, Any]) -> bool:
 # ``QualityScoreValidator`` names its results ``QUALITY``; plugin validation
 # renames them to the validator's display name.
 _QUALITY_VALIDATORS = frozenset({"QUALITY", "Quality Score (4-Dimension Analysis)"})
+
+
+def _validator_key(name: str) -> str:
+    """One coverage key per validator, so both quality result names compare equal."""
+    return "QUALITY" if name in _QUALITY_VALIDATORS else name
+
+
 _TIER3_FINISHED_STATUSES = frozenset({"succeeded", "skipped", "not_applicable"})
 # A missing or unusable task source is a deterministic finding: the same skill
 # gives the same finding on every run, so it is a complete result whatever the
@@ -1137,7 +1144,7 @@ def _result_severities(
     for row in _list(report.get("results")):
         if not isinstance(row, dict):
             continue
-        validator = _text(row.get("validator")).strip()
+        validator = _validator_key(_text(row.get("validator")).strip())
         coverage_name = _coverage_name(row, validator)
         skipped = _is_skipped_result(row)
         for finding in _list(row.get("findings")):
@@ -1265,14 +1272,14 @@ def _resolve_occurrence_severity(
 
 
 def _validator_names(values: object) -> frozenset[str]:
-    return frozenset(name.strip() for name in _list(values) if isinstance(name, str) and name.strip())
+    return frozenset(_validator_key(name.strip()) for name in _list(values) if isinstance(name, str) and name.strip())
 
 
 def _occurrence_validators(raw: dict[str, Any], group_validators: frozenset[str]) -> frozenset[str]:
     validators = set(_validator_names(raw.get("validators")))
     raw_validator = raw.get("validator")
     if isinstance(raw_validator, str) and raw_validator.strip():
-        validators.add(raw_validator.strip())
+        validators.add(_validator_key(raw_validator.strip()))
     return frozenset(validators) if validators else group_validators
 
 
@@ -1292,7 +1299,7 @@ def _covered_validators(report: dict[str, Any], split_llm: bool) -> frozenset[st
             continue
         validator = row.get("validator")
         if isinstance(validator, str) and validator.strip():
-            validator = validator.strip()
+            validator = _validator_key(validator.strip())
             covered.add(_coverage_name(row, validator))
             if split_llm and row.get("skillspector_finding_stages") is True:
                 covered.add(validator)
@@ -1314,7 +1321,7 @@ def _has_legacy_llm(report: dict[str, Any]) -> bool:
     for row in _list(report.get("results")):
         if not isinstance(row, dict) or _is_skipped_result(row):
             continue
-        validator = _text(row.get("validator")).strip()
+        validator = _validator_key(_text(row.get("validator")).strip())
         if row.get("skillspector_finding_stages") is not True and _coverage_name(row, validator) != validator:
             return True
     return False
@@ -1326,7 +1333,7 @@ def _stage_names(report: dict[str, Any]) -> dict[str, str]:
     for row in _list(report.get("results")):
         if not isinstance(row, dict) or _is_skipped_result(row):
             continue
-        validator = _text(row.get("validator")).strip()
+        validator = _validator_key(_text(row.get("validator")).strip())
         name = _coverage_name(row, validator)
         if name != validator:
             stages[validator] = name

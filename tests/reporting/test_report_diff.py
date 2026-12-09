@@ -1842,6 +1842,47 @@ def test_plugin_named_quality_result_without_a_score_is_incomplete(tmp_path: Pat
     assert result.exit_code == 2, result.output
 
 
+def _plugin_named_quality(document: dict) -> dict:
+    """Rename QUALITY the way plugin validation does, in results and finding groups."""
+    plugin_name = "Quality Score (4-Dimension Analysis)"
+
+    def rename(names: object) -> object:
+        return [plugin_name if name == "QUALITY" else name for name in names] if isinstance(names, list) else names
+
+    for row in document["results"]:
+        if row["validator"] == "QUALITY":
+            row["validator"] = plugin_name
+    for group in document.get("finding_groups") or []:
+        group["validators"] = rename(group.get("validators"))
+        for occurrence in group.get("occurrences") or []:
+            occurrence["validators"] = rename(occurrence.get("validators"))
+            if occurrence.get("validator") == "QUALITY":
+                occurrence["validator"] = plugin_name
+    return document
+
+
+def test_plugin_named_quality_results_compare_with_quality_results(tmp_path: Path) -> None:
+    """A new quality finding counts when only one report renamed QUALITY to its plugin name."""
+    base = _document([_stable(), _other()])
+    new = _plugin_named_quality(_document([_stable(), _other(), _extra()]))
+
+    diff = diff_reports(base, new)
+    assert diff.coverage_warning is None
+    assert [item.check_name for item in diff.new] == ["license_missing"]
+    assert diff.unchanged_count == 2
+
+    reverse = diff_reports(new, base)
+    assert reverse.coverage_warning is None
+    assert [item.check_name for item in reverse.fixed] == ["license_missing"]
+
+    base_path = tmp_path / "base.json"
+    new_path = tmp_path / "new.json"
+    _write(base_path, base)
+    _write(new_path, new)
+    result = CliRunner().invoke(cli, ["report-diff", str(base_path), str(new_path), "--fail-on-new"])
+    assert result.exit_code == 1, result.output
+
+
 def test_incomplete_report_error_strips_terminal_controls(tmp_path: Path) -> None:
     good = tmp_path / "good.json"
     bad = tmp_path / "bad.json"

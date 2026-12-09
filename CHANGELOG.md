@@ -66,8 +66,9 @@ All notable changes to SkillEvaluator are documented in this file.
   skips frontmatter, headings, code and quoted text, prohibitions such as
   `Do not retry until success`, descriptions such as
   `The event loop runs forever`, and an instruction whose sentence or next
-  sentence states a bound. It gives one LOW finding per skill, with the line
-  number, and makes no model call. The packaged rule has `points: 0`, so
+  sentence states a bound. A table bound applies within its row. It gives one LOW finding
+  per skill with the source lines of distinct instructions and makes no model call.
+  The packaged rule has `points: 0`, so
   scores, findings and `finding_id`s do not change until a custom file turns
   it on. The packaged `quality_config` digest changes once. A custom file keeps
   its digest.

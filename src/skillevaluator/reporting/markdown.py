@@ -690,7 +690,7 @@ class MarkdownReporter(ReporterBase):
         for finding in shown_findings:
             emoji = finding.severity.emoji
             severity_upper = finding.severity.value.upper()
-            message = _markdown_table_cell(finding.message)
+            message = _markdown_untrusted_table_cell(finding.message)
             verification = finding_verification(finding)
             if verification:
                 label = f"{verification.verdict} ({verification.confidence} confidence)"
@@ -745,7 +745,7 @@ class MarkdownReporter(ReporterBase):
 
     def _render_finding_detail(self, index: int, finding: Finding, lines: list[str]) -> None:
         """Render detailed information for a single finding."""
-        lines.append(f"**{index}. {finding.message}**")
+        lines.append(f"**{index}. {_markdown_inline_text(finding.message)}**")
         lines.append(f"- File: `{finding.location}`")
         lines.append(f"- Check: `{finding.check_name}`")
         lines.append(f"- Finding ID: `{finding.finding_id}`")

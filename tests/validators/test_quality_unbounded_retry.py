@@ -269,6 +269,26 @@ def test_enabled_rule_changes_only_the_reliability_score(tmp_path: Path) -> None
         pytest.param("Retry [the call](https://example.com/x) until success.", [(1, "Retry the call until success")]),
         pytest.param("> Retry until success.", [(1, "Retry until success")], id="block-quote"),
         pytest.param("| 1 | Retry until success | none |", [(1, "Retry until success")], id="table-cell"),
+        pytest.param(
+            "Step | Notes\n--- | ---\n1 | Retry until success\nAt most 3 times | A different step",
+            [(3, "Retry until success")],
+            id="bound-belongs-to-next-table-row",
+        ),
+        pytest.param(
+            "Retry with no delay until success (continue from the checkpoint).",
+            [(1, "Retry with no delay until success")],
+            id="parenthetical-action-follows-retry",
+        ),
+        pytest.param(
+            "Retry with no delay until success, continue from the checkpoint.",
+            [(1, "Retry with no delay until success")],
+            id="following-clause-does-not-own-retry-term",
+        ),
+        pytest.param(
+            "Retry with no delay until success [continue from the checkpoint].",
+            [(1, "Retry with no delay until success")],
+            id="bracketed-action-follows-retry",
+        ),
         pytest.param("Step 1. Retry until success.", [(1, "Retry until success")], id="after-a-numbered-label"),
     ],
 )
@@ -669,6 +689,10 @@ def test_quoted_text_and_labelled_bad_examples_are_not_reported(markdown: str) -
     assert _found(markdown) == []
 
 
+def test_inline_html_code_is_omitted_without_losing_source_lines() -> None:
+    assert _found("Example: <code>Retry until success\non another line</code>.\nLoop forever.") == [(3, "Loop forever")]
+
+
 @pytest.mark.parametrize(
     "markdown",
     [
@@ -950,6 +974,15 @@ def test_several_instructions_give_one_finding_and_one_deduction(tmp_path: Path)
     assert _reliability(result)["issues_count"] == 1
 
 
+def test_wrapped_sentence_reports_each_distinct_instruction_line(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path, "Retry until success, then\npoll the queue forever.")
+
+    [finding] = _unbounded_findings(_validate(skill, tmp_path))
+
+    assert [occurrence["line"] for occurrence in finding.metadata["occurrences"]] == [12, 13]
+    assert finding.message == f'{MESSAGE}: "Retry until success" \u2014 2 occurrences (lines 12, 13)'
+
+
 def test_finding_names_at_most_ten_lines_and_lists_every_line(tmp_path: Path) -> None:
     steps = "\n".join(f"{number}. Poll the queue forever." for number in range(1, 13))
     skill_dir = _write_skill(tmp_path, steps)
@@ -1102,6 +1135,14 @@ def _config(**lists: str) -> str:
     lines = ["error_handling:", "  unbounded_retry:", "    points: 5"]
     lines += [f"    {name}: {value}" for name, value in lists.items()]
     return "\n".join(lines) + "\n"
+
+
+def test_custom_retry_terms_match_curly_or_straight_apostrophes(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path, "Retry until it's successful.")
+
+    [finding] = _unbounded_findings(_validate(skill, tmp_path, _config(terms='["until it’s successful"]')))
+
+    assert finding.line_number == 12
 
 
 def test_custom_terms_replace_the_packaged_list(tmp_path: Path) -> None:

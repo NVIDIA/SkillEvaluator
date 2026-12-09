@@ -26,6 +26,8 @@ from skillevaluator.utils.structured_data import (
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 
 _MARKDOWN_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False})
+_PROSE_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False}).enable("table")
+_INLINE_CODE_TAG_RE = re.compile(r"<(/?)code(?=[\s/>])", re.IGNORECASE | re.ASCII)
 _TEXT_ONLY_HTML_TAGS = frozenset(
     {"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"}
 )
@@ -62,9 +64,6 @@ def _guarded_html_inline(state: StateInline, silent: bool) -> bool:
     return html_inline(state, silent)
 
 
-_MARKDOWN_PARSER.inline.ruler.at("html_inline", _guarded_html_inline)
-
-
 def _backtick_with_line_breaks(state: StateInline, silent: bool) -> bool:
     """Record on each code span how many line breaks its source held: the parser turns them into spaces."""
     start, pushed = state.pos, len(state.tokens)
@@ -72,9 +71,6 @@ def _backtick_with_line_breaks(state: StateInline, silent: bool) -> bool:
     if matched and len(state.tokens) > pushed and state.tokens[-1].type == "code_inline":
         state.tokens[-1].meta["line_breaks"] = state.src.count("\n", start, state.pos)
     return matched
-
-
-_MARKDOWN_PARSER.inline.ruler.at("backticks", _backtick_with_line_breaks)
 
 
 def _prose_line_breaks(token: Token) -> int:
@@ -104,8 +100,11 @@ def _image_with_line_breaks(state: StateInline, silent: bool) -> bool:
     return matched
 
 
-_MARKDOWN_PARSER.inline.ruler.at("link", _link_with_line_breaks)
-_MARKDOWN_PARSER.inline.ruler.at("image", _image_with_line_breaks)
+for _parser in (_MARKDOWN_PARSER, _PROSE_PARSER):
+    _parser.inline.ruler.at("html_inline", _guarded_html_inline)
+    _parser.inline.ruler.at("backticks", _backtick_with_line_breaks)
+    _parser.inline.ruler.at("link", _link_with_line_breaks)
+    _parser.inline.ruler.at("image", _image_with_line_breaks)
 
 
 def normalized_local_path(href: str, *, allow_directory: bool = False, reject_anchors: bool = False) -> str | None:
@@ -377,7 +376,7 @@ def markdown_has_list(content: str) -> bool:
 
 
 class MarkdownProse(NamedTuple):
-    """The prose of one paragraph, as :func:`markdown_prose` returns it."""
+    """The prose of one paragraph or table row, as :func:`markdown_prose` returns it."""
 
     text: str
     """The paragraph's text with each code span, HTML tag and image replaced by a space.
@@ -394,11 +393,21 @@ class MarkdownProse(NamedTuple):
 def _prose_text(inline: Token) -> str:
     """Join a paragraph's text, leaving out code spans, HTML tags and images."""
     parts: list[str] = []
+    code_depth = 0
     for child in inline.children or []:
-        if child.type == "text":
+        if child.type == "html_inline":
+            if code := _INLINE_CODE_TAG_RE.match(child.content):
+                if code[1]:
+                    code_depth = max(0, code_depth - 1)
+                elif not child.content.endswith("/>"):
+                    code_depth += 1
+            parts.append(" " + "\n" * _prose_line_breaks(child))
+        elif code_depth:
+            parts.append("\n" * _prose_line_breaks(child))
+        elif child.type == "text":
             # Decoded character references can introduce display-only line breaks.
             parts.append(child.content.replace("\n", " ").replace("\r", " "))
-        elif child.type in {"code_inline", "html_inline", "image"}:
+        elif child.type in {"code_inline", "image"}:
             parts.append(" " + "\n" * _prose_line_breaks(child))
         elif child.type in {"softbreak", "hardbreak", "link_close"}:
             parts.append("\n" * _prose_line_breaks(child))
@@ -421,7 +430,9 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
     list_items: list[int] = []
     sections = [0]
     next_section = 0
-    tokens = _MARKDOWN_PARSER.parse(content)
+    row: list[str] = []
+    row_line = 0
+    tokens = _PROSE_PARSER.parse(content)
     for index, token in enumerate(tokens):
         if token.type in {"list_item_open", "blockquote_open"}:
             sections.append(sections[-1])
@@ -434,8 +445,20 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
         elif token.type == "heading_open":
             next_section += 1
             sections[-1] = next_section
-        elif token.type == "inline" and token.map and tokens[index - 1].type == "paragraph_open":
-            prose.append(MarkdownProse(_prose_text(token), first_line + token.map[0], tuple(list_items), sections[-1]))
+        elif token.type == "tr_open" and token.map:
+            row_line = first_line + token.map[0]
+        elif token.type == "tr_close":
+            # End the scope of a table's conditions at each physical row.
+            prose.append(MarkdownProse(" | ".join(row), row_line, (), sections[-1]))
+            row.clear()
+            row_line = 0
+        elif token.type == "inline" and token.map:
+            if row_line:
+                row.append(_prose_text(token))
+            elif tokens[index - 1].type == "paragraph_open":
+                prose.append(
+                    MarkdownProse(_prose_text(token), first_line + token.map[0], tuple(list_items), sections[-1])
+                )
     return prose
 
 

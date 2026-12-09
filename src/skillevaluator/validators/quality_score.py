@@ -236,7 +236,8 @@ def _terms_regex(terms: Iterable[str]) -> re.Pattern[str]:
     unspaced: list[str] = []
     for term in terms:
         if term.strip():
-            pattern = _term_pattern(normalize("NFC", term))
+            # Match the apostrophe normalization applied to the retry prose.
+            pattern = _term_pattern(normalize("NFC", term).replace("\u2019", "'"))
             if pattern.startswith(not_inside_a_word):
                 spaced.append(pattern.removeprefix(not_inside_a_word))
             else:

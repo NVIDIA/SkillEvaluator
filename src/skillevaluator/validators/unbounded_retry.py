@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
 from typing import NamedTuple
 from unicodedata import normalize
 
@@ -59,6 +60,8 @@ _MAX_ABBREVIATION_CHARS = 3
 _STATEMENT_BREAK_RE = re.compile(r"[;\uff1b\u2014]|\s[-\u2013]+\s")
 # A comma (also U+FF0C) starts a new clause. Only a negation that opens its own clause reaches across it.
 _CLAUSE_BREAK_RE = re.compile(rf"{_STATEMENT_BREAK_RE.pattern}|[,\uff0c]")
+# These marks can open a new clause or aside after a trailing term.
+_FOLLOWING_ACTION_BREAK_RE = re.compile(r"[,(:\[\uff0c\uff08\uff1a\uff3b]")
 # A clause that opens with one of these words has a subject of its own, so it describes what
 # something does instead of telling the agent what to do: "Most HTTP clients retry forever by
 # default", "The event loop runs forever". The words are English articles, demonstratives,
@@ -276,24 +279,26 @@ def _closest_action(sentence: str, starts: list[int], ends: list[int], term: re.
         if (
             adjacent
             and (best is None or gap < best[0])
+            and (best is None or not _FOLLOWING_ACTION_BREAK_RE.search(sentence, term.end(), starts[index]))
             and not _STATEMENT_BREAK_RE.search(sentence, term.end(), starts[index])
         ):
             best = (gap, starts[index])
     return None if best is None else best[1]
 
 
-def _unbounded_span(sentence: str, patterns: UnboundedRetryPatterns) -> tuple[int, int] | None:
-    """Return the span from the action to the unbounded term of the first live instruction."""
+def _unbounded_spans(sentence: str, patterns: UnboundedRetryPatterns) -> Iterator[tuple[int, int]]:
+    """Yield the span for each qualifying action, once even if it has several terms."""
     actions = [match.span() for match in patterns.actions.finditer(sentence)]
     if not actions:
-        return None
+        return
     starts = [start for start, _end in actions]
     ends = [end for _start, end in actions]
     negations: _Negations | None = None
     subjects: _Subjects | None = None
+    found_actions: set[int] = set()
     for term in patterns.terms.finditer(sentence):
         action_start = _closest_action(sentence, starts, ends, term)
-        if action_start is None:
+        if action_start is None or action_start in found_actions:
             continue
         if negations is None:
             negations = _Negations(sentence, patterns.negations)
@@ -303,8 +308,8 @@ def _unbounded_span(sentence: str, patterns: UnboundedRetryPatterns) -> tuple[in
             subjects = _Subjects(sentence)
         if not subjects.describe(action_start, term.start(), term.end()):
             action_end = ends[bisect_left(starts, action_start)]
-            return min(action_start, term.start()), max(action_end, term.end())
-    return None
+            found_actions.add(action_start)
+            yield min(action_start, term.start()), max(action_end, term.end())
 
 
 def _states_bound(sentence: str, patterns: UnboundedRetryPatterns) -> bool:
@@ -341,8 +346,8 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
         return bounds[index]
 
     for index, sentence in enumerate(sentences):
-        span = _unbounded_span(sentence.text, patterns)
-        if span is None or states_bound(index):
+        spans = list(_unbounded_spans(sentence.text, patterns))
+        if not spans or states_bound(index):
             continue
         following = sentences[index + 1] if index + 1 < len(sentences) else None
         if (
@@ -358,8 +363,9 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
         text, first_line = paragraphs[sentence.paragraph]
         if line_breaks is None or line_breaks[0] != sentence.paragraph:
             line_breaks = (sentence.paragraph, [match.start() for match in re.finditer("\n", text)])
-        line = first_line + bisect_left(line_breaks[1], sentence.offset + span[0])
-        found.append(UnboundedRetry(line, " ".join(sentence.text[span[0] : span[1]].split())))
+        for start, end in spans:
+            line = first_line + bisect_left(line_breaks[1], sentence.offset + start)
+            found.append(UnboundedRetry(line, " ".join(sentence.text[start:end].split())))
     return found
 
 

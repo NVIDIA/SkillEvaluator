@@ -478,6 +478,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     To explain why two otherwise identical `--llm` scans differ, the reports record the LLM provenance that SkillSpector v2.12.0 and later return. The Security result in the JSON report carries:
 
+    - `skillspector_llm_stage` is `true` when the scan requested the LLM stage, even if provenance was omitted.
     - `skillspector_llm_provenance`: SkillSpector's provider adapter, the model and SkillSpector revision behind each LLM analyzer, the requested and forwarded temperature, seed, and reasoning-effort controls, and a determinism classification. Provider output is never guaranteed to be identical.
     - `skillspector_provider_id` records the SkillEvaluator provider the scan
       was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`,

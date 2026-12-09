@@ -890,7 +890,7 @@ def _security_document(findings: list[Finding], *, llm: bool) -> dict:
         security.add_finding(finding)
     document = json.loads(JSONReporter(include_timestamp=False).render_all([security]))
     if llm:
-        document["results"][0]["skillspector_llm_provenance"] = {"provider": "example", "models": ["m"]}
+        document["results"][0]["skillspector_llm_stage"] = True
     return document
 
 
@@ -910,11 +910,42 @@ def test_llm_enriched_security_run_is_not_compared_with_a_static_only_run(tmp_pa
     _write(before, plain)
     _write(after, enriched)
     result = CliRunner().invoke(cli, ["report-diff", str(before), str(after), "--fail-on-new"])
+    assert result.exit_code == 2, result.output
     assert "Findings: 0 new, 0 fixed" in result.output
 
     same = diff_reports(enriched, _security_document([static], llm=True))
     assert [item.check_name for item in same.fixed] == ["semantic_intent"]
     assert same.coverage_warning is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_marker_only_matches_llm_provenance(tmp_path: Path, legacy: bool) -> None:
+    finding = _finding("semantic_intent", "Hidden intent", category="security", line=5)
+    base = _security_document([finding], llm=True)
+    new = _security_document([finding], llm=not legacy)
+    fixture = Path(__file__).parents[1] / "fixtures" / "skillspector-2.12.0-llm-provenance.json"
+    new["results"][0]["skillspector_llm_provenance"] = json.loads(fixture.read_text(encoding="utf-8"))
+    assert diff_reports(base, new).unchanged_count == 1
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    _write(before, base)
+    _write(after, new)
+    result = CliRunner().invoke(cli, ["report-diff", str(before), str(after), "--fail-on-new"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("invalid", ["invalid", [], {}])
+def test_invalid_provenance_preserves_static_coverage(invalid: object) -> None:
+    base = _security_document([], llm=False)
+    new = _security_document([], llm=False)
+    new["results"][0]["skillspector_llm_provenance"] = invalid
+    assert diff_reports(base, new).coverage_warning is None
+
+
+def test_skipped_llm_row_preserves_static_coverage() -> None:
+    base = _security_document([], llm=False)
+    new = _security_document([], llm=False)
+    new["results"].append(dict(new["results"][0], skipped=True, skillspector_llm_stage=True))
+    assert diff_reports(base, new).coverage_warning is None
 
 
 @pytest.mark.parametrize("root", ["skills/my-skill", "/repo/skills/my-skill"])

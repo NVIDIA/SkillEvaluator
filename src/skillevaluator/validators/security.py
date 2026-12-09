@@ -3898,6 +3898,7 @@ class SecurityValidator(ValidatorBase):
         except (RecursionError, ValueError):
             data = None
         if use_llm:
+            result.metadata["skillspector_llm_stage"] = True
             # Recorded before the completeness checks below, so a failed or
             # unconfirmed LLM stage still names the provider and models it
             # attempted. Only a record that passes the strict provenance

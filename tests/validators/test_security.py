@@ -6241,6 +6241,8 @@ print(json.dumps({
 
         assert result.status != "incomplete"
         assert "skillspector_llm_provenance" not in result.metadata
+        row = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
+        assert row["skillspector_llm_stage"] is True
         assert "gateway.example.test" not in json.dumps(result.metadata)
 
     def test_static_scan_records_no_llm_provenance(self, sample_skill_dir: Path) -> None:

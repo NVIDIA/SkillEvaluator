@@ -45,6 +45,7 @@ from urllib.parse import unquote, urlsplit
 
 from skillevaluator.models.result import Finding
 from skillevaluator.reporting.finding_summary import _SEVERITY_ORDER
+from skillevaluator.skillspector_provenance import sanitize_skillspector_llm_provenance
 from skillevaluator.utils.rich_markup import strip_terminal_controls
 from skillevaluator.utils.structured_data import load_bounded_json, read_bounded_file
 
@@ -1100,11 +1101,14 @@ def _coverage_name(row: dict[str, Any], validator: str) -> str:
 
     ``SECURITY`` runs SkillSpector's static stage always and, with ``--llm``,
     adds an LLM enrichment stage under the same validator name. A row that
-    records ``skillspector_llm_provenance`` ran that stage, so it covers
+    records the stage or valid legacy provenance ran that stage, so it covers
     ``SECURITY+llm`` rather than ``SECURITY``; a static-only report then does
     not compare its findings with an LLM-enriched one as like for like.
     """
-    if validator and isinstance(row.get("skillspector_llm_provenance"), dict):
+    if validator and (
+        row.get("skillspector_llm_stage") is True
+        or sanitize_skillspector_llm_provenance(row.get("skillspector_llm_provenance")) is not None
+    ):
         return f"{validator}+llm"
     return validator
 

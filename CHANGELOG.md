@@ -50,6 +50,8 @@ All notable changes to SkillEvaluator are documented in this file.
   live Tier 3 run that did not finish, a result rated incomplete, or quality
   without a score) exits 2. With `--fail-on-new` it also exits 2 when no
   validator ran in both reports, since no finding could be compared.
+  A `SECURITY` result from an `--llm` run counts as `SECURITY+llm` in the coverage warning,
+  so its findings are excluded when compared with a static-only run.
   A version mismatch warns and still
   compares. A finding whose line moved, or a scan from another checkout
   directory, stays unchanged. Findings from validators that only one report ran

@@ -971,9 +971,9 @@ completed run directly:
   that a value holds.
 
   A variable is passed to Harbor when it is a `harbor.runtime_env` entry,
-  carries the provider's credentials, or is a host variable that Harbor's
-  environment mode takes, such as the proxy variables and, in Docker mode,
-  `DOCKER_AUTH_CONFIG`. A credential that your shell exports without passing it
+  carries the provider's credentials, or is a host variable that Harbor takes
+  in every mode, such as the proxy variables, or that its environment mode
+  takes, such as `DOCKER_AUTH_CONFIG` in Docker mode. A credential that your shell exports without passing it
   to Harbor, such as `GITHUB_TOKEN`, is not masked unless it is named in
   `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
 

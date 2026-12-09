@@ -127,6 +127,11 @@ def completed_agent_result(payload: dict[str, Any] | None) -> dict[str, Any] | N
             for c in conditions.values()
             if type(c.get("recovered_attempts_total", 0)) is int and c.get("recovered_attempts_total", 0) >= 0
         ),
+        "recovered_transient_attempts": sum(
+            c.get("recovered_transient_total", 0)
+            for c in conditions.values()
+            if type(c.get("recovered_transient_total", 0)) is int and c.get("recovered_transient_total", 0) >= 0
+        ),
     }
     # Agents kept by --tolerate-baseline-timeouts leave the run succeeded, but
     # their failed baselines still need attention; reports name them through

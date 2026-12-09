@@ -249,7 +249,18 @@ def test_metadata_projection_keeps_only_canonical_fields() -> None:
 
 @pytest.mark.parametrize(
     "provider_id",
-    ["private-gateway", "OPENAI", "", None, 1, "codex_cli", "antigravity_cli", "claude-cli", "CLAUDE_CLI"],
+    [
+        "private-gateway",
+        "OPENAI",
+        "",
+        None,
+        1,
+        "gemini_cli",
+        "codex_cli",
+        "antigravity_cli",
+        "claude-cli",
+        "CLAUDE_CLI",
+    ],
 )
 def test_unknown_provider_ids_are_omitted(provider_id: object) -> None:
     metadata = {"skillspector_provider_id": provider_id}

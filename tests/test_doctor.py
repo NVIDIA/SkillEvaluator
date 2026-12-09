@@ -154,9 +154,7 @@ def agent_clis(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return lookups
 
 
-@pytest.mark.parametrize(
-    ("provider", "binary"), [("claude_cli", "claude"), ("gemini_cli", "gemini"), ("opencode_cli", "opencode")]
-)
+@pytest.mark.parametrize(("provider", "binary"), [("claude_cli", "claude"), ("opencode_cli", "opencode")])
 def test_tier1_reports_a_local_cli_provider_without_claiming_a_login(
     scanners, agent_clis, monkeypatch, provider, binary
 ) -> None:
@@ -203,7 +201,13 @@ def test_tier1_warns_that_a_local_cli_provider_is_refused_in_ci(scanners, agent_
 
 @pytest.mark.parametrize(
     ("provider", "checks"),
-    [(None, "security"), ("anthropic", "security"), ("codex_cli", "security"), ("claude_cli", "code")],
+    [
+        (None, "security"),
+        ("anthropic", "security"),
+        ("gemini_cli", "security"),
+        ("codex_cli", "security"),
+        ("claude_cli", "code"),
+    ],
 )
 def test_tier1_adds_no_provider_row_without_a_local_cli_provider_for_security(
     scanners, agent_clis, monkeypatch, provider, checks

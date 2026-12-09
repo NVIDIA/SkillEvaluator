@@ -318,10 +318,12 @@ class _SkillSpectorCliProvider:
 # never selects one of these on its own. No provider credential is forwarded.
 # ``claude`` looks up its macOS Keychain entry by ``USER`` and moves its login
 # with ``CLAUDE_CONFIG_DIR``; ``opencode`` keeps ``auth.json`` under
-# ``XDG_DATA_HOME``; ``gemini`` needs only ``HOME``.
+# ``XDG_DATA_HOME``.
+# SkillSpector's ``gemini_cli`` is not enabled: its non-interactive permission
+# model has not been verified to the same standard as these two, so it stays
+# fail-closed like the disabled ``codex_cli`` and ``antigravity_cli``.
 _SKILLSPECTOR_CLI_PROVIDERS = {
     "claude_cli": _SkillSpectorCliProvider("claude", frozenset({"CLAUDE_CONFIG_DIR", "USER"}), "claude auth login"),
-    "gemini_cli": _SkillSpectorCliProvider("gemini", frozenset(), "gemini"),
     "opencode_cli": _SkillSpectorCliProvider("opencode", frozenset({"XDG_DATA_HOME"}), "opencode auth login"),
 }
 # Set by CI systems on their runners. A local CLI provider is refused there:

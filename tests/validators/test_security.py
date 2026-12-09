@@ -7792,7 +7792,6 @@ class TestSkillspectorCliProviders:
         ("provider", "forwarded"),
         [
             ("claude_cli", {"USER", "CLAUDE_CONFIG_DIR"}),
-            ("gemini_cli", set()),
             ("opencode_cli", {"XDG_DATA_HOME"}),
         ],
     )
@@ -7875,22 +7874,40 @@ class TestSkillspectorCliProviders:
         assert "<td>claude_cli (local CLI login, no API key)</td>" in tier1
 
     @pytest.mark.parametrize(
-        "provider", ["codex_cli", "antigravity_cli", "claude-cli", "claude", "cli", "ollama", "private-gateway"]
+        "provider",
+        ["gemini_cli", "codex_cli", "antigravity_cli", "claude-cli", "claude", "cli", "ollama", "private-gateway"],
     )
-    def test_unsupported_provider_still_fails_closed(self, monkeypatch, provider: str) -> None:
-        """Other names, including SkillSpector's disabled CLI providers, run without a CLI or a credential."""
+    def test_unsupported_provider_still_fails_closed(self, monkeypatch, sample_skill_dir: Path, provider: str) -> None:
+        """Other names run without a CLI or a credential.
+
+        That covers ``gemini_cli``, which is not enabled, and SkillSpector's
+        disabled ``codex_cli`` and ``antigravity_cli``.
+        """
+        lookups: list[str] = []
         monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
         monkeypatch.setenv("SKILLSPECTOR_MODEL", "explicit-model")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/logins/claude")
+        monkeypatch.setenv("XDG_DATA_HOME", "/logins/xdg")
         for name in _AMBIENT_PROVIDER_CREDENTIALS:
             monkeypatch.setenv(name, f"canary-{name.lower()}")
+        monkeypatch.setattr(
+            "skillevaluator.validators.security.shutil.which", lambda name, **_kwargs: lookups.append(name)
+        )
 
         child_env, provider_id = _skillspector_llm_env()
 
         assert child_env["SKILLSPECTOR_PROVIDER"] == "openai"
         assert child_env["SKILLSPECTOR_MODEL"] == "explicit-model"
         assert provider_id is None
-        assert not ({*_AMBIENT_PROVIDER_CREDENTIALS, "USER", "CLAUDE_CONFIG_DIR"} & set(child_env))
+        login_locations = {"USER", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"}
+        assert not ({*_AMBIENT_PROVIDER_CREDENTIALS, *login_locations} & set(child_env))
+
+        result, launches = self._scan(sample_skill_dir)
+
+        # The LLM stage starts with the same credential-free environment, and no agent CLI is looked up.
+        assert launches[1].kwargs["env"] == child_env
+        assert "skillspector_provider_id" not in result.metadata
+        assert lookups == []
 
     @pytest.mark.parametrize(
         ("marker", "value"),
@@ -7933,10 +7950,10 @@ class TestSkillspectorCliProviders:
 
     @pytest.mark.parametrize("value", ["", " ", "0", "false", "False", "no", "off"])
     def test_cleared_ci_marker_does_not_refuse_a_cli_provider(self, monkeypatch, value: str) -> None:
-        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "gemini_cli")
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
         monkeypatch.setenv("CI", value)
 
-        assert _skillspector_child_env()["SKILLSPECTOR_PROVIDER"] == "gemini_cli"
+        assert _skillspector_child_env()["SKILLSPECTOR_PROVIDER"] == "opencode_cli"
 
     @pytest.mark.parametrize(
         ("environment", "provider", "credential"),
@@ -7990,7 +8007,7 @@ class TestSkillspectorCliProviders:
 
     def test_cli_binary_is_looked_up_on_the_path_skillspector_receives(self, monkeypatch) -> None:
         lookups: list[tuple[str, str | None]] = []
-        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "gemini_cli")
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
         monkeypatch.setenv("PATH", "/only/this/path")
         monkeypatch.setattr(
             "skillevaluator.validators.security.shutil.which",
@@ -8001,7 +8018,7 @@ class TestSkillspectorCliProviders:
 
         status = _skillspector_cli_provider_status()
 
-        assert lookups == [("gemini", "/only/this/path")]
+        assert lookups == [("claude", "/only/this/path")]
         assert status is not None and status.binary_path is None
 
     @pytest.mark.parametrize(

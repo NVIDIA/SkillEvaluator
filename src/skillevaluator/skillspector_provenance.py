@@ -78,8 +78,9 @@ SKILLSPECTOR_LLM_PROVENANCE_CONTROL_ADAPTERS = {
     ),
 }
 # SkillSpector provider IDs that select a local agent CLI. The selection
-# is also recorded when the analysis did not start.
-SKILLSPECTOR_CLI_PROVIDER_IDS = frozenset({"claude_cli", "gemini_cli", "opencode_cli"})
+# is also recorded when the analysis did not start. ``gemini_cli`` is not
+# enabled, so it is omitted like any other unsupported provider.
+SKILLSPECTOR_CLI_PROVIDER_IDS = frozenset({"claude_cli", "opencode_cli"})
 # Providers the SkillSpector bridge resolves (``--llm``): the SkillEvaluator
 # providers and the local CLI providers. The SkillEvaluator ones name its
 # configuration, which SkillSpector's own adapter label cannot: ``nv_build``

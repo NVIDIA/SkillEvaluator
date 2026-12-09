@@ -928,6 +928,19 @@ def test_nested_checkout_falls_back_to_the_enclosing_skill_when_needed(tmp_path:
     assert skill_roots_from_paths([vendor], cwd=tmp_path) == [nested.resolve()]
 
 
+def test_checkout_outside_rootdir_does_not_fall_back_to_an_unrelated_ancestor(tmp_path: Path) -> None:
+    ancestor = _write_skill(tmp_path, "anc")
+    checkout = ancestor / "work" / "repo"
+    (checkout / ".git").mkdir(parents=True)
+    target = checkout / "README.md"
+    target.write_text("Readme", encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+
+    assert nearest_skill_root(target, cwd=project) is None
+    assert skill_roots_from_paths([target], cwd=project) == []
+
+
 def test_collection_reuses_scan_and_bounds_artifact_search(pytester: pytest.Pytester, monkeypatch) -> None:
     from skillevaluator import testing
 

@@ -250,11 +250,11 @@ def nearest_skill_root(path: str | Path, *, cwd: Path | None = None) -> Path | N
         return skill_root_for(candidate, cwd=own)
 
     # A nested checkout can still be part of an enclosing skill. Use its
-    # outer boundary only when the checkout itself yielded no skill.
+    # outer boundary only when the checkout itself yielded no skill and the
+    # checkout lies below *base*, so the retry never climbs past it.
     if not (boundary / ".git").exists():
         return None
-    resolved_base = _resolved(base)
-    if _resolve_within(boundary, resolved_base) and not _resolve_within(boundary.parent, resolved_base):
+    if not _resolve_within(boundary.parent, _resolved(base)):
         return None
     outer = _project_boundary(boundary.parent, base=base)
     return skill_root_for(candidate, cwd=outer)

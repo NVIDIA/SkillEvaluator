@@ -538,6 +538,34 @@ def test_rerun_failed_compares_the_canonical_skill_name(monkeypatch: pytest.Monk
     _assert_selected(result, captured, ["case-001", "case-004"])
 
 
+def test_rerun_failed_from_partial_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = _write_retained_run(tmp_path / "results", {"opencode": _prior_cases(failed=True)})
+    partial, _ = _run_engine(monkeypatch, tmp_path, agents=["opencode"], rerun_failed="latest")
+    selected = partial["run_config"]["case_selection"]["selected_ids"]
+    assert selected == ["case-001", "case-004"]
+
+    # Supply retained outcomes for the mocked Harbor execution.
+    payload = json.loads(Path(partial["result_path"]).read_text())
+    payload["agents"] = json.loads((source / "result.json").read_text())["agents"]
+    arm = payload["agents"]["opencode"]["pass_at_k"]["with_skill"]
+    arm["cases"] = {key: arm["cases"][key] for key in selected}
+    Path(partial["result_path"]).write_text(json.dumps(payload))
+
+    result, captured = _run_engine(
+        monkeypatch, tmp_path / "second", agents=["opencode"], rerun_failed=str(partial["run_dir"])
+    )
+    assert result["run_config"]["case_selection"]["selected_ids"] == selected
+    detail = next(d for stage, state, d in captured["progress"] if stage == "case-selection" and state == "complete")
+    assert "source run covered 2 of 5 cases" in detail
+    assert "added since source run" not in detail
+    assert "dataset digest changed" not in detail
+
+
+def test_partial_source_drift_reports_removed_cases() -> None:
+    note = runner._rerun_dataset_drift_note(["old"], "before", ["new"], "after", (0, 1))
+    assert note == "source run covered 0 of 1 case; 1 case removed since source run"
+
+
 def test_rerun_failed_reports_dataset_drift_and_removed_failed_cases(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -3663,18 +3663,24 @@ def _rerun_dataset_drift_note(
     source_digest: str | None,
     current_ids: Sequence[str],
     current_digest: str | None,
+    source_selection: tuple[int, int] | None = None,
 ) -> str | None:
     """Summarize dataset drift between a rerun's source run and the current dataset."""
     notes: list[str] = []
-    if source_expected:
+    if source_selection is not None:
+        selected, total = source_selection
+        noun = "case" if total == 1 else "cases"
+        notes.append(f"source run covered {selected} of {total} {noun}")
+    elif source_expected:
         source_set = set(source_expected)
-        current_set = set(current_ids)
         added = [case_id for case_id in current_ids if case_id not in source_set]
-        removed = [case_id for case_id in source_expected if case_id not in current_set]
         if added:
             noun = "case" if len(added) == 1 else "cases"
             verb = "was" if len(added) == 1 else "were"
             notes.append(f"{len(added)} {noun} added since source run {verb} not part of it")
+    if source_expected:
+        current_set = set(current_ids)
+        removed = [case_id for case_id in source_expected if case_id not in current_set]
         if removed:
             noun = "case" if len(removed) == 1 else "cases"
             notes.append(f"{len(removed)} {noun} removed since source run")
@@ -6816,7 +6822,7 @@ def _run_harbor_eval_impl(
                 )
                 current_full_digest = (
                     _staged_dataset_digest(run_dir, fallback_task_ids=known_ids)
-                    if source_info.dataset_digest
+                    if source_info.dataset_digest and source_info.source_selection is None
                     else None
                 )
                 drift_note = _rerun_dataset_drift_note(
@@ -6824,6 +6830,7 @@ def _run_harbor_eval_impl(
                     source_info.dataset_digest,
                     known_ids,
                     current_full_digest,
+                    source_info.source_selection,
                 )
                 selected_selectors = [selector for selector in all_task_selectors if all_case_ids[selector] in matched]
                 case_selection = _select_staged_cases(

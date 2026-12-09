@@ -43,6 +43,7 @@ class RerunSource:
     expected_case_ids: list[str]
     skill_name: str | None
     dataset_digest: str | None
+    source_selection: tuple[int, int] | None = None
 
     def source_run_record(self) -> dict[str, str]:
         """Return the traceable ``source_run`` record written to run provenance."""
@@ -564,7 +565,14 @@ def read_rerun_source(
         if isinstance(recorded_run_id, str) and _RECORDED_RUN_ID.fullmatch(recorded_run_id)
         else run_dir.name
     )
+    source_selection = None
+    selection = config.get("case_selection")
+    if isinstance(selection, Mapping):
+        selected, total, skipped = (selection.get(key) for key in ("selected", "total", "skipped"))
+        if type(selected) is int and type(total) is int and type(skipped) is int and skipped > 0:
+            source_selection = (selected, total)
     return RerunSource(
+        source_selection=source_selection,
         run_id=run_id,
         run_dir=run_dir,
         failed_ids=failed,

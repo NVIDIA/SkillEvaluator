@@ -442,7 +442,7 @@ The high-signal flags, with defaults:
 | --- | --- | --- |
 | `--n-attempts` | `1` | Attempts per eval case; values above one add pass@k context |
 | `--pass-threshold` | `0.5` | Score an attempt needs to count as passed |
-| `--n-concurrent` | `4` | Concurrent eval cases per agent |
+| `--n-concurrent` | `4` | Concurrent trials per agent; see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency) |
 | `--max-agents` | selected-agent count | Maximum agents run in parallel |
 | `--max-cases` | every case | Run only the first N eval cases; a run that skips cases is not publication evidence |
 | `--skip-baseline` | off | Skip the without-skill arm; faster, but no Skill Lift |
@@ -457,7 +457,7 @@ The high-signal flags, with defaults:
 | `--grading-mode` | `default` | `default`, `default_plus_custom`, or `custom_only` — see [Custom Graders & Tasks](/skills/skillevaluator/custom-graders) |
 | `--results-dir` | `evals/results`, or `SKILLEVALUATOR_RESULTS_DIR` when set | Write results under an external root instead of the skill directory; custom in-skill roots are rejected |
 | `--harbor-keep-jobs` | off | Retain Harbor job directories for inspection |
-| `--timeout-multiplier` | `1.0` | Scale Harbor's agent, verifier, and environment-build timeouts; must be a finite number greater than 0 whose scaled timeouts stay finite |
+| `--timeout-multiplier` | `1.0` | Scale Harbor's agent, agent-setup, verifier, and environment-build timeouts, but not the judge budget; see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). Must be a finite number greater than 0 whose scaled timeouts stay finite |
 | `--copy-repo` | off | Copy the surrounding repository into the task environment |
 | `--include-skills` | none | Stage additional skill directories; requires `--skill-workspace-mode group` |
 
@@ -662,6 +662,80 @@ exclusive, and baseline isolation rules still apply: a config that sets
 baseline arm must stay isolated from skill-owned setup commands. `validate`
 does not accept `--skip-with-skill`, so a baseline-only run can never satisfy a
 Tier 3 gate.
+
+### Timeouts and concurrency
+
+On the default Harbor backend, four clocks can end a trial, and each one ends it
+with its own error. A task generated from `evals.json` gets these budgets:
+
+| Phase | Budget | Error when it runs out |
+| --- | --- | --- |
+| Environment build and start | 600 seconds | `EnvironmentStartTimeoutError` |
+| Agent setup, such as installing the agent CLI | 360 seconds (`hermes`: 1200) | `AgentSetupTimeoutError` |
+| Agent run, for each attempt | 300 seconds | `AgentTimeoutError` |
+| Verifier, which runs all grading | 600 seconds | `VerifierTimeoutError` |
+
+A run that sets `harbor.pre_agent_setup` adds a fifth limit: those commands run
+as an environment healthcheck of 120 seconds, and a trial whose commands fail or
+take longer ends before the agent starts. The multiplier does not scale that
+limit; see
+[Cookbook: Evaluate a CLI Skill That Needs Login](/skills/skillevaluator/cookbook-authenticated-cli).
+
+`--timeout-multiplier`, or `harbor.timeout_multiplier` in `evals/config.yml`
+(the flag wins), multiplies all four: at `2`, a generated task gets 600 seconds
+for the agent run and 1200 for grading. It does not change the judge budget
+(`SKILL_EVAL_LLM_JUDGE_BUDGET_SEC`, 180 seconds per judge), which runs inside the
+verifier clock; see
+[Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
+before you lower the multiplier. Claude Code also stops each shell command at a
+limit of its own, which `BASH_DEFAULT_TIMEOUT_MS` raises; see
+[Claude Code execution settings](/skills/skillevaluator/agents-and-sandboxes#claude-code-execution-settings).
+
+Every generated case gets the same budgets: a `timeout_sec` key on an
+`evals.json` entry has no effect on them, and `evals/config.yml` has no per-case
+timeout. A native Harbor task keeps the timeouts in its own `task.toml`, and the
+multiplier scales them in the same way. A multi-step native task can also set
+`timeout_sec` under a step's `[steps.agent]` or `[steps.verifier]`. That value
+replaces the top-level one for the step, and the multiplier scales it too: 40 and
+90 seconds become 80 and 180 at `--timeout-multiplier 2`. Where no step value
+applies, a native task that sets no `[agent] timeout_sec` has no agent limit at
+all, so no multiplier changes it, and one that sets no `[verifier] timeout_sec`
+is graded under Harbor's default of 600 seconds. A `tier3 evaluate` run you
+start yourself has no limit on the whole run beyond these clocks. One setting
+caps a single Harbor subprocess instead: with short-lived Google Application
+Default Credentials for a Vertex AI OpenAPI endpoint, outside GKE,
+[`SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC`](/skills/skillevaluator/environment-variables#live-evaluation-tier-3)
+stops each Harbor job (normally one for each agent and arm, and one for each
+attempt with `--stop-on-pass` or a run budget) after that many seconds, and in
+any case before the access token has less than a safety margin of its lifetime
+left. The runner computes the cap as it starts each job, so it limits one job,
+not all the arms and attempts together. The CI workflows from
+`skillevaluator ci init --tiers 1,2,3` also stop the evaluator at their
+`--timeout-minutes` limit, less a reserve; see
+[ci init](/skills/skillevaluator/cli-reference#ci-init).
+
+`--n-concurrent` caps the trials one agent has in flight, counting each attempt
+of each case as a trial. `--max-agents` caps how many agents run side by side.
+An agent's with-skill and without-skill arms share its `--n-concurrent`, so a
+run has at most `--max-agents` × `--n-concurrent` trials in flight, fewer when it
+selects fewer agents than `--max-agents`. Neither flag changes how many trials
+the run executes or any budget above. Match the change to the symptom: a longer
+budget needs `--timeout-multiplier`, and fewer trials at a time needs
+`--n-concurrent` or `--max-agents`. Raise the multiplier when a task is slow on
+its own, and lower the concurrency when timeouts appear only while many trials
+run at once.
+
+The progress plan shows what a run will use. With `--progress plain`, its plan
+line lists the multiplier, the concurrency and the longest agent timeout that
+results; the live view labels the same values `Timeout`, `Concurrency`,
+`Max agents` and `Max scaled top-level agent timeout`.
+
+```text title="Plan line at --timeout-multiplier 1.5 --n-concurrent 2"
+plan update: ..., concurrency=2, max-agents=1, timeout=1.5x, ..., max-scaled-top-level-agent-timeout=450s
+```
+
+To try a large dataset first, use `--max-cases`; for an agent whose only failures
+are baseline agent timeouts, see [Baseline timeouts](#baseline-timeouts).
 
 ### Baseline timeouts
 

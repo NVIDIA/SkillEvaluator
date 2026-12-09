@@ -67,10 +67,13 @@ PACKAGED_LISTS = {
         "之内|之內|次后|次後|后停止|後停止|后放弃|後放棄|停止重试|停止重試"
     ),
     "negations": (
-        "do not|not|no|never|don't|doesn't|won't|can't|cannot|shouldn't|mustn't|isn't|aren't|avoid|"
+        "do not|not|no|never|don't|doesn't|won't|can't|cannot|shouldn't|mustn't|isn't|aren't|avoid|avoids|"
+        "avoiding|prevent|prevents|preventing|prevented|causes|causing|"
         "instead of|rather than|refrain from|prohibited|forbidden|can|could|may|might|would|will|"
         "bad example|bad instruction|bad practice|anti-pattern|antipattern|bad:|wrong:|incorrect:|❌|не|"
-        "никогда|нельзя|запрещено|запрещается|избегай|избегайте|вместо|может|могут|不要|不得|请勿|請勿|切勿|禁止|避免|"
+        "никогда|нельзя|запрещено|запрещается|избегай|избегайте|избегать|избежать|предотврати|предотвратите|"
+        "предотвращай|предотвращайте|предотвратить|предотвращать|предотвращает|предотвращают|приводит к|"
+        "вызывает|вместо|может|могут|不要|不得|请勿|請勿|切勿|禁止|避免|防止|以免|以防|导致|導致|造成|陷入|永远不|永遠不|"
         "不可|不能|不应|不應|严禁|嚴禁|可能|可以"
     ),
 }

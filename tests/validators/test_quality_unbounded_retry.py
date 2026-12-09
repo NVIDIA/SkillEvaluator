@@ -340,6 +340,31 @@ def test_unbounded_instructions_are_found(markdown: str, expected: list[tuple[in
             [(1, "Retry until success")],
             id="separate-reference-title-does-not-advance-the-source-line",
         ),
+        pytest.param(
+            "Use the prefix &NewLine; and &#xA; in the output.\nRetry until success.",
+            [(2, "Retry until success")],
+            id="named-and-hexadecimal-entities-do-not-advance-the-source-line",
+        ),
+        pytest.param(
+            "Intro.\n\nSee [the guide](\nguide.md\n'the title'\n) for details. Then\nretry until success.",
+            [(7, "retry until success")],
+            id="link-destination-and-title-on-separate-lines",
+        ),
+        pytest.param(
+            "Intro.\n\nSee ![the diagram](\ndiagram.png\n'the title'\n) for details. Then\nretry until success.",
+            [(7, "retry until success")],
+            id="image-destination-and-title-on-separate-lines",
+        ),
+        pytest.param(
+            "See [the guide][the\nlong label] for details. Then\nretry until success.\n\n[the long label]: guide.md\n",
+            [(3, "retry until success")],
+            id="wrapped-reference-label",
+        ),
+        pytest.param(
+            "L1\n\nSee [g](\ng.md\n'title'\n) and ![d](\nd.png\n) then\nretry until success.",
+            [(9, "retry until success")],
+            id="link-and-image-over-several-lines",
+        ),
         pytest.param("Send the request.  \nRetry until success.", [(2, "Retry until success")], id="hard-line-break"),
         pytest.param(
             "---\nname: x\ndescription: y\n---\n\n# Title\n\n- Read the file.\n- Retry until success.\n",
@@ -470,6 +495,124 @@ def test_negated_and_prohibited_instructions_are_not_reported(markdown: str) -> 
 @pytest.mark.parametrize(
     "markdown",
     [
+        pytest.param("Most HTTP clients retry forever by default.", id="plural-subject"),
+        pytest.param("The event loop runs forever.", id="action-word-used-as-a-noun"),
+        pytest.param("A retry loop that runs forever wastes tokens.", id="article"),
+        pytest.param("These workers poll indefinitely.", id="demonstrative"),
+        pytest.param("Their clients retry forever.", id="possessive"),
+        pytest.param("They retry forever.", id="they"),
+        pytest.param("There is a loop that runs forever in the worker.", id="there"),
+        pytest.param("THE EVENT LOOP RUNS FOREVER.", id="upper-case"),
+        pytest.param("Note: the loop runs forever.", id="subject-after-a-colon"),
+        pytest.param("When the queue is empty, the workers poll indefinitely.", id="subject-after-a-comma"),
+        pytest.param("The service is slow; most clients retry forever.", id="subject-after-a-semicolon"),
+        pytest.param("- *The* event loop runs forever.\n", id="subject-in-emphasis-in-a-list-item"),
+    ],
+)
+def test_a_description_that_opens_with_its_subject_is_not_reported(markdown: str) -> None:
+    assert _found(markdown) == []
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        pytest.param("The agent must retry until success.", "retry until success", id="must"),
+        pytest.param("The client should keep trying until it works.", "keep trying until it works", id="should"),
+        pytest.param("The next step is to retry until success.", "retry until success", id="is-to"),
+        pytest.param("The agent needs to retry until success.", "retry until success", id="needs-to"),
+        pytest.param("All workers have to poll the queue indefinitely.", "poll the queue indefinitely", id="have-to"),
+        pytest.param("The agent is required to retry until success.", "retry until success", id="required-to"),
+        pytest.param("The fix is simple: retry until success.", "retry until success", id="instruction-after-a-colon"),
+        pytest.param(
+            "The API is flaky, so retry until success.", "retry until success", id="instruction-after-a-comma"
+        ),
+        pytest.param(
+            "The API is flaky; retry until success.", "retry until success", id="instruction-after-a-semicolon"
+        ),
+        pytest.param(
+            "Upload the file and retry until success.", "retry until success", id="subject-word-inside-the-clause"
+        ),
+        pytest.param("Theatre staff retry forever.", "retry forever", id="word-that-starts-like-a-subject-word"),
+        pytest.param("It is important to retry until success.", "retry until success", id="it-is-no-subject-word"),
+        pytest.param(
+            "An unlimited number of times, retry the call.",
+            "An unlimited number of times, retry",
+            id="first-word-of-the-term-is-no-subject",
+        ),
+    ],
+)
+def test_an_instruction_that_names_a_subject_is_still_reported(markdown: str, expected: str) -> None:
+    assert [text for _line, text in _found(markdown)] == [expected]
+
+
+# The fixed English words of the description reading, as the Tier 1 reference lists them.
+SUBJECT_WORDS = ["the", "a", "an", "this", "that", "these", "those", "its", "their", "our"]
+SUBJECT_WORDS += ["most", "many", "some", "several", "all", "they", "there"]
+OBLIGATIONS = ["must", "should", "shall", "need to", "needs to", "has to", "have to", "is to", "are to"]
+OBLIGATIONS += ["required to", "expected to"]
+
+
+def test_every_subject_word_and_obligation_takes_effect() -> None:
+    for subject in SUBJECT_WORDS:
+        assert _found(f"{subject.capitalize()} workers retry forever.") == [], subject
+        for obligation in OBLIGATIONS:
+            sentence = f"{subject.capitalize()} workers {obligation} retry forever."
+            assert _found(sentence) == [(1, "retry forever")], sentence
+
+
+def test_reference_lists_the_subject_words_and_obligations_the_rule_uses() -> None:
+    reference = (Path(__file__).parents[2] / "docs" / "tier1-reference.mdx").read_text(encoding="utf-8")
+
+    subjects = re.search(r"It opens with a subject when its first word is ([^.]+)\.", reference)
+    obligations = re.search(r"makes the clause an instruction again: ([^.]+)\.", reference)
+
+    assert subjects is not None and obligations is not None
+    assert re.findall(r"`([^`]+)`", subjects.group(1)) == SUBJECT_WORDS
+    assert re.findall(r"`([^`]+)`", obligations.group(1)) == OBLIGATIONS
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        pytest.param("Track visited pages to prevent the crawl loop from running forever.", id="to-prevent"),
+        pytest.param("Prevent the loop from running forever.", id="prevent"),
+        pytest.param("Mark each page as visited, which prevents a crawl loop running forever.", id="prevents"),
+        pytest.param("Count the calls, preventing a loop that runs forever.", id="preventing"),
+        pytest.param("Mark each page as visited, which avoids a crawl loop running forever.", id="avoids"),
+        pytest.param("Count the calls, avoiding a loop that runs forever.", id="avoiding"),
+        pytest.param("Skipping the check causes the agent to retry forever.", id="causes"),
+        pytest.param("Skip the check and the agent stalls, causing the caller to retry forever.", id="causing"),
+        pytest.param("防止无限循环。", id="chinese-prevent"),
+        pytest.param("这会导致无限循环。", id="chinese-cause"),
+        pytest.param("否则会陷入无限循环。", id="chinese-fall-into"),
+        pytest.param("设置计数器，以免无限循环。", id="chinese-lest"),
+        pytest.param("Старайтесь избегать необходимости повторять запрос бесконечно.", id="russian-avoid"),
+        pytest.param("Предотвращайте ситуации, когда приходится повторять запрос бесконечно.", id="russian-prevent"),
+    ],
+)
+def test_wording_that_prevents_or_explains_a_loop_is_not_reported(markdown: str) -> None:
+    assert _found(markdown) == []
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        # 永远不 means "never": the 永远 inside it is not the unbounded term "forever".
+        pytest.param("继续执行下一步，永远不要跳过验证。", [], id="never-skip-after-an-action"),
+        pytest.param("继续执行下一步，永远不跳过验证。", [], id="bare-never-after-an-action"),
+        pytest.param("繼續執行下一步，永遠不要跳過驗證。", [], id="traditional-characters"),
+        pytest.param("永远不要重试。", [], id="never-retry"),
+        pytest.param("永远重试。", ["永远重试"], id="forever-is-still-a-term"),
+        pytest.param("永远不要跳过验证；重试直到成功。", ["重试直到成功"], id="an-instruction-in-the-next-statement"),
+    ],
+)
+def test_chinese_never_is_not_the_term_forever(markdown: str, expected: list[str]) -> None:
+    assert [text for _line, text in _found(markdown)] == expected
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
         pytest.param("```\nretry until success\n```\n", id="backtick-fence"),
         pytest.param("~~~text\nRetry until success.\n~~~\n", id="tilde-fence"),
         pytest.param("- Example:\n\n  ```yaml\n  on_error: retry until success\n  ```\n", id="fence-in-a-list-item"),
@@ -562,6 +705,36 @@ def test_unrelated_wording_is_not_reported(markdown: str) -> None:
         pytest.param("Say 'retry until success" + " and wait" * 30 + "' aloud.", True, id="long-single-quoted-text"),
         # A statement of possibility is not an instruction, even when it grants permission.
         pytest.param("You may retry as many times as needed.", False, id="permission"),
+        # A term is paired with the closest action before it, even when another verb owns it.
+        pytest.param("Repeat this for each file and store the results forever.", True, id="term-of-another-verb"),
+        # A condition ends at a comma. Without one, its negation is read as part of the instruction.
+        pytest.param("If no response arrives retry until success.", False, id="condition-without-a-comma"),
+        pytest.param("If no response arrives, retry until success.", True, id="condition-with-a-comma"),
+        # A description is recognized by the first word of its clause, in English only.
+        pytest.param("HTTP clients retry forever by default.", True, id="description-without-a-subject-word"),
+        pytest.param("In practice most clients retry forever.", True, id="subject-word-not-first-in-its-clause"),
+        pytest.param("大多数客户端默认无限重试。", True, id="chinese-description"),
+        # The same first word hides an instruction that follows the subject without a comma or an obligation.
+        pytest.param("The API is flaky so retry until success.", False, id="instruction-joined-to-a-description"),
+        pytest.param("This time retry until success.", False, id="clause-that-opens-with-a-demonstrative"),
+        # A word for preventing or causing covers the rest of its clause, like any negation.
+        pytest.param("Find what causes the failure and retry until success.", False, id="cause-of-something-else"),
+        # 永远不 is "never", so "never stop" is no unbounded term, as in English.
+        pytest.param("继续重试，永远不要停止。", False, id="chinese-never-stop"),
+        pytest.param("Keep retrying and never stop.", False, id="english-never-stop"),
+        # The parser stops reading at twenty levels of nesting: a list level takes two.
+        pytest.param("> " * 19 + "Retry until success.", True, id="nineteen-block-quotes"),
+        pytest.param("> " * 20 + "Retry until success.", False, id="twenty-block-quotes"),
+        pytest.param(
+            "".join("  " * level + "- Step.\n" for level in range(8)) + "  " * 8 + "- Retry until success.\n",
+            True,
+            id="ninth-list-level",
+        ),
+        pytest.param(
+            "".join("  " * level + "- Step.\n" for level in range(9)) + "  " * 9 + "- Retry until success.\n",
+            False,
+            id="tenth-list-level",
+        ),
     ],
 )
 def test_documented_matching_limits(markdown: str, reported: bool) -> None:

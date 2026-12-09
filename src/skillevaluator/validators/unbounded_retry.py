@@ -5,8 +5,10 @@
 
 The check is lexical and conservative. A sentence is reported only when it holds a repeat
 action (``retry``) and an unbounded term (``until success``), no negation governs the pair,
-and neither that sentence nor the next one in the same paragraph or list item states a bound.
-It reads prose only: frontmatter, headings, code and quoted text are never reported.
+the clause of the action does not open with the subject of a description (``Most clients
+retry forever``), and neither that sentence nor the next one in the same paragraph or list
+item states a bound. It reads prose only: frontmatter, headings, code and quoted text are
+never reported.
 """
 
 from __future__ import annotations
@@ -57,6 +59,20 @@ _MAX_ABBREVIATION_CHARS = 3
 _STATEMENT_BREAK_RE = re.compile(r"[;\uff1b\u2014]|\s[-\u2013]+\s")
 # A comma (also U+FF0C) starts a new clause. Only a negation that opens its own clause reaches across it.
 _CLAUSE_BREAK_RE = re.compile(rf"{_STATEMENT_BREAK_RE.pattern}|[,\uff0c]")
+# A clause that opens with one of these words has a subject of its own, so it describes what
+# something does instead of telling the agent what to do: "Most HTTP clients retry forever by
+# default", "The event loop runs forever". The words are English articles, demonstratives,
+# possessives and quantifiers, "they" and "there". For this reading a colon (also U+FF1A)
+# starts a new clause too, so "The fix is simple: retry until success" stays an instruction.
+_SUBJECT_RE = re.compile(
+    r"(?:the|an?|this|that|these|those|its|their|our|most|many|some|several|all|they|there)(?!\w)", re.IGNORECASE
+)
+_SUBJECT_CLAUSE_BREAK_RE = re.compile(rf"{_CLAUSE_BREAK_RE.pattern}|[:\uff1a]")
+# A word of obligation between that subject and the action makes the clause an instruction
+# again: "The agent must retry until success", "The next step is to retry until success".
+_OBLIGATION_RE = re.compile(
+    r"(?<!\w)(?:must|should|shall|(?:needs?|ha(?:s|ve)|is|are|required|expected)\s+to)(?!\w)", re.IGNORECASE
+)
 # A finding quotes the first instruction, cut to this many characters, and names at most this
 # many of the lines that hold an instruction.
 _EXCERPT_CHARS = 80
@@ -127,11 +143,12 @@ class _Negations:
     """Where the negations of one sentence are, and which instructions they govern.
 
     A negation governs an instruction from directly before its unbounded term (``retry,
-    but not forever``), from between a leading term and its action (``永远不要重试``), or
+    but not forever``), from between a leading term and its action (``无限期地不要重试``), or
     from before the instruction in the same statement. From there it reaches across a
     comma only when it opens its own clause: ``Never retry forever, loop indefinitely``
     negates both instructions, while the ``not`` of ``If the call does not succeed, retry
-    until it works`` stays in the condition.
+    until it works`` stays in the condition. A negation that holds the term is the term
+    used in another sense: ``永远不`` (never) holds ``永远`` (forever).
     """
 
     def __init__(self, sentence: str, pattern: re.Pattern[str]) -> None:
@@ -168,6 +185,10 @@ class _Negations:
         """Return whether a negation governs the instruction made of this action and term."""
         if not self._ends:
             return False
+        # Holding the term.
+        index = bisect_right(self._starts, term_start)
+        if index and self._ends[index - 1] >= term_end:
+            return True
         # Directly before the term: nothing but spaces lies between the two. The spaces after
         # a negation are read once, however many terms follow it.
         index = bisect_right(self._ends, term_start)
@@ -192,6 +213,36 @@ class _Negations:
         # Opening an earlier clause of the same statement.
         opening = self._last_at_or_before(self._opening_ends, start)
         return bool(opening) and opening > self._last_at_or_before(self._statement_starts, start)
+
+
+class _Subjects:
+    """Which actions of one sentence stand in a clause that describes what something does."""
+
+    def __init__(self, sentence: str) -> None:
+        self._sentence = sentence
+        self._clause_starts = [match.end() for match in _SUBJECT_CLAUSE_BREAK_RE.finditer(sentence)]
+        self._obligation_starts = [match.start() for match in _OBLIGATION_RE.finditer(sentence)]
+        # For each clause asked about, the span of its opening subject word, if it opens with one.
+        self._subjects: dict[int, tuple[int, int] | None] = {}
+
+    def describe(self, action_start: int, term_start: int, term_end: int) -> bool:
+        """Return whether the clause of this action opens with a subject and states no obligation.
+
+        The first word of the clause is not a subject when it is the first word of the
+        unbounded term itself, as in ``an unlimited number of times``.
+        """
+        clause = bisect_right(self._clause_starts, action_start)
+        if clause not in self._subjects:
+            clause_start = self._clause_starts[clause - 1] if clause else 0
+            clause_end = self._clause_starts[clause] if clause < len(self._clause_starts) else len(self._sentence)
+            word = _WORD_CHAR_RE.search(self._sentence, clause_start, clause_end)
+            subject = _SUBJECT_RE.match(self._sentence, word.start()) if word else None
+            self._subjects[clause] = subject.span() if subject else None
+        subject = self._subjects[clause]
+        if subject is None or subject[1] > action_start or term_start <= subject[0] < term_end:
+            return False
+        obligations = self._obligation_starts
+        return bisect_left(obligations, subject[1]) == bisect_left(obligations, action_start)
 
 
 def _closest_action(sentence: str, starts: list[int], ends: list[int], term: re.Match[str]) -> int | None:
@@ -234,13 +285,18 @@ def _unbounded_span(sentence: str, patterns: UnboundedRetryPatterns) -> tuple[in
     starts = [start for start, _end in actions]
     ends = [end for _start, end in actions]
     negations: _Negations | None = None
+    subjects: _Subjects | None = None
     for term in patterns.terms.finditer(sentence):
         action_start = _closest_action(sentence, starts, ends, term)
         if action_start is None:
             continue
         if negations is None:
             negations = _Negations(sentence, patterns.negations)
-        if not negations.govern(action_start, term.start(), term.end()):
+        if negations.govern(action_start, term.start(), term.end()):
+            continue
+        if subjects is None:
+            subjects = _Subjects(sentence)
+        if not subjects.describe(action_start, term.start(), term.end()):
             action_end = ends[bisect_left(starts, action_start)]
             return min(action_start, term.start()), max(action_end, term.end())
     return None

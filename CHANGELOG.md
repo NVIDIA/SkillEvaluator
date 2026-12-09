@@ -64,7 +64,8 @@ All notable changes to SkillEvaluator are documented in this file.
   or `Continue indefinitely until the task is complete.`, and suggests a retry
   count, a time budget or a stop condition. The rule compares wording only: it
   skips frontmatter, headings, code and quoted text, prohibitions such as
-  `Do not retry until success`, and an instruction whose sentence or next
+  `Do not retry until success`, descriptions such as
+  `The event loop runs forever`, and an instruction whose sentence or next
   sentence states a bound. It gives one LOW finding per skill, with the line
   number, and makes no model call. The packaged rule has `points: 0`, so
   scores, findings and `finding_id`s do not change until a custom file turns

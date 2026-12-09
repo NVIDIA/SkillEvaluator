@@ -72,9 +72,21 @@ and timeouts are also retried, but TLS certificate verification failures are
 not: retrying cannot repair an untrusted or invalid certificate. The host LLM
 client inspects the underlying HTTP status in wrapped SDK errors; an adapter's
 generic 500 or 503 does not hide a terminal failure. In the verifier, Bedrock
-throttling and service-unavailable errors are also retried. Other HTTP errors,
-such as 400, 401, 403, or 404, are not retried. When a retryable response carries
-a `Retry-After` header,
+throttling and service-unavailable errors are also retried. On the verifier's
+HTTP providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`), a
+reply that is cut off is retried too: the connection closes before the declared
+length or the chunked body is complete, the status line cannot be read (an
+endpoint that does not answer in HTTP, such as another program on a mistyped
+port, does that), or a reply that declares no length stops before its JSON does
+(see
+[Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
+for what is recognized). Any other malformed reply, including one that arrives
+in full with a JSON syntax error, is not retried. Other HTTP errors,
+such as 400, 401, 403, or 404, are not retried. These HTTP calls read at most
+2 MiB of a reply, and cut an error body at the same size: a longer reply fails
+the judge without a retry. Bedrock (boto3) and the RAGAS scorer use their own
+clients, so the cut-off retry and the size limit do not apply to them. When a
+retryable response carries a `Retry-After` header,
 either in seconds or as an HTTP date, the next attempt waits that long plus 0.1
 to 0.5 seconds of jitter instead of the computed backoff. An unparseable value
 waits the base delay. If `Retry-After` asks for longer than

@@ -10,7 +10,7 @@ import yaml
 
 from skillevaluator.cli_core import detect_content_type, resolve_plugin_path
 from skillevaluator.harness.overlay import PROFILES_DIR
-from skillevaluator.models.result import Severity, ValidationResult
+from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.publication_identity import publication_target_from_path
 from skillevaluator.tier1.commands import run_validation
 from skillevaluator.tier1.plugin_public import run_public_plugin_validation
@@ -429,24 +429,38 @@ def test_pii_waivers_name_member_files_as_the_pii_findings_do(tmp_path):
     assert reviews == {("applied-pii-waiver", path, line - 1) for path, line in found}
 
 
+@pytest.mark.parametrize("effect", [None, "lowered", "raised"])
 @pytest.mark.parametrize("continue_on_failure", [False, True])
-@pytest.mark.parametrize("step", ["scan", "member", "staging", "dependency", "endpoint"])
-def test_fail_fast_stops_after_any_failing_step_unless_continuing(tmp_path, monkeypatch, step, continue_on_failure):
+@pytest.mark.parametrize("step", ["schema", "scan", "member", "staging", "dependency", "endpoint"])
+def test_fail_fast_stops_after_any_failing_step_unless_continuing(
+    tmp_path, monkeypatch, step, continue_on_failure, effect
+):
+    """A step stops --fail-fast when it fails under the policy: a raised finding stops it, a lowered one does not."""
     from skillevaluator.tier1 import commands, plugin_checks
     from skillevaluator.utils.secure_fs import SecurePathError
 
     root = _plugin(tmp_path)
     started = []
+    severity = Severity.LOW if effect == "raised" else Severity.HIGH
+
+    def failure(name):
+        return Finding(category="FIXTURE", severity=severity, check_name=name, message="Failed", file_path="SKILL.md")
 
     def fixture(name, *, passed=True):
         def run(*_args, **_kwargs):
             started.append(name)
             result = ValidationResult(validator_name=f"Fixture {name}")
             if not passed:
-                result.add_error(f"{name} fixture failed")
+                result.add_finding(failure(name))
             return result
 
         return run
+
+    def schema(inventory, **kwargs):
+        result = validate_schema(inventory, **kwargs)
+        if step == "schema":
+            result.add_finding(failure("schema"))
+        return result
 
     class FailingQuality:
         name, description = "Quality check", "Fixture quality"
@@ -458,11 +472,13 @@ def test_fail_fast_stops_after_any_failing_step_unless_continuing(tmp_path, monk
 
     def endpoint_check(_self, _targets):
         started.append("endpoint")
-        return {"incomplete": step == "endpoint"}, []
+        return {}, [failure("endpoint")] if step == "endpoint" else []
 
     def broken_snapshot(*_args, **_kwargs):
         raise SecurePathError("source_changed", "Source changed while staging")
 
+    validate_schema = plugin_checks.validate_inventory_schema
+    monkeypatch.setattr(plugin_checks, "validate_inventory_schema", schema)
     monkeypatch.setattr(SecurityValidator, "_run_skillspector", fixture("security", passed=step != "scan"))
     monkeypatch.setattr(commands, "QualityScoreValidator", FailingQuality)
     monkeypatch.setattr(plugin_checks, "run_dependency_audits", fixture("dependency", passed=step != "dependency"))
@@ -471,24 +487,31 @@ def test_fail_fast_stops_after_any_failing_step_unless_continuing(tmp_path, monk
     if step == "staging":
         monkeypatch.setattr(plugin_checks, "_snapshot", broken_snapshot)
     checks, later, options = {
+        "schema": ("unicode", "unicode", {}),
         "scan": ("security,unicode", "unicode", {}),
         "member": ("quality,lint", "lint", {}),
         "staging": ("unicode,dependency", "dependency", {}),
         "dependency": ("dependency", "endpoint", {"resolve_endpoints": True}),
         "endpoint": ("harness", "parity", {"resolve_endpoints": True, "claude_validate": True}),
     }[step]
+    override = Severity.LOW if effect == "lowered" else Severity.HIGH
+    policy = effect and ValidationPolicy(severity_overrides={"FIXTURE.*": override})
     results = run_public_plugin_validation(
         root,
         checks=checks,
         fail_fast=True,
         continue_on_failure=continue_on_failure,
+        policy=policy,
         on_check=lambda _check: None,
         **options,
     )
 
     ran = set(started) | {result.metadata.get("plugin_check") for result in results}
-    assert any(not result.passed for result in results)
-    assert (later in ran) is continue_on_failure
+    # Staging leaves the tree scan incomplete, which no policy changes.
+    stops = effect != "lowered" or step == "staging"
+    assert (later in ran) is (continue_on_failure or not stops)
+    assert {f.severity for r in results for f in r.findings if f.category == "FIXTURE"} <= {severity}
+    assert any(not result.passed for result in apply_policy(results, policy)) is stops
 
 
 @pytest.mark.parametrize(

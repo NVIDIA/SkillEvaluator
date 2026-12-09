@@ -327,69 +327,6 @@ def test_fail_fast_stops_on_the_first_unit_that_still_fails_under_the_policy(
     assert any(r.validator_name == "Private Tree Coverage" for r in results) is (failing == [])
 
 
-@pytest.mark.parametrize("step", ["schema", "dependency", "endpoint-resolution"])
-@pytest.mark.parametrize(
-    ("severity", "override", "stops"),
-    [("high", None, True), ("high", "low", False), ("low", None, False), ("low", "high", True)],
-    ids=["failing", "lowered", "advisory", "raised"],
-)
-def test_fail_fast_judges_composition_audit_and_endpoint_results_under_the_policy(
-    tmp_path, monkeypatch, step, severity, override, stops
-):
-    from skillevaluator.models.result import Finding, Severity, ValidationResult
-    from skillevaluator.tier1 import plugin_checks
-    from skillevaluator.validators.policy import ValidationPolicy
-
-    root = bundle(tmp_path)
-    ran = []
-
-    def finding():
-        return Finding(
-            category="FIXTURE",
-            severity=Severity(severity),
-            check_name=step,
-            message=f"{step} fixture",
-            file_path=".claude-plugin/plugin.json",
-        )
-
-    def schema(inventory, **kwargs):
-        ran.append("schema")
-        result = validate_schema(inventory, **kwargs)
-        if step == "schema":
-            result.add_finding(finding())
-        return result
-
-    def audit(_reader, _inputs):
-        ran.append("dependency")
-        result = ValidationResult(validator_name="Dependency Audit")
-        if step == "dependency":
-            result.add_finding(finding())
-        return result
-
-    def endpoints(_self, _targets):
-        ran.append("endpoint-resolution")
-        return {}, [finding()] if step == "endpoint-resolution" else []
-
-    def parity(_self, *_args, **_kwargs):
-        ran.append("claude-validate")
-        return ValidationResult(validator_name="Claude plugin validate parity")
-
-    validate_schema = plugin_checks.validate_inventory_schema
-    monkeypatch.setattr(plugin_checks, "validate_inventory_schema", schema)
-    monkeypatch.setattr(plugin_checks, "run_dependency_audits", audit)
-    monkeypatch.setattr(plugin_checks.EndpointChecker, "check", endpoints)
-    monkeypatch.setattr(plugin_checks.ClaudePluginValidateParity, "validate", parity)
-    options = PrivatePluginChecks(
-        checks=frozenset(), audit_dependencies=True, resolve_endpoints=True, claude_validate=True
-    )
-    policy = override and ValidationPolicy(severity_overrides={f"FIXTURE.{step}": Severity(override)})
-
-    run_plugin_validation(root, options=options, fail_fast=True, policy=policy)
-
-    steps = ["schema", "dependency", "endpoint-resolution", "claude-validate"]
-    assert ran == steps[: steps.index(step) + 1] if stops else steps
-
-
 def test_banned_dependency_remains_confirmed_when_another_unit_is_incomplete(tmp_path, monkeypatch):
     from skillevaluator.constants import BANNED_PACKAGES
     from skillevaluator.validators.hygiene import HygieneValidator

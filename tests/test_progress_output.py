@@ -59,12 +59,23 @@ class TestPerCheckProgress:
         assert "[2/2] license ..." in output
         assert output.count("done in") == 2
 
-    def test_completion_line_reports_outcome(self, tiny_skill, progress_capture):
-        commands.run_validation(tiny_skill, checks="license")
+    @pytest.mark.parametrize(
+        ("overrides", "outcome"),
+        [
+            ({}, "1 error(s)"),
+            ({"SCHEMA.name_consistency": Severity.LOW}, "ok"),
+            ({"SCHEMA.name_consistency": Severity.LOW, "SCHEMA.folder_hierarchy": Severity.HIGH}, "1 error(s)"),
+        ],
+    )
+    def test_completion_line_reports_outcome(self, tmp_path, progress_capture, overrides, outcome):
+        """The outcome is the check's verdict under the policy, which --fail-fast stops on."""
+        skill = tmp_path / "sample"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("---\nname: renamed\ndescription: Test skill\n---\n# Sample\n\nBody.\n")
 
-        output = progress_capture.getvalue()
-        assert "[1/1] license done in" in output
-        assert "s (" in output  # duration followed by outcome summary
+        commands.run_validation(skill, checks="schema", policy=ValidationPolicy(severity_overrides=overrides))
+
+        assert re.search(rf"\[1/1\] schema done in [\d.]+s \({re.escape(outcome)}[,)]", progress_capture.getvalue())
 
     def test_step_count_reflects_enabled_checks_only(self, tiny_skill, progress_capture):
         commands.run_validation(tiny_skill, checks="schema")
@@ -95,7 +106,8 @@ skills:
         assert "quality" not in output
         assert "lint" not in output
 
-    def test_plugin_progress_covers_bundled_checks_and_duration(self, tmp_path, progress_capture):
+    @pytest.mark.parametrize("lowered", [False, True])
+    def test_plugin_progress_covers_bundled_checks_and_duration(self, tmp_path, progress_capture, lowered):
         from skillevaluator.tier1.plugin_public import run_public_plugin_validation
 
         manifest = tmp_path / ".claude-plugin/plugin.json"
@@ -105,45 +117,13 @@ skills:
         member.parent.mkdir(parents=True)
         member.write_text("---\nname: a\ndescription: Follow the workflow.\n---\nBody.\n", encoding="utf-8")
 
-        run_public_plugin_validation(tmp_path, checks="schema,quality", min_score=0)
+        policy = ValidationPolicy(severity_overrides={"SCHEMA.body_heading": Severity.LOW}) if lowered else None
+        run_public_plugin_validation(tmp_path, checks="schema,quality", min_score=0, policy=policy)
 
         output = progress_capture.getvalue()
         assert "[1/3] schema ..." in output
         assert "[2/3] schema ..." in output
         assert "[3/3] quality ..." in output
         assert output.count("done in") == 3
-
-    @pytest.mark.parametrize(
-        ("overrides", "passed"),
-        [
-            ({}, False),
-            ({"SCHEMA.name_consistency": Severity.LOW}, True),
-            ({"SCHEMA.name_consistency": Severity.LOW, "SCHEMA.folder_hierarchy": Severity.HIGH}, False),
-        ],
-    )
-    def test_completion_line_reports_the_verdict_under_the_policy(self, tmp_path, progress_capture, overrides, passed):
-        skill = tmp_path / "sample"
-        skill.mkdir()
-        (skill / "SKILL.md").write_text("---\nname: renamed\ndescription: Test skill\n---\n# Sample\n\nBody.\n")
-
-        commands.run_validation(skill, checks="schema", policy=ValidationPolicy(severity_overrides=overrides))
-
-        verdict = re.search(r"\[1/1\] schema done in [\d.]+s \((ok|\d+ error\(s\))", progress_capture.getvalue())
-        assert (verdict.group(1) == "ok") is passed
-
-    @pytest.mark.parametrize("lowered", [False, True])
-    def test_plugin_completion_line_reports_the_verdict_under_the_policy(self, tmp_path, progress_capture, lowered):
-        from skillevaluator.tier1.plugin_public import run_public_plugin_validation
-
-        manifest = tmp_path / ".claude-plugin/plugin.json"
-        manifest.parent.mkdir()
-        manifest.write_text('{"name":"demo"}', encoding="utf-8")
-        member = tmp_path / "skills/a/SKILL.md"
-        member.parent.mkdir(parents=True)
-        member.write_text("---\nname: a\ndescription: Follow the workflow.\n---\nBody.\n", encoding="utf-8")
-        policy = ValidationPolicy(severity_overrides={"SCHEMA.body_heading": Severity.LOW}) if lowered else None
-
-        run_public_plugin_validation(tmp_path, checks="schema", policy=policy)
-
-        verdict = re.search(r"\[2/2\] schema done in [\d.]+s \((ok|\d+ error\(s\))", progress_capture.getvalue())
-        assert (verdict.group(1) == "ok") is lowered
+        # The member's missing heading fails its schema check unless the policy lowers it.
+        assert bool(re.search(r"\[2/3\] schema done in [\d.]+s \(ok", output)) is lowered

@@ -17,11 +17,9 @@ from skillevaluator.validators.policy import (
     ValidationPolicy,
     apply_policy,
     default_policy,
-    fails_under_policy,
     load_policy_file,
     load_profile,
     resolve_policy,
-    under_policy,
 )
 
 
@@ -280,42 +278,3 @@ def test_override_keeps_a_warning_as_often_as_it_was_recorded() -> None:
     assert result.summary.warnings == 3
     assert result.errors == []
     assert result.passed
-
-
-@pytest.mark.parametrize(
-    ("severity", "locked", "gate", "override", "fails"),
-    [
-        pytest.param(Severity.HIGH, False, False, None, True, id="no-policy"),
-        pytest.param(Severity.HIGH, False, False, Severity.HIGH, True, id="override-keeps-severity"),
-        pytest.param(Severity.HIGH, False, False, Severity.LOW, False, id="lowered-blocker"),
-        pytest.param(Severity.LOW, False, False, Severity.HIGH, True, id="raised-advisory"),
-        pytest.param(Severity.HIGH, True, False, Severity.LOW, True, id="locked-severity"),
-        pytest.param(Severity.HIGH, False, True, Severity.LOW, True, id="gate-failure"),
-    ],
-)
-def test_fails_under_policy_judges_a_copy_with_the_final_severities(
-    severity: Severity, locked: bool, gate: bool, override: Severity | None, fails: bool
-) -> None:
-    result = ValidationResult(validator_name="Schema")
-    result.add_structured_finding(
-        Finding(
-            category="SCHEMA",
-            severity=severity,
-            check_name="name_consistency",
-            message="Name differs",
-            file_path="SKILL.md",
-            metadata={"severity_locked": True} if locked else {},
-        ),
-        is_error=severity in {Severity.HIGH, Severity.CRITICAL},
-    )
-    if gate:
-        result.fail_gate("Score below the minimum")
-    before = result.to_dict()
-    policy = None if override is None else ValidationPolicy(severity_overrides={"SCHEMA.name_consistency": override})
-
-    assert fails_under_policy(result, policy) is fails
-    judged = under_policy(result, policy)
-    assert judged.passed is not fails
-    # The input keeps its validator's severities; a policy that changes nothing returns it as is.
-    assert result.to_dict() == before
-    assert (judged is result) is (override in {None, severity} or locked)

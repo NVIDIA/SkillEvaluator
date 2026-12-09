@@ -7117,7 +7117,12 @@ def _run_harbor_eval_impl(
         raise unexpected_worker_error
 
     # The launch errors join the result after the collector returns, so they are masked here with the set it uses.
-    errors = _mask_exact_values(errors, _exact_artifact_values(runtime_secret_values))
+    # The errors of a private comparison arm reach the result through the plan.
+    exact_values = _exact_artifact_values(runtime_secret_values)
+    errors = _mask_exact_values(errors, exact_values)
+    if comparison_plan is not None:
+        for arm_errors in comparison_plan.launch_errors.values():
+            arm_errors.update(_mask_exact_values(arm_errors, exact_values))
     reporter.emit(ProgressEvent(stage="collection", state="running"))
     try:
         results = collect_harbor_results(

@@ -2229,6 +2229,64 @@ def test_gym_run_masks_the_harbor_value_set_in_the_judge_text_of_every_arm(
     assert all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
 
 
+def _replay_gym_failures(monkeypatch: pytest.MonkeyPatch, text_of) -> dict[Path, str]:
+    """Run Gym as a process that prints a failure text and returns no rollout; return the files Gym wrote.
+
+    ``text_of`` gets the environment of each launch. The text is what Gym prints, which the runner writes to
+    gym.log through its own redactor, and the failure that Gym records for each staged task beside the rollouts.
+    """
+    from skillevaluator.tier3.nemo_gym import runner
+
+    real_run_gym = runner._run_gym
+    kept: dict[Path, str] = {}  # what Gym writes in its own folder, which the run leaves as it was written
+
+    def replay(command, *, cwd, **kwargs):
+        text = text_of(kwargs["env"])
+        real_run_gym([sys.executable, "-c", f"print({text!r})"], cwd=cwd, **kwargs)
+        output = Path(command[command.index("--output") + 1])
+        tasks = sorted(path.name for path in Path(command[3]).iterdir() if (path / "task.toml").is_file())
+        kept[output] = ""
+        kept[output.with_name("rollouts_failures.jsonl")] = "".join(
+            json.dumps({"_ng_task_id": {"taskset": Path(command[3]).name, "task_id": task}, "error": text}) + "\n"
+            for task in tasks
+        )
+        for path in (output, output.with_name("rollouts_failures.jsonl")):
+            path.write_text(kept[path], encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runner, "_run_gym", replay)
+    return kept
+
+
+def _published_gym_texts(run_dir: Path, result: dict) -> dict[str, str]:
+    """Every text a Gym run publishes, gym.log included but not Gym's other files, and the returned result.
+
+    A JSON file also gives its decoded strings and a report gives its unescaped text, so a value is found
+    whatever escapes the file puts around it.
+    """
+    import html
+
+    def strings(node) -> list[str]:
+        if isinstance(node, str):
+            return [node]
+        items = [*node, *node.values()] if isinstance(node, dict) else node if isinstance(node, list) else []
+        return [text for item in items for text in strings(item)]
+
+    texts: dict[str, str] = {}
+    for path in run_dir.rglob("*"):
+        parts = path.relative_to(run_dir).parts
+        if not path.is_file() or path.suffix not in {".json", ".txt", ".log", ".html", ".md"}:
+            continue
+        if "_nemo-gym" in parts and path.name != "gym.log":
+            continue
+        text = path.read_text(encoding="utf-8")
+        if path.suffix == ".json":
+            text += "\n" + "\n".join(strings(json.loads(text)))
+        texts["/".join(parts)] = html.unescape(text) if path.suffix == ".html" else text
+    texts["returned result"] = json.dumps(result, default=str) + "\n" + "\n".join(strings(result))
+    return texts
+
+
 def test_gym_run_masks_approved_values_in_the_failure_text_of_a_failed_rollout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2252,43 +2310,19 @@ def test_gym_run_masks_approved_values_in_the_failure_text_of_a_failed_rollout(
 
     monkeypatch.setattr(runner, "_refresh_adc_credentials", refresh)
     failure = f"{approved} approved; request failed with {wrapped} and {shell_only}; mode on"
-    real_run_gym = runner._run_gym
-    kept: dict[Path, str] = {}  # what Gym writes in its own folder, which the run leaves as it was written
     launched: list[str] = []  # the token of each launch, in order
 
-    def replay(command, *, cwd, **kwargs):
-        # The failure quotes the token of this launch and of each earlier one. Gym prints it, and the runner writes
-        # it to gym.log through its own redactor.
-        launched.append(kwargs["env"]["OPENAI_API_KEY"])
-        text = failure + "".join(f"; launch token {token}" for token in launched)
-        real_run_gym([sys.executable, "-c", f"print({text!r})"], cwd=cwd, **kwargs)
-        # No rollout comes back, and Gym records why in the failures file beside the rollouts.
-        output = Path(command[command.index("--output") + 1])
-        tasks = sorted(path.name for path in Path(command[3]).iterdir() if (path / "task.toml").is_file())
-        kept[output] = ""
-        kept[output.with_name("rollouts_failures.jsonl")] = "".join(
-            json.dumps({"_ng_task_id": {"taskset": Path(command[3]).name, "task_id": task}, "error": text}) + "\n"
-            for task in tasks
-        )
-        for path in (output, output.with_name("rollouts_failures.jsonl")):
-            path.write_text(kept[path], encoding="utf-8")
-        return 0
+    def failure_text(env) -> str:
+        # The failure quotes the token of this launch and of each earlier one.
+        launched.append(env["OPENAI_API_KEY"])
+        return failure + "".join(f"; launch token {token}" for token in launched)
 
-    monkeypatch.setattr(runner, "_run_gym", replay)
+    kept = _replay_gym_failures(monkeypatch, failure_text)
     result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
     run_dir = Path(result["run_dir"])
 
     # Every file the run publishes, gym.log included, and the returned result hold none of the values.
-    suffixes = {".json", ".txt", ".log", ".html", ".md"}
-    published = [
-        path
-        for path in run_dir.rglob("*")
-        if path.is_file()
-        and path.suffix in suffixes
-        and ("_nemo-gym" not in path.relative_to(run_dir).parts or path.name == "gym.log")
-    ]
-    published_texts = {str(path.relative_to(run_dir)): path.read_text(encoding="utf-8") for path in published}
-    published_texts["returned result"] = json.dumps(result, default=str)
+    published_texts = _published_gym_texts(run_dir, result)
     names = {Path(name).name for name in published_texts}
     assert {"result.json", "report.html", "failure.json", "summary.json", "gym.log"} <= names
     leaked = [name for name, text in published_texts.items() if any(value in text for value in values)]
@@ -2310,6 +2344,48 @@ def test_gym_run_masks_approved_values_in_the_failure_text_of_a_failed_rollout(
     ]
     # Gym's own folder keeps the failures as Gym wrote them.
     assert len(kept) == 4 and all(path.read_text(encoding="utf-8") == text for path, text in kept.items())
+
+
+@pytest.mark.parametrize(
+    "approved_value",
+    ['quo"te\\slash-ünï-12345678', "-----BEGIN KEY-----\nabcdefgh12345678\n-----END KEY-----"],
+    ids=["quote, backslash and non-ASCII", "multi-line key"],
+)
+def test_gym_run_masks_json_forms_and_short_values_in_the_failure_text_of_a_failed_rollout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approved_value: str
+) -> None:
+    config = "schema_version: 1\nharbor:\n  runtime_env:\n    ORDINARY_NOTE: ${ORDINARY_NOTE}\n"
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    short_approved, short_ordinary = "pq-r5", "note5"  # five characters: below the eight that the collector needs
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SHELL_APPROVED_KEY,SHORT_APPROVED_KEY")
+    monkeypatch.setenv("SHELL_APPROVED_KEY", approved_value)
+    monkeypatch.setenv("SHORT_APPROVED_KEY", short_approved)
+    monkeypatch.setenv("ORDINARY_NOTE", short_ordinary)
+    # The text quotes the value as it is, and in the two forms JSON writes it in (with and without \u escapes).
+    forms = [approved_value, json.dumps(approved_value)[1:-1], json.dumps(approved_value, ensure_ascii=False)[1:-1]]
+    failure = f"raw={forms[0]} ascii={forms[1]} utf8={forms[2]}; approved {short_approved}; note {short_ordinary}; on"
+    _replay_gym_failures(monkeypatch, lambda _env: failure)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    run_dir = Path(result["run_dir"])
+
+    published_texts = _published_gym_texts(run_dir, result)
+    assert {"result.json", "report.html", "failure.json", "summary.json", "gym.log"} <= {
+        Path(name).name for name in published_texts
+    }
+    leaked = [
+        name
+        for name, text in published_texts.items()
+        if any(value in text for value in (*forms, short_approved, short_ordinary))
+    ]
+    assert leaked == []
+    # What the failure says besides the values stays readable, in the execution errors and in gym.log.
+    assert [error for error in result["execution_errors"] if error.startswith("codex ")] == [
+        f"codex {arm}-skill: NeMo Gym returned 0/1 rollouts for case calc-001: "
+        "raw=<redacted> ascii=<redacted> utf8=<redacted>; approved <redacted>; note <redacted>; on"
+        for arm in ("with", "without")
+    ]
+    for log in run_dir.glob("_nemo-gym/*/gym.log"):
+        assert log.read_text(encoding="utf-8").rstrip().endswith("; on"), log
 
 
 @pytest.mark.parametrize("multiline", [False, True])

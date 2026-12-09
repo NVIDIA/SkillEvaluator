@@ -1437,39 +1437,31 @@ def test_run_harbor_eval_stages_per_agent_credential_trees(
     }
 
 
-@pytest.mark.parametrize(
-    ("stage", "error_prefix", "files"),
-    [
-        ("launch", "opencode with-skill Harbor run failed: ", {"result.json", "report.html"}),
-        ("runtime preflight", "opencode runtime preflight failed: ", {"result.json"}),
-    ],
-)
-def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-    stage: str,
-    error_prefix: str,
-    files: set[str],
-) -> None:
+_APPROVED_WRAPPED, _APPROVED_SHELL_ONLY = "svc-key-aaaabbbb-7777", "shell-key-aaaabbbb-6666"
+_APPROVED_NAMES = "SERVICE_KEY,SHELL_APPROVED_KEY"  # names, not credentials
+
+
+def _stage_failing_harbor_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, str]:
+    """Stage a skill whose Harbor process and runtime preflight fail with text that quotes two approved values.
+
+    Only task generation, the model probe, the preflight and the Harbor process are replaced, so the real launcher
+    builds the launch error. Returns the skill and the failure text.
+    """
     skill = tmp_path / "demo"
     (skill / "evals").mkdir(parents=True)
     (skill / "evals" / "evals.json").write_text("[]\n", encoding="utf-8")
-    wrapped, shell_only = "svc-key-aaaabbbb-7777", "shell-key-aaaabbbb-6666"
-    approved = "SERVICE_KEY,SHELL_APPROVED_KEY"  # names, not credentials
-    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", approved)
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", _APPROVED_NAMES)
     # The entry wraps SERVICE_KEY as "Bearer <value>", so its bare value is no entry; SHELL_APPROVED_KEY is in none.
-    monkeypatch.setenv("SERVICE_KEY", wrapped)
-    monkeypatch.setenv("SHELL_APPROVED_KEY", shell_only)
-    runtime_env = {"SERVICE_KEY": "Bearer ${SERVICE_KEY}"}
-    config = {"harbor": {"task_source": "evals_json", "runtime_env": runtime_env}}
+    monkeypatch.setenv("SERVICE_KEY", _APPROVED_WRAPPED)
+    monkeypatch.setenv("SHELL_APPROVED_KEY", _APPROVED_SHELL_ONLY)
+    config = {"harbor": {"task_source": "evals_json", "runtime_env": {"SERVICE_KEY": "Bearer ${SERVICE_KEY}"}}}
 
     def emit_tasks(_skill_path, tasks_dir, **_kwargs):
         task = tasks_dir / "case-001"
         task.mkdir(parents=True)
         return [task]
 
-    # Harbor's output quotes both values, in the launch and in the runtime preflight.
-    failure = f"{approved} approved; request failed with {wrapped} and {shell_only}"
+    failure = f"{_APPROVED_NAMES} approved; request failed with {_APPROVED_WRAPPED} and {_APPROVED_SHELL_ONLY}"
     monkeypatch.setattr(runner, "resolve_llm_provider", _provider)
     monkeypatch.setattr(runner, "load_evals_config", lambda _path: (config, None))
     monkeypatch.setattr(runner, "find_evals_file", lambda _path: skill / "evals" / "evals.json")
@@ -1493,6 +1485,24 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
             True, selected_provider.provider, selected_provider.model, "available"
         ),
     )
+    return skill, failure
+
+
+@pytest.mark.parametrize(
+    ("stage", "error_prefix", "files"),
+    [
+        ("launch", "opencode with-skill Harbor run failed: ", {"result.json", "report.html"}),
+        ("runtime preflight", "opencode runtime preflight failed: ", {"result.json"}),
+    ],
+)
+def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    stage: str,
+    error_prefix: str,
+    files: set[str],
+) -> None:
+    skill, _failure = _stage_failing_harbor_run(monkeypatch, tmp_path)
     result = runner.run_harbor_eval(
         skill,
         ["opencode"],
@@ -1515,13 +1525,54 @@ def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_it_persists(
     }
     texts["returned result"] = json.dumps(result, default=str)
     assert files <= {Path(name).name for name in texts}
-    assert [name for name, text in texts.items() if wrapped in text or shell_only in text] == []
+    assert [name for name, text in texts.items() if _APPROVED_WRAPPED in text or _APPROVED_SHELL_ONLY in text] == []
     # The error that the result lists keeps its text, and each masked value reads as the marker.
     (error,) = [error for error in result["execution_errors"] if error.startswith("opencode ")]
     assert error.startswith(error_prefix) and " approved; request failed with " in error
     assert error.count("<redact") >= 2
     persisted = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
     assert persisted["execution_errors"] == result["execution_errors"]
+
+
+def test_run_harbor_eval_masks_approved_values_in_the_launch_errors_of_a_private_comparison_arm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from types import SimpleNamespace
+
+    skill, _failure = _stage_failing_harbor_run(monkeypatch, tmp_path)
+    # The arm's launch error reaches the result through the plan, not through the list of the run's launch errors.
+    plan = SimpleNamespace(
+        configure_agent_routes=lambda _routes: None,
+        stage_additional=lambda *_args: (("sumofparts", tmp_path / "comparison-dataset", None),),
+        bind_execution=lambda *_args, **_kwargs: None,
+        launch_errors={"opencode": {}},
+        run_config=dict,
+    )
+    hooks = SimpleNamespace(
+        comparison_plan=plan,
+        with_agent_import_path=lambda _agent, path: path,
+        stage_with_arm=lambda *_args: None,
+        configure_run=lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(runner, "_private_runtime_hooks", lambda: hooks)
+    runner.run_harbor_eval(
+        skill,
+        ["opencode"],
+        skip_baseline=True,
+        n_attempts=1,
+        n_concurrent=1,
+        max_agents=1,
+        output_dir=tmp_path / "results",
+        env_mode="docker",
+        agent_runtime_preflight=False,
+    )
+
+    ((variant, arm_error),) = plan.launch_errors["opencode"].items()
+    assert variant == "sumofparts"
+    # The text that quoted the two values keeps its words, and each value reads as the marker.
+    _, _, quoted = arm_error.partition("request failed with ")
+    assert quoted.count("<redact") == 2 and " and " in quoted, arm_error
+    assert _APPROVED_WRAPPED not in arm_error and _APPROVED_SHELL_ONLY not in arm_error
 
 
 @pytest.mark.parametrize("grading_mode", ["default", "default_plus_custom"])

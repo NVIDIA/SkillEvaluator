@@ -1347,6 +1347,12 @@ def _without_atif_token_id_fields(value: Any) -> Any:
     return value
 
 
+def _with_json_forms(values: Collection[str]) -> set[str]:
+    """Return ``values`` and the forms JSON writes them in, with and without ``\\u`` escapes."""
+    forms = (json.dumps(value, ensure_ascii=ascii_only)[1:-1] for value in values for ascii_only in (True, False))
+    return {*values, *forms}
+
+
 def _exact_artifact_values(values: Iterable[str] | None) -> frozenset[str] | None:
     """Return the run values that persisted copies mask, with the forms JSON writes them in.
 
@@ -1357,8 +1363,7 @@ def _exact_artifact_values(values: Iterable[str] | None) -> frozenset[str] | Non
         for value in values or ()
         if len(value) >= _MIN_EXACT_ARTIFACT_VALUE_CHARS and value.casefold() not in _PLACEHOLDER_RUN_VALUES
     }
-    exact |= {json.dumps(value, ensure_ascii=ascii_only)[1:-1] for value in exact for ascii_only in (True, False)}
-    return frozenset(exact) or None
+    return frozenset(_with_json_forms(exact)) or None
 
 
 @functools.lru_cache(maxsize=2)

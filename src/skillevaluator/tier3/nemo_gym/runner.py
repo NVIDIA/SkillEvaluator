@@ -861,7 +861,11 @@ def run_nemo_gym_eval(
         stage_native_harbor_tasks,
     )
     from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle
-    from skillevaluator.tier3.harbor.collector import _score_definition_for_policy, collect_harbor_results
+    from skillevaluator.tier3.harbor.collector import (
+        _score_definition_for_policy,
+        _with_json_forms,
+        collect_harbor_results,
+    )
     from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS, score_policy_for_metrics
     from skillevaluator.tier3.harbor.progress import Tier3RunPlan
     from skillevaluator.tier3.harbor.report_data import dataset_snapshot_manifest
@@ -1233,9 +1237,13 @@ def run_nemo_gym_eval(
                     continue
                 arm_errors: list[str] = []
                 launch_env: dict[str, str] = {}
-                secrets = secret_values_from_environment(judge_process_env) | runtime_secret_values
-                # The credential of an earlier launch is in the set, and a short value stays out, as above.
-                secrets |= {value for value in collected_secret_values if len(value) >= MIN_EXACT_SECRET_CHARS}
+                # The credential of an earlier launch is in the set, and a short value stays out, as above. The set also
+                # holds each value in the forms JSON writes it in, which a failed rollout's text may quote.
+                secrets = _with_json_forms(
+                    secret_values_from_environment(judge_process_env)
+                    | runtime_secret_values
+                    | {value for value in collected_secret_values if len(value) >= MIN_EXACT_SECRET_CHARS}
+                )
                 rollouts_path = gym_root / f"{agent}-{arm}" / "rollouts.jsonl"
                 log_path = rollouts_path.with_name("gym.log")
                 if cleanup_error is not None:
@@ -1252,9 +1260,10 @@ def run_nemo_gym_eval(
                         arm_errors.append(f"Vertex AI ADC credentials could not be refreshed: {exc}")
                     else:
                         launch_env = gym_launch_environment(credentials)
-                        secrets |= secret_values_from_environment(credentials) - {"EMPTY"}
                         # launch_env holds the allow-list variable too, and its value is a list of names.
-                        secrets |= _credential_values(launch_env)
+                        secrets |= _with_json_forms(
+                            secret_values_from_environment(credentials) - {"EMPTY"} | _credential_values(launch_env)
+                        )
                         reporter.set_secret_values(secrets)
                         command = gym_eval_command(
                             gym,

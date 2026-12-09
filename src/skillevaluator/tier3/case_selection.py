@@ -247,18 +247,19 @@ def _expected_case_ids(result: Mapping[str, Any]) -> list[str]:
     return [case_id for case_id in raw if isinstance(case_id, str) and case_id]
 
 
-def _recorded_skill_name(result: Mapping[str, Any]) -> str | None:
+def _recorded_skill_name(result: Mapping[str, Any]) -> tuple[str | None, bool]:
+    """Return the recorded skill name and whether it is canonical."""
     # The publication target holds the canonical directory entry name; the
     # top-level skill_name keeps the spelling the path was typed with, which
     # differs by case on case-insensitive filesystems.
     target = result.get("publication_target")
     nested = target.get("skill_name") if isinstance(target, Mapping) else None
     if isinstance(nested, str) and nested.strip():
-        return nested.strip()
+        return nested.strip(), True
     raw = result.get("skill_name")
     if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return None
+        return raw.strip(), False
+    return None, False
 
 
 def _recorded_dataset_digest(result: Mapping[str, Any]) -> str | None:
@@ -459,6 +460,7 @@ def read_rerun_source(
     agents: str | Sequence[str] | None,
     *,
     expected_skill_name: str | None = None,
+    expected_skill_alias: str | None = None,
 ) -> RerunSource:
     """Validate a retained run and extract its failed, errored, or unscored with-skill cases.
 
@@ -479,8 +481,9 @@ def read_rerun_source(
     if result_error:
         raise ValueError(f"Retained run {run_dir.name} has a missing or corrupt result.json")
 
-    recorded_skill = _recorded_skill_name(result)
-    if expected_skill_name and recorded_skill and recorded_skill != expected_skill_name:
+    recorded_skill, is_canonical = _recorded_skill_name(result)
+    accepted_names = (expected_skill_name,) if is_canonical else (expected_skill_name, expected_skill_alias)
+    if expected_skill_name and recorded_skill and recorded_skill not in accepted_names:
         raise ValueError(
             f"Retained run {run_dir.name} is for skill {recorded_skill!r}, not {expected_skill_name!r}"
         )

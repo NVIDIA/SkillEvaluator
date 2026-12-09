@@ -658,7 +658,7 @@ grading:
 | `harbor.pass_threshold` | 0.0–1.0 | Minimum score for an attempt to count as a pass. |
 | `harbor.stop_on_pass` | boolean | Stop a case's remaining attempts after the first pass. Requires `n_attempts` > 1. |
 | `harbor.n_concurrent` | integer ≥ 1 | Concurrent trials. |
-| `harbor.max_agents` | integer ≥ 1 | Cap on agents evaluated in one run. |
+| `harbor.max_agents` | integer ≥ 1 | Cap on how many agents run side by side. Every selected agent is still evaluated; the cap only makes the rest wait for a slot. Default: all selected agents at once. |
 | `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. Any of `--max-cases`, `--case`, or `--rerun-failed` overrides this value. Mutually exclusive with `harbor.cases`. |
 | `harbor.cases` | list of strings or integers | Run only case ids matching these patterns (exact ids or shell-style globs such as `api-*`), in dataset order. An unknown pattern stops the run and lists the known ids. A run that skips cases is not publication evidence. Any of `--case`, `--rerun-failed`, or `--max-cases` overrides this value. Mutually exclusive with `harbor.max_cases`. Harbor backend only. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. |
 | `harbor.max_agent_tokens` | integer ≥ 0 | Maximum observed agent-model tokens across the run. |

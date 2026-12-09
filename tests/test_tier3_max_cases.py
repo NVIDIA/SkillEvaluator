@@ -519,23 +519,43 @@ def test_rerun_failed_refuses_source_run_for_different_skill(monkeypatch: pytest
     assert captured["pairs"] == []
 
 
-def test_rerun_failed_compares_the_canonical_skill_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # The skill path may be typed with a different case than its directory
-    # entry; the rerun check uses the canonical publication name either way.
+@pytest.mark.parametrize(
+    ("recorded_target", "recorded_name", "accepted"),
+    [
+        ("Demo", "demo", True),
+        (None, "demo", True),
+        ("demo", "demo", False),
+        (None, "DEMO", False),
+    ],
+    ids=["canonical-match", "typed-alias", "canonical-mismatch", "different-case-alias"],
+)
+def test_rerun_failed_checks_canonical_and_typed_skill_names(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recorded_target: str | None,
+    recorded_name: str,
+    accepted: bool,
+) -> None:
+    # The test engine receives the typed path "demo"; the canonical directory
+    # name is "Demo" on a case-insensitive filesystem.
     source = _write_retained_run(
         tmp_path / "results",
         {"opencode": _prior_cases(failed=True), "codex": _prior_cases(failed=False)},
-        skill_name="DEMO",
+        skill_name=recorded_name,
     )
     payload = json.loads((source / "result.json").read_text(encoding="utf-8"))
-    payload["publication_target"] = {"skill_name": "Canonical-Demo"}
+    payload["publication_target"] = {"skill_name": recorded_target} if recorded_target else None
     (source / "result.json").write_text(json.dumps(payload), encoding="utf-8")
-    monkeypatch.setattr("skillevaluator.publication_identity.publication_target_name", lambda _path: "Canonical-Demo")
+    monkeypatch.setattr("skillevaluator.publication_identity.publication_target_name", lambda _path: "Demo")
 
     result, captured = _run_engine(monkeypatch, tmp_path, rerun_failed="latest")
 
-    assert not result.get("error")
-    _assert_selected(result, captured, ["case-001", "case-004"])
+    if accepted:
+        assert not result.get("error")
+        _assert_selected(result, captured, ["case-001", "case-004"])
+    else:
+        assert f"for skill {recorded_target or recorded_name!r}, not 'Demo'" in result["error"][0]
+        assert captured["pairs"] == []
 
 
 def test_rerun_failed_from_partial_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -564,6 +584,21 @@ def test_rerun_failed_from_partial_run(monkeypatch: pytest.MonkeyPatch, tmp_path
 def test_partial_source_drift_reports_removed_cases() -> None:
     note = runner._rerun_dataset_drift_note(["old"], "before", ["new"], "after", (0, 1))
     assert note == "source run covered 0 of 1 case; 1 case removed since source run"
+
+
+@pytest.mark.parametrize(
+    ("additional_ids", "growth"),
+    [
+        (["case-006"], "1 more case"),
+        (["case-006", "case-007"], "2 more cases"),
+    ],
+    ids=["one-addition", "two-additions"],
+)
+def test_partial_source_drift_reports_net_dataset_growth(additional_ids: list[str], growth: str) -> None:
+    note = runner._rerun_dataset_drift_note(
+        ["case-001", "case-002", "case-003"], "before", [*CASES, *additional_ids], "after", (3, 5)
+    )
+    assert note == f"source run covered 3 of 5 cases; dataset now has {growth} than at the source run"
 
 
 def test_rerun_failed_reports_dataset_drift_and_removed_failed_cases(

@@ -602,7 +602,7 @@ class MarkdownReporter(ReporterBase):
                 lines.append(f"| {dname.title()} | {ddata.get('score', 0):.1f} | {ddata.get('weight', 0) * 100:.0f}% |")
             lines.append("")
 
-        self._render_reference_summary(result, lines)
+        self._render_reference_summary(result, status, lines)
 
         if result.is_incomplete:
             self._render_incomplete(result, lines)
@@ -610,35 +610,44 @@ class MarkdownReporter(ReporterBase):
             lines.append(
                 f"- Skip reason: {_markdown_inline_text(get_skip_reason(result), limit=_SKIP_REASON_MAX_CHARS)}"
             )
-        elif result.passed:
+        elif status == Status.PASSED:
             self._render_success(result, lines)
             if result.findings:
                 lines.append("")
                 lines.append(f"**Non-blocking findings: {len(result.findings)}**")
                 lines.append("")
                 self._render_findings(result.findings, lines)
+        elif result.passed:
+            # Stored as passed, but a verdict, a gate or a blocking finding sets another status. Its stored
+            # error and warning counts were taken while it passed, so the body shows its errors and findings only.
+            self._render_success(result, lines, passed=False)
+            if (result.success_details or result.messages) and (additional_errors(result) or result.findings):
+                lines.append("")
+            self._render_failure(result, lines, counts=False)
         else:
             self._render_failure(result, lines)
 
         lines.append("")
 
-    def _render_success(self, result: ValidationResult, lines: list[str]) -> None:
-        """Render success details."""
+    def _render_success(self, result: ValidationResult, lines: list[str], *, passed: bool = True) -> None:
+        """Render what the checks reported, marked [OK] only when the result's status is PASSED."""
+        marker = "[OK] " if passed else ""
         if result.success_details:
             for detail in result.success_details:
-                lines.append(f"- [OK] **{detail.check_name}**: {detail.message}")
+                lines.append(f"- {marker}**{detail.check_name}**: {detail.message}")
         elif result.messages:
+            # add_success also records each check as "[OK] check: message"; a retained report can keep only these.
             for msg in result.messages:
-                lines.append(f"- {msg}")
-        else:
+                lines.append(f"- {msg if passed else msg.removeprefix('[OK] ')}")
+        elif passed:
             lines.append("- All checks passed")
 
-    def _render_failure(self, result: ValidationResult, lines: list[str]) -> None:
+    def _render_failure(self, result: ValidationResult, lines: list[str], *, counts: bool = True) -> None:
         """Render failure details with findings table and expandable details."""
-        # Summary counts
-        s = result.summary
-        lines.append(f"**{s.errors} errors, {s.warnings} warnings**")
-        lines.append("")
+        if counts:
+            s = result.summary
+            lines.append(f"**{s.errors} errors, {s.warnings} warnings**")
+            lines.append("")
 
         errors = additional_errors(result)
         if errors:
@@ -695,12 +704,12 @@ class MarkdownReporter(ReporterBase):
             lines.append("")
 
     @staticmethod
-    def _render_reference_summary(result: ValidationResult, lines: list[str]) -> None:
-        """List how many referenced artifacts SkillSpector did not completely inspect in a failed result."""
+    def _render_reference_summary(result: ValidationResult, status: Status, lines: list[str]) -> None:
+        """List how many referenced artifacts SkillSpector did not completely inspect in a result that did not pass."""
         from skillevaluator.skillspector_references import reference_summary_message
 
         summary = reference_summary_message(result.metadata.get("skillspector_reference_summary"))
-        if summary and not result.passed:
+        if summary and status != Status.PASSED:
             lines.append(f"- {summary}")
             lines.append("")
 

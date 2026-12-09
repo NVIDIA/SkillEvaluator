@@ -368,22 +368,48 @@ def _attempt_coverage(data: Mapping[str, Any]) -> str:
     return ""
 
 
-def _recovered_timeout_lines(agents: Mapping[str, Any]) -> list[str]:
-    """One line per agent whose agent timeouts a later scored attempt recovered."""
+def _recovered_attempt_lines(agents: Mapping[str, Any]) -> list[str]:
+    """One line per agent whose failed attempts a later scored attempt recovered.
+
+    An agent timeout is the usual case. An attempt that Harbor typed as a
+    transient provider or network failure says so, so the line neither calls it
+    a timeout nor states its cause as fact.
+    """
+
+    def positive(value: object) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
     lines = []
     for agent, raw in agents.items():
         conditions = raw.get("conditions") if isinstance(raw, Mapping) else None
         if not isinstance(conditions, Mapping):
             continue
         counts: dict[str, int] = {}
+        transient = 0
         for variant, label in (("with_skill", reword("with skill")), ("without_skill", "baseline")):
             condition = conditions.get(variant)
-            count = condition.get("recovered_attempts_total") if isinstance(condition, Mapping) else None
-            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            count = positive(condition.get("recovered_attempts_total")) if isinstance(condition, Mapping) else 0
+            if count:
                 counts[label] = count
+                transient += min(count, positive(condition.get("recovered_transient_total")))
         total = sum(counts.values())
         if total:
             arms = ", ".join(f"{count} {label}" for label, count in counts.items())
+            if transient:
+                kinds = " and ".join(
+                    f"{count} {noun.format('s' if count != 1 else '')}"
+                    for count, noun in (
+                        (total - transient, "agent timeout{}"),
+                        (transient, "attempt{} typed by Harbor as a transient provider or network failure"),
+                    )
+                    if count
+                )
+                lines.append(
+                    f"{agent}: {total} failed attempt{'s' if total != 1 else ''} recovered by a later scored "
+                    f"attempt ({arms}; {kinds}); the failed attempt{'s are' if total != 1 else ' is'} not scored "
+                    f"and stay{'s' if total == 1 else ''} in the run history."
+                )
+                continue
             subject = "the timed-out attempt is" if total == 1 else "timed-out attempts are"
             lines.append(
                 f"{agent}: {total} agent timeout{'s' if total != 1 else ''} recovered by a later scored "
@@ -1380,8 +1406,8 @@ def _render_evaluation_result(
 
     render_declarative_coverage(console, agents, text=safe)
 
-    # A recovered timeout is neither a failure nor a score; say so instead of staying silent.
-    for line in _recovered_timeout_lines(agents) if isinstance(agents, Mapping) else []:
+    # A recovered timeout or transient failure is neither a failure nor a score; say so instead of staying silent.
+    for line in _recovered_attempt_lines(agents) if isinstance(agents, Mapping) else []:
         console.print(Text(safe(line), style="yellow"))
 
     errors = result.get("execution_errors") or result.get("error") or []

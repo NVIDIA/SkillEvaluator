@@ -1196,6 +1196,8 @@ def _attempt_job(root: Path, agent: str, variant: str, case: str, attempt: int, 
     finish = start + timedelta(seconds=30)
     error = {"timeout": "AgentTimeoutError", "rate": "ApiRateLimitError", "overload": "ApiOverloadedError"}.get(outcome)
     score = 1.0 if outcome == "pass" else 0.2
+    # Harbor grades a provider failure and records its verifier result; a timeout here leaves none.
+    verifier = {"rewards": {"reward": 0.0, "security": 1.0}} if outcome in {"rate", "overload"} else None
     result = TrialResult.model_validate(
         {
             "id": uuid4(),
@@ -1218,7 +1220,7 @@ def _attempt_job(root: Path, agent: str, variant: str, case: str, attempt: int, 
             }
             if error
             else None,
-            "verifier_result": None if error else {"rewards": dict.fromkeys(SCORES, score)},
+            "verifier_result": verifier if error else {"rewards": dict.fromkeys(SCORES, score)},
         }
     )
     (trial / "result.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")

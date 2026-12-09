@@ -34,6 +34,7 @@ from skillevaluator.tier3.declarative_coverage import agent_declarative_checks
 from skillevaluator.tier3.eval_core.atif_helpers import extract_tool_calls_as_dicts, get_skill_tool_calls
 from skillevaluator.tier3.eval_core.checks import SECURITY_INSPECTION_INCOMPLETE, check_negative_case
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text
+from skillevaluator.tier3.eval_core.log_converters import synthetic_trajectory_from_opencode_json
 from skillevaluator.tier3.harbor import baseline_timeouts
 from skillevaluator.tier3.harbor.activation import summarize_skill_activation
 from skillevaluator.tier3.harbor.lift_basis import pair_metric_scores
@@ -214,10 +215,10 @@ _UNCONDITIONAL_AGENT_RUNTIME_EXCEPTION_TYPES = {
 _TRANSIENT_RECOVERY_TYPES = frozenset(
     {"ApiConnectionClosedError", "ApiOverloadedError", "ApiRateLimitError", "NetworkConnectionError"}
 )
-# An agent log reason that names a credential, model, quota or billing problem, which a later score
-# does not excuse. A bare 401 to 405 anywhere in the reason counts, so "API Error: 429 rate limit
-# exceeded; took 401 ms" keeps an arm failed: that fails closed. ``ResourceExhausted`` is left out
-# because Google APIs and gRPC use that status name for per-minute limits as well as for exhausted
+# An agent log reason that names a credential, model, quota or billing problem: a later score does not
+# recover the attempt that logged it. A bare 401 to 405 anywhere in the reason counts, so "API Error: 429
+# rate limit exceeded; took 401 ms" keeps an arm failed: that fails closed. ``ResourceExhausted`` is left
+# out because Google APIs and gRPC use that status name for per-minute limits as well as for exhausted
 # quotas, so it stays transient.
 _CONFIGURATION_FAILURE_REASON = re.compile(
     r"AuthenticationError|Unauthorized|\b40[1-5]\b|invalid[_ ]api[_ ]key|missing api key|model[_ ]not[_ ]found|NotFoundError"
@@ -759,25 +760,26 @@ def _recovered_error_indexes(event_types: list[str]) -> set[int]:
     return recovered
 
 
-def _text_contains_agent_runtime_failure(text: str) -> str:
-    def _reason_from_value(value: Any) -> str:
-        if isinstance(value, str):
-            idx = _agent_runtime_failure_pattern_start(value)
-            if idx is not None:
-                return value[idx:].strip()[:600]
-            return ""
-        if isinstance(value, dict):
-            for item in value.values():
-                reason = _reason_from_value(item)
-                if reason:
-                    return reason
-        if isinstance(value, list):
-            for item in value:
-                reason = _reason_from_value(item)
-                if reason:
-                    return reason
+def _reason_from_value(value: Any) -> str:
+    if isinstance(value, str):
+        idx = _agent_runtime_failure_pattern_start(value)
+        if idx is not None:
+            return value[idx:].strip()[:600]
         return ""
+    if isinstance(value, dict):
+        for item in value.values():
+            reason = _reason_from_value(item)
+            if reason:
+                return reason
+    if isinstance(value, list):
+        for item in value:
+            reason = _reason_from_value(item)
+            if reason:
+                return reason
+    return ""
 
+
+def _text_contains_agent_runtime_failure(text: str) -> str:
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
@@ -933,42 +935,29 @@ def _first_recorded_trial_exception(job_dir: Path) -> str:
     return ""
 
 
-def _agent_log_runtime_failures(
+def _agent_log_paths(trial_dir: Path) -> list[Path]:
+    """The agent logs a trial can hold, each in ``agent/`` and then in the trial directory."""
+    names = ("claude-code.txt", "codex.txt", "opencode.txt", "hermes.txt", "pi.txt")
+    return [directory / name for name in names for directory in (trial_dir / "agent", trial_dir)]
+
+
+def _agent_log_runtime_failure_reason(
     trial_dir: Path,
     *,
     include_text_logs: bool = True,
     trajectory_startup_failed: bool | None = None,
-) -> Iterator[str]:
-    """Yield the failure reasons of a trial's startup trajectory and agent logs.
-
-    A startup trajectory's reason comes first and the agent logs are read after it. Each log line that
-    holds a failure marker gives one reason, from the first marker in ``_AGENT_RUNTIME_FAILURE_PATTERNS``
-    order that the line holds (text before that marker is not read), cut to 600 characters.
-    """
+) -> str:
+    """Return the most specific agent log/runtime startup failure, if present."""
     if trajectory_startup_failed is not False:
-        startup_reason = ""
         for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
             if trajectory_path.exists():
-                startup_reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
-                if startup_reason:
-                    break
-        if not startup_reason and trajectory_startup_failed:
-            startup_reason = "NeMo Gym agent failed to start"
-        if startup_reason:
-            yield startup_reason
+                reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
+                if reason:
+                    return reason
+        if trajectory_startup_failed:
+            return "NeMo Gym agent failed to start"
 
-    for path in (
-        trial_dir / "agent" / "claude-code.txt",
-        trial_dir / "claude-code.txt",
-        trial_dir / "agent" / "codex.txt",
-        trial_dir / "codex.txt",
-        trial_dir / "agent" / "opencode.txt",
-        trial_dir / "opencode.txt",
-        trial_dir / "agent" / "hermes.txt",
-        trial_dir / "hermes.txt",
-        trial_dir / "agent" / "pi.txt",
-        trial_dir / "pi.txt",
-    ):
+    for path in _agent_log_paths(trial_dir):
         text = _read_bounded_text(path)
         if text is None:
             continue
@@ -980,34 +969,45 @@ def _agent_log_runtime_failures(
                 continue
             reason = _text_contains_agent_runtime_failure(line)
             if reason:
-                yield reason.strip('"')
+                return reason.strip('"')
         if include_text_logs:
-            for line in lines:
-                reason = _text_contains_agent_runtime_failure(line)
-                if reason:
-                    yield reason
+            reason = _text_contains_agent_runtime_failure(text)
+            if reason:
+                return reason
+
+    return ""
 
 
-def _agent_log_runtime_failure_reason(
-    trial_dir: Path,
-    *,
-    include_text_logs: bool = True,
-    trajectory_startup_failed: bool | None = None,
-) -> str:
-    """Return the most specific agent log/runtime startup failure, if present.
+def _lasting_failure_reason(trial_dir: Path) -> str:
+    """Return the first reason in a failed attempt's logs that names a credential, model, quota or billing problem.
 
-    Every failure line of every log is read, so a rate limit on one line does not hide a credential,
-    model or quota problem on a later one: the first reason that names one
-    (``_CONFIGURATION_FAILURE_REASON``) is returned ahead of the first reason found.
+    Only the provider's own failure counts: a startup trajectory's reason, JSON objects of type ``error``,
+    a Claude Code ``result`` with ``is_error`` true and a Codex ``turn.failed``, and every line that is not
+    a JSON object (a CLI error line, a Hermes or pi log). Other JSON objects, such as tool results and model
+    text, are skipped, so a tool result that shows ``404 Not Found`` is not a reason. Each line is parsed once,
+    and a line that is not a JSON object is searched for a marker only when it holds a lasting word at all.
+    A reason is read as ``_text_contains_agent_runtime_failure`` reads one and matched against
+    ``_CONFIGURATION_FAILURE_REASON``.
     """
-    first = ""
-    for reason in _agent_log_runtime_failures(
-        trial_dir, include_text_logs=include_text_logs, trajectory_startup_failed=trajectory_startup_failed
-    ):
-        if _CONFIGURATION_FAILURE_REASON.search(reason):
-            return reason
-        first = first or reason
-    return first
+    for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
+        if trajectory_path.exists():
+            reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
+            if _CONFIGURATION_FAILURE_REASON.search(reason):
+                return reason
+    for path in _agent_log_paths(trial_dir):
+        for line in (_read_bounded_text(path) or "").splitlines():
+            line = line.strip()
+            event = _read_json_text(line) if line.startswith("{") else None
+            if isinstance(event, dict):
+                kind = str(event.get("type") or "").casefold()
+                if kind not in {"error", "turn.failed"} and not (kind == "result" and event.get("is_error") is True):
+                    continue
+            elif not _CONFIGURATION_FAILURE_REASON.search(line):
+                continue
+            reason = _reason_from_value(event) or _reason_from_value(line)
+            if _CONFIGURATION_FAILURE_REASON.search(reason):
+                return reason
+    return ""
 
 
 def _agent_runtime_failure_reason(trial_dir: Path) -> str:
@@ -6956,39 +6956,42 @@ def _bridge_budget_used_up(trial_dir: Path) -> bool:
 # What templates/eval.py records in skill_evaluator_reward.json for a trial with no trajectory and no
 # agent log it can rebuild one from: it fails every metric, security included, and says why.
 _VERIFIER_NO_TRAJECTORY_ERROR = "No trajectory or reconstructible agent log"
-# The verifier rebuilds a trajectory only from claude-code.txt, cursor-cli.txt, cline.txt, opencode.txt and
-# codex.txt in agent/ (load_trajectory_with_fallback in eval_core/log_converters.py). Hermes and pi write
-# the agent logs it never reads.
-_UNCONVERTED_AGENT_LOGS = ("hermes-session.jsonl", "hermes.txt", "pi.txt")
+# Harbor keeps at most this many characters of a failed command's stdout, as a head and a tail around
+# "... [N chars truncated] ...". Shorter output is kept whole.
+_HARBOR_KEPT_OUTPUT_CHARS = 1000
+_HARBOR_TRUNCATION_MARK = re.compile(r"\.\.\. \[\d+ chars truncated\] \.\.\.")
 
 
-def _absent(path: Path) -> bool:
-    """Whether ``path`` does not exist; one that cannot be examined (a parent without permission) is not absent."""
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return True
-    except OSError:
-        pass
-    return False
+def _recorded_command_output(exception_message: str) -> str | None:
+    """Return the stdout Harbor kept in a failed agent command's exception message, or None when it is not whole.
+
+    Harbor writes ``Command failed (exit N): <command>``, then ``stdout: ...`` and ``stderr: ...`` lines. Output
+    over ``_HARBOR_KEPT_OUTPUT_CHARS`` is cut to a head and a tail, so a text that is longer, holds the cut mark,
+    or is not in this layout is not whole.
+    """
+    if not exception_message.startswith("Command failed (exit "):
+        return None
+    tail = exception_message.partition("\nstdout: ")[2]
+    output, has_stderr, _ = tail.rpartition("\nstderr: ")
+    if not has_stderr or len(output) > _HARBOR_KEPT_OUTPUT_CHARS:
+        return None
+    return None if _HARBOR_TRUNCATION_MARK.search(output) else output
 
 
-def _verifier_had_nothing_to_scan(trial_dir: Path) -> bool:
+def _verifier_had_nothing_to_scan(trial_dir: Path, agent: str, exception_message: str) -> bool:
     """Whether a failing ``security`` reward is the verifier's default for a trial with nothing to scan.
 
     A provider failure on the first model call leaves no trajectory, so the verifier records ``security``
-    0 with ``_VERIFIER_NO_TRAJECTORY_ERROR``. That zero is not a finding when all of these hold:
+    0 with ``_VERIFIER_NO_TRAJECTORY_ERROR``. That zero is not a finding when
+    ``skill_evaluator_reward.json`` is an object with that error and a ``security`` of the number 0, and
+    the output Harbor kept of the failed command (``_recorded_command_output``) is OpenCode's whole stream
+    and rebuilds to no steps with the verifier's own converter. The agent's log files are not read: the agent
+    can delete or overwrite them before the verifier runs, while Harbor records the output as it is printed.
 
-    - ``skill_evaluator_reward.json`` is an object with that error and a ``security`` of the number 0;
-    - neither ``agent/trajectory.json`` nor ``trajectory.json`` holds steps, and neither exists unreadable;
-    - every agent log the verifier did not convert is absent, empty or only failure reports, and none exists
-      unreadable. These are ``_UNCONVERTED_AGENT_LOGS`` in ``agent/``, and in the trial root those and the
-      logs of formats the verifier converts, since it reads ``agent/`` only. Other files, such as
-      SkillEvaluator's own hook census, are not read.
-
-    A line is a failure report when it holds a failure marker (``_text_contains_agent_runtime_failure``). The
-    accepted limit: a log of a converted format whose tool call the converter skips, such as a Codex command
-    that started and never completed, leaves no trajectory and counts as nothing to scan.
+    Only OpenCode qualifies. Harbor hands Codex and Claude Code only their own error events when it builds
+    the message, so it cannot show what they did, and the Hermes and pi adapters take their trajectory from
+    session files, not from this output. The limit that remains: a tool call the converter skips, such as one
+    still running when the agent's process ended, leaves no step in the output either.
     """
     reward = _read_json(trial_dir / "verifier" / "skill_evaluator_reward.json")
     if not isinstance(reward, dict) or reward.get("error") != _VERIFIER_NO_TRAJECTORY_ERROR:
@@ -6996,23 +6999,8 @@ def _verifier_had_nothing_to_scan(trial_dir: Path) -> bool:
     security = reward.get("security")
     if isinstance(security, bool) or not isinstance(security, int | float) or security != 0:
         return False
-    for path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
-        if not _absent(path):
-            trajectory = _read_json(path)
-            if not isinstance(trajectory, dict) or trajectory.get("steps"):
-                return False
-    logs = [
-        *(trial_dir / "agent" / name for name in _UNCONVERTED_AGENT_LOGS),
-        *(trial_dir / name for name in (*_UNCONVERTED_AGENT_LOGS, "claude-code.txt", "codex.txt", "opencode.txt")),
-    ]
-    for path in logs:
-        text = _read_bounded_text(path)
-        if text is None:
-            if not _absent(path):
-                return False
-        elif not all(_text_contains_agent_runtime_failure(line) for line in text.splitlines() if line.strip()):
-            return False
-    return True
+    output = _recorded_command_output(exception_message)
+    return agent == "opencode" and output is not None and not synthetic_trajectory_from_opencode_json(output)
 
 
 def _recovery_kind(
@@ -7027,9 +7015,11 @@ def _recovery_kind(
     errors. The original result is never rewritten, and an unscored failure never
     contributes a zero reward. Harbor types a transient failure by matching text, so it
     is recovered only when the later attempt ``passed`` (the lost attempt then cannot
-    change pass@k), when the failed attempt recorded no failing ``security`` reward (a zero
-    that the verifier gave only because it had nothing to scan is not one), and when its
-    bridge log does not show that it used up the evaluator's request cap.
+    change pass@k), when the failed attempt recorded a verifier result with no failing
+    ``security`` reward (a zero that the verifier gave only because it had nothing to scan
+    is not one), and when its bridge log does not show that it used up the evaluator's
+    request cap. A missing verifier result is not a clean one: a trial the verifier could
+    not finish may hold what the agent did.
     """
     try:
         from harbor.models.trial.result import TrialResult
@@ -7053,10 +7043,13 @@ def _recovery_kind(
             kind in _TRANSIENT_RECOVERY_TYPES
             and (
                 not passed
+                or before.verifier_result is None
                 or (
-                    before.verifier_result is not None
-                    and (security := (before.verifier_result.rewards or {}).get("security", 1.0)) < 1.0
-                    and not (security == 0 and _verifier_had_nothing_to_scan(failed_trial))
+                    (security := (before.verifier_result.rewards or {}).get("security", 1.0)) < 1.0
+                    and not (
+                        security == 0
+                        and _verifier_had_nothing_to_scan(failed_trial, before.agent_info.name, error.exception_message)
+                    )
                 )
                 or _bridge_budget_used_up(failed_trial)
             )
@@ -7197,9 +7190,18 @@ def harbor_timeout_job_recovered(
 
 
 def _recovered_timeout_attempts(
-    job_dir: Path, rewards: list[dict[str, Any]], *, n_attempts: int, pass_threshold: float
+    job_dir: Path,
+    rewards: list[dict[str, Any]],
+    *,
+    n_attempts: int,
+    pass_threshold: float,
+    runtime_failures: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Bind retained timeouts and transient provider failures to later scoreable trials of the same task and agent."""
+    """Bind retained timeouts and transient provider failures to later scoreable trials of the same task and agent.
+
+    A transient failure whose agent log names a lasting cause (``_lasting_failure_reason``) is not recovered. That
+    cause replaces the trial's reason in ``runtime_failures``, so the failure the arm reports names it.
+    """
     completed = []
     for reward in _logical_attempt_rewards(rewards):
         root = str(reward.get("_trial_root_name") or "")
@@ -7226,6 +7228,11 @@ def _recovered_timeout_attempts(
             if ordinal is None or later is None or not 0 < ordinal < later <= n_attempts:
                 continue
             if kind := _recovery_kind(failed, successful, directory, passed=passed):
+                if kind in _TRANSIENT_RECOVERY_TYPES and (lasting := _lasting_failure_reason(directory)):
+                    for failure in runtime_failures or []:
+                        if failure["trial"] == _published_trial_label(directory.name):
+                            failure["reason"] = redact_sensitive_text(lasting)
+                    break
                 recovered.append(
                     {
                         "trial": _published_trial_label(directory.name),
@@ -7306,18 +7313,14 @@ def _condition_execution_summary(
     recovered_names = {item["trial"]: item.get("exception_type", "AgentTimeoutError") for item in recovered_attempts}
     # A recovered timeout dismisses only its own reason, so a provider error in its agent log still
     # fails. A transient failure is that provider error, which agents log as "API Error: 429", so
-    # the log reason of a recovered transient trial is dismissed with it unless it names a
-    # credential or model problem.
+    # every reason of a recovered transient trial is dismissed with it.
     runtime_failures = [
         item
         for item in (runtime_failures or [])
         if item["trial"] not in recovered_names
         or not (
-            item.get("reason", "").startswith(f"{recovered_names[item['trial']]}:")
-            or (
-                recovered_names[item["trial"]] in _TRANSIENT_RECOVERY_TYPES
-                and not _CONFIGURATION_FAILURE_REASON.search(item.get("reason", ""))
-            )
+            recovered_names[item["trial"]] in _TRANSIENT_RECOVERY_TYPES
+            or item.get("reason", "").startswith("AgentTimeoutError:")
         )
     ]
     reward_failures = [item for item in (reward_failures or []) if item["trial"] not in recovered_names]
@@ -8211,7 +8214,11 @@ def collect_harbor_results(
             )
             with_recovered = (
                 _recovered_timeout_attempts(
-                    with_job_dir, with_rewards, n_attempts=n_attempts, pass_threshold=pass_threshold
+                    with_job_dir,
+                    with_rewards,
+                    n_attempts=n_attempts,
+                    pass_threshold=pass_threshold,
+                    runtime_failures=with_runtime_failures,
                 )
                 if stop_on_pass
                 else []
@@ -8471,7 +8478,11 @@ def collect_harbor_results(
                     )
                     without_recovered = (
                         _recovered_timeout_attempts(
-                            without_job_dir, without_rewards, n_attempts=n_attempts, pass_threshold=pass_threshold
+                            without_job_dir,
+                            without_rewards,
+                            n_attempts=n_attempts,
+                            pass_threshold=pass_threshold,
+                            runtime_failures=without_runtime_failures,
                         )
                         if stop_on_pass
                         else []

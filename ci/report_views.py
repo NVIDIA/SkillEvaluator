@@ -338,7 +338,9 @@ def incomplete_coverage(rows: list[dict], outcomes: list[str]) -> int | None:
     the incomplete count leaves it out. Every view then states the number of
     skills with incomplete scanner coverage on its own, as the workflow
     warning and ``incomplete_coverage`` in ``summary.json`` do. None means
-    that the incomplete count already is that number.
+    that no such skill is displayed under another outcome. The displayed
+    incomplete count can still be larger, because it also counts a skill
+    whose report could not be read.
     """
     partial = [has_incomplete_scan(row) for row in rows]
     if any(flag and outcome != "INCOMPLETE" for flag, outcome in zip(partial, outcomes, strict=True)):

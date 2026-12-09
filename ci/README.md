@@ -87,8 +87,10 @@ The run adds a workflow warning that names the skills and records
 
 The per-skill JSON lists scanner versions under `scanners` and records gaps
 from validated reports under `reported_incomplete_scans`: a SkillSpector
-`partial` analysis, a file that Bandit or Semgrep reports it could not parse,
-or a pinned package of a requirements file that pip-audit reports it skipped.
+`partial` analysis, an error that Bandit or Semgrep lists in its own report
+(most often a file it could not parse), or a pinned package of a requirements
+file that pip-audit reports it skipped. A package skipped in a
+`pyproject.toml` audit still fails the job.
 The job stays green only when every incomplete scanner has validated coverage
 evidence for every one of its incomplete invocations. A scanner that did not
 start, crashed or timed out still fails the job, even if another invocation

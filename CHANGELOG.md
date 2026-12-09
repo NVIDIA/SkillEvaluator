@@ -48,6 +48,10 @@ All notable changes to SkillEvaluator are documented in this file.
   could be read, not after a crash. A check also lists under
   `reported_incomplete_scans` each incomplete scan whose gaps all come from the
   scanner's own validated report; the field is omitted when there is none.
+  The CI `summary.json` adds `incomplete_coverage`, the number of skills with
+  an incomplete scan, and records `incomplete` and `incomplete_reported` under
+  `enforcement`. A pinned requirement that pip-audit skips is now warned about
+  once instead of twice.
 
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.

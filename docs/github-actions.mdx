@@ -266,9 +266,10 @@ error, 10 warning, and 10 notice annotations per step; see
     Hosted reports and PR comments are published for these results.
 
     `report` covers gaps identified in validated scanner reports: a
-    SkillSpector `partial` analysis, a file that Bandit or Semgrep reports it
-    could not parse, or a pinned package of a requirements file that pip-audit
-    reports it skipped. The per-skill JSON lists scanner versions under
+    SkillSpector `partial` analysis, an error that Bandit or Semgrep lists in
+    its own report (most often a file it could not parse), or a pinned package
+    of a requirements file that pip-audit reports it skipped. A package skipped
+    in a `pyproject.toml` audit still fails the job. The per-skill JSON lists scanner versions under
     `scanners` and separately lists covered gaps under
     `reported_incomplete_scans`. The job stays green only when every
     incomplete scanner has validated coverage evidence for every one of its

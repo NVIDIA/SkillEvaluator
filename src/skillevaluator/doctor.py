@@ -257,7 +257,7 @@ def print_readiness_table(rows: Sequence[Row], *, title: str, output: Console | 
     table = Table(title=title, box=SIMPLE, show_edge=False)
     table.add_column("Check", style="bold")
     table.add_column("Status")
-    table.add_column("Details")
+    table.add_column("Details", overflow="fold")
     status_styles = {"pass": "green", "warn": "yellow", "fail": "red"}
     for name, status, detail in rows:
         style = status_styles[status]

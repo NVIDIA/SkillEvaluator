@@ -9,11 +9,13 @@ import json
 import os
 import subprocess
 import sys
+from io import StringIO
 from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 
 from skillevaluator import doctor as readiness
 from skillevaluator.cli import cli
@@ -502,6 +504,19 @@ def test_default_table_output_matches_shared_renderer(scanners, capsys) -> None:
     assert printed == rendered
     assert "SkillEvaluator Doctor (Tier 1)" in printed
     assert "Bandit" in printed
+
+
+def test_readiness_table_keeps_a_long_install_url() -> None:
+    output = StringIO()
+    url = tool_runner.SKILLSPECTOR_WHEEL_URL
+
+    readiness.print_readiness_table(
+        [("SkillSpector", "fail", f"Download failed. Install with: uv tool install {url}")],
+        title="Doctor",
+        output=Console(file=output, width=80),
+    )
+
+    assert url in "".join(output.getvalue().split())
 
 
 def test_cli_without_json_prints_the_same_table(scanners, monkeypatch, capsys) -> None:

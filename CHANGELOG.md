@@ -76,10 +76,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- The skill schema check runs its remaining checks, such as the body heading
-  and folder structure, when a `--policy` lowers its frontmatter findings to a
-  severity that does not block. Before, any frontmatter finding stopped them,
-  so the skill passed without those checks.
+- The skill schema check runs the checks that do not need the parsed
+  frontmatter, such as the body heading and folder structure, when a `--policy`
+  lowers its frontmatter findings to a severity that does not block. Before,
+  any frontmatter finding stopped them, so the skill passed without those
+  checks. The checks that need the parsed frontmatter, such as the name against
+  the folder name, still do not run while the frontmatter does not validate.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

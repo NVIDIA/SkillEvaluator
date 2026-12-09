@@ -221,18 +221,31 @@ def test_policy_digest_excludes_source_path() -> None:
     assert first.digest == second.digest
 
 
-def test_override_that_lowers_a_frontmatter_finding_runs_the_later_schema_checks(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("severity", "blocking"),
+    [
+        (None, "frontmatter_field"),
+        (Severity.CRITICAL, "frontmatter_field"),
+        (Severity.MEDIUM, "body_heading"),
+        (Severity.LOW, "body_heading"),
+    ],
+)
+def test_frontmatter_gate_stops_the_later_schema_checks_only_on_a_blocking_severity(
+    tmp_path: Path, severity: Severity | None, blocking: str
+) -> None:
     """The frontmatter gate follows the policy, so a skill whose frontmatter finding it lowers is still checked."""
     skill = tmp_path / "my-skill"
     skill.mkdir()
     (skill / "SKILL.md").write_text(
         "---\nname: my--skill\ndescription: Use when testing.\n---\n\nNo heading.\n", encoding="utf-8"
     )
-    policy = ValidationPolicy(severity_overrides={"SCHEMA.frontmatter_field": Severity.LOW})
+    policy = ValidationPolicy(severity_overrides={"SCHEMA.frontmatter_field": severity} if severity else {})
 
     (result,) = apply_policy([SchemaValidator(policy=policy).validate(skill)], policy)
 
-    assert [finding.check_name for finding in result.findings if finding.is_blocking] == ["body_heading"]
+    assert [finding.check_name for finding in result.findings if finding.is_blocking] == [blocking]
+    if blocking == "frontmatter_field":
+        assert [finding.check_name for finding in result.findings] == ["frontmatter_field"]
     assert not result.passed
 
 

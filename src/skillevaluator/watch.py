@@ -144,9 +144,15 @@ def watch_loop(
 
 
 def _gone_during_checks(ran: Sequence[Path], checked: Sequence[Path]) -> set[Path]:
-    """Return the roots in *ran* that ``_run_checks`` reported gone."""
+    """Return the roots in *ran* that ``_run_checks`` reported gone and that lack a manifest now.
+
+    Only a manifest that really went away owes a recheck once it is back. A
+    root that still has its manifest but whose checks print nothing (a skill
+    folder named ``skill.md``) would print the same gone line on every
+    recheck, so it owes none.
+    """
     printed = set(checked)
-    return {root for root in ran if root not in printed}
+    return {root for root in ran if root not in printed and not _has_skill_manifest(root)}
 
 
 def _with_enclosing(

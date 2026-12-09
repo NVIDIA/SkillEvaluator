@@ -661,6 +661,25 @@ def test_a_skill_that_vanishes_before_its_checks_is_reported_gone(
     assert console.lines[1:] == [_gone(alpha)]
 
 
+def test_a_skill_whose_checks_print_nothing_is_reported_gone_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A skill folder named ``skill.md`` keeps its manifest, but its checks
+    # print nothing for the folder path, so each run reports it gone. With
+    # the manifest still there, the gone line owes no recheck: a second gone
+    # line on every other poll would repeat for as long as watch runs.
+    skill = _write_skill(tmp_path, "skill.md")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+
+    console = _Capture()
+    code = watch_loop([skill], interval=0.5, min_score=70, console=console, sleep=lambda _s: None, max_cycles=6)
+
+    assert code == 0
+    assert calls == []
+    assert console.lines == [console.lines[0], _gone(skill)]
+
+
 def test_an_idle_poll_lists_each_folder_once_and_stats_no_file_by_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

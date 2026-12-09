@@ -935,6 +935,52 @@ def test_a_manifest_moved_away_during_a_check_and_restored_unchanged_is_checked_
     assert "PASS  beta  schema" in console.lines[gone_at + 1 :]
 
 
+@pytest.mark.parametrize("during_rerun", [False, True], ids=["initial-run", "rerun"])
+def test_a_manifest_restored_unchanged_while_a_later_skill_is_checked_is_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_rerun: bool
+) -> None:
+    # Beta's manifest leaves while alpha is checked and is back, with its old
+    # stamps, while gamma is still being checked. At the end of the run beta
+    # has its manifest again, yet it printed a gone line, so it owes one
+    # check. With *during_rerun* this happens in a rerun after an edit to all
+    # three skills instead of in the initial run.
+    parent = tmp_path / "skills"
+    skills = [_write_skill(parent, name) for name in ("alpha", "beta", "gamma")]
+    beta = skills[1]
+    manifest = beta / "SKILL.md"
+    away = tmp_path / "beta-SKILL.md"
+    calls: list[tuple[str, str]] = []
+    passing = _passing_check(calls)
+    phase = {"n": 0, "moved": False}
+    target_phase = 2 if during_rerun else 0
+
+    def run_check(check: str, root: Path, **kwargs: object) -> list[ValidationResult]:
+        if phase["n"] == target_phase:
+            if root.name == "alpha" and not phase["moved"]:
+                manifest.rename(away)
+                phase["moved"] = True
+            elif root.name == "gamma" and away.exists():
+                away.rename(manifest)
+        return passing(check, root, **kwargs)
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if during_rerun and phase["n"] == 1:
+            for skill in skills:
+                _append(skill / "SKILL.md")
+
+    console = _Capture()
+    code = watch_loop([parent], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=6)
+
+    assert code == 0
+    assert phase["moved"]
+    assert console.lines.count(_gone(beta)) == 1
+    gone_at = console.lines.index(_gone(beta))
+    assert console.lines[gone_at + 1 :].count("PASS  beta  schema") == 1
+
+
 def test_an_idle_poll_does_no_membership_scan_over_the_skill_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

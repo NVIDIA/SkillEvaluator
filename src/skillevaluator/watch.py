@@ -80,7 +80,7 @@ def watch_loop(
 
     try:
         roots, baseline = _scan(watch_paths)
-        checked = _run_checks(roots, min_score=min_score, console=console)
+        checked, lost = _run_checks(roots, min_score=min_score, console=console)
         # Skills whose last printed result is still on screen. One that is no
         # longer discovered gets a single ``gone`` line instead of silence.
         known = list(checked)
@@ -88,7 +88,7 @@ def watch_loop(
         # Enclosing skills a nested rerun skipped while their own files were
         # settling, and skills that printed a gone line while their checks
         # ran. They owe a check even if their files return to baseline.
-        stale: set[Path] = _gone_during_checks(roots, checked)
+        stale: set[Path] = lost
         _, after = _scan(watch_paths)
         _advance(baseline, pending, checked, after)
         cycles = 0
@@ -130,29 +130,17 @@ def watch_loop(
                 baseline[root] = current_groups.get(root, {})
                 pending.pop(root, None)
                 stale.discard(root)
-            checked = _run_checks(ready, gone=gone, min_score=min_score, console=console)
+            checked, lost = _run_checks(ready, gone=gone, min_score=min_score, console=console)
             known = [root for root in known if root not in ready] + checked
             # A manifest restored with its old stamps before the next poll
             # leaves the skill matching its baseline and still in ``roots``.
-            stale |= _gone_during_checks(ready, checked)
+            stale |= lost
             if checked:
                 _, after = _scan(watch_paths)
                 _advance(baseline, pending, checked, after)
     except KeyboardInterrupt:
         return 0
     return 0
-
-
-def _gone_during_checks(ran: Sequence[Path], checked: Sequence[Path]) -> set[Path]:
-    """Return the roots in *ran* that ``_run_checks`` reported gone and that lack a manifest now.
-
-    Only a manifest that really went away owes a recheck once it is back. A
-    root that still has its manifest but whose checks print nothing (a skill
-    folder named ``skill.md``) would print the same gone line on every
-    recheck, so it owes none.
-    """
-    printed = set(checked)
-    return {root for root in ran if root not in printed and not _has_skill_manifest(root)}
 
 
 def _with_enclosing(
@@ -380,7 +368,7 @@ def _run_checks(
     gone: Sequence[Path] = (),
     min_score: int,
     console: SupportsPrint,
-) -> list[Path]:
+) -> tuple[list[Path], set[Path]]:
     """Print one dated pass over *roots* by delegating to ``run_precommit``.
 
     The hook's runner owns the per-root loop, the error lines, and the
@@ -390,7 +378,15 @@ def _run_checks(
 
     Each root in *gone* (no longer discovered) gets one ``gone`` line, and so
     does a root that vanished before its checks ran, which ``run_precommit``
-    skips without output. Returns the roots that printed a result.
+    skips without output.
+
+    Returns the roots that printed a result, and the roots in *roots* whose
+    gone line was printed while their manifest was missing. The reason is
+    taken when the line is printed, so a manifest restored with its old
+    stamps before the run ends still owes a recheck. A root that keeps its
+    manifest but whose checks print nothing (a skill folder named
+    ``skill.md``) would print the same gone line on every recheck, so it is
+    not in the second set.
     """
     stamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     _print(console, f"[{stamp}]")
@@ -398,8 +394,9 @@ def _run_checks(
         _print(console, _gone_line(root))
     if not roots and not gone:
         _print(console, "no skills found")
-        return []
+        return [], set()
     checked: list[Path] = []
+    lost: set[Path] = set()
     for root in roots:
         printed = False
         for check in CHECKS:
@@ -410,8 +407,10 @@ def _run_checks(
         if printed:
             checked.append(root)
         else:
+            if not _has_skill_manifest(root):
+                lost.add(root)
             _print(console, _gone_line(root))
-    return checked
+    return checked, lost
 
 
 def _gone_line(root: Path) -> str:

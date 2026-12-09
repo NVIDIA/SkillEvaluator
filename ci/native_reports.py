@@ -323,6 +323,12 @@ def render_native_reports(reports: Path, summary: dict, context: dict) -> dict[s
         else f"Tier 1 static checks · LLM: {llm} · Tier 2 and Tier 3: Not run"
     )
     page.append(f'</div><div class="scope"><strong>Scope</strong> &nbsp; {scope}</div>')
+    if views.incomplete_reported(summary):
+        # The check is green by request; say so above the skills that are not.
+        page.append(
+            '<div class="scope"><strong>Incomplete scans are reported, not enforced</strong> &nbsp; '
+            "<code>incomplete: report</code> keeps this check green. Skills with an incomplete scan did not pass.</div>"
+        )
     attention = [item for item in models if item[3] != "PASS"]
     if attention or summary.get("error"):
         page.append('<section class="attention"><h2>Needs attention</h2>')

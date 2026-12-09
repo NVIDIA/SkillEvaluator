@@ -830,6 +830,59 @@ def test_long_repetitive_text_is_read_in_bounded_time(markdown: str) -> None:
     assert time.process_time() - started < 10.0
 
 
+def _sparse_tables(count: int) -> str:
+    """Tables with a wide header and many rows of one cell: little text, many cells once padded."""
+    return ("|" + "a|" * 250 + "\n|" + "-|" * 250 + "\n" + "|x|\n" * 260 + "\n") * count
+
+
+def test_tables_that_would_pad_to_many_cells_are_read_in_bounded_time_and_memory() -> None:
+    import tracemalloc
+
+    markdown = _sparse_tables(8) + "Retry until success.\n"
+    assert len(markdown) < 20_000
+    tracemalloc.start()
+    started = time.process_time()
+    try:
+        found = _found(markdown)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # The instruction after the tables is still found.
+    assert [text for _line, text in found] == ["Retry until success"]
+    assert time.process_time() - started < 2.0
+    assert peak < 50 * 1024 * 1024
+
+
+def test_table_cell_count_is_never_underestimated() -> None:
+    from skillevaluator.validators import markdown as markdown_module
+
+    documents = [
+        "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 |\n",
+        "a | b\n- | -\n1 | 2\n",
+        "> | a | b |\n> | - | - |\n> | 1 | 2 |\n",
+        "- item\n\n  | a | b | c |\n  |:-:|--:|---|\n  | 1 |\n",
+        _sparse_tables(1),
+        "Text\n\n---\n\nMore text | with a pipe\n",
+    ]
+    for document in documents:
+        tokens = markdown_module._PROSE_PARSER.parse(document)
+        actual = sum(token.type in {"th_open", "td_open"} for token in tokens)
+        assert markdown_module._table_cells_upper_bound(document) >= actual, document[:40]
+    # A thematic break is no delimiter row.
+    assert markdown_module._table_cells_upper_bound("Text\n\n---\n" + "line\n" * 50) == 0
+
+
+def test_an_ordinary_table_keeps_its_row_structure_and_a_very_large_one_does_not() -> None:
+    row = "Retry until success | At most 3 times\n"
+    table = "Step | Limit\n--- | ---\n"
+    # Each row is bounded by its own limit cell while the table is read with its structure.
+    assert _found(table + row * 100) == []
+    # Without outer pipes and without structure, the rows are lines of one paragraph. The
+    # result may differ, but the read stays bounded and does not fail.
+    assert isinstance(_found(table + row * 12_000), list)
+
+
 def _reading_seconds(markdown: str) -> float:
     """Return the processor time of the faster of two reads, which leaves out a one-off pause."""
     seconds = []

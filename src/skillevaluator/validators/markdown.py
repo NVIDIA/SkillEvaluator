@@ -27,6 +27,11 @@ from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 
 _MARKDOWN_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False})
 _PROSE_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False}).enable("table")
+# The table rule gives every row as many cells as the table's header has columns, so a wide
+# header over many short rows costs far more time and memory than its text. A document whose
+# tables would hold more cells than this is read without table structure.
+_MAX_PROSE_TABLE_CELLS = 20_000
+_TABLE_DELIMITER_CHARS = frozenset("|-: \t")
 _INLINE_CODE_TAG_RE = re.compile(r"<(/?)code(?=[\s/>])", re.IGNORECASE | re.ASCII)
 _TEXT_ONLY_HTML_TAGS = frozenset(
     {"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"}
@@ -414,6 +419,29 @@ def _prose_text(inline: Token) -> str:
     return "".join(parts)
 
 
+def _table_cells_upper_bound(content: str) -> int:
+    """Return at least as many cells as the table rule would create for *content*, in one pass.
+
+    A delimiter row is taken to give every line after it, up to a blank line, one cell for
+    each of its columns. That counts lines the rule would leave out of the table, never fewer.
+    """
+    cells = 0
+    columns = 0
+    previous = ""
+    for line in content.split("\n"):
+        stripped = line.lstrip(" \t>")
+        if not stripped:
+            columns = 0
+        elif columns:
+            cells += columns
+        elif "-" in stripped and ("|" in stripped or "|" in previous) and _TABLE_DELIMITER_CHARS.issuperset(stripped):
+            columns = stripped.count("|") + 1
+            # The header row above the delimiter row.
+            cells += columns
+        previous = stripped
+    return cells
+
+
 def markdown_prose(content: str) -> list[MarkdownProse]:
     """Return the prose paragraphs of a Markdown document in document order.
 
@@ -432,7 +460,9 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
     next_section = 0
     row: list[str] = []
     row_line = 0
-    tokens = _PROSE_PARSER.parse(content)
+    # Without table structure a row is a line of its paragraph, as any other text.
+    structured = _table_cells_upper_bound(content) <= _MAX_PROSE_TABLE_CELLS
+    tokens = (_PROSE_PARSER if structured else _MARKDOWN_PARSER).parse(content)
     for index, token in enumerate(tokens):
         if token.type in {"list_item_open", "blockquote_open"}:
             sections.append(sections[-1])

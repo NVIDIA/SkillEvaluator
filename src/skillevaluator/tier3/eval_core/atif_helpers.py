@@ -437,8 +437,8 @@ def _tool_write_body(args: dict[str, Any], *, full: bool = False) -> str:
         value = args.get(key)
         if value:
             snippets.append(f"{key}:\n{value}")
-        elif key == "newString" and value == "":
-            snippets.append('newString: ""')
+        elif key in ("new_string", "newString") and value == "":
+            snippets.append(f'{key}: ""')
     patch = _patch_input_body(args)
     if patch:
         snippets.append(f"input:\n{patch}")
@@ -446,11 +446,11 @@ def _tool_write_body(args: dict[str, Any], *, full: bool = False) -> str:
     if isinstance(edits, list):
         for idx, edit in enumerate(edits if full else edits[:5], start=1):
             if isinstance(edit, dict):
-                new_string = edit.get("newString", edit.get("new_string") or edit.get("replacement"))
+                new_string = edit.get("newString") or edit.get("new_string") or edit.get("replacement")
                 # Past the five that are shown, an edit that replaces text
                 # with nothing is listed as well, so a deletion there counts
                 # as left out like any other edit.
-                if new_string or edit.get("newString") == "" or idx > 5:
+                if new_string or "" in (edit.get("newString"), edit.get("new_string")) or idx > 5:
                     snippets.append(f"edit {idx} new_string:\n{new_string or ''}")
     return "\n\n".join(str(s) for s in snippets if str(s).strip())
 

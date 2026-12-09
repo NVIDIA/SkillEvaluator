@@ -58,6 +58,10 @@ def _reward(case: str, attempt: int = 1, value: float = 0.8) -> dict:
                 "n_attempts": 3,
                 "stop_on_pass": True,
                 "recovered_attempts": [{"case_id": "a", "trial": "a__attempt1", "attempt": 1}],
+                # An item with no recorded type is a timeout, so this failure is the recovered one.
+                "runtime_failures": [
+                    {"trial": "a__attempt1", "reason": "AgentTimeoutError: timed out after 5.0 seconds"}
+                ],
             },
             (1, 1, 1, 1),
             "succeeded",

@@ -139,8 +139,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - A Tier 1 check of several skills in one run, such as `validate` on an
   installed-skill collection under `.claude/skills`, that stops at a CRITICAL
   finding without `--continue-on-failure` now names the skills it did not
-  check in an error, the first five and then a count, and `validate` suggests
-  `--continue-on-failure`. The stop records `catalog traversal` in
+  check in an error, the first five and then a count. `validate` suggests
+  `--continue-on-failure`, and its default console lists those skills right
+  after the finding. The stop records `catalog traversal` in
   `incomplete_scans`, as for `security-scan` and `pii-scan`, so a `--policy`
   that lowers that finding no longer lets the run pass with those skills
   unchecked.

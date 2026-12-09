@@ -1333,7 +1333,11 @@ def summarize_tier1(
         rows.append(
             TierRow("quality", [(grade, f"bold {grade_style(grade, status=status)}"), (f"  {score:.1f} / 100", TEXT)])
         )
-    items = [item for r in broken for item in _tier1_fixes(r)]
+    items = []
+    for r in broken:
+        # The skills a stopped folder walk left unchecked follow the check's first item, within the cap.
+        own = _tier1_fixes(r)
+        items += [*own[:1], *_traversal_stop_fixes(r), *own[1:]]
     items += [item for r in failed for item in _unresolved_reference_fixes(r)]
     items += [item for r in broken for item in _later_gate_fixes(r)]
     setup_diagnostics = []
@@ -1384,6 +1388,32 @@ def _later_gate_fixes(result: ValidationResult) -> list[FixItem]:
     if not result.is_incomplete:
         return []
     return [_tier1_fix(result, gate) for gate in list(dict.fromkeys(result.gate_failures))[1:]]
+
+
+# The error a folder check records when it stops at a CRITICAL finding, and the hint it adds for validate.
+_TRAVERSAL_STOP = "Catalog traversal stopped at a finding the check raised as CRITICAL in "
+_CONTINUE_HINT = " Use --continue-on-failure to check every skill."
+
+
+def _traversal_stop_fixes(result: ValidationResult) -> list[FixItem]:
+    """Name the skills a failed check did not reach when its folder walk stopped at a CRITICAL finding.
+
+    The check's own item shows only that finding. A check that a policy left incomplete shows this
+    error in its incomplete item instead.
+    """
+    if "catalog traversal" not in result.incomplete_scans:
+        return []
+    return [
+        FixItem(
+            _short_name(result.validator_name),
+            _bounded_console_line(
+                f"stopped in {error[len(_TRAVERSAL_STOP) :].removesuffix(_CONTINUE_HINT)}", limit=_FIX_TEXT_LIMIT
+            ),
+            ["check every skill: --continue-on-failure"] if error.endswith(_CONTINUE_HINT) else [],
+        )
+        for error in map(str, result.independent_errors())
+        if error.startswith(_TRAVERSAL_STOP)
+    ]
 
 
 def _tier1_fixes(result: ValidationResult) -> list[FixItem]:

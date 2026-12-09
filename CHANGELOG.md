@@ -27,8 +27,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - The `--llm` security analysis can run on a local agent CLI login: set
   `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`. The provider is
   used only when named, no API key or other provider credential is forwarded
-  by SkillEvaluator, `SKILLSPECTOR_MODEL` is forwarded when set, and the
-  report records the CLI provider as `skillspector_provider_id`. These
+  by SkillEvaluator, `SKILLSPECTOR_MODEL` is forwarded when set (without it
+  the CLI picks the model, and a default you configured in the CLI is not
+  used), and the report records the CLI provider as
+  `skillspector_provider_id`. These
   providers are for local use on your own account and on skills you are
   evaluating yourself, because the text of the skill is sent to your agent
   CLI: the LLM stage is refused when a CI variable such as `CI` or

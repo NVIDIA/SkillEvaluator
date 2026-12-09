@@ -66,7 +66,8 @@ All notable changes to SkillEvaluator are documented in this file.
   skips frontmatter, headings, code and quoted text, prohibitions such as
   `Do not retry until success`, descriptions such as
   `The event loop runs forever`, and an instruction whose sentence or next
-  sentence states a bound. A table bound applies within its row. It gives one LOW finding
+  sentence states a bound. In a table, a bound counts only in the cell right
+  after its instruction, in the same row. It gives one LOW finding
   per skill with the source lines of distinct instructions and makes no model call.
   The packaged rule has `points: 0`, so
   scores, findings and `finding_id`s do not change until a custom file turns
@@ -76,8 +77,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - The Markdown report's Finding Reconciliation table shows the source location
   (`file:line`) under a finding that the per-check tables leave out because of
-  their ten-row limit. Reports with ten or fewer findings per check do not
-  change.
+  their ten-row limit.
+
+- The Markdown report writes a finding's message as plain text in the per-check
+  tables and the detail list, as the Finding Reconciliation table already did.
+  Characters that start Markdown syntax, such as `#`, `*`, `_`, `[` and
+  backticks, are written as character references, so the raw Markdown of
+  existing reports changes. The rendered text is the same, except that
+  backticks in a message now show as backticks instead of code formatting and
+  a name such as `__init__.py` is no longer shown in bold.
 
 ### Changed
 

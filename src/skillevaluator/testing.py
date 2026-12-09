@@ -18,6 +18,7 @@ from skillevaluator.constants import (
     SCAN_ARTIFACT_DIRS,
     SCAN_EXCLUDED_DIRS,
     SKILL_MANIFEST_VARIANTS,
+    SKILL_NOT_SHIPPED_DIRS,
 )
 from skillevaluator.precommit import (
     CHECK_LINT_SCRIPTS,
@@ -106,7 +107,7 @@ def _contains_manifest(directory: Path) -> bool:
                         continue
                     if entry.name in SKILL_MANIFEST_VARIANTS and entry.is_file():
                         return True
-                    if entry.name not in SCAN_EXCLUDED_DIRS and entry.is_dir():
+                    if entry.name not in SKILL_NOT_SHIPPED_DIRS and entry.is_dir():
                         pending.append(entry)
                 except OSError:
                     continue

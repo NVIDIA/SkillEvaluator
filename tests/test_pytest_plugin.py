@@ -727,3 +727,16 @@ def test_collection_reuses_scan_and_bounds_artifact_search(pytester: pytest.Pyte
     assert result.ret == 0
     result.stdout.fnmatch_lines(["*skills under a folder named 'evals' are not checked*"])
     assert scans == [selected]
+
+
+def test_directory_scan_warns_about_nested_artifact_skill(pytester: pytest.Pytester) -> None:
+    skills = pytester.path / "skills"
+    _write_skill(skills, "good")
+    _write_skill(skills / "evals" / "results", "demo", body=_BROKEN_SKILL_MD)
+
+    result = _run(pytester, "--skillevaluator", "skills", "-v")
+
+    result.assert_outcomes(passed=1, warnings=1)
+    assert "skill::good" in result.stdout.str()
+    excluded = Path("skills") / "evals"
+    result.stdout.fnmatch_lines([f"*PytestWarning: --skillevaluator skipped *{excluded}:*"])

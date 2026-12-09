@@ -454,11 +454,33 @@ def test_benchmark_reports_correct_answers_under_overall() -> None:
 
     report = "\n".join(lines)
     assert "| Overall |" in report
-    assert "| Required checks passed | 9/12 \\| 7/12 \\| +2 |" in report
-    assert "| Goals met | 9/12 \\| 7/12 \\| +2 |" in report
-    assert "| Security clean | 11/12 \\| 9/12 \\| +2 |" in report
+    assert "| Required checks passed | 7/12 → 9/12 (+2) |" in report
+    assert "| Goals met | 7/12 → 9/12 (+2) |" in report
+    assert "| Security clean | 9/12 → 11/12 (+2) |" in report
     assert "| wrong-ground-truth | 0.82 | goal not met (goal accuracy 0.00) |" in report
     assert "missed expected step 1 of 1 (behavior 0.00)" in report
+
+
+def test_benchmark_count_rows_without_a_baseline_count() -> None:
+    lines: list[str] = []
+    BenchmarkReporter._render_results_at_a_glance(
+        lines,
+        {
+            "agents": {
+                "opencode": {
+                    "with_skill": 0.9,
+                    "required_checks": {"with_skill": {"passed": 3, "scored": 4}},
+                    "correct_answers": {"with_skill": {"correct": 2, "scored": 4}},
+                }
+            }
+        },
+        (),
+    )
+
+    report = "\n".join(lines)
+    assert "| Required checks passed | 3/4 — baseline count unavailable |" in report
+    assert "| Goals met | 2/4 — baseline count unavailable |" in report
+    assert "| Security clean | N/A |" in report
 
 
 def test_tier3_benchmark_callout_includes_required_failure_reason(monkeypatch) -> None:

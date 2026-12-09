@@ -136,6 +136,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Required checks passed, Goals met and Security clean rows in
+  `BENCHMARK.md` Results at a Glance now read baseline → with skill (difference),
+  like the Overall row and the column heading. They printed the with-skill count
+  first, so the two arms read backwards under the "Baseline → Skill Uplift"
+  heading.
+
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

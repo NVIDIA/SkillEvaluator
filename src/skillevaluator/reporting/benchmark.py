@@ -693,9 +693,9 @@ class BenchmarkReporter(ReporterBase):
                             if isinstance(difference, int) and not isinstance(difference, bool)
                             else "N/A"
                         )
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | {without_counts[0]}/{without_counts[1]} | {delta}")
+                    row.append(f"{without_counts[0]}/{without_counts[1]} → {with_counts[0]}/{with_counts[1]} ({delta})")
                 elif valid_with:
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | N/A | N/A")
+                    row.append(f"{with_counts[0]}/{with_counts[1]} — baseline count unavailable")
                 else:
                     row.append("N/A")
             lines.append("| " + " | ".join(_md_cell(value, private_labels) for value in row) + " |")

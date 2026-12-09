@@ -615,8 +615,8 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     (`location`, `office`, `address`, or `degrees`) on it, on one of the two lines before it, or in the file name, and
     no strong cue (`lat`, `lon`, `gps`). The cue rules above decide which rows are reported as GPS coordinates, however
     long they take to scan, so an embedding table whose text column says `office` or `address` can have GPS findings in
-    the rows with those words and in the two rows after them, unless the row holds one of the exception phrases of the
-    GPS check, such as `version` or `Timestamp`; each finding is also written to the reports. Measured on one machine,
+    the rows with those words and in the two rows after them, unless the row holds a phrase or label that the GPS check
+    excepts, such as `version`, `Timestamp`, `vector` or `scale`; each finding is also written to the reports. Measured on one machine,
     in CPU seconds, for a scan that writes a JSON report only (`tier1 --checks pii --no-llm -r json`), a row of 6,400
     decimal columns took about 1 s in a file named `emb.csv` and in a file named `office_embeddings.csv`, and a file of
     10,000 rows of 10 decimal columns took 1.9 s as `emb.csv` and 3.7 s as `office_embeddings.csv`, whose 10,000 rows

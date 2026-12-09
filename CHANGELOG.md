@@ -94,15 +94,16 @@ All notable changes to SkillEvaluator are documented in this file.
   columns are not known is read as one line. A signed fraction such as `+0.3741`
   is not a phone number; `+3477` and `+1.2345` are still reported. A skill that
   ships a table of numbers under an unrecognized header can fail Tier 1; accept
-  a reviewed value with `--pii-waivers`, which covers one value at one place. -
-  The Tier 1 PII check reads a row of many decimal columns, such as an embedding
+  a reviewed value with `--pii-waivers`, which covers one value at one place.
+- The Tier 1 PII check reads a row of many decimal columns, such as an embedding
   matrix, in time proportional to its length, in any scanned file type, also
   when the row, the two lines before it or the file name hold a soft cue such as
   `location` or `address`. The cue rules decide which rows are reported as GPS
   coordinates, however long they take to scan, so an embedding table whose text
   column says `office` or `address` can have GPS findings in the rows with those
-  words and in the two rows after them, unless the row holds one of the
-  exception phrases of the GPS check, such as `version` or `Timestamp`.
+  words and in the two rows after them, unless the row holds a phrase or label
+  that the GPS check excepts, such as `version`, `Timestamp`, `vector` or
+  `scale`.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

@@ -31,6 +31,7 @@ from skillevaluator.reporting.report_diff import (
     render_json,
     render_text,
 )
+from skillevaluator.reporting.retained import RetainedReportError, retained_results
 from skillevaluator.utils.structured_data import MAX_STRUCTURED_COLLECTION_ITEMS, load_bounded_json
 
 _SKILL = "skills/my-skill/SKILL.md"
@@ -1767,6 +1768,21 @@ def test_catalog_with_an_unscorable_member_is_refused(tmp_path: Path) -> None:
     assert quality["quality_unscored"] == ["big-skill"]
     with pytest.raises(ReportDiffError, match="did not produce a score for: big-skill"):
         load_report(report)
+
+    # Reloading and rewriting the report keeps the marker, so the rewrite is
+    # refused too instead of reading big-skill's missing findings as fixed.
+    rewritten = json.loads(JSONReporter(include_timestamp=False).render_all(retained_results(data)))
+    row = next(row for row in rewritten["results"] if row.get("quality_all"))
+    assert row["quality_unscored"] == ["big-skill"]
+    _write(tmp_path / "rewritten.json", rewritten)
+    with pytest.raises(ReportDiffError, match="did not produce a score for: big-skill"):
+        load_report(tmp_path / "rewritten.json")
+
+    for bad in ([], "big-skill", [3]):
+        malformed = copy.deepcopy(data)
+        next(row for row in malformed["results"] if row.get("quality_all"))["quality_unscored"] = bad
+        with pytest.raises(RetainedReportError, match="quality_unscored"):
+            retained_results(malformed)
 
 
 def test_ci_docs_describe_unscorable_frontmatter_as_failed() -> None:

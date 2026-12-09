@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from pathlib import Path
 
 import pytest
@@ -691,6 +692,286 @@ def test_custom_digest_declares_only_the_efficiency_keys_the_file_sets(tmp_path:
     )
 
 
+PACKAGED_LINE_REPETITION = {
+    "points": 10,
+    "message": "High line repetition detected",
+    "suggestion": "Remove duplicate instructions or use references",
+    "min_unique_ratio": 0.7,
+}
+
+
+def test_packaged_line_repetition_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["efficiency"]["line_repetition"]
+
+    assert rule == PACKAGED_LINE_REPETITION
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_a_unique_ratio_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text("efficiency:\n  line_repetition:\n    min_unique_ratio: 0.5\n", encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "line_repetition": {**PACKAGED_LINE_REPETITION, "min_unique_ratio": 0.5},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+@pytest.mark.parametrize("ratio", ["1", "1.0", "0.5", "0.001"])
+def test_unique_ratio_accepts_numbers_above_zero_up_to_one(tmp_path: Path, ratio: str) -> None:
+    config = load_quality_config(
+        _write_config(tmp_path, f"efficiency:\n  line_repetition:\n    min_unique_ratio: {ratio}\n")
+    )
+
+    assert config["efficiency"]["line_repetition"]["min_unique_ratio"] == float(ratio)
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  line_repetition: 0.7\n", r"efficiency\.line_repetition must be a mapping"),
+        (
+            "efficiency:\n  line_repetition:\n    ratio: 0.7\n",
+            r"unknown key\(s\) in efficiency\.line_repetition: ratio "
+            r"\(allowed: message, min_unique_ratio, points, suggestion\)",
+        ),
+        ("efficiency:\n  line_repetition:\n    points: -5\n", r"\.points must be a non-negative"),
+        *(
+            (
+                f"efficiency:\n  line_repetition:\n    min_unique_ratio: {value}\n",
+                r"efficiency\.line_repetition\.min_unique_ratio must be a number above 0 and at most 1",
+            )
+            for value in ("0", "0.0", "-0.5", "1.01", "2", "true", '"0.7"', ".nan", ".inf", "")
+        ),
+    ],
+)
+def test_quality_config_rejects_invalid_line_repetition(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
+PACKAGED_LIST_FORMAT = {
+    "points": 5,
+    "message": "Instructions not in list format",
+    "suggestion": "Use bullet points or numbered steps for clarity",
+    "headings": [
+        "## Instructions",
+        "## Usage",
+        "## Инструкции",
+        "## Использование",
+        "## 使用说明",
+        "## 使用說明",
+        "## 用法",
+        "## 使用方法",
+    ],
+}
+
+
+def test_packaged_list_format_matches_former_hard_coded_values() -> None:
+    efficiency = load_quality_config()["efficiency"]
+
+    assert efficiency["list_format"] == PACKAGED_LIST_FORMAT
+    assert type(efficiency["list_format"]["points"]) is int
+    # The rule used the packaged action-verb headings before it had its own.
+    assert efficiency["list_format"]["headings"] == efficiency["action_verbs"]["headings"]
+
+
+def test_custom_file_with_only_list_format_headings_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text('efficiency:\n  list_format:\n    headings: ["## Steps"]\n', encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "list_format": {**PACKAGED_LIST_FORMAT, "headings": ["## Steps"]},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+def test_custom_action_verb_headings_leave_list_format_on_the_packaged_headings(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text('efficiency:\n  action_verbs:\n    headings: ["## Steps"]\n', encoding="utf-8")
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"]["action_verbs"]["headings"] == ["## Steps"]
+    assert config["efficiency"]["list_format"] == PACKAGED_LIST_FORMAT
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  list_format: 5\n", r"efficiency\.list_format must be a mapping"),
+        (
+            "efficiency:\n  list_format:\n    markers: ['- ']\n",
+            r"unknown key\(s\) in efficiency\.list_format: markers "
+            r"\(allowed: headings, message, points, suggestion\)",
+        ),
+        ("efficiency:\n  list_format:\n    points: -5\n", r"\.points must be a non-negative"),
+        (
+            "efficiency:\n  list_format:\n    headings: []\n",
+            r"efficiency\.list_format\.headings must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  list_format:\n    headings: '## Steps'\n",
+            r"efficiency\.list_format\.headings must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  list_format:\n    headings: [Steps]\n",
+            r"efficiency\.list_format\.headings\[0\] must be a single ATX Markdown heading",
+        ),
+        (
+            "efficiency:\n  list_format:\n    headings: ['## Steps', '##   Steps']\n",
+            r"duplicate entry '## Steps' in efficiency\.list_format\.headings",
+        ),
+    ],
+)
+def test_quality_config_rejects_invalid_list_format(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
+PACKAGED_NESTED_REFERENCES = {
+    "points": 10,
+    "message": "Deeply nested references",
+    "suggestion": "Keep references one level deep from SKILL.md",
+}
+
+
+def test_packaged_nested_references_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["efficiency"]["nested_references"]
+
+    assert rule == PACKAGED_NESTED_REFERENCES
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_nested_reference_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text("efficiency:\n  nested_references:\n    points: 4\n", encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "nested_references": {**PACKAGED_NESTED_REFERENCES, "points": 4},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  nested_references: 10\n", r"efficiency\.nested_references must be a mapping"),
+        (
+            "efficiency:\n  nested_references:\n    depth: 2\n",
+            r"unknown key\(s\) in efficiency\.nested_references: depth "
+            r"\(allowed: message, points, suggestion\)",
+        ),
+        ("efficiency:\n  nested_references:\n    points: -5\n", r"\.points must be a non-negative"),
+        ('efficiency:\n  nested_references:\n    message: ""\n', r"\.nested_references\.message must be a non-empty"),
+    ],
+)
+def test_quality_config_rejects_invalid_nested_references(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
+PACKAGED_NON_DOC_REFERENCE = {
+    "points": 5,
+    "message": "Non-doc file in references/",
+    "suggestion": "Code belongs in scripts/, data in assets/. references/ is for .md docs.",
+    "suffixes": [".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"],
+}
+
+
+def test_packaged_non_doc_reference_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["efficiency"]["non_doc_reference"]
+
+    assert rule == PACKAGED_NON_DOC_REFERENCE
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_non_doc_suffixes_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text('efficiency:\n  non_doc_reference:\n    suffixes: [".ipynb"]\n', encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "non_doc_reference": {**PACKAGED_NON_DOC_REFERENCE, "suffixes": [".ipynb"]},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+def test_non_doc_suffixes_are_case_sensitive_so_case_variants_are_distinct(tmp_path: Path) -> None:
+    config = load_quality_config(
+        _write_config(tmp_path, 'efficiency:\n  non_doc_reference:\n    suffixes: [".py", ".PY"]\n')
+    )
+
+    assert config["efficiency"]["non_doc_reference"]["suffixes"] == [".py", ".PY"]
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  non_doc_reference: 5\n", r"efficiency\.non_doc_reference must be a mapping"),
+        (
+            "efficiency:\n  non_doc_reference:\n    extensions: ['.py']\n",
+            r"unknown key\(s\) in efficiency\.non_doc_reference: extensions "
+            r"\(allowed: message, points, suffixes, suggestion\)",
+        ),
+        ("efficiency:\n  non_doc_reference:\n    points: -5\n", r"\.points must be a non-negative"),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: []\n",
+            r"\.non_doc_reference\.suffixes must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: .py\n",
+            r"\.non_doc_reference\.suffixes must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: ['.py', ' ']\n",
+            r"\.non_doc_reference\.suffixes\[1\] must be a non-blank string",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: ['.py', 7]\n",
+            r"\.non_doc_reference\.suffixes\[1\] must be a non-blank string",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: ['.py', '.py']\n",
+            r"duplicate entry '\.py' in efficiency\.non_doc_reference\.suffixes",
+        ),
+        *(
+            (
+                f"efficiency:\n  non_doc_reference:\n    suffixes: ['{suffix}']\n",
+                rf"\.non_doc_reference\.suffixes\[0\] '{re.escape(suffix)}' must be one file suffix",
+            )
+            for suffix in ("py", ".", ".tar.gz", "..py")
+        ),
+    ],
+)
+def test_quality_config_rejects_invalid_non_doc_reference(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
 PACKAGED_DESCRIPTION_TOO_SHORT = {
     "points": 20,
     "message": "Description too short (recommend 50-150 chars)",
@@ -746,6 +1027,36 @@ def test_custom_file_with_only_a_name_minimum_keeps_every_other_packaged_value(t
     assert config["discoverability"] == {
         **packaged["discoverability"],
         "name_too_short": {**PACKAGED_NAME_TOO_SHORT, "min_chars": 8},
+    }
+    assert {key: value for key, value in config.items() if key != "discoverability"} == {
+        key: value for key, value in packaged.items() if key != "discoverability"
+    }
+
+
+PACKAGED_NAME_CONVENTION = {
+    "points": 10,
+    "message": "Skill name not following convention",
+    "suggestion": "Use lowercase with hyphens: my-skill-name",
+}
+
+
+def test_packaged_name_convention_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["discoverability"]["name_convention"]
+
+    assert rule == PACKAGED_NAME_CONVENTION
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_name_convention_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text("discoverability:\n  name_convention:\n    points: 4\n", encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["discoverability"] == {
+        **packaged["discoverability"],
+        "name_convention": {**PACKAGED_NAME_CONVENTION, "points": 4},
     }
     assert {key: value for key, value in config.items() if key != "discoverability"} == {
         key: value for key, value in packaged.items() if key != "discoverability"
@@ -818,6 +1129,13 @@ def test_custom_file_with_only_a_description_minimum_keeps_every_other_packaged_
         ("discoverability:\n  name_too_short:\n    min_chars: 5.5\n", r"\.min_chars must be a positive integer"),
         ("discoverability:\n  name_too_short:\n    min_chars: true\n", r"\.min_chars must be a positive integer"),
         ("discoverability:\n  name_too_short:\n    points: -5\n", r"\.points must be a non-negative"),
+        ("discoverability:\n  name_convention: 10\n", r"discoverability\.name_convention must be a mapping"),
+        (
+            "discoverability:\n  name_convention:\n    pattern: '^[a-z]+$'\n",
+            r"unknown key\(s\) in discoverability\.name_convention: pattern "
+            r"\(allowed: message, points, suggestion\)",
+        ),
+        ("discoverability:\n  name_convention:\n    points: -5\n", r"\.points must be a non-negative"),
         (
             "discoverability:\n  description_too_short: 20\n",
             r"discoverability\.description_too_short must be a mapping",
@@ -1054,8 +1372,18 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "broad_description",
         "purpose_heading",
         "name_too_short",
+        "name_convention",
     }
-    assert set(packaged["efficiency"]) == {"token_budget", "action_verbs", "buzzwords", "reference_names"}
+    assert set(packaged["efficiency"]) == {
+        "token_budget",
+        "line_repetition",
+        "action_verbs",
+        "list_format",
+        "buzzwords",
+        "reference_names",
+        "nested_references",
+        "non_doc_reference",
+    }
     assert set(packaged["correctness"]) == {
         "reserved_name",
         "resource_docs",

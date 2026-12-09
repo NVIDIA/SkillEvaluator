@@ -13,6 +13,27 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- Add `discoverability.name_convention` to the `--quality-config` file. It sets
+  `points`, `message` and `suggestion` for the check that a skill's folder name
+  starts with a lowercase letter and has only lowercase letters, digits, hyphens
+  and underscores. The pattern stays in code, and `points: 0` turns the rule off.
+  Scores, deductions, severities and `finding_id`s do not change, because the
+  packaged message and suggestion are the same. The packaged `quality_config`
+  digest changes once. A custom file keeps its digest.
+
+- Add the last four Efficiency rules to the `--quality-config` file, so all
+  eight Efficiency rules are configurable. Each sets `points`, `message` and
+  `suggestion`, and `points: 0` turns it off. `efficiency.line_repetition`
+  adds `min_unique_ratio` (packaged `0.7`), `efficiency.list_format` adds
+  `headings`, separate from `action_verbs.headings`, and
+  `efficiency.non_doc_reference` adds `suffixes`. `efficiency.nested_references`
+  has no other settings. Scores do not change. Two messages change, and with
+  them their `finding_id`s: line repetition now appends the share of unique
+  lines and the minimum, as in `High line repetition detected: 63% unique
+  lines, minimum 70%`, and `Deeply nested references in notes.md` now reads
+  `Deeply nested references: notes.md`. The packaged `quality_config` digest
+  changes once. A custom file keeps its digest.
+
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
   retain child skills' parent-plugin loading prerequisites, and expose assessed,

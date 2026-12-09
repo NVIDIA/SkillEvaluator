@@ -93,6 +93,13 @@ efficiency:
     message: "Large skill"
     suggestion: "Per agentskills.io, SKILL.md should be concise (~500 lines) — large skill bodies increase token cost after invocation; long or unfocused top-level descriptions can degrade agent routing accuracy. Keep required sections concise; move detailed examples, reference material, and supporting docs to the references/ directory"
     max_tokens: 5000
+  # Fewer than min_unique_ratio of the non-empty lines in SKILL.md are unique (frontmatter lines
+  # count). The finding appends the measured share and the minimum to the message.
+  line_repetition:
+    points: 10
+    message: "High line repetition detected"
+    suggestion: "Remove duplicate instructions or use references"
+    min_unique_ratio: 0.7
   # Check the first configured heading that appears, in list order.
   action_verbs:
     points: 15
@@ -105,6 +112,13 @@ efficiency:
             использовать, вызвать, запустить, выполнить, передать, установить, добавить, обновить,
             запускай, запускайте, выполняй, выполняйте, открой, откройте, открыть,
             使用, 调用, 运行, 执行, 传入, 设置, 添加, 标记, 更新, 保留, 調用, 運行, 執行, 傳入, 設置, 標記, 新增]
+  # The first configured heading that appears, in list order, holds instructions that use no
+  # Markdown list. The headings are separate from action_verbs.headings.
+  list_format:
+    points: 5
+    message: "Instructions not in list format"
+    suggestion: "Use bullet points or numbered steps for clarity"
+    headings: ["## Instructions", "## Usage", "## Инструкции", "## Использование", "## 使用说明", "## 使用說明", "## 用法", "## 使用方法"]
   # SKILL.md contains one of the terms (whole word, any case).
   buzzwords:
     points: 5
@@ -118,6 +132,19 @@ efficiency:
     terms: [doc, file, data, info, misc, temp, файл, данные, разное, 文件, 资料, 資料, 数据, 數據, 杂项, 雜項]
     min_chars: 4
     min_unspaced_chars: 2
+  # A .md file in references/ links to another local .md file (a link back to ../SKILL.md does not
+  # count). The check is fixed in code. The finding appends the first such file name to the message.
+  nested_references:
+    points: 10
+    message: "Deeply nested references"
+    suggestion: "Keep references one level deep from SKILL.md"
+  # A file directly in references/ ends in one of the suffixes (case-sensitive, last suffix only).
+  # The finding appends the first such file name to the message.
+  non_doc_reference:
+    points: 5
+    message: "Non-doc file in references/"
+    suggestion: "Code belongs in scripts/, data in assets/. references/ is for .md docs."
+    suffixes: [".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"]
 
 # Discoverability rules. They overlay the same way as error_handling and efficiency.
 discoverability:
@@ -186,6 +213,12 @@ discoverability:
     message: "Skill name very short"
     suggestion: "Use descriptive names like 'crypto-utils' not 'crypto'"
     min_chars: 5
+  # The skill's folder name (not the frontmatter name) does not match ^[a-z][a-z0-9_-]*$.
+  # The pattern is fixed in code. The finding appends the name, in single quotes, to the message.
+  name_convention:
+    points: 10
+    message: "Skill name not following convention"
+    suggestion: "Use lowercase with hyphens: my-skill-name"
 
 # Correctness rules. They overlay the same way as the sections above.
 correctness:

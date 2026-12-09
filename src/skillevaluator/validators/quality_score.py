@@ -42,7 +42,6 @@ from skillevaluator.models.skill import XML_TAG_RE
 from skillevaluator.quality_config import (
     CodeErrorHandlingRule,
     TermsRule,
-    load_quality_config,
     load_quality_config_with_provenance,
 )
 from skillevaluator.utils.structured_data import (
@@ -279,8 +278,6 @@ class QualityScoreValidator(ValidatorBase):
     def __init__(self, min_score: int = QUALITY_DEFAULT_MIN_SCORE, quality_config: Path | None = None) -> None:
         self.min_score = min_score
         self.quality_config, self.quality_config_provenance = load_quality_config_with_provenance(quality_config)
-        packaged_config = load_quality_config() if quality_config is not None else self.quality_config
-        self._list_format_headings = packaged_config["efficiency"]["action_verbs"]["headings"]
 
     @property
     def name(self) -> str:
@@ -485,8 +482,11 @@ class QualityScoreValidator(ValidatorBase):
 
         instruction_headings = self.quality_config["efficiency"]["action_verbs"]["headings"]
         example_headings = self.quality_config["correctness"]["examples"]["headings"]
+        list_format = self.quality_config["efficiency"]["list_format"]
+        # Parse the list-format headings even when the rule is off, so the sections the other
+        # rules see do not depend on its points.
         sections, literal_sections = markdown_atx_sections(
-            content, (*instruction_headings, *self._list_format_headings, *example_headings)
+            content, (*instruction_headings, *list_format["headings"], *example_headings)
         )
         qs.has_instructions = any(heading in sections for heading in instruction_headings)
 
@@ -511,7 +511,7 @@ class QualityScoreValidator(ValidatorBase):
             return "", False
 
         instructions, _ = first_instruction_section(instruction_headings)
-        list_section = first_instruction_section(self._list_format_headings)
+        list_section = first_instruction_section(list_format["headings"]) if list_format["points"] else ("", False)
         self._check_correctness(qs, content, skill_path, frontmatter_data, sections)
         self._check_discoverability(qs, content, frontmatter_data)
         self._check_reliability(qs, content, skill_path)
@@ -839,13 +839,9 @@ class QualityScoreValidator(ValidatorBase):
         name_short = self.quality_config["discoverability"]["name_too_short"]
         if name_short["points"] and len(sn) < name_short["min_chars"]:
             dim.deduct(name_short["points"], "warning", f"{name_short['message']}: '{sn}'", name_short["suggestion"])
-        if not re.match(r"^[a-z][a-z0-9_-]*$", sn):
-            dim.deduct(
-                10,
-                "warning",
-                f"Skill name not following convention: '{sn}'",
-                "Use lowercase with hyphens: my-skill-name",
-            )
+        convention = self.quality_config["discoverability"]["name_convention"]
+        if convention["points"] and not re.match(r"^[a-z][a-z0-9_-]*$", sn):
+            dim.deduct(convention["points"], "warning", f"{convention['message']}: '{sn}'", convention["suggestion"])
 
     # -----------------------------------------------------------------
     # Reliability dimension (weight: 0.25)
@@ -946,21 +942,26 @@ class QualityScoreValidator(ValidatorBase):
             )
 
         # Repetition (compare against non-empty lines to avoid false positives from blank lines)
+        repetition = self.quality_config["efficiency"]["line_repetition"]
         non_empty = [ln for ln in lines if ln.strip()]
         stripped = {ln.strip() for ln in non_empty}
-        if stripped and len(stripped) < len(non_empty) * 0.7:
+        ratio = repetition["min_unique_ratio"]
+        if repetition["points"] and stripped and len(stripped) < len(non_empty) * ratio:
+            # Round the measured share down so a finding never reports the minimum itself.
+            unique_percent = 100 * len(stripped) // len(non_empty)
             dim.deduct(
-                10,
+                repetition["points"],
                 "info",
-                "High line repetition detected",
-                "Remove duplicate instructions or use references",
+                f"{repetition['message']}: {unique_percent}% unique lines, minimum {ratio * 100:g}%",
+                repetition["suggestion"],
             )
 
         # Instruction clarity
         action_verbs = self.quality_config["efficiency"]["action_verbs"]
         if instructions:
             self._deduct_unless_any_term(dim, instructions, action_verbs, "warning")
-        # The fixed list-format check uses the packaged headings independently of action verbs.
+        # The list-format rule reads its own headings, independently of action verbs.
+        list_format = self.quality_config["efficiency"]["list_format"]
         list_instructions, is_markdown_section = list_section
         if list_instructions:
             uses_list = (
@@ -969,12 +970,7 @@ class QualityScoreValidator(ValidatorBase):
                 else any(marker in list_instructions for marker in ("- ", "1.", "* "))
             )
             if not uses_list:
-                dim.deduct(
-                    5,
-                    "info",
-                    "Instructions not in list format",
-                    "Use bullet points or numbered steps for clarity",
-                )
+                dim.deduct(list_format["points"], "info", list_format["message"], list_format["suggestion"])
 
         # Corporate buzzwords
         self._deduct_if_any_term(dim, content, self.quality_config["efficiency"]["buzzwords"], "info")
@@ -1002,31 +998,29 @@ class QualityScoreValidator(ValidatorBase):
                         break
 
             # Deeply nested references
-            for ref in refs_dir.glob("*.md"):
-                try:
-                    rc = ref.read_text(encoding="utf-8")
-                    if _has_nested_markdown_reference(rc):
-                        dim.deduct(
-                            10,
-                            "warning",
-                            f"Deeply nested references in {ref.name}",
-                            "Keep references one level deep from SKILL.md",
-                        )
-                        break
-                except Exception:
-                    pass
+            nested = self.quality_config["efficiency"]["nested_references"]
+            if nested["points"]:
+                for ref in refs_dir.glob("*.md"):
+                    try:
+                        rc = ref.read_text(encoding="utf-8")
+                        if _has_nested_markdown_reference(rc):
+                            dim.deduct(
+                                nested["points"], "warning", f"{nested['message']}: {ref.name}", nested["suggestion"]
+                            )
+                            break
+                    except Exception:
+                        pass
 
             # Non-doc files in references/
-            non_doc = {".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"}
-            for ref in refs_dir.iterdir():
-                if ref.is_file() and ref.suffix in non_doc:
-                    dim.deduct(
-                        5,
-                        "info",
-                        f"Non-doc file in references/: {ref.name}",
-                        "Code belongs in scripts/, data in assets/. references/ is for .md docs.",
-                    )
-                    break
+            non_doc = self.quality_config["efficiency"]["non_doc_reference"]
+            if non_doc["points"]:
+                suffixes = set(non_doc["suffixes"])
+                for ref in refs_dir.iterdir():
+                    if ref.is_file() and ref.suffix in suffixes:
+                        dim.deduct(
+                            non_doc["points"], "info", f"{non_doc['message']}: {ref.name}", non_doc["suggestion"]
+                        )
+                        break
 
     # -----------------------------------------------------------------
     # SKILL_SPEC field checks (adds to correctness)

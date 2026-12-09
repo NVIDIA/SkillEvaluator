@@ -12,6 +12,7 @@ import pytest
 from click.testing import CliRunner
 from rich.console import Console
 
+from skillevaluator import watch as watch_module
 from skillevaluator.cli import cli
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.precommit import CHECKS, run_precommit
@@ -890,3 +891,34 @@ def test_a_manifest_moved_away_during_a_check_and_restored_unchanged_is_checked_
     assert console.lines.count(_gone(beta)) == 1
     gone_at = console.lines.index(_gone(beta))
     assert "PASS  beta  schema" in console.lines[gone_at + 1 :]
+
+
+def test_an_idle_poll_does_no_membership_scan_over_the_skill_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for index in range(20):
+        _write_skill(tmp_path, f"skill{index:02d}")
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("skillevaluator.precommit.run_check", _passing_check(calls))
+    lookups = {"n": 0}
+
+    class _CountingRoots(list):
+        def __contains__(self, item: object) -> bool:
+            lookups["n"] += 1
+            return super().__contains__(item)
+
+    real_scan = watch_module._scan
+
+    def counting_scan(paths):
+        roots, groups = real_scan(paths)
+        return _CountingRoots(roots), groups
+
+    monkeypatch.setattr(watch_module, "_scan", counting_scan)
+    console = _Capture()
+    code = watch_loop([tmp_path], interval=0.5, min_score=70, console=console, sleep=lambda _s: None, max_cycles=5)
+
+    assert code == 0
+    assert len(calls) == 20 * len(CHECKS)
+    # Unchanged skills skip the rediscovery bookkeeping, so an idle poll
+    # never scans the skill list once per skill.
+    assert lookups["n"] == 0

@@ -97,17 +97,20 @@ def watch_loop(
             cycles += 1
             previous_roots = roots
             roots, current_groups = _scan(watch_paths)
-            if roots != previous_roots:
+            roots_changed = roots != previous_roots
+            if roots_changed:
                 # Only a discovered or lost skill moves files between roots.
                 baseline = _group(_flatten(baseline), roots)
             pending = {root: files for root, files in pending.items() if root in current_groups}
             stale &= current_groups.keys()
             gone = [root for root in known if root not in current_groups]
             known = [root for root in known if root in current_groups]
-            # A skill discovered again after a gone line owes a check even if
-            # its files match the baseline: regrouping hands a nested skill
-            # back the stamps its enclosing skill kept while it was away.
-            stale.update(root for root in roots if root not in previous_roots and root not in known)
+            if roots_changed:
+                # A skill discovered again after a gone line owes a check even if
+                # its files match the baseline: regrouping hands a nested skill
+                # back the stamps its enclosing skill kept while it was away.
+                # Set lookups keep this linear in the number of skills.
+                stale.update(set(roots).difference(previous_roots, known))
             ready: list[Path] = []
             for root in roots:
                 files = current_groups.get(root, {})

@@ -1163,7 +1163,11 @@ removed using both reports' absolute `target_path` values, an unambiguous
 target location in the finding paths, or their `SKILL.md` finding paths.
 Standalone Tier 1 check commands
 (`quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
-`lint-scripts`) record the absolute scan root in `target_path`. `validate`
+`lint-scripts`) record the absolute scan root in `target_path`. When available,
+`target_kind` keeps directory-root findings attached to the directory across
+checkouts and preserves the filename for single-file scans. Windows report
+paths use Windows separators for matching, including relative finding paths.
+`validate`
 records a Git remote URL inside a clone with a remote, and `tier1` and `tier2`
 record the path as typed. A shared ending such as `skills/alpha` can still
 locate the target when the URLs name different branches or when one path is

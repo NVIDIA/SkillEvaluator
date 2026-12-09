@@ -833,10 +833,17 @@ def emit_reports(
         elif fmt == "badge":
             reporter = reporter_cls()
         elif fmt == "json":
+            target_kind = None
+            if scan_root is not None:
+                if scan_root.is_dir():
+                    target_kind = "directory"
+                elif scan_root.is_file():
+                    target_kind = "file"
             reporter = reporter_cls(
                 expected_skill_name=expected_skill_name,
                 target_path=json_target_path if json_target_path is not None else target_path,
                 explicit_skill_name=explicit_skill_name,
+                target_kind=target_kind,
             )
         else:
             reporter = reporter_cls(expected_skill_name=expected_skill_name)

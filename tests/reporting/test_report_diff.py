@@ -863,6 +863,39 @@ def test_directory_target_can_be_its_own_finding_location() -> None:
     assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2)
 
 
+@pytest.mark.parametrize(("record_target_kind", "child_finding"), [(False, True), (True, True), (True, False)])
+def test_catalog_location_stays_paired_after_fixing_last_child_finding(
+    tmp_path: Path, record_target_kind: bool, child_finding: bool
+) -> None:
+    def scan(root: str, *, child_finding: bool) -> dict:
+        duplicate_metadata_id = _finding(
+            "metadata_id_duplicate",
+            "metadata.id 'duplicate-id' is declared by 2 skills in this collection: alpha, beta",
+            category="SCHEMA",
+            path=root,
+        )
+        findings = [duplicate_metadata_id]
+        if child_finding:
+            findings.append(_stable_at(f"{root}/alpha/SKILL.md", 3))
+        document = _document(findings)
+        document["target_path"] = root
+        if record_target_kind:
+            document["target_kind"] = "directory"
+        return document
+
+    base_path, new_path = tmp_path / "base.json", tmp_path / "head.json"
+    _write(base_path, scan("/work/baseline/catalog.old", child_finding=child_finding))
+    _write(new_path, scan("/work/feature/catalog.new", child_finding=False))
+
+    runner = CliRunner()
+    forward = runner.invoke(cli, ["report-diff", str(base_path), str(new_path), "--fail-on-new"])
+    assert forward.exit_code == 0, forward.output
+    assert f"0 new, {int(child_finding)} fixed, 1 unchanged" in forward.output
+    reverse = runner.invoke(cli, ["report-diff", str(new_path), str(base_path), "--fail-on-new"])
+    assert reverse.exit_code == int(child_finding), reverse.output
+    assert f"{int(child_finding)} new, 0 fixed, 1 unchanged" in reverse.output
+
+
 @pytest.mark.parametrize(
     ("base_target", "new_target"),
     [
@@ -911,7 +944,10 @@ def _member_report(member_path: str, label: str, *, line: int = 2, root: str = "
     finding.metadata = {"occurrences": [{"file": skill_file, "line": line}, {"file": notes, "line": 7}]}
     member.add_finding(finding)
     catalog = ValidationResult(validator_name="PII")
-    catalog.merge_advisories_with_prefix(member, label, skill_path=member_path)
+    if member_path:
+        catalog.merge_with_prefix(member, label, skill_path=member_path)
+    else:
+        catalog.merge_with_prefix(member, label)
     return json.loads(JSONReporter(include_timestamp=False).render_all([catalog]))
 
 
@@ -949,6 +985,40 @@ def test_catalog_legacy_absolute_locations_pair_with_member_metadata() -> None:
         assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2)
 
 
+@pytest.mark.parametrize("new_label", ["helper", "team-a/helper"])
+def test_catalog_legacy_relative_locations_pair_with_member_metadata(tmp_path: Path, new_label: str) -> None:
+    base, new = tmp_path / "old.json", tmp_path / "new.json"
+    _write(base, _member_report("", "helper"))
+    _write(new, _member_report("team-a/helper", new_label))
+
+    for old_path, new_path in ((base, new), (new, base)):
+        cli_result = CliRunner().invoke(cli, ["report-diff", str(old_path), str(new_path), "--fail-on-new"])
+        assert cli_result.exit_code == 0, cli_result.output
+        assert "0 new, 0 fixed, 2 unchanged" in cli_result.output
+
+
+def test_catalog_legacy_relative_location_does_not_pair_with_literal_bracket_filename() -> None:
+    base = _member_report("", "helper")
+    literal = ValidationResult(validator_name="PII")
+    literal.add_finding(_stable_at("[helper] SKILL.md", 2))
+    new = json.loads(JSONReporter(include_timestamp=False).render_all([literal]))
+
+    diff = diff_reports(base, new)
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (1, 2, 0)
+
+
+def test_catalog_legacy_relative_short_label_does_not_pair_with_multiple_members() -> None:
+    base = _member_report("", "helper")
+    members = [
+        *retained_results(_member_report("team-a/helper", "team-a/helper")),
+        *retained_results(_member_report("team-b/helper", "team-b/helper")),
+    ]
+    new = json.loads(JSONReporter(include_timestamp=False).render_all(members))
+
+    diff = diff_reports(base, new)
+    assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (4, 2, 0)
+
+
 def test_standalone_single_file_scans_record_the_file_at_dot(tmp_path: Path) -> None:
     """A real ``pii-scan`` of one file records its findings at ``.``; renaming the file is new and fixed."""
     text = "# Notes\nCall Jane Doe at +1 415 555 0142 or jane.doe@northwind-mail.com.\n"
@@ -961,6 +1031,7 @@ def test_standalone_single_file_scans_record_the_file_at_dot(tmp_path: Path) -> 
         assert result.exit_code in (0, 1), result.output
         report = out / "skillevaluator-pii.json"
         document = json.loads(report.read_text(encoding="utf-8"))
+        assert document["target_kind"] == "file"
         paths = {row.get("file_path") for group in document["finding_groups"] for row in group["occurrences"]}
         assert paths == {"."}
         return report
@@ -1092,6 +1163,30 @@ def test_windows_paths_still_use_backslash_separators() -> None:
 
     diff = diff_reports(base, new)
     assert (len(diff.new), len(diff.fixed), diff.unchanged_count) == (0, 0, 1)
+
+
+def test_windows_relative_finding_paths_pair_with_posix_reports(tmp_path: Path) -> None:
+    base = _document([_stable_at("references\\guide.md", 2)])
+    new = _document([_stable_at("references/guide.md", 2)])
+    base["target_path"] = "C:\\work\\skill"
+    new["target_path"] = "/work/skill"
+    base_path, new_path = tmp_path / "base.json", tmp_path / "new.json"
+    _write(base_path, base)
+    _write(new_path, new)
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base_path), str(new_path), "--fail-on-new"])
+    assert result.exit_code == 0, result.output
+    assert "0 new, 0 fixed, 1 unchanged" in result.output
+
+
+def test_windows_relative_catalog_artifacts_pair_with_posix_reports() -> None:
+    base = _member_report("team-a/helper", "helper", root="references\\")
+    new = _member_report("team-a/helper", "helper", root="references/")
+    base["target_path"] = "\\\\server\\share\\catalog"
+    new["target_path"] = "/work/catalog"
+
+    diff = diff_reports(base, new)
+    assert (diff.new, diff.fixed, diff.unchanged_count) == ((), (), 2)
 
 
 @pytest.mark.parametrize(
@@ -2667,6 +2762,7 @@ def test_lint_scripts_records_target_path_and_pairs_across_checkouts(tmp_path: P
 
     assert base_report["target_path"] == str(checkout_a.resolve())
     assert new_report["target_path"] == str(checkout_b.resolve())
+    assert base_report["target_kind"] == new_report["target_kind"] == "directory"
     occurrences = [occ for group in base_report["finding_groups"] for occ in group["occurrences"]]
     assert occurrences
     assert all(Path(occ["file_path"]).suffix == ".py" for occ in occurrences)

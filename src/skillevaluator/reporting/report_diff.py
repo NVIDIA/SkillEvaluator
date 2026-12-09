@@ -86,6 +86,8 @@ class DiffOccurrence:
     line_number: int | None
     suggestion: str | None
     member_location: tuple[str, str | None] | None = None
+    windows_paths: bool = False
+    legacy_member_location: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +355,10 @@ def _pair_by_file(
     paired.extend(relabelled)
     legacy_base, known_new, relabelled = _pair_by_label(legacy_base, known_new, rewrite)
     paired.extend(relabelled)
+    legacy_base, known_new, relative = _pair_legacy_relative_members(legacy_base, known_new)
+    paired.extend(relative)
+    legacy_new, known_base, relative = _pair_legacy_relative_members(legacy_new, known_base)
+    paired.extend((old, new) for new, old in relative)
     return legacy_new + known_new, legacy_base + known_base, paired
 
 
@@ -398,11 +404,40 @@ def _pair_by_label(
     return _pair_on(base, new, relabelled_key, lambda item: new_keys[id(item)])
 
 
+def _pair_legacy_relative_members(
+    legacy: list[DiffOccurrence], known: list[DiffOccurrence]
+) -> tuple[list[DiffOccurrence], list[DiffOccurrence], list[tuple[DiffOccurrence, DiffOccurrence]]]:
+    """Pair an older relative catalog artifact when its label selects one known member."""
+    if not legacy or not known:
+        return legacy, known, []
+
+    members: defaultdict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for item in known:
+        finding_id, member, artifact, _ = _location_key(item)
+        if artifact is None or _is_absolute(artifact):
+            continue
+        for label in {member, member.rsplit("/", 1)[-1]}:
+            members[(finding_id, label, artifact)].add(member)
+
+    def legacy_key(item: DiffOccurrence) -> tuple[Any, ...]:
+        if item.legacy_member_location is not None:
+            finding_id, prefix, artifact, _ = _location_key(item)
+            if artifact is not None:
+                label = "/".join(_label_names(prefix))
+                candidates = members.get((finding_id, label, artifact))
+                if candidates and len(candidates) == 1:
+                    return (finding_id, next(iter(candidates)), artifact, True)
+        return (id(item),)
+
+    return _pair_on(legacy, known, legacy_key, _location_key)
+
+
 def _location_key(
     item: DiffOccurrence, rewrite: tuple[tuple[str, ...], tuple[str, ...]] | None = None
 ) -> tuple[str, str, str | None, bool]:
     """Identify an artifact independently of occurrence-ID spelling and catalog display text."""
-    label, path = item.member_location or _split_label(item.file_path)
+    label, path = item.member_location or item.legacy_member_location or _split_label(item.file_path)
+    path = _slashed(path, windows_paths=item.windows_paths)
     return (item.finding_id, label, _rewritten(path, rewrite), item.member_location is not None)
 
 
@@ -550,7 +585,19 @@ def _checkout_rewrite(
     base_paths = {path for path in (_split_label(item.file_path)[1] for item in base) if _is_absolute(path)}
     new_paths = {path for path in (_split_label(item.file_path)[1] for item in new) if _is_absolute(path)}
     if _is_absolute(base_root) and _is_absolute(new_root):
-        old_root, current_root = _scan_root_parts(base_root, base_paths), _scan_root_parts(new_root, new_paths)
+        base_kind = _target_kind(base_report, base_root, base_paths)
+        new_kind = _target_kind(new_report, new_root, new_paths)
+        if (
+            (base_kind is None or new_kind is None)
+            and "directory" in (base_kind, new_kind)
+            and _target_findings(base_root, base) & _target_findings(new_root, new)
+        ):
+            # Legacy reports may have lost their last descendant finding. An
+            # unchanged finding at both targets links the ambiguous side to
+            # the one for which directory evidence is available.
+            base_kind = new_kind = "directory"
+        old_root = _scan_root_parts(base_root, base_paths, base_kind)
+        current_root = _scan_root_parts(new_root, new_paths, new_kind)
         return None if old_root == current_root else (old_root, current_root)
     if not base_paths or not new_paths or base_paths & new_paths:
         return None
@@ -596,18 +643,29 @@ def _checkout_rewrite(
 _SELF_PATHS = frozenset({".", "./"})
 
 
-def _scan_root_parts(target: str, paths: set[str]) -> tuple[str, ...]:
+def _target_kind(report: dict[str, Any], target: str, paths: set[str]) -> str | None:
+    kind = report.get("target_kind")
+    if isinstance(kind, str) and kind in {"file", "directory"}:
+        return kind
+    prefix = target.rstrip("/") + "/"
+    return "directory" if any(path.startswith(prefix) for path in paths) else None
+
+
+def _target_findings(target: str, findings: list[DiffOccurrence]) -> set[str]:
+    return {item.finding_id for item in findings if _split_label(item.file_path)[1] == target}
+
+
+def _scan_root_parts(target: str, paths: set[str], kind: str | None) -> tuple[str, ...]:
     """The directory a scan's absolute ``target_path`` roots its findings in.
 
     A standalone scan can target one file. Its parent directory is then the
     root, so the filename stays part of each finding path and a finding that
-    moved to another file is not paired back. A target is a file when a
-    finding path equals it or it has a suffix, provided no finding sits under it.
+    moved to another file is not paired back. For a legacy report without
+    directory evidence, a finding at the target or a filename suffix is
+    treated as a file.
     """
     parts = PurePosixPath(target).parts
-    prefix = target.rstrip("/") + "/"
-    under = any(path.startswith(prefix) for path in paths)
-    if len(parts) > 1 and not under and (target in paths or PurePosixPath(target).suffix):
+    if len(parts) > 1 and (kind == "file" or (kind is None and (target in paths or PurePosixPath(target).suffix))):
         return parts[:-1]
     return parts
 
@@ -777,11 +835,11 @@ def _rewritten(path: str | None, rewrite: tuple[tuple[str, ...], tuple[str, ...]
     return str(PurePosixPath(*new_prefix, *parts[len(old_prefix) :]))
 
 
-def _slashed(path: str | None) -> str | None:
-    """Use ``/`` separators in a Windows path; keep any other path as written."""
-    if path is None or _WINDOWS_PATH_RE.match(path) is None:
-        return path
-    return path.replace("\\", "/")
+def _slashed(path: str | None, *, windows_paths: bool = False) -> str | None:
+    """Use ``/`` separators in absolute Windows paths and Windows-relative paths."""
+    if path is not None and (_WINDOWS_PATH_RE.match(path) or (windows_paths and not path.startswith("/"))):
+        return path.replace("\\", "/")
+    return path
 
 
 def _report_target(report: dict[str, Any]) -> str:
@@ -976,11 +1034,18 @@ def _index_occurrences(
 ) -> tuple[dict[tuple[str, str], DiffOccurrence], dict[tuple[str, str], frozenset[str]]]:
     if not isinstance(report, dict) or "version" not in report or not isinstance(report.get("finding_groups"), list):
         raise ReportDiffError(f"not a SkillEvaluator JSON report: {label}")
-    covered_severities, result_group_severities, result_contributors, member_locations = _result_severities(
-        report, other_coverage, split_llm
-    )
+    (
+        covered_severities,
+        result_group_severities,
+        result_contributors,
+        member_locations,
+        legacy_member_locations,
+    ) = _result_severities(report, other_coverage, split_llm)
     stages = _stage_names(report)
     target = _report_target(report)
+    windows_paths = bool(_WINDOWS_PATH_RE.match(_text(report.get("target_path")))) or (
+        not target.startswith("/") and _has_windows_path(report)
+    )
     indexed: dict[tuple[str, str], DiffOccurrence] = {}
     validators_by_key: dict[tuple[str, str], frozenset[str]] = {}
     for group in report["finding_groups"]:
@@ -1017,7 +1082,15 @@ def _index_occurrences(
             )
             key = (finding_id, occurrence_id)
             item = _occurrence(
-                group, finding_id, raw, occurrence_id, severity, target, member_locations.get(key)
+                group,
+                finding_id,
+                raw,
+                occurrence_id,
+                severity,
+                target,
+                member_locations.get(key),
+                windows_paths=windows_paths,
+                legacy_member_location=legacy_member_locations.get(key),
             )
             current = indexed.get(key)
             if current is None or _severity_rank(item.severity) > _severity_rank(current.severity):
@@ -1044,6 +1117,7 @@ def _result_severities(
     dict[str, str],
     dict[tuple[str, str], frozenset[str]],
     dict[tuple[str, str], tuple[str, str | None]],
+    dict[tuple[str, str], tuple[str, str]],
 ]:
     """Collect per-occurrence severities and contributors from ``results[].findings[]``.
 
@@ -1059,6 +1133,7 @@ def _result_severities(
     group_severities: dict[str, str] = {}
     contributors: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
     member_locations: dict[tuple[str, str], tuple[str, str | None]] = {}
+    legacy_member_locations: dict[tuple[str, str], tuple[str, str]] = {}
     for row in _list(report.get("results")):
         if not isinstance(row, dict):
             continue
@@ -1093,11 +1168,14 @@ def _result_severities(
                     _keep_higher_severity(covered_severities, key, severity)
                 if isinstance(skill_path, str) and skill_path:
                     member_locations[key] = (skill_path, _member_artifact(finding, path))
+                elif isinstance(metadata, dict) and (legacy := _legacy_relative_member(finding, metadata, path)):
+                    legacy_member_locations[key] = legacy
     return (
         covered_severities,
         group_severities,
         {key: frozenset(names) for key, names in contributors.items()},
         member_locations,
+        legacy_member_locations,
     )
 
 
@@ -1136,6 +1214,29 @@ def _member_artifact(finding: dict[str, Any], path: object) -> str | None:
         if path.startswith(prefix):
             return _slashed(path[len(prefix) :])
     return _split_label(path)[1]
+
+
+def _legacy_relative_member(finding: dict[str, Any], metadata: dict[str, Any], path: object) -> tuple[str, str] | None:
+    """Recognize a genuine relative catalog label from an older result's metadata."""
+    primary = finding.get("file_path")
+    artifact = metadata.get("artifact_path")
+    member = metadata.get("member_label")
+    if (
+        not isinstance(primary, str)
+        or not isinstance(path, str)
+        or not isinstance(artifact, str)
+        or not artifact
+        or _is_absolute(artifact)
+        or not isinstance(member, str)
+        or not member
+        or not primary.endswith(artifact)
+    ):
+        return None
+    prefix = primary[: -len(artifact)]
+    if not prefix or _label_end(prefix) != len(prefix) or "/".join(_label_names(prefix)) != member:
+        return None
+    relative = path.removeprefix(prefix) if path.startswith(prefix) else ""
+    return (prefix, relative) if relative and not _is_absolute(relative) else None
 
 
 def _keep_higher_severity(mapping: dict[Any, str], key: Any, severity: str) -> None:
@@ -1312,6 +1413,9 @@ def _occurrence(
     severity: str,
     target: str = "",
     member_location: tuple[str, str | None] | None = None,
+    *,
+    windows_paths: bool = False,
+    legacy_member_location: tuple[str, str] | None = None,
 ) -> DiffOccurrence:
     line_number = raw.get("line_number")
     if isinstance(line_number, bool) or not isinstance(line_number, int):
@@ -1331,6 +1435,8 @@ def _occurrence(
         line_number=line_number,
         suggestion=suggestion if isinstance(suggestion, str) else None,
         member_location=member_location,
+        windows_paths=windows_paths,
+        legacy_member_location=legacy_member_location,
     )
 
 

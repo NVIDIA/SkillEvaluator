@@ -486,6 +486,9 @@ All notable changes to SkillEvaluator are documented in this file.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit
   and GitHub annotations now point to the correct file and line when a name
   consists only of whitespace.
+- Retain destructive-command findings when a recursive `rm` receives its first
+  deletion target through a backtick substitution, while preserving force-only
+  cleanup and unrelated command arguments.
 
 ### Documentation
 

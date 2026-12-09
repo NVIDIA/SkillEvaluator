@@ -236,3 +236,31 @@ def test_default_tier3_runs_after_tier1_failure(monkeypatch, tmp_path):
     assert result.exit_code == 1
     assert calls == ["dataset", "tier3"]
     assert list((tmp_path / "reports").glob("*.json"))
+
+
+@pytest.mark.parametrize(
+    ("lowered", "validators", "tier2"),
+    [
+        ([], ["Schema & Repository Governance"], False),
+        (["SCHEMA.name_consistency"], ["Schema & Repository Governance", "PII Scan"], False),
+        (["SCHEMA.name_consistency", "PII.ssn"], ["Schema & Repository Governance", "PII Scan"], True),
+    ],
+)
+def test_fail_fast_stops_only_on_a_check_that_still_fails_under_the_policy(
+    monkeypatch, tmp_path, lowered, validators, tier2
+):
+    skill = tmp_path / "sample"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: renamed\ndescription: Test skill\n---\n# Sample\n\nSSN 219-09-9999\n")
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(json.dumps({"severity_overrides": dict.fromkeys(lowered, "low")}))
+    calls = []
+    monkeypatch.setattr(cli_module, "_run_dedup_or_skip", lambda path, **_kw: calls.append(path) or [])
+    out = tmp_path / "reports"
+    args = ["--tiers", "1,2", "--checks", "schema,pii", "--fail-fast", "--no-llm", "--policy", str(policy)]
+    result = CliRunner().invoke(cli_module.cli, ["validate", str(skill), *args, "-r", "json", "-o", str(out)])
+    report = json.loads(next(out.glob("*.json")).read_text())
+    # A lowered finding neither ends Tier 1 nor skips Tier 2; a check that still fails does both.
+    assert [entry["validator"] for entry in report["results"]] == validators
+    assert bool(calls) is tier2
+    assert result.exit_code == (0 if tier2 else 1), result.output

@@ -64,6 +64,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `validate --fail-fast` judges each check after the active policy's severity
+  overrides, such as those in a `--policy` file, as the verdict does. A finding
+  that the policy lowers no longer stops the run early with later checks, the
+  rest of a plugin's bundled skills and Tier 2 left unrun and a passing verdict.
+  The run goes on, and its verdict matches the run without `--fail-fast`. A
+  check that fails only because the policy raises a finding now stops the run.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

@@ -10,12 +10,12 @@ import yaml
 
 from skillevaluator.cli_core import detect_content_type, resolve_plugin_path
 from skillevaluator.harness.overlay import PROFILES_DIR
-from skillevaluator.models.result import ValidationResult
+from skillevaluator.models.result import Severity, ValidationResult
 from skillevaluator.publication_identity import publication_target_from_path
 from skillevaluator.tier1.commands import run_validation
 from skillevaluator.tier1.plugin_public import run_public_plugin_validation
 from skillevaluator.validators.pii_waivers import pii_evidence_sha256, today_utc
-from skillevaluator.validators.policy import ValidationPolicy
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 from skillevaluator.validators.security import SecurityValidator
 
 
@@ -489,6 +489,33 @@ def test_fail_fast_stops_after_any_failing_step_unless_continuing(tmp_path, monk
     ran = set(started) | {result.metadata.get("plugin_check") for result in results}
     assert any(not result.passed for result in results)
     assert (later in ran) is continue_on_failure
+
+
+@pytest.mark.parametrize(
+    ("lowered", "members"),
+    [
+        ((), ["skills/a"]),
+        (("body_heading",), ["skills/a", "skills/b"]),
+        (("body_heading", "name_consistency"), ["skills/a", "skills/b"]),
+    ],
+)
+def test_fail_fast_continues_past_a_member_failure_the_policy_lowers(tmp_path, lowered, members):
+    root = _plugin(tmp_path)  # skills/a has no top-level heading
+    member = root / "skills/b/SKILL.md"
+    member.parent.mkdir()
+    member.write_text("---\nname: renamed\ndescription: Follow the workflow.\n---\n# B\n\nBody.\n", encoding="utf-8")
+    policy = ValidationPolicy(severity_overrides=dict.fromkeys((f"SCHEMA.{check}" for check in lowered), Severity.LOW))
+    ran = []
+
+    results = run_public_plugin_validation(
+        root, checks="schema,harness", fail_fast=True, policy=policy if lowered else None, on_check=ran.append
+    )
+
+    assert [result.metadata["plugin_member"] for result in results if "plugin_member" in result.metadata] == members
+    assert ("harness" in ran) is (len(lowered) == 2)
+    # Deciding where to stop leaves each result with the severities its validator gave.
+    assert all("policy" not in result.metadata for result in results)
+    assert any(not result.passed for result in apply_policy(results, policy)) is (len(lowered) < 2)
 
 
 @pytest.mark.parametrize(

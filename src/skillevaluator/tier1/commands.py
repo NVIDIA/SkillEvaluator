@@ -62,7 +62,7 @@ from skillevaluator.validators.dependencies import DependencySecurityValidator
 from skillevaluator.validators.harness import HarnessValidator
 from skillevaluator.validators.hygiene import HygieneValidator
 from skillevaluator.validators.license import LicenseValidator
-from skillevaluator.validators.policy import ValidationPolicy, apply_policy
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy, fails_under_policy
 from skillevaluator.validators.quality_score import QualityScoreValidator
 from skillevaluator.validators.rubric_eval import RubricEvalValidator
 from skillevaluator.validators.rules_schema import RulesSchemaValidator
@@ -378,7 +378,8 @@ def run_validation(
     letter case, including a dangling symlink, is a broken artifact, so its
     manifest checks still run and fail.
     ``None`` keeps the historical skill behavior. When *fail_fast* is set, the
-    run stops after the first failing check. *continue_on_failure* overrides
+    run stops after the first check that still fails once *policy* sets its
+    final severities. *continue_on_failure* overrides
     *fail_fast* and also keeps batch folder validation scanning every skill past
     a CRITICAL finding (parity with SkillEvaluator ``--continue-on-failure``).
 
@@ -584,7 +585,7 @@ def run_validation(
             results.append(_not_applicable_result(check_name))
     with continue_on_failure_scope(continue_on_failure):
         for step_number, (check_name, builder) in enumerate(active, 1):
-            if fail_fast and not continue_on_failure and any(not r.passed for r in results):
+            if fail_fast and not continue_on_failure and any(fails_under_policy(r, policy) for r in results):
                 break
             if on_check is not None:
                 on_check(check_name)

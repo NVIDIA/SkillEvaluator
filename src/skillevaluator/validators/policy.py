@@ -21,6 +21,7 @@ overlay), or the ``SKILLEVALUATOR_PROFILE`` environment variable.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -459,3 +460,13 @@ def apply_policy(
         if isinstance(result.metadata, dict):
             result.metadata["policy"] = policy.to_dict()
     return results
+
+
+def fails_under_policy(result: ValidationResult, policy: ValidationPolicy | None) -> bool:
+    """Return whether *result* fails once :func:`apply_policy` sets its final severities.
+
+    The policy is applied to a copy, so *result* keeps the severities its validator gave.
+    """
+    if policy is None:
+        return not result.passed
+    return not apply_policy([copy.deepcopy(result)], policy)[0].passed

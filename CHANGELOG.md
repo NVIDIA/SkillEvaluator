@@ -136,6 +136,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 validate` reports an error for a case whose `prompt` (legacy: `question`)
+  is empty, whitespace only, or not a string. It only checked that the key was
+  present, so a case with no task passed with "all checks passed", while
+  `migrate-dataset` and `init-harbor-task` already rejected it.
+
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

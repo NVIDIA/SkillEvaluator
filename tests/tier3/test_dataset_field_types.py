@@ -69,6 +69,14 @@ def test_validate_rejects_a_whitespace_only_expected_skill(tmp_path: Path, shape
 
 
 @SHAPES
+@pytest.mark.parametrize("value", ["", "  ", "\t\n", 5, None])
+def test_validate_rejects_a_blank_prompt(tmp_path: Path, shape: str, value: object) -> None:
+    field = "prompt" if shape == "agentskills" else "question"
+
+    assert _errors(_write_skill(tmp_path, shape, **{field: value})) == [f"{field} must be a non-empty string."]
+
+
+@SHAPES
 @pytest.mark.parametrize("field", ["assertions", "expected_behavior"])
 @pytest.mark.parametrize(
     ("value", "message"),

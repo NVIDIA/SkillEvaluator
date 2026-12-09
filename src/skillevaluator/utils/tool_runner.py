@@ -13,13 +13,17 @@ import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from packaging.version import Version
 
@@ -132,6 +136,166 @@ def _captured_text(value: str | bytes | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value
+
+
+_STDLIB_SUBPROCESS_RUN = subprocess.run
+_PROCESS_TREE_KILL_TIMEOUT_SECONDS = 10
+_PROCESS_REAP_TIMEOUT_SECONDS = 5
+
+
+def _windows_system_directory() -> Path:
+    """Return the Windows system directory without consulting ambient environment."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_system_directory = kernel32.GetSystemDirectoryW
+    get_system_directory.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    get_system_directory.restype = wintypes.UINT
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = get_system_directory(buffer, len(buffer))
+    if length == 0:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if length >= len(buffer):
+        raise OSError("Windows system directory path exceeded the supported length")
+    system_directory = Path(buffer.value)
+    if not system_directory.is_absolute():
+        raise OSError("Windows system directory was not absolute")
+    return system_directory
+
+
+def _verified_windows_taskkill_path() -> Path:
+    """Resolve a regular, non-reparse taskkill executable inside System32."""
+    system_directory = _windows_system_directory()
+    candidate = system_directory / "taskkill.exe"
+    try:
+        system_metadata = system_directory.lstat()
+        candidate_metadata = candidate.lstat()
+        resolved_system_directory = system_directory.resolve(strict=True)
+        resolved_candidate = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise OSError("Windows taskkill executable could not be verified") from exc
+
+    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    def is_reparse_point(metadata: os.stat_result) -> bool:
+        return bool(getattr(metadata, "st_file_attributes", 0) & reparse_attribute)
+
+    if (
+        not stat.S_ISDIR(system_metadata.st_mode)
+        or stat.S_ISLNK(system_metadata.st_mode)
+        or is_reparse_point(system_metadata)
+    ):
+        raise OSError("Windows system directory could not be verified")
+    if (
+        not stat.S_ISREG(candidate_metadata.st_mode)
+        or stat.S_ISLNK(candidate_metadata.st_mode)
+        or is_reparse_point(candidate_metadata)
+    ):
+        raise OSError("Windows taskkill executable could not be verified")
+    if resolved_candidate.parent != resolved_system_directory:
+        raise OSError("Windows taskkill executable escaped the system directory")
+    return resolved_candidate
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    """Stop the child process and any descendants it spawned."""
+    if os.name == "posix":
+        # Wait/kill the entire process group led by the child, including cases
+        # where the direct child exited while grandchildren remain alive.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            if process.poll() is not None:
+                try:
+                    os.getpgid(process.pid)
+                except ProcessLookupError:
+                    return
+            raise
+        if process.poll() is None:
+            process.kill()
+        return
+
+    if os.name == "nt":
+        taskkill: subprocess.Popen[bytes] | None = None
+        try:
+            taskkill_path = _verified_windows_taskkill_path()
+            taskkill = subprocess.Popen(
+                [str(taskkill_path), "/PID", str(process.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            taskkill.wait(timeout=_PROCESS_TREE_KILL_TIMEOUT_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            if taskkill is not None and taskkill.poll() is None:
+                taskkill.kill()
+                with suppress(OSError, subprocess.SubprocessError):
+                    taskkill.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+
+    if process.poll() is None:
+        process.kill()
+
+
+def _run_subprocess(
+    cmd: list[str],
+    *,
+    timeout: float,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``cmd`` in its own process group/tree so timeouts terminate descendants."""
+    if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            cwd=cwd,
+            env=env,
+            check=False,
+        )
+
+    launch_kwargs: dict[str, Any] = {}
+    if os.name == "posix":
+        launch_kwargs["start_new_session"] = True
+    elif os.name == "nt":
+        launch_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        cwd=cwd,
+        env=env,
+        **launch_kwargs,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_tree(process)
+            try:
+                drained_out, drained_err = process.communicate(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                _terminate_process_tree(process)
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+                drained_out, drained_err = None, None
+            if drained_out is not None:
+                exc.stdout = drained_out
+            if drained_err is not None:
+                exc.stderr = drained_err
+            raise
+        except BaseException:
+            _terminate_process_tree(process)
+            raise
+
+    return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
 
 
 def _skillspector_version(stdout: str, stderr: str) -> str | None:
@@ -296,9 +460,7 @@ class ExternalTool:
 
                 options["env"] = _skillspector_process_env()
             try:
-                proc = subprocess.run(
-                    argv, capture_output=True, text=True, errors="replace", timeout=30, check=False, **options
-                )
+                proc = _run_subprocess(argv, timeout=30, **options)
             except (OSError, subprocess.SubprocessError):
                 proc = None
             if self.command == "skillspector":
@@ -391,13 +553,9 @@ class ExternalTool:
             self._skillspector_candidate = None
             started = time.monotonic()
             try:
-                probe = subprocess.run(
+                probe = _run_subprocess(
                     [self._path, "--version"],
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
                     timeout=min(30, timeout),
-                    check=False,
                     env=_skillspector_process_env(child_env),
                 )
             except (OSError, subprocess.SubprocessError):
@@ -443,11 +601,8 @@ class ExternalTool:
             # with a CJK path, for example) raises UnicodeDecodeError in the
             # reader thread and leaves proc.stdout/stderr as None, so replace
             # undecodable bytes instead of failing.
-            proc = subprocess.run(
+            proc = _run_subprocess(
                 cmd,
-                capture_output=True,
-                text=True,
-                errors="replace",
                 timeout=timeout,
                 cwd=cwd,
                 env=child_env,

@@ -307,6 +307,90 @@ class TestExternalTool:
         assert "timed out" in (result.error_message or "")
 
     @staticmethod
+    def _pid_is_alive(pid: int) -> bool:
+        if os.name == "posix":
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            return True
+
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        process_query_limited = 0x1000
+        still_active = 259
+        handle = kernel32.OpenProcess(process_query_limited, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+
+    def test_timeout_stops_spawned_child_processes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """A timed-out scanner must not leave descendant processes running."""
+        import subprocess
+        import time
+        from contextlib import suppress
+
+        monkeypatch.setenv("SKILLEVALUATOR_TEST_PYTHON", sys.executable)
+        pid_file = tmp_path / "descendant.pid"
+        parent_pid_file = tmp_path / "scanner.pid"
+        script = (
+            "import os, pathlib, subprocess, sys, time;"
+            f"pathlib.Path({str(parent_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            "print('partial out', flush=True);"
+            "print('partial err', file=sys.stderr, flush=True);"
+            "time.sleep(60)"
+        )
+        tool = ExternalTool("Python", "python", override_env="SKILLEVALUATOR_TEST_PYTHON")
+        try:
+            result = tool.run(["-I", "-c", script], log_command=False, timeout=1)
+        finally:
+            for pf in (pid_file, parent_pid_file):
+                if pf.exists():
+                    try:
+                        pid = int(pf.read_text(encoding="utf-8").strip())
+                    except ValueError:
+                        continue
+                    if self._pid_is_alive(pid):
+                        if os.name == "posix":
+                            import signal
+
+                            with suppress(ProcessLookupError):
+                                os.kill(pid, signal.SIGKILL)
+                        elif os.name == "nt":
+                            subprocess.run(
+                                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                                capture_output=True,
+                                check=False,
+                            )
+
+        assert result.success is False
+        assert "timed out after 1 seconds" in (result.error_message or "")
+        assert "partial out" in result.stdout
+        assert "partial err" in result.stderr
+        assert parent_pid_file.exists(), "scanner did not start in time"
+        assert pid_file.exists(), "descendant process did not start in time"
+
+        scanner_pid = int(parent_pid_file.read_text(encoding="utf-8").strip())
+        descendant_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        # Brief grace window only if OS teardown lags by milliseconds, while verifying
+        # cleanup completed before run() returned (no 60s survivor).
+        assert not self._pid_is_alive(scanner_pid)
+        assert not self._pid_is_alive(descendant_pid)
+        time.sleep(0.05)
+        assert not self._pid_is_alive(descendant_pid)
+
+    @staticmethod
     def _python_child(monkeypatch: pytest.MonkeyPatch, codec: str, stdout: bytes, stderr: bytes) -> ToolResult:
         """Run a real Python child that writes raw bytes, with ``codec`` as the selected text codec."""
         if sys.flags.utf8_mode and codec != "utf-8":

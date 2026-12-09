@@ -1085,7 +1085,8 @@ def test_llm_enriched_security_run_is_not_compared_with_a_static_only_run(tmp_pa
     assert same.coverage_warning is None
 
 
-def test_attributed_llm_report_keeps_common_static_findings(tmp_path: Path) -> None:
+@pytest.mark.parametrize("static_metadata", [None, {"skillspector_stage": "static"}])
+def test_attributed_llm_report_keeps_common_static_findings(tmp_path: Path, static_metadata: dict | None) -> None:
     static = _finding("unsafe_exec", "Unsafe exec", category="security", path="skills/my-skill/run.py", line=3)
     llm_only = _finding("semantic_intent", "Hidden intent", category="security", line=5)
     enriched = _security_document([static, llm_only], llm=True)
@@ -1093,6 +1094,8 @@ def test_attributed_llm_report_keeps_common_static_findings(tmp_path: Path) -> N
     enriched["results"][0]["skillspector_finding_stages"] = True
     raw_by_name = {row["check_name"]: row for row in enriched["results"][0]["findings"]}
     raw_by_name["semantic_intent"]["metadata"] = {"skillspector_stage": "llm"}
+    if static_metadata is not None:
+        raw_by_name["unsafe_exec"]["metadata"] = static_metadata
 
     before, after = tmp_path / "before.json", tmp_path / "after.json"
     _write(before, plain)

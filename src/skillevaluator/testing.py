@@ -61,6 +61,8 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[str]]:
             continue
         for entry in entries:
             try:
+                if entry.name in SKILL_NOT_SHIPPED_DIRS:
+                    continue
                 if is_link_or_reparse(entry):
                     if entry.name in SKILL_MANIFEST_VARIANTS or (entry.is_dir() and _has_skill_manifest(entry)):
                         links.append(entry)

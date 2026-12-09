@@ -19,7 +19,7 @@ No wrapper adds a permission-bypass flag; the launch flags are Harbor's own.
 
 Only Harbor's launch command is rewritten. It is recognized on its launcher
 line (the command up to the `` -- `` prompt separator, or the whole command
-when the agent reads its prompt from an env var; it must be a single line) at a
+when the agent reads its prompt separately; it must be a single line) at a
 shell-command boundary. Harbor's setup commands carry task and
 plugin text (MCP JSON, YAML heredocs, skill paths) after their first line, so
 that text can never take the launch's place. Every launch pattern is linear
@@ -30,7 +30,6 @@ plugin.
 
 from __future__ import annotations
 
-import logging
 import re
 import shlex
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -60,8 +59,6 @@ from skillevaluator.tier3.plugin_native import SETUP_SCRIPT, ClaudeCodeAdapter, 
 
 if TYPE_CHECKING:
     from harbor.environments.base import BaseEnvironment
-
-logger = logging.getLogger(__name__)
 
 #: A shell-command boundary: the start of the line or a ``;``, ``&``, or ``|`` separator.
 _COMMAND_START = r"(?:^|[;&|])[ \t]*"
@@ -128,7 +125,7 @@ class _NativePluginLoadMixin(SetupNetworkErrorAgent):
 
     #: Harbor's launch, matched on the single launcher line only (see the module docstring).
     _SKILLEVAL_LAUNCH_RE: ClassVar[re.Pattern[str]] = re.compile(r"(?!)")
-    #: Harbor passes the prompt after `` -- `` (Codex, OpenCode); Claude Code and Hermes read it from an env var.
+    #: Harbor passes the prompt after `` -- `` (Codex, OpenCode); current Claude and Hermes provide it separately.
     _SKILLEVAL_PROMPT_SEPARATOR: ClassVar[bool] = True
 
     def _skilleval_rewrite_launcher(self, launcher: str, match: re.Match[str]) -> str:  # noqa: ARG002
@@ -166,21 +163,21 @@ class _NativePluginLoadMixin(SetupNetworkErrorAgent):
         if found is None:
             return command, env
         if getattr(self, "_skilleval_native_started", False):
-            previous = getattr(self, "_skilleval_native_launch", "")
-            logger.error("Native plugin setup already ran for an earlier launch-shaped command: %.200s", previous)
             raise NativeLaunchError(
                 "native plugin loading saw a second launch command in one agent run; the plugin setup already "
                 "ran for an earlier command, so this launch would run without the plugin"
             )
         launcher, separator, prompt, match = found
-        # The launch pattern starts at its boundary character; the command word follows it.
-        word = match.start() + (launcher[match.start() : match.start() + 1] in {";", "&", "|"})
-        start = _pipeline_start(launcher, len(launcher) - len(launcher[word:].lstrip(" \t")))
+        if "group" in match.re.groupindex:
+            start = match.start("group")
+        else:
+            # Ordinary launch matches start at a command boundary.
+            word = match.start() + (launcher[match.start() : match.start() + 1] in {";", "&", "|"})
+            start = _pipeline_start(launcher, len(launcher) - len(launcher[word:].lstrip(" \t")))
         rewritten = self._skilleval_rewrite_launcher(launcher, match)
         if rewritten[:start] != launcher[:start]:
             raise NativeLaunchError("native launcher rewrite changed the command before the launch pipeline")
         self._skilleval_native_started = True
-        self._skilleval_native_launch = launcher
         launch_env = self._skilleval_launch_env()
         command = rewritten[:start] + _SETUP_GROUP + rewritten[start:] + separator + prompt
         return command, ({**(env or {}), **launch_env} if launch_env else env)
@@ -188,7 +185,6 @@ class _NativePluginLoadMixin(SetupNetworkErrorAgent):
     async def run(self, instruction: str, environment: BaseEnvironment, context: Any) -> None:
         """Run Harbor's agent; fail when its launch command never got the native setup."""
         self._skilleval_native_started = False
-        self._skilleval_native_launch = ""
         await super().run(instruction=instruction, environment=environment, context=context)  # type: ignore[misc]
         if not self._skilleval_native_started:
             raise NativeLaunchError(
@@ -215,12 +211,41 @@ class _NativePluginLoadMixin(SetupNetworkErrorAgent):
 
 
 class _NativeClaudeCodeMixin(_NativePluginLoadMixin):
-    # Harbor pipes the prompt in from an env var:
+    # Earlier Harbor versions pipe the prompt in from an env var:
     # ``...; printf "%s" "$<var>" | claude --verbose --output-format=stream-json ... --print 2>&1 | tee ...``.
     # (Harbor 0.13 passed it after ``--print -- <prompt>``; that shape still matches.)
     _SKILLEVAL_LAUNCH_RE = re.compile(_COMMAND_START + r"(?P<cli>claude)[ \t]+--verbose\b")
     _SKILLEVAL_PROMPT_SEPARATOR = False
     _PRINT_FLAG_RE: ClassVar[re.Pattern[str]] = re.compile(r"[ \t]--print(?:[ \t]|$)")
+
+    # Harbor 0.28 uploads the prompt to a UUID-named file, opens it on
+    # the group's stdin, and unlinks it before starting Claude.
+    _FILE_GROUP_PREFIX = 'export PATH="$HOME/.local/bin:$PATH"; { rm -f /tmp/claude-code-instruction-'
+    _FILE_LAUNCH = re.compile(
+        r'export PATH="\$HOME/\.local/bin:\$PATH"; (?P<group>\{) rm -f '
+        r"(?P<file>/tmp/claude-code-instruction-[0-9a-f]{32}\.txt) 2>/dev/null; "
+        r"(?P<cli>claude) (?P<flags>--verbose --output-format=stream-json(?: [^\r\n]*)?) --print 2>&1; "
+        r"\} <(?P=file) \| tee (?P<log>/[a-zA-Z0-9_./-]+/claude-code\.txt)"
+    )
+
+    def _skilleval_launch_match(self, command: str) -> tuple[str, str, str, re.Match[str]] | None:
+        if not command.startswith(self._FILE_GROUP_PREFIX):
+            return super()._skilleval_launch_match(command)
+        # The prompt is in the uploaded file. A quoted option can itself
+        # contain " -- ", so do not apply the old inline prompt separator.
+        match = self._FILE_LAUNCH.fullmatch(command)
+        if match is None or match["log"] != (self.environment_logs_dir / "claude-code.txt").as_posix():
+            raise NativeLaunchError("Unexpected Harbor Claude instruction-file launch shape")
+        # Harbor shell-quotes option values. Additional shell operators or
+        # substitutions cannot round-trip as plain Claude argv.
+        flags = match["flags"]
+        try:
+            words = shlex.split(flags)
+        except ValueError:
+            raise NativeLaunchError("Invalid Harbor Claude instruction-file launch arguments") from None
+        if shlex.join(words) != flags:
+            raise NativeLaunchError("Unexpected Harbor Claude instruction-file launch arguments")
+        return command, "", "", match
 
     def _skilleval_launch_shape(self, launcher: str) -> bool:
         match = self._SKILLEVAL_LAUNCH_RE.search(launcher)

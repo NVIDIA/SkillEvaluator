@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 from skillevaluator.tier3.harbor import native_agents
+from skillevaluator.tier3.harbor.loose_agents import LoosePartsNvidiaBuildClaudeCode
 from skillevaluator.tier3.harbor.native_agents import NativeLaunchError, _pipeline_start
 
 SETUP = native_agents._SETUP_GROUP
@@ -18,6 +22,7 @@ SETUP = native_agents._SETUP_GROUP
 def _mixin(cls: type) -> object:
     agent = object.__new__(cls)
     agent._skilleval_native_started = False
+    agent.environment_logs_dir = Path("/logs/agent")
     return agent
 
 
@@ -96,3 +101,66 @@ def test_codex_native_setup_preserves_harbor_credential_clearing(assignments: st
     assert subprocess.run(["sh", "-n", "-c", rewritten], check=False).returncode == 0
     with pytest.raises(NativeLaunchError):
         agent.skilleval_native_command(command, None)
+
+
+def _file_fed_claude(instruction_path, log):
+    return (
+        'export PATH="$HOME/.local/bin:$PATH"; '
+        f"{{ rm -f {instruction_path} 2>/dev/null; claude --verbose --output-format=stream-json "
+        f"--append-system-prompt 'fixture -- input' --print 2>&1; }} <{instruction_path} | tee {log}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("agent_type", "expected_flag"),
+    [(native_agents.NativeNvidiaBuildClaudeCode, "--plugin-dir"), (LoosePartsNvidiaBuildClaudeCode, "--mcp-config")],
+)
+def test_file_fed_claude_preserves_stdin_unlink_flags_and_exit_status(tmp_path, monkeypatch, agent_type, expected_flag):
+    instruction = Path("/tmp") / f"claude-code-instruction-{uuid4().hex}.txt"
+    log = tmp_path / "claude-code.txt"
+    payload = "two lines\nwith shell punctuation '$()'\n"
+    try:
+        with instruction.open("x") as handle:
+            handle.write(payload)
+        monkeypatch.setattr(native_agents, "_SETUP_GROUP", 'test -f "$INPUT" && ')
+        original = _file_fed_claude(instruction, log)
+        agent = _mixin(agent_type)
+        agent.environment_logs_dir = tmp_path
+        command, _ = agent.skilleval_native_command(original, None)
+        assert f"claude {expected_flag} " in command
+        assert command.count(str(instruction)) == 2
+        assert command.index("test -f") < command.index("{ rm -f")
+        run = subprocess.run(
+            ["bash", "-o", "pipefail", "-c", 'claude() { test ! -e "$INPUT" || return 7; cat; return 3; }; ' + command],
+            env={**os.environ, "INPUT": str(instruction)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert run.returncode == 3
+        assert run.stdout == payload and log.read_text() == payload
+        assert not instruction.exists()
+    finally:
+        instruction.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("claude --verbose", "other --verbose"),
+        (" 2>/dev/null;", " 2>/dev/null; true;"),
+        (" --print", " && true --print"),
+        (" --print", " --flag $(false) --print"),
+        (" --print", " 'unterminated --print"),
+        ("<" + "/tmp/claude-code-instruction-" + "1" * 32, "</tmp/claude-code-instruction-" + "2" * 32),
+        ("| tee ", "| another "),
+        ("/logs/agent/claude-code.txt", "/logs/other/claude-code.txt"),
+    ],
+)
+def test_file_fed_claude_rejects_an_unrecognized_group_without_logging_its_arguments(before, after):
+    original = _file_fed_claude("/tmp/claude-code-instruction-" + "1" * 32 + ".txt", "/logs/agent/claude-code.txt")
+    with pytest.raises(NativeLaunchError) as exc:
+        _mixin(native_agents.NativeNvidiaBuildClaudeCode).skilleval_native_command(
+            original.replace(before, after), None
+        )
+    assert "fixture" not in str(exc.value)

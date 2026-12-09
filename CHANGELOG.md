@@ -165,6 +165,67 @@ All notable changes to SkillEvaluator are documented in this file.
 - Attribute salvaged Tier 3 behavior scores to the model that supplied the
   recovered verdicts, so a later unusable reply cannot change mixed-judge
   exclusions from skill lift comparisons.
+- With `--stop-on-pass`, a Tier 3 attempt that failed with a rate limit, a
+  provider overload, a closed provider connection or a network failure
+  (`ApiRateLimitError`, `ApiOverloadedError`, `ApiConnectionClosedError` or
+  `NetworkConnectionError`) no longer fails its agent when a later attempt of
+  the same case passes, even when its agent log shows the provider error
+  (such as `API Error: 429`). An agent timeout was already recovered this way
+  by any later scored attempt, and a recovered timeout whose agent log shows a
+  failure marker still fails. Before, the agent's with-skill score was
+  withheld and the run failed even though the retry had run and scored. The
+  failed attempt is never scored and stays in `recovered_trial_failures` under
+  its own type. The HTML **Attempt Details** row reads `A1: transient failure,
+  recovered`, the reports count it as a failed attempt, not a timeout, and
+  `tier3 evaluate` says that Harbor typed it as a transient provider or network
+  failure. Harbor picks these types by matching the failed command's output
+  (the whole event stream for OpenCode, only the error events plus stderr and
+  non-JSON lines for Codex and Claude Code), so an agent command that exits
+  non-zero after output that matches one of the patterns, such as
+  `Connection refused` in a tool result, is recovered like a provider failure.
+  A recovered attempt uses one of the case's planned attempts, so the pass
+  condition keeps it from changing the case's pass@k, but the overall score and
+  its lift count scored attempts only.
+
+  A transient failure is not recovered, and the agent fails with its own
+  errors, when the case never passes; when the failed attempt recorded no
+  verifier result; when it recorded no `security` reward or one below 1.0, a
+  finding that includes the 0 the verifier records for an attempt with no
+  trajectory and no agent log it can rebuild one from (a failure before the
+  first model turn that leaves it nothing to read, an agent that deleted,
+  emptied or renamed its own log or replaced an OpenCode or Codex log with
+  error events only) and the missing reward of a verifier that stopped on an
+  invalid environment, such as a skill script that imports a module nothing
+  installs; or when its
+  `agent/nvidia-build-bridge.log` holds `error=request_budget_exhausted`, the
+  evaluator's own cap on model requests, which Harbor also types as a rate
+  limit. A `security` reward of 1.0 is taken as the verifier computed it from
+  files the agent can write (a Claude Code log that holds only its error line
+  scores it), and a tool call in an OpenCode turn that never finished is not in
+  the trajectory it scans. A transient failure is also not recovered when the
+  agent log reports an authentication, missing-key or model problem or a status
+  of 401 to 405, or a quota or billing problem in a string that also holds a
+  failure marker such as `API Error:`, and the agent fails with that reason as
+  its error. Only what the provider reported counts: the reason of a one-step
+  startup trajectory, the `error`, Codex `turn.failed`, Claude Code `result`
+  with `is_error` true, flagged API-error and `api_retry` events and a Pi
+  message that stopped with an error, in `claude-code.txt`, `codex.txt`,
+  `opencode.txt`, `hermes.txt` and `pi.txt`, and every line that is not a JSON
+  object. `404 Not Found` in a tool result or a test that prints
+  `Unauthorized` does not count (a Hermes log is plain text, so such a line in
+  it does). Harbor's own exception message is not read. These limits fail
+  open: a quota or billing word (`insufficient_quota`, `credit balance is too
+  low`, `Payment Required`) or a bare 402 to 405 is found only in a string that
+  also holds a failure marker (or in a numeric status field), so a quota message
+  without one is recovered; the first such string of an event is the only one
+  read, a reason is cut to 600 characters, a log over 5 MiB is not read, and
+  `ResourceExhausted` stays transient. Every other failure
+  (non-zero agent exit, authentication, model, usage-limit, setup or verifier
+  errors) and every run without `--stop-on-pass` still fails, and a baseline
+  with a recovered transient failure beside agent timeouts is still not
+  tolerated by `--tolerate-baseline-timeouts`. An agent log line of JSON nested
+  deeper than Python's recursion limit no longer aborts collection with
+  `RecursionError`.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.

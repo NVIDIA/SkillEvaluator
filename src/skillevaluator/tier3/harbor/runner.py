@@ -5141,6 +5141,7 @@ def _run_budgeted_variants(
             )
             job_dir = jobs_dir / job_name
             budget.record_usage(_budget_usage(job_dir), model=model, attempt=admission)
+            attempt_passed = ok and _job_passed(job_dir, pass_threshold)
             with result_lock:
                 attempt_job_dirs[variant][(task_index, attempt)] = job_dir
                 if ok:
@@ -5150,14 +5151,16 @@ def _run_budgeted_variants(
                             key[0] == task_index
                             and error.endswith(": Harbor job did not complete successfully: 1 errored")
                             and failed_dir is not None
-                            and harbor_timeout_job_recovered(failed_dir, job_dir)
+                            and harbor_timeout_job_recovered(
+                                failed_dir, job_dir, passed=attempt_passed, allow_transient=stop_on_pass
+                            )
                         ):
                             errors[variant].pop(key)
                 else:
                     errors[variant][(task_index, attempt)] = (
                         f"{agent} {variant}-skill Harbor run failed: {task_name} attempt {attempt}: {detail}"
                     )
-            if ok and _job_passed(job_dir, pass_threshold):
+            if attempt_passed:
                 passed.add(variant)
         return passed
 
@@ -5320,16 +5323,16 @@ def _run_stop_on_pass_variant(
                     (job_dir, f"{agent} {variant}-skill Harbor run failed: {task_name} attempt {attempt}: {detail}")
                 )
                 continue
-            # A recovered timeout matches only an earlier attempt of the same
-            # task, so filtering this case's own errors is enough.
+            # A recovery matches only an earlier attempt of the same task, so this case's own errors suffice.
+            attempt_passed = _job_passed(job_dir, pass_threshold)
             case_errors = [
                 (failed_dir, detail)
                 for failed_dir, detail in case_errors
                 if not detail.endswith(": Harbor job did not complete successfully: 1 errored")
                 or not failed_dir.is_dir()
-                or not harbor_timeout_job_recovered(failed_dir, job_dir)
+                or not harbor_timeout_job_recovered(failed_dir, job_dir, passed=attempt_passed)
             ]
-            if _job_passed(job_dir, pass_threshold):
+            if attempt_passed:
                 break
         return [detail for _, detail in case_errors], case_job_dirs
 

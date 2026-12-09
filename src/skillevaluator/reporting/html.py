@@ -701,7 +701,7 @@ def _sanitize_tier3_pass_condition(value: object) -> dict[str, Any]:
                 break
             case_ids.add(identity_key)
             case = dict(raw_case)
-            for key in ("attempts_used", "attempts_missing", "attempts_skipped"):
+            for key in ("attempts_used", "attempts_missing", "attempts_skipped", "attempts_recovered_transient"):
                 case[key] = _nonnegative_count(case.get(key))
             if "attempts_recovered" in case:
                 case["attempts_recovered"] = _nonnegative_count(case.get("attempts_recovered"))

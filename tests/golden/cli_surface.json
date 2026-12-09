@@ -1056,6 +1056,8 @@
             {"multiple": true, "name": "environment_kwarg", "opts": ["--ek", "--environment-kwarg"], "param_type": "option", "type": "text"},
             {"default": "1", "name": "n_attempts", "opts": ["--n-attempts"], "param_type": "option", "type": "integer range"},
             {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer range"},
+            {"choices": ["sequential", "interleaved"], "default": "sequential", "name": "execution_order", "opts": ["--execution-order"], "param_type": "option"},
+            {"default": "0", "name": "schedule_seed", "opts": ["--schedule-seed"], "param_type": "option", "type": "integer range"},
             {"choices": ["goal_accuracy", "accuracy", "overall"], "default": "goal_accuracy", "name": "metric", "opts": ["--metric"], "param_type": "option"},
             {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"},
             {"default": "False", "is_flag": true, "name": "harbor_keep_jobs", "opts": ["--harbor-keep-jobs"], "param_type": "option", "type": "boolean"},

@@ -20,6 +20,18 @@ from pathlib import Path
 # terminator of a run, so long runs split in linear time.
 _SENTENCE_END = re.compile("(?<![.!?])[.!?]+(?:[\"')\\]}\u201d\u2019\u00bb\u203a*_]|\\[\\^?\\d+\\])*(?:\\s+|$)")
 
+# Stripped from both ends of a word before it counts in the top words: ASCII
+# punctuation, typographic quotes (including the low German-style openers) and
+# guillemets. Markdown emphasis asterisks are stripped only in matching pairs.
+_WORD_EDGE_CHARS = ".,;:!?\"'()[]{}\u201c\u201d\u2018\u2019\u201e\u201a\u00ab\u00bb\u2039\u203a"
+
+
+def _top_word_token(word: str) -> str:
+    """Lower-case a word and strip edge punctuation and balanced `*` emphasis (**yes** but not *args)."""
+    token = word.lower().strip(_WORD_EDGE_CHARS)
+    stars = min(len(token) - len(token.lstrip("*")), len(token) - len(token.rstrip("*")))
+    return token[stars:-stars].strip(_WORD_EDGE_CHARS) if stars else token
+
 
 def analyze(text: str) -> dict:
     lines = text.splitlines()
@@ -32,7 +44,7 @@ def analyze(text: str) -> dict:
 
     avg_word_len = round(sum(len(w) for w in words) / max(word_count, 1), 2)
 
-    tokens = (w.lower().strip(".,;:!?\"'()[]{}") for w in words)
+    tokens = (_top_word_token(w) for w in words)
     freq = Counter(t for t in tokens if any(ch.isalnum() for ch in t))
     top_words = freq.most_common(5)
 
@@ -70,6 +82,8 @@ def main():
     group.add_argument("--file", help="Path to a text file to analyze")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     args = parser.parse_args()
+    if args.file == "":
+        parser.error("argument --file: expected a file path")
 
     if args.file:
         path = Path(args.file)

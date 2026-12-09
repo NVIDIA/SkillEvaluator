@@ -23,7 +23,6 @@ from skillevaluator.precommit import (
     CHECK_LINT_SCRIPTS,
     CHECKS,
     _has_skill_manifest,
-    collect_skill_roots,
     format_lint_findings,
     format_result_line,
     run_check,
@@ -123,15 +122,6 @@ def _resolve_within(resolved_path: Path, resolved_boundary: Path) -> bool:
         except OSError:
             continue
     return False
-
-
-def _is_within(path: Path, boundary: Path) -> bool:
-    try:
-        resolved_path = path.resolve()
-        resolved_boundary = boundary.resolve()
-    except (OSError, RuntimeError):
-        return True  # let collect_skill_roots apply its own containment check
-    return _resolve_within(resolved_path, resolved_boundary)
 
 
 def _nearest_git_root(directory: Path) -> Path | None:
@@ -236,16 +226,17 @@ def _roots_for_path(raw: str | Path, cwd: Path) -> list[Path]:
         is_dir = candidate.is_dir()
     except OSError:
         is_dir = False
-    inside = _is_within(candidate, cwd)
-    if is_dir:
-        manifests = _manifests_under(candidate)
-        if manifests:
-            # A directory outside *cwd* is its own lookup boundary.
-            return collect_skill_roots(manifests, cwd=cwd if inside else candidate)
-    if inside:
-        return collect_skill_roots([candidate], cwd=cwd)
-    root = nearest_skill_root(candidate, cwd=cwd)
-    return [] if root is None else [root]
+    # Every manifest a scan finds, and every explicit path, goes through
+    # nearest_skill_root so a nested ``.git`` project boundary and the
+    # fixture-folder exclusions apply the same way whether the caller named
+    # a directory or its manifest, inside *cwd* or outside it.
+    targets = _manifests_under(candidate) if is_dir else []
+    roots: list[Path] = []
+    for target in targets or [candidate]:
+        root = nearest_skill_root(target, cwd=cwd)
+        if root is not None and root not in roots:
+            roots.append(root)
+    return roots
 
 
 def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Path]:
@@ -253,11 +244,12 @@ def skill_roots_from_paths(paths: Sequence[str | Path], *, cwd: Path) -> list[Pa
 
     A directory contributes each skill manifest under it, except manifests in
     ``SCAN_EXCLUDED_DIRS`` (``evals/``, ``.versions/``, and the other folders
-    folder-mode validation skips). A file, or a directory with no manifest,
-    is passed through :func:`skillevaluator.precommit.collect_skill_roots`.
-    Paths outside *cwd* are bounded by their nearest ``.git`` ancestor (or
-    their own skill directory when none exists) instead of being dropped or
-    walking to the filesystem root.
+    folder-mode validation skips). Each manifest found, and each file or
+    directory with no manifest, resolves through :func:`nearest_skill_root`,
+    so a nested ``.git`` project and fixture folders bound the lookup the same
+    way whether a directory or its manifest is named. Paths outside *cwd* are
+    bounded by their nearest ``.git`` ancestor (or their own skill directory
+    when none exists) instead of being dropped or walking to the filesystem root.
     """
     roots: list[Path] = []
     for raw in paths:

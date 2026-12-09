@@ -676,3 +676,26 @@ def test_skill_roots_from_paths_outside_rootdir_ignores_ancestor_manifest(tmp_pa
     assert skill_roots_from_paths([demo / "SKILL.md"], cwd=rootdir) == [demo.resolve()]
     assert skill_roots_from_paths([scripts], cwd=rootdir) == [demo.resolve()]
     assert skill_roots_from_paths([demo], cwd=rootdir) == [demo.resolve()]
+
+
+def test_skill_roots_inside_rootdir_respect_a_nested_git_project(tmp_path: Path) -> None:
+    x = _write_skill(tmp_path, "x")
+    proj = x / "results" / "proj"
+    (proj / ".git").mkdir(parents=True)
+    demo = _write_skill(proj / "skills", "demo", body=_BROKEN_SKILL_MD)
+
+    assert skill_roots_from_paths([demo], cwd=x) == [demo.resolve()]
+    assert skill_roots_from_paths([demo / "SKILL.md"], cwd=x) == [demo.resolve()]
+    assert skill_roots_from_paths([demo / "notes.md"], cwd=x) == [demo.resolve()]
+
+
+def test_external_fixture_directory_resolves_like_its_manifest(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    outer = _write_skill(repo, "outer")
+    fixture = _write_skill(outer / "evals", "fixture", body=_BROKEN_SKILL_MD)
+    rootdir = tmp_path / "other-project"
+    rootdir.mkdir()
+
+    assert skill_roots_from_paths([fixture / "SKILL.md"], cwd=rootdir) == [outer.resolve()]
+    assert skill_roots_from_paths([fixture], cwd=rootdir) == [outer.resolve()]

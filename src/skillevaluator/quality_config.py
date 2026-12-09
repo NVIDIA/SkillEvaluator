@@ -137,6 +137,15 @@ class NestedReferencesRule(TypedDict):
     suggestion: str
 
 
+class NonDocReferenceRule(TypedDict):
+    """Deduction when a file in references/ ends in one of the suffixes (case-sensitive)."""
+
+    points: int | float
+    message: str
+    suggestion: str
+    suffixes: list[str]
+
+
 class EfficiencyConfig(TypedDict):
     """Efficiency rules; a rule with points 0 is skipped."""
 
@@ -147,6 +156,7 @@ class EfficiencyConfig(TypedDict):
     buzzwords: TermsRule
     reference_names: ReferenceNameRule
     nested_references: NestedReferencesRule
+    non_doc_reference: NonDocReferenceRule
 
 
 class DescriptionTooShortRule(TypedDict):
@@ -358,6 +368,18 @@ def _validate_ratio(value: object, source: str, location: str) -> int | float:
     return value
 
 
+def _validate_suffixes(value: object, source: str, location: str) -> list[str]:
+    """Validate file suffixes, compared case-sensitively with the last suffix of a file name."""
+    suffixes = _validate_entries(value, source, location, matching="literal")
+    for index, suffix in enumerate(suffixes):
+        if not suffix.startswith(".") or len(suffix) < 2 or "." in suffix[1:]:
+            raise QualityConfigError(
+                f"{source}: {location}[{index}] '{suffix}' must be one file suffix such as '.py': "
+                "a dot followed by at least one character and no other dot"
+            )
+    return suffixes
+
+
 # Sections made of named rules. Every rule takes points, message and suggestion, plus the
 # rule-specific keys listed here, each with the function that validates it.
 _RuleSettings = dict[str, Callable[[object, str, str], object]]
@@ -381,6 +403,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
             "min_unspaced_chars": _validate_positive_int,
         },
         "nested_references": {},
+        "non_doc_reference": {"suffixes": _validate_suffixes},
     },
     "discoverability": {
         "description_too_short": {"min_chars": _validate_positive_int},

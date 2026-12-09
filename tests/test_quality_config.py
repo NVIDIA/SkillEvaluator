@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from pathlib import Path
 
 import pytest
@@ -888,6 +889,89 @@ def test_quality_config_rejects_invalid_nested_references(tmp_path: Path, body: 
         load_quality_config(_write_config(tmp_path, body))
 
 
+PACKAGED_NON_DOC_REFERENCE = {
+    "points": 5,
+    "message": "Non-doc file in references/",
+    "suggestion": "Code belongs in scripts/, data in assets/. references/ is for .md docs.",
+    "suffixes": [".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"],
+}
+
+
+def test_packaged_non_doc_reference_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["efficiency"]["non_doc_reference"]
+
+    assert rule == PACKAGED_NON_DOC_REFERENCE
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_non_doc_suffixes_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text('efficiency:\n  non_doc_reference:\n    suffixes: [".ipynb"]\n', encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "non_doc_reference": {**PACKAGED_NON_DOC_REFERENCE, "suffixes": [".ipynb"]},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+def test_non_doc_suffixes_are_case_sensitive_so_case_variants_are_distinct(tmp_path: Path) -> None:
+    config = load_quality_config(
+        _write_config(tmp_path, 'efficiency:\n  non_doc_reference:\n    suffixes: [".py", ".PY"]\n')
+    )
+
+    assert config["efficiency"]["non_doc_reference"]["suffixes"] == [".py", ".PY"]
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  non_doc_reference: 5\n", r"efficiency\.non_doc_reference must be a mapping"),
+        (
+            "efficiency:\n  non_doc_reference:\n    extensions: ['.py']\n",
+            r"unknown key\(s\) in efficiency\.non_doc_reference: extensions "
+            r"\(allowed: message, points, suffixes, suggestion\)",
+        ),
+        ("efficiency:\n  non_doc_reference:\n    points: -5\n", r"\.points must be a non-negative"),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: []\n",
+            r"\.non_doc_reference\.suffixes must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: .py\n",
+            r"\.non_doc_reference\.suffixes must be a non-empty list",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: ['.py', ' ']\n",
+            r"\.non_doc_reference\.suffixes\[1\] must be a non-blank string",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: ['.py', 7]\n",
+            r"\.non_doc_reference\.suffixes\[1\] must be a non-blank string",
+        ),
+        (
+            "efficiency:\n  non_doc_reference:\n    suffixes: ['.py', '.py']\n",
+            r"duplicate entry '\.py' in efficiency\.non_doc_reference\.suffixes",
+        ),
+        *(
+            (
+                f"efficiency:\n  non_doc_reference:\n    suffixes: ['{suffix}']\n",
+                rf"\.non_doc_reference\.suffixes\[0\] '{re.escape(suffix)}' must be one file suffix",
+            )
+            for suffix in ("py", ".", ".tar.gz", "..py")
+        ),
+    ],
+)
+def test_quality_config_rejects_invalid_non_doc_reference(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
 PACKAGED_DESCRIPTION_TOO_SHORT = {
     "points": 20,
     "message": "Description too short (recommend 50-150 chars)",
@@ -1298,6 +1382,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "buzzwords",
         "reference_names",
         "nested_references",
+        "non_doc_reference",
     }
     assert set(packaged["correctness"]) == {
         "reserved_name",

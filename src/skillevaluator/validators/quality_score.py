@@ -1012,16 +1012,15 @@ class QualityScoreValidator(ValidatorBase):
                         pass
 
             # Non-doc files in references/
-            non_doc = {".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"}
-            for ref in refs_dir.iterdir():
-                if ref.is_file() and ref.suffix in non_doc:
-                    dim.deduct(
-                        5,
-                        "info",
-                        f"Non-doc file in references/: {ref.name}",
-                        "Code belongs in scripts/, data in assets/. references/ is for .md docs.",
-                    )
-                    break
+            non_doc = self.quality_config["efficiency"]["non_doc_reference"]
+            if non_doc["points"]:
+                suffixes = set(non_doc["suffixes"])
+                for ref in refs_dir.iterdir():
+                    if ref.is_file() and ref.suffix in suffixes:
+                        dim.deduct(
+                            non_doc["points"], "info", f"{non_doc['message']}: {ref.name}", non_doc["suggestion"]
+                        )
+                        break
 
     # -----------------------------------------------------------------
     # SKILL_SPEC field checks (adds to correctness)

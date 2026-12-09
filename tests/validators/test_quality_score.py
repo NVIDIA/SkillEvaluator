@@ -2054,6 +2054,67 @@ class TestEfficiencyNestedReferencesConfig:
         assert scores[1] == scores[0] + 10
 
 
+class TestEfficiencyNonDocReferenceConfig:
+    @pytest.mark.parametrize("suffix", [".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"])
+    def test_packaged_rule_fires_for_each_packaged_suffix(self, tmp_path: Path, suffix: str):
+        result = _validate_with(_write_reference_skill(tmp_path, {f"helper{suffix}": "x\n"}), tmp_path)
+
+        (issue,) = _efficiency_issues(result, "Non-doc file")
+        assert issue["message"] == f"Non-doc file in references/: helper{suffix}"
+        assert issue["suggestion"] == "Code belongs in scripts/, data in assets/. references/ is for .md docs."
+        assert issue["deduction"] == 5
+        assert issue["severity"] == "info"
+
+    @pytest.mark.parametrize("name", ["guide.md", "notes.txt", "helper.PY", "Makefile"])
+    def test_packaged_rule_ignores_other_files_and_other_case(self, tmp_path: Path, name: str):
+        result = _validate_with(_write_reference_skill(tmp_path, {name: "x\n"}), tmp_path)
+
+        assert _efficiency_issues(result, "Non-doc file") == []
+
+    def test_packaged_finding_id_matches_the_former_hard_coded_rule(self, tmp_path: Path):
+        # Recorded from the hard-coded rule before it moved into the config.
+        result = _validate_with(_write_reference_skill(tmp_path, {"helper.py": "print('hi')\n"}), tmp_path)
+
+        assert _finding_ids(result, "Non-doc file") == ["SEF-06bfb4676b9ccbf6e015"]
+
+    def test_custom_suffixes_move_the_rule_in_both_directions(self, tmp_path: Path):
+        config = 'efficiency:\n  non_doc_reference:\n    suffixes: [".ipynb"]\n'
+
+        added = _validate_with(_write_reference_skill(tmp_path / "a", {"demo.ipynb": "{}\n"}), tmp_path, config)
+        dropped = _validate_with(_write_reference_skill(tmp_path / "b", {"helper.py": "x\n"}), tmp_path, config)
+
+        (issue,) = _efficiency_issues(added, "Non-doc file")
+        assert issue["message"] == "Non-doc file in references/: demo.ipynb"
+        assert _efficiency_issues(dropped, "Non-doc file") == []
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  non_doc_reference:\n    points: 4\n"
+            "    message: Code in references\n    suggestion: Move it to scripts/\n"
+        )
+
+        result = _validate_with(_write_reference_skill(tmp_path, {"helper.py": "x\n"}), tmp_path, config)
+
+        (issue,) = _efficiency_issues(result, "Code in references")
+        assert issue["message"] == "Code in references: helper.py"
+        assert issue["suggestion"] == "Move it to scripts/"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_reference_skill(tmp_path, {"helper.py": "x\n"})
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  non_doc_reference:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            return [finding.message for finding in result.findings if "Non-doc file" not in finding.message]
+
+        assert _efficiency_issues(disabled, "Non-doc file") == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 5
+
+
 def _write_described_skill(tmp_path: Path, description: str) -> Path:
     skill_dir = tmp_path / "described-skill"
     skill_dir.mkdir(parents=True)

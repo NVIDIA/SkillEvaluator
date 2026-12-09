@@ -138,6 +138,13 @@ efficiency:
     points: 10
     message: "Deeply nested references"
     suggestion: "Keep references one level deep from SKILL.md"
+  # A file directly in references/ ends in one of the suffixes (case-sensitive, last suffix only).
+  # The finding appends the first such file name to the message.
+  non_doc_reference:
+    points: 5
+    message: "Non-doc file in references/"
+    suggestion: "Code belongs in scripts/, data in assets/. references/ is for .md docs."
+    suffixes: [".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"]
 
 # Discoverability rules. They overlay the same way as error_handling and efficiency.
 discoverability:

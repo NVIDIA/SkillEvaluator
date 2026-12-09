@@ -45,9 +45,9 @@ except ModuleNotFoundError:
     from ci.native_reports import render_native_reports
 
 try:
-    from publish_reports import PublicationError, validate_report
+    from publish_reports import PublicationError, scanners_reported, validate_report
 except ModuleNotFoundError:
-    from ci.publish_reports import PublicationError, validate_report
+    from ci.publish_reports import PublicationError, scanners_reported, validate_report
 
 try:
     from report_views import finding_repository_path, render_reports
@@ -85,14 +85,6 @@ ENFORCEMENT_MODES = ("strict", "advisory")
 INCOMPLETE_POLICIES = ("fail", "report")
 # How many skill paths the incomplete-scan warning names before counting the rest.
 INCOMPLETE_WARNING_SKILLS = 10
-# How the tool runner and the checks say that a scanner itself could not be started.
-SCANNER_UNAVAILABLE_PHRASES = (
-    "{scanner} not installed",
-    "{scanner} binary not found in path",
-    "{scanner} execution failed:",
-    "couldn't download {scanner}",
-    "couldn't set up {scanner}",
-)
 PROVIDER_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "nv_build": "NVIDIA_API_KEY"}
 PROCESS_ENV = {
     "PATH",
@@ -254,27 +246,6 @@ def _load_report(path: Path) -> dict:
     # Validation only: the results are discarded, so skip copying their metadata.
     retained_results(data, copy_metadata=False)
     return data
-
-
-def scanner_unavailable(data: dict) -> bool:
-    """Whether an incomplete check says that one of its scanners could not be started.
-
-    A scanner missing from the image is a fault of the run, not of the skill,
-    so ``incomplete=report`` never makes it non-blocking.
-    """
-    for result in data.get("results", []):
-        scans = {str(scan).removesuffix("-llm").lower() for scan in result.get("incomplete_scans") or []}
-        legacy = result.get("legacy")
-        if not scans or not isinstance(legacy, dict):
-            continue
-        phrases = [phrase.format(scanner=scan) for scan in scans for phrase in SCANNER_UNAVAILABLE_PHRASES]
-        for key in ("errors", "warnings"):
-            lines = legacy.get(key)
-            for line in lines if isinstance(lines, list) else []:
-                text = str(line).lower()
-                if any(phrase in text for phrase in phrases):
-                    return True
-    return False
 
 
 def validate_enforcement(enforcement_mode: str, incomplete: str) -> None:
@@ -589,9 +560,10 @@ def run(
 ) -> int:
     """Run selected skills; advisory mode only relaxes complete policy verdicts.
 
-    With ``incomplete="report"``, advisory mode also keeps incomplete scans
-    non-blocking. They stay INCOMPLETE in every report; runtime errors, missing
-    or contradictory evidence and scanners that could not be started still fail.
+    With ``incomplete="report"``, advisory mode also keeps an incomplete scan
+    non-blocking when its scanner ran and returned a report. The skill stays
+    INCOMPLETE in every report. A scanner that did not start, crashed or timed
+    out, runtime errors and missing or contradictory evidence still fail.
 
     ``execute`` is called like subprocess.run. The default, run_scan, also
     ends running scans when the run stops early on an interrupt or error.
@@ -798,8 +770,8 @@ def run(
     if len(threads) > 1:
         print(f"SkillEvaluator: scanning {len(rows)} skills, up to {len(threads)} at a time.", flush=True)
     started: set[int] = set()
-    # Skills whose incomplete scan names a scanner that could not be started.
-    unavailable: set[int] = set()
+    # Skills with an incomplete scan that its scanner's own report accounts for.
+    scanner_reported: set[int] = set()
     announced: set[int] = set()
     results: dict[int, dict | None] = {}
     logged = 0
@@ -864,8 +836,8 @@ def run(
                         else:
                             rows[index][key] = value
                     results[index] = data
-                    if data is not None and scanner_unavailable(data):
-                        unavailable.add(index)
+                    if data is not None and scanners_reported(data):
+                        scanner_reported.add(index)
                     unsaved.append(saved)
             flush_logs()
             if unsaved:
@@ -912,12 +884,15 @@ def run(
         and not row.get("error")
         for row in rows
     )
-    incomplete_skills = [
-        row["path"] for row in rows if row["incomplete_scans"] or row["overall_status"] == "incomplete"
+    incomplete_rows = [
+        index for index, row in enumerate(rows) if row["incomplete_scans"] or row["overall_status"] == "incomplete"
     ]
-    # Incomplete scans are tolerated only on request, and never when a scanner
-    # could not be started.
-    tolerated = not incomplete_skills or (incomplete == "report" and not unavailable)
+    incomplete_skills = [rows[index]["path"] for index in incomplete_rows]
+    # A scanner that did not start, crashed or timed out left no report.
+    unreported = [rows[index]["path"] for index in incomplete_rows if index not in scanner_reported]
+    # Incomplete scans are tolerated only on request, and only when every one
+    # of them comes from a scanner that ran and returned a report.
+    tolerated = not incomplete_skills or (incomplete == "report" and not unreported)
     relaxed = enforcement_mode == "advisory" and evaluated and tolerated and not summary["overall_passed"]
     downgraded = relaxed and summary["overall_status"] == "failed"
     incomplete_reported = relaxed and bool(incomplete_skills)
@@ -942,9 +917,13 @@ def run(
             "these skills did not pass. See the uploaded report."
         )
         print(f"::warning title=Tier 1 (incomplete)::{annotation_text(message)}", flush=True)
-    elif incomplete == "report" and incomplete_skills and unavailable:
+    elif incomplete == "report" and unreported:
+        named = ", ".join(json.dumps(path) for path in unreported[:INCOMPLETE_WARNING_SKILLS])
+        if len(unreported) > INCOMPLETE_WARNING_SKILLS:
+            named += f" and {len(unreported) - INCOMPLETE_WARNING_SKILLS} more"
         print(
-            "SkillEvaluator: a scanner could not be started, so incomplete=report does not apply to this run.",
+            "SkillEvaluator: incomplete=report does not apply to this run. It covers only a scan whose "
+            f"scanner ran and returned a report, and that is not recorded for: {named}.",
             flush=True,
         )
     if relaxed:
@@ -961,7 +940,8 @@ def main() -> int:
         "--incomplete",
         choices=INCOMPLETE_POLICIES,
         default="fail",
-        help="report keeps incomplete scans non-blocking; it requires --enforcement-mode advisory",
+        help="report keeps an incomplete scan non-blocking when its scanner returned a report; "
+        "it requires --enforcement-mode advisory",
     )
     args = parser.parse_args()
     try:

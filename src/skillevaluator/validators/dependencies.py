@@ -591,6 +591,8 @@ class DependencySecurityValidator(ValidatorBase):
             result.add_warning(f"{source}: pip-audit returned a malformed JSON report; scan did not complete")
             result.mark_scan_incomplete("pip-audit")
             return
+        # Only a report that could be read shows that pip-audit ran.
+        result.record_scanner("pip-audit", Tools.pip_audit.version)
 
         dependencies, skipped_count = report
 

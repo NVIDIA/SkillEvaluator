@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -28,6 +29,12 @@ import pytest
 
 from skillevaluator.models import Finding, ValidationResult
 from skillevaluator.reporting.json_reporter import JSONReporter
+from skillevaluator.utils import scanner_install, tool_runner
+from skillevaluator.utils.tool_runner import ExternalTool, Tools
+from skillevaluator.validators.code_risk import REQUIRE_SEMGREP_ENV, CodeRiskValidator
+from skillevaluator.validators.dependencies import DependencySecurityValidator
+from skillevaluator.validators.secrets import SecretsValidator
+from skillevaluator.validators.security import SecurityValidator
 
 MODULE_PATH = Path(__file__).parents[2] / "ci" / "run_tier1.py"
 SPEC = importlib.util.spec_from_file_location("ci_run_tier1", MODULE_PATH)
@@ -49,7 +56,13 @@ def skill(workspace, path):
     return directory
 
 
-def payload(passed=True, status="passed", incomplete=None, findings=1, warning=None):
+def payload(passed=True, status="passed", incomplete=None, findings=1, ran=True, scan=None):
+    """Build the JSON report of one skill.
+
+    ``ran`` says which scanners returned a report, as record_scanner notes:
+    True for every incomplete scan, False for none, or the names that did.
+    ``scan`` is a result that a real validator produced; it becomes the first check.
+    """
     results = [
         ValidationResult(
             validator_name=f"Tier 1 fixture validator {index + 1}",
@@ -57,6 +70,9 @@ def payload(passed=True, status="passed", incomplete=None, findings=1, warning=N
         )
         for index in range(12)
     ]
+    if scan is not None:
+        scan.validator_name, scan.validator_description = results[0].validator_name, results[0].validator_description
+        results[0] = scan
     for result in results:
         result.metadata["gating"] = {"tier": 1, "blocking": True}
     for number in range(0 if passed else findings):
@@ -71,11 +87,9 @@ def payload(passed=True, status="passed", incomplete=None, findings=1, warning=N
         )
     if status == "incomplete":
         results[0].metadata["incomplete_scans"] = incomplete or ["semgrep"]
-        if warning:
-            # As mark_scan_incomplete does for a scanner that could not be started.
-            results[0].add_warning(warning)
-            results[0].passed = False
-        elif not passed and not findings:
+        for name in results[0].incomplete_scans if ran is True else ran or ():
+            results[0].record_scanner(name, "1.0.0")
+        if not passed and not findings:
             results[0].add_error("Scanner execution did not complete")
     return json.loads(JSONReporter(include_timestamp=False).render_all(results))
 
@@ -282,52 +296,72 @@ INCOMPLETE_REPORT_CASES = {
         False,
         False,
     ),
-    "scanner-launch-failure": (
-        [
-            (
-                1,
-                payload(
-                    False,
-                    "incomplete",
-                    ["skillspector"],
-                    findings=0,
-                    warning="skillspector execution failed: permission denied",
-                ),
-            )
-        ],
+    # The scanner returned no report: it did not start, crashed or timed out.
+    "scanner-did-not-run": (
+        [(1, payload(False, "incomplete", ["skillspector"], findings=0, ran=False))],
         1,
         "incomplete",
         False,
         False,
     ),
-    "scanner-not-installed": (
-        [
-            (
-                1,
-                payload(
-                    False,
-                    "incomplete",
-                    ["skillspector"],
-                    findings=0,
-                    warning="skillspector not installed - skipping security scan. Install with: uv tool install",
-                ),
-            )
-        ],
-        1,
-        "incomplete",
-        False,
-        False,
-    ),
-    "incomplete-and-scanner-not-installed": (
+    "incomplete-and-scanner-did-not-run": (
         [
             (1, payload(False, "incomplete", ["skillspector"], findings=0)),
-            (1, payload(False, "incomplete", ["gitleaks"], findings=0, warning="gitleaks binary not found in PATH")),
+            (1, payload(False, "incomplete", ["gitleaks"], findings=0, ran=False)),
         ],
         1,
         "incomplete",
         False,
         False,
     ),
+    "one-of-two-scanners-did-not-run": (
+        [(1, payload(False, "incomplete", ["skillspector", "gitleaks"], findings=0, ran=["skillspector"]))],
+        1,
+        "incomplete",
+        False,
+        False,
+    ),
+    "failed-with-scanner-that-did-not-run": (
+        [(1, payload(False, "incomplete", ["semgrep"], ran=False))],
+        1,
+        "failed",
+        False,
+        False,
+    ),
+    # The static stage ran, which says nothing about the LLM stage.
+    "llm-stage": (
+        [(1, payload(False, "incomplete", ["skillspector-llm"], findings=0, ran=["skillspector"]))],
+        1,
+        "incomplete",
+        False,
+        False,
+    ),
+    # No scanner report can account for a check that has no scanner, or for an unknown name.
+    "check-without-a-scanner": (
+        [(1, payload(False, "incomplete", ["llm-verification"], findings=0))],
+        1,
+        "incomplete",
+        False,
+        False,
+    ),
+    "redacted-scan-name": (
+        [(1, payload(False, "incomplete", ["[REDACTED]"], findings=0))],
+        1,
+        "incomplete",
+        False,
+        False,
+    ),
+    "dependency-audit": ([(1, payload(False, "incomplete", ["pip-audit"], findings=0))], 0, "incomplete", False, True),
+}
+
+
+# The cases that fail on a runtime error or on missing or contradictory evidence.
+INCOMPLETE_REPORT_ERRORS = {
+    "missing-report",
+    "incomplete-and-missing-report",
+    "malformed-report",
+    "crash",
+    "contradictory-report",
 }
 
 
@@ -364,10 +398,22 @@ def test_incomplete_report_only_relaxes_incomplete_scans(tmp_path, capsys, case)
     assert ("::warning title=Tier 1 (incomplete)::" in output) is reported
     assert ("::warning title=Tier 1 (advisory)::" in output) is downgraded
     note = "**Incomplete scans are reported, not enforced** (`incomplete: report`)"
-    for name in ("summary.md", "pr-comment.md"):
+    for name in ("summary.md", "pr-comment.md", "details.md"):
         assert (note in (reports / name).read_text()) is reported
-    if "not-installed" in case or case == "scanner-launch-failure":
-        assert "a scanner could not be started, so incomplete=report does not apply" in output
+    index = (reports / "index.html").read_text()
+    assert ("<strong>Incomplete scans are reported, not enforced</strong>" in index) is reported
+    # A run that names an incomplete scan it cannot report says why it still fails.
+    unreported = expected == 1 and case not in INCOMPLETE_REPORT_ERRORS
+    assert ("incomplete=report does not apply to this run" in output) is unreported
+    if reported:
+        # The warning, summary.json and summary.md count the same skills.
+        counted = int(re.search(r"Tier 1 scans are INCOMPLETE for (\d+) of \d+ skills", output).group(1))
+        assert counted == summary["incomplete_coverage"]
+        text = (reports / "summary.md").read_text()
+        assert (
+            f"**Incomplete scanner coverage:** {counted} of {len(responses)} skills." in text
+            or f"· {counted} incomplete" in text
+        )
 
 
 def test_reported_incomplete_scans_stay_incomplete_in_every_output(tmp_path, capsys):
@@ -414,6 +460,68 @@ def test_reported_incomplete_scans_stay_incomplete_in_every_output(tmp_path, cap
     assert "**Tier 1 scan result: INCOMPLETE**" in details
     assert "| skills/a | INCOMPLETE |" in details
     assert "Incomplete" in (reports / "index.html").read_text()
+
+
+def test_incomplete_scans_past_the_comment_table_are_still_named_and_counted(tmp_path, capsys):
+    import ci.report_views as views
+
+    workspace = tmp_path / "workspace"
+    count = views.SUMMARY_SKILL_LIMIT + 3
+    for index in range(1, count + 1):
+        skill(workspace, f"skills/s{index:02d}")
+    # The table shows the first five skills. The last three are incomplete, one of them with findings too.
+    responses = [(0, payload())] * views.SUMMARY_SKILL_LIMIT + [
+        (1, payload(False, "incomplete", ["skillspector"], findings=0)),
+        (0, payload()),
+        (1, payload(False, "incomplete", ["semgrep"])),
+    ]
+    reports = tmp_path / "reports"
+    result = runner.run(
+        workspace,
+        reports,
+        {"SKILL_PATHS": "skills", "LLM_ENABLED": "false", "GITHUB_ACTIONS": "true"},
+        execute=fake_cli(responses, []),
+        enforcement_mode="advisory",
+        incomplete="report",
+    )
+    assert result == 0
+    summary = json.loads((reports / "summary.json").read_text())
+    assert (summary["incomplete"], summary["incomplete_coverage"]) == (1, 2)
+    assert f"Tier 1 scans are INCOMPLETE for 2 of {count} skills" in capsys.readouterr().out
+    for name in ("summary.md", "pr-comment.md"):
+        text = (reports / name).read_text()
+        # One skill is counted as failed, so the coverage is counted on its own.
+        assert "6 passed · 1 failed · 1 incomplete" in text
+        assert f"**Incomplete scanner coverage:** 2 of {count} skills." in text
+    comment = (reports / "pr-comment.md").read_text()
+    table = comment.split("## What to fix")[0]
+    assert "skills/s06" not in table.split("more skills are listed")[0]
+    assert "3 more skills are listed in the full report." in table
+    assert "**Incomplete scans among them:** 2 (skills/s06, skills/s08)." in table
+
+
+def test_the_comment_table_counts_the_incomplete_scans_it_cannot_name(tmp_path):
+    import ci.report_views as views
+
+    workspace = tmp_path / "workspace"
+    count = 2 * views.SUMMARY_SKILL_LIMIT + 2
+    for index in range(1, count + 1):
+        skill(workspace, f"skills/s{index:02d}")
+    reports = tmp_path / "reports"
+    incomplete = (1, payload(False, "incomplete", ["skillspector"], findings=0))
+    assert not runner.run(
+        workspace,
+        reports,
+        {"SKILL_PATHS": "skills", "LLM_ENABLED": "false"},
+        execute=fake_cli([incomplete] * count, []),
+        enforcement_mode="advisory",
+        incomplete="report",
+    )
+    comment = (reports / "pr-comment.md").read_text()
+    assert (
+        "**Incomplete scans among them:** 7 "
+        "(skills/s06, skills/s07, skills/s08, skills/s09, skills/s10 and 2 more)." in comment
+    )
 
 
 def test_incomplete_warning_bounds_and_escapes_skill_names(tmp_path, capsys):
@@ -518,34 +626,382 @@ def test_cli_incomplete_flag_keeps_incomplete_evidence(tmp_path, arguments, expe
 
 
 @pytest.mark.parametrize(
-    "scans,lines,expected",
+    "scans,scanners,expected",
     [
-        (
-            ["skillspector"],
-            ["skillspector not installed - skipping security scan. Install with: uv tool install"],
-            True,
-        ),
-        (["skillspector-llm"], ["skillspector not installed - skipping security scan."], True),
-        (["gitleaks"], ["gitleaks not installed - secrets scanning skipped."], True),
-        (["bandit"], ["bandit not installed. Install with: pip install bandit"], True),
-        (["semgrep"], ["[scripts] semgrep not installed. Install with: pip install semgrep"], True),
-        (["pip-audit"], ["pyproject.toml: pip-audit not installed. Install with: pip install pip-audit"], True),
-        (["gitleaks"], ["gitleaks binary not found in PATH"], True),
-        (["skillspector"], ["couldn't download skillspector (network unreachable)"], True),
-        (["skillspector"], ["couldn't set up skillspector (exit 1)"], True),
-        # A scanner that ran and reported partial or failed analysis is an incomplete scan.
-        (["skillspector"], ["skillspector analysis was partial: 2 files were not analysed"], False),
-        (["skillspector"], ["skillspector timed out after 600 seconds"], False),
-        (["pip-audit"], ["requirements.txt: unpinned requirement cannot be audited"], False),
-        # Another tool's diagnostic does not explain this check's incomplete scan.
-        (["skillspector"], ["Package semgrep not installed in the skill environment"], False),
-        ([], ["skillspector not installed - skipping security scan."], False),
+        (["skillspector"], {"skillspector": "2.13.7"}, True),
+        (["bandit", "semgrep"], {"bandit": "1.9.4", "semgrep": "unknown"}, True),
+        (["gitleaks"], {"gitleaks": "8.30.0", "skillspector": "2.13.7"}, True),
+        (["pip-audit"], {"pip-audit": "2.9.0"}, True),
+        # The scanner did not start, crashed or timed out: it recorded nothing.
+        (["skillspector"], {}, False),
+        (["skillspector"], None, False),
+        (["bandit", "semgrep"], {"bandit": "1.9.4"}, False),
+        (["gitleaks"], {"skillspector": "2.13.7"}, False),
+        # An LLM stage keeps no record of its own, and other checks have no scanner.
+        (["skillspector-llm"], {"skillspector": "2.13.7"}, False),
+        (["skillspector", "skillspector-llm"], {"skillspector": "2.13.7"}, False),
+        (["llm-verification"], {"llm-verification": "1"}, False),
+        # Names are compared exactly: redaction can rewrite one.
+        (["[REDACTED]"], {"[REDACTED]": "1"}, False),
+        (["Skillspector"], {"Skillspector": "2.13.7"}, False),
+        (["skillspector"], ["skillspector"], False),
+        ([], {"skillspector": "2.13.7"}, False),
     ],
 )
-def test_scanner_unavailable_matches_the_scanners_own_setup_diagnostics(scans, lines, expected):
-    for key in ("errors", "warnings"):
-        data = {"results": [{"incomplete_scans": scans, "legacy": {key: lines}}]}
-        assert runner.scanner_unavailable(data) is expected
+def test_only_a_recorded_scanner_report_accounts_for_an_incomplete_scan(scans, scanners, expected):
+    result = {"status": "incomplete" if scans else "passed", "incomplete_scans": scans}
+    if scanners is not None:
+        result["scanners"] = scanners
+    complete = {"status": "passed", "incomplete_scans": [], "scanners": {"gitleaks": "8.30.0"}}
+    assert runner.scanners_reported({"results": [complete, result]}) is expected
+    # Diagnostic text never decides, whatever it says.
+    for text in ("skillspector not installed", "skillspector analysis was partial"):
+        result["legacy"] = {"errors": [text], "warnings": [text], "messages": []}
+        assert runner.scanners_reported({"results": [complete, result]}) is expected
+
+
+def test_an_incomplete_check_without_named_scans_is_not_accounted_for():
+    result = {"status": "incomplete", "incomplete_scans": [], "scanners": {"skillspector": "2.13.7"}}
+    assert runner.scanners_reported({"results": [result]}) is False
+    for malformed in (None, [], {"results": None}, {"results": ["text"]}, {"results": [{"incomplete_scans": "x"}]}):
+        assert runner.scanners_reported(malformed) is False
+
+
+# The scanner cases below run the evaluator's own validators against programs
+# the test writes, so each report is what the real code records for that case.
+scanner_programs = pytest.mark.skipif(os.name != "posix", reason="runs shell scripts as scanners")
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+# How Tools names each scanner: its display name and its command.
+SCANNERS = {
+    "skillspector": ("skillspector", "skillspector"),
+    "bandit": ("Bandit", "bandit"),
+    "semgrep": ("Semgrep", "semgrep"),
+    "gitleaks": ("Gitleaks", "gitleaks"),
+    "pip_audit": ("pip-audit", "pip-audit"),
+}
+CRASH = "#!/bin/sh\necho 'Traceback (most recent call last):' >&2\nexit 1\n"
+
+
+def scanner_program(monkeypatch, tmp_path, attribute, script) -> Path:
+    """Make one scanner resolve to a program this test wrote; the real ExternalTool starts it."""
+    name, command = SCANNERS[attribute]
+    binary = tmp_path / "bin" / command
+    binary.parent.mkdir(exist_ok=True)
+    binary.write_bytes(script if isinstance(script, bytes) else script.encode())
+    binary.chmod(0o755)
+    with monkeypatch.context() as resolving:
+        resolving.setattr(
+            tool_runner, "resolve_tool_path", lambda wanted, **_options: str(binary) if wanted == command else None
+        )
+        tool = ExternalTool(name, command)
+    monkeypatch.setattr(Tools, attribute, tool)
+    return binary
+
+
+def printing(report, version="1.0.0") -> str:
+    """A scanner program that prints *report* and exits 0."""
+    if not isinstance(report, Path):
+        report = json.dumps(report)
+        return f'#!/bin/sh\nif [ "$1" = --version ]; then echo {version}; else echo {shlex.quote(report)}; fi\n'
+    return f'#!/bin/sh\nif [ "$1" = --version ]; then echo {version}; else /bin/cat {shlex.quote(str(report))}; fi\n'
+
+
+def code_skill(tmp_path) -> Path:
+    """A skill with a script and a pinned requirement, so every scanner has something to scan."""
+    root = skill(tmp_path, "code-skill")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "summarize.py").write_text("import sys\n\nprint(sys.stdin.read()[:200])\n", encoding="utf-8")
+    (root / "requirements.txt").write_text("requests==2.31.0\n", encoding="utf-8")
+    return root
+
+
+def bandit_cannot_be_executed(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "bandit", b"\x7fnot a program")
+    return CodeRiskValidator()._run_bandit(code_skill(tmp_path))
+
+
+def skillspector_may_not_be_executed(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "skillspector", "#!/bin/sh\nexit 0\n").chmod(0)
+    return SecurityValidator(use_llm=False)._run_skillspector(code_skill(tmp_path))
+
+
+def semgrep_is_not_installed(tmp_path, monkeypatch):
+    monkeypatch.setenv(REQUIRE_SEMGREP_ENV, "1")
+    with monkeypatch.context() as resolving:
+        resolving.setattr(tool_runner, "resolve_tool_path", lambda _wanted, **_options: None)
+        monkeypatch.setattr(Tools, "semgrep", ExternalTool("Semgrep", "semgrep"))
+    return CodeRiskValidator()._run_semgrep(code_skill(tmp_path))
+
+
+def gitleaks_download_fails_its_checksum(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKILLEVALUATOR_RUNTIME_DIR", str(tmp_path / "runtime"))
+    for module in (scanner_install, tool_runner):
+        monkeypatch.setattr(module, "gitleaks_platform", lambda: ("linux", "x64"))
+    with monkeypatch.context() as resolving:
+        resolving.setattr(tool_runner, "resolve_tool_path", lambda _wanted, **_options: None)
+        monkeypatch.setattr(Tools, "gitleaks", ExternalTool("Gitleaks", "gitleaks", managed=True))
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_args, **_options: io.BytesIO(b"tampered"))
+    return SecretsValidator()._validate_single_skill(code_skill(tmp_path))
+
+
+def skillspector_cannot_be_downloaded(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKILLEVALUATOR_RUNTIME_DIR", str(tmp_path / "runtime"))
+    with monkeypatch.context() as resolving:
+        resolving.setattr(
+            tool_runner, "resolve_tool_path", lambda wanted, **_options: "/opt/uv" if wanted == "uv" else None
+        )
+        monkeypatch.setattr(Tools, "skillspector", ExternalTool("skillspector", "skillspector", managed=True))
+
+    def unreachable(*_args, **_options):
+        raise OSError("network unreachable")
+
+    monkeypatch.setattr("urllib.request.urlopen", unreachable)
+    return SecurityValidator(use_llm=False)._run_skillspector(code_skill(tmp_path))
+
+
+def skillspector_release_is_unsupported(tmp_path, monkeypatch):
+    binary = tmp_path / "skillspector"
+    binary.write_text('#!/bin/sh\necho "skillspector 1.0.0"\n', encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setattr(tool_runner, "_packaged_uv", lambda: None)
+    monkeypatch.setattr(
+        tool_runner, "resolve_tool_path", lambda wanted, **_options: str(binary) if wanted == "skillspector" else None
+    )
+    monkeypatch.setattr(Tools, "skillspector", ExternalTool("skillspector", "skillspector", managed=True))
+    return SecurityValidator(use_llm=False)._run_skillspector(code_skill(tmp_path))
+
+
+def skillspector_baseline_is_rejected(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "skillspector", "#!/bin/sh\nexit 0\n")
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text("{", encoding="utf-8")
+    return SecurityValidator(use_llm=False, skillspector_baseline=baseline)._run_skillspector(code_skill(tmp_path))
+
+
+def skillspector_times_out(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "skillspector", "#!/bin/sh\nexec /bin/sleep 30\n")
+    monkeypatch.setenv("SKILLEVALUATOR_SKILLSPECTOR_TIMEOUT_SECONDS", "1")
+    return SecurityValidator(use_llm=False)._run_skillspector(code_skill(tmp_path))
+
+
+def skillspector_crashes(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "skillspector", CRASH)
+    return SecurityValidator(use_llm=False)._run_skillspector(code_skill(tmp_path))
+
+
+def bandit_crashes(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "bandit", CRASH)
+    return CodeRiskValidator()._run_bandit(code_skill(tmp_path))
+
+
+def semgrep_crashes(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "semgrep", CRASH)
+    return CodeRiskValidator()._run_semgrep(code_skill(tmp_path))
+
+
+def gitleaks_crashes(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "gitleaks", CRASH)
+    return SecretsValidator()._validate_single_skill(code_skill(tmp_path))
+
+
+def pip_audit_crashes(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "pip_audit", CRASH)
+    return DependencySecurityValidator(use_safety=False)._run_pip_audit_on_file(
+        code_skill(tmp_path) / "requirements.txt"
+    )
+
+
+def pip_audit_has_no_exact_pin_to_audit(tmp_path, monkeypatch):
+    """pip-audit is installed but never runs: no line of the file can be audited."""
+    scanner_program(monkeypatch, tmp_path, "pip_audit", printing({"dependencies": [], "fixes": []}, "pip-audit 2.9.0"))
+    requirements = code_skill(tmp_path) / "requirements.txt"
+    requirements.write_text("requests>=2\n", encoding="utf-8")
+    return DependencySecurityValidator(use_safety=False)._run_pip_audit_on_file(requirements)
+
+
+# scenario: (the incomplete scan, part of the diagnostic that the real code path writes)
+SCANNERS_WITHOUT_A_REPORT = {
+    bandit_cannot_be_executed: ("bandit", "Bandit execution failed: [Errno 8] Exec format error"),
+    skillspector_may_not_be_executed: ("skillspector", "skillspector execution failed: [Errno 13] Permission denied"),
+    semgrep_is_not_installed: ("semgrep", "semgrep not installed"),
+    gitleaks_download_fails_its_checksum: ("gitleaks", "download failed checksum verification"),
+    skillspector_cannot_be_downloaded: ("skillspector", "couldn't download SkillSpector"),
+    skillspector_release_is_unsupported: ("skillspector", "expected a plain X.Y.Z release"),
+    skillspector_baseline_is_rejected: ("skillspector", "security scan did not run"),
+    skillspector_times_out: ("skillspector", "skillspector timed out after 1 seconds"),
+    skillspector_crashes: ("skillspector", "did not return valid JSON (exit code 1)"),
+    bandit_crashes: ("bandit", "Bandit did not return valid JSON"),
+    semgrep_crashes: ("semgrep", "Semgrep did not return valid JSON"),
+    gitleaks_crashes: ("gitleaks", "Gitleaks error (exit code 1)"),
+    pip_audit_crashes: ("pip-audit", "pip-audit returned a malformed JSON report"),
+    pip_audit_has_no_exact_pin_to_audit: ("pip-audit", "line 1 requires an exact package version"),
+}
+
+
+def skillspector_reports_partial_analysis(tmp_path, monkeypatch, *, llm=False):
+    """SKILL.md names `guide.md` and two bundled files have that name: a captured SkillSpector report."""
+    report = FIXTURES / "skillspector-2.13.3-ambiguous-reference-no-llm.json"
+    scanner_program(monkeypatch, tmp_path, "skillspector", printing(report, "skillspector 2.13.3"))
+    root = tmp_path / "guide-reader"
+    for name, text in {
+        "SKILL.md": (
+            "---\nname: guide-reader\n"
+            "description: Read the guide before answering. Use when the user asks about setup.\n---\n\n"
+            "# Guide reader\n\nRead `guide.md` before answering.\n"
+        ),
+        "a/guide.md": "# Guide A\n\nSetup steps.\n",
+        "b/guide.md": "# Guide B\n\nOther steps.\n",
+    }.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8", newline="\n")
+    return SecurityValidator(use_llm=llm)._run_skillspector(root)
+
+
+def skillspector_reports_partial_analysis_before_its_llm_stage(tmp_path, monkeypatch):
+    """With LLM analysis requested, the LLM stage does not run after an incomplete static stage."""
+    return skillspector_reports_partial_analysis(tmp_path, monkeypatch, llm=True)
+
+
+def bandit_reports_a_file_it_could_not_read(tmp_path, monkeypatch):
+    report = {"results": [], "errors": [{"filename": "scripts/summarize.py", "reason": "syntax error while parsing"}]}
+    scanner_program(monkeypatch, tmp_path, "bandit", printing(report, "bandit 1.9.4"))
+    return CodeRiskValidator()._run_bandit(code_skill(tmp_path))
+
+
+def semgrep_reports_a_file_it_could_not_parse(tmp_path, monkeypatch):
+    error = {"type": "PartialParsing", "message": "Syntax error", "path": "scripts/summarize.py"}
+    scanner_program(monkeypatch, tmp_path, "semgrep", printing({"results": [], "errors": [error]}, "1.150.0"))
+    return CodeRiskValidator()._run_semgrep(code_skill(tmp_path))
+
+
+def pip_audit_reports_a_dependency_it_skipped(tmp_path, monkeypatch):
+    report = {"dependencies": [{"name": "requests", "skip_reason": "not found on the index"}], "fixes": []}
+    scanner_program(monkeypatch, tmp_path, "pip_audit", printing(report, "pip-audit 2.9.0"))
+    return DependencySecurityValidator(use_safety=False)._run_pip_audit_on_file(
+        code_skill(tmp_path) / "requirements.txt"
+    )
+
+
+# scenario: (the incomplete scan, the version its report was recorded with, part of the diagnostic)
+SCANNERS_WITH_A_PARTIAL_REPORT = {
+    skillspector_reports_partial_analysis: ("skillspector", "2.13.3", "reports incomplete analysis (status 'partial')"),
+    skillspector_reports_partial_analysis_before_its_llm_stage: (
+        "skillspector",
+        "2.13.3",
+        "reports incomplete analysis (status 'partial')",
+    ),
+    bandit_reports_a_file_it_could_not_read: ("bandit", "1.9.4", "Bandit scan error: syntax error while parsing"),
+    semgrep_reports_a_file_it_could_not_parse: ("semgrep", "1.150.0", "Semgrep"),
+    pip_audit_reports_a_dependency_it_skipped: ("pip-audit", "2.9.0", "pip-audit skipped 1 dependency(ies)"),
+}
+
+
+def scan_payload(scan) -> dict:
+    """The JSON report of a skill whose first check is a result that a real validator produced."""
+    return payload(True, scan=scan)
+
+
+def reporting_run(tmp_path, responses, files=None):
+    """Run an advisory scan with incomplete=report; *files* are added to the first skill."""
+    workspace = tmp_path / "workspace"
+    for index in range(len(responses)):
+        skill(workspace, f"skills/{'abc'[index]}")
+    for name, text in (files or {}).items():
+        (workspace / "skills/a" / name).write_text(text, encoding="utf-8")
+    reports = tmp_path / "reports"
+    exit_code = runner.run(
+        workspace,
+        reports,
+        {"SKILL_PATHS": "skills", "LLM_ENABLED": "false", "GITHUB_ACTIONS": "true"},
+        execute=fake_cli(responses, []),
+        enforcement_mode="advisory",
+        incomplete="report",
+    )
+    return exit_code, json.loads((reports / "summary.json").read_text()), reports
+
+
+@scanner_programs
+@pytest.mark.parametrize("scenario", SCANNERS_WITHOUT_A_REPORT, ids=lambda scenario: scenario.__name__)
+def test_a_scanner_that_returned_no_report_still_fails_a_reporting_run(tmp_path, monkeypatch, capsys, scenario):
+    scan, diagnostic = SCANNERS_WITHOUT_A_REPORT[scenario]
+    result = scenario(tmp_path, monkeypatch)
+    assert any(diagnostic in line for line in [*result.errors, *result.warnings]), (result.errors, result.warnings)
+    # What decides is the structure the evaluator records, not that diagnostic.
+    assert (result.incomplete_scans, result.scanners) == ([scan], {})
+
+    exit_code, summary, _reports = reporting_run(tmp_path, [(1, scan_payload(result))])
+
+    assert exit_code == 1
+    assert summary["skills"][0]["incomplete_scans"] == [scan]
+    assert summary["enforcement"] == {
+        "mode": "advisory",
+        "downgraded": False,
+        "incomplete": "report",
+        "incomplete_reported": False,
+    }
+    output = capsys.readouterr().out
+    assert "::warning title=Tier 1 (incomplete)::" not in output
+    assert "incomplete=report does not apply to this run" in output and 'not recorded for: "skills/a".' in output
+
+
+@scanner_programs
+@pytest.mark.parametrize("scenario", SCANNERS_WITH_A_PARTIAL_REPORT, ids=lambda scenario: scenario.__name__)
+def test_a_scanner_that_ran_and_reported_partial_coverage_is_reported(tmp_path, monkeypatch, capsys, scenario):
+    import ci.publish_reports as publisher
+
+    scan, version, diagnostic = SCANNERS_WITH_A_PARTIAL_REPORT[scenario]
+    result = scenario(tmp_path, monkeypatch)
+    assert any(diagnostic in line for line in [*result.errors, *result.warnings]), (result.errors, result.warnings)
+    assert (result.incomplete_scans, result.scanners) == ([scan], {scan: version})
+
+    exit_code, summary, reports = reporting_run(tmp_path, [(1, scan_payload(result))])
+
+    assert exit_code == 0
+    assert (summary["overall_passed"], summary["skills"][0]["incomplete_scans"]) == (False, [scan])
+    assert summary["enforcement"]["incomplete_reported"] is True
+    publisher.validate_summary(summary)
+    retained = json.loads((reports / "skill-001/skillevaluator-tier1.json").read_text())
+    assert publisher.scanners_reported(retained)
+    assert "::warning title=Tier 1 (incomplete)::" in capsys.readouterr().out
+
+
+@scanner_programs
+@pytest.mark.parametrize(
+    "scenario,planted,redacted",
+    [
+        # Redaction also replaces any eight characters of a collected value,
+        # so this line rewrites the words "not installed" in every report.
+        (semgrep_is_not_installed, "password: not-installed-0123456789", "the diagnostic"),
+        # This one rewrites the scanner's name wherever it is a value.
+        (bandit_cannot_be_executed, "api_key: bandit-0123456789abcdef", "the scan name"),
+    ],
+    ids=["diagnostic", "scan-name"],
+)
+def test_a_value_planted_in_a_skill_cannot_make_a_missing_scanner_non_blocking(
+    tmp_path, monkeypatch, capsys, scenario, planted, redacted
+):
+    scan, diagnostic = SCANNERS_WITHOUT_A_REPORT[scenario]
+    result = scenario(tmp_path, monkeypatch)
+    assert any(diagnostic in line for line in result.warnings)
+
+    exit_code, summary, reports = reporting_run(
+        tmp_path, [(1, scan_payload(result))], files={"notes.txt": f"{planted}\n"}
+    )
+
+    check = json.loads((reports / "skill-001/skillevaluator-tier1.json").read_text())["results"][0]
+    lines = check["legacy"]["warnings"]
+    if redacted == "the diagnostic":
+        assert check["incomplete_scans"] == [scan]
+        assert any("semgrep not [REDACTED]d" in line for line in lines)
+        assert not any(diagnostic in line for line in lines)
+    else:
+        # The diagnostic survives, but no longer names the scan it explains.
+        assert check["incomplete_scans"] == ["[REDACTED]"]
+        assert any(diagnostic in line for line in lines)
+    assert "scanners" not in check
+    assert exit_code == 1
+    assert summary["enforcement"]["incomplete_reported"] is False
+    assert "::warning title=Tier 1 (incomplete)::" not in capsys.readouterr().out
 
 
 def test_default_incomplete_policy_still_fails_advisory_runs(tmp_path, capsys):

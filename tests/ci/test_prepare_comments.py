@@ -188,6 +188,40 @@ def test_untrusted_or_inconsistent_evidence_never_posts(tmp_path, failure, monke
     assert_no_writes(api)
 
 
+@pytest.mark.parametrize(
+    "summary,report,message",
+    [
+        # The scanner returned no report, so the run cannot have reported its incomplete scan.
+        (
+            evidence_fixtures.incomplete_summary(reported=True),
+            evidence_fixtures.incomplete_report(scanner_ran=False),
+            "lacks its scanner's report",
+        ),
+        # An advisory downgrade covers findings, never an incomplete scan that was not reported.
+        (
+            {
+                **evidence_fixtures.incomplete_summary(),
+                "overall_status": "failed",
+                "incomplete": 0,
+                "skills": [{**evidence_fixtures.incomplete_summary()["skills"][0], "overall_status": "failed"}],
+                "enforcement": {"mode": "advisory", "downgraded": True},
+            },
+            evidence_fixtures.incomplete_report(),
+            "enforcement metadata contradicts its skill results",
+        ),
+    ],
+    ids=["scanner-did-not-run", "downgraded-with-unreported-incomplete-scan"],
+)
+def test_green_run_with_an_unaccounted_incomplete_scan_never_posts(tmp_path, summary, report, message):
+    api = FakeAPI(
+        payload=evidence_fixtures.archive([("summary.json", summary), ("skill-001/skillevaluator-tier1.json", report)])
+    )
+    assert api.record["conclusion"] == "success"
+    with pytest.raises(comments.publish_reports.PublicationError, match=message):
+        invoke(api, tmp_path)
+    assert_no_writes(api)
+
+
 def test_rerun_started_during_rendering_suppresses_comment(tmp_path, monkeypatch):
     api = FakeAPI()
     render = comments.report_views.render_reports

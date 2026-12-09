@@ -142,12 +142,17 @@ tags = ["nvidia", "api-key"]
                 result.add_warning(f"{tool_result.error_message}. {hint}".rstrip(". "))
                 result.mark_scan_incomplete("gitleaks")
                 return result
-            result.record_scanner("gitleaks", Tools.gitleaks.version)
+
+            def returned_report() -> None:
+                # An operational failure also exits. Only a report that could
+                # be read shows that Gitleaks ran.
+                result.record_scanner("gitleaks", Tools.gitleaks.version)
 
             # The custom findings code disambiguates findings from Gitleaks'
             # default exit 1, which is also used for operational failures.
             if tool_result.exit_code == 0:
                 if not tool_result.stdout.strip():
+                    returned_report()
                     result.add_success(
                         check_name="gitleaks",
                         message="No secrets detected by Gitleaks",
@@ -155,11 +160,13 @@ tags = ["nvidia", "api-key"]
                 else:
                     findings = parse_json_output(tool_result.stdout)
                     if findings == []:
+                        returned_report()
                         result.add_success(
                             check_name="gitleaks",
                             message="No secrets detected by Gitleaks",
                         )
                     elif isinstance(findings, list) and findings and all(isinstance(item, dict) for item in findings):
+                        returned_report()
                         self._process_findings(findings, result)
                         result.add_error(
                             "Gitleaks returned findings with clean exit code 0; scanner status is inconsistent"
@@ -171,6 +178,7 @@ tags = ["nvidia", "api-key"]
             elif tool_result.exit_code == GITLEAKS_FINDINGS_EXIT_CODE:
                 findings = parse_json_output(tool_result.stdout)
                 if isinstance(findings, list) and findings and all(isinstance(item, dict) for item in findings):
+                    returned_report()
                     self._process_findings(findings, result)
                 else:
                     result.add_error("Gitleaks findings exit did not return a valid nonempty JSON report")

@@ -749,7 +749,13 @@ class ValidationResult:
         return dict(value) if isinstance(value, dict) else {}
 
     def record_scanner(self, name: str, version: str | None) -> None:
-        """Record that scanner *name* ran, so reports show which scanner versions produced the result."""
+        """Record that scanner *name* ran, so reports show which scanner versions produced the result.
+
+        Call this only once the scanner has returned a report that could be
+        read. An incomplete scan without this record is a scanner that did not
+        start, crashed or timed out, and the Tier 1 CI adapter never reports
+        that scan as non-blocking.
+        """
         self.metadata["scanners"] = {**self.scanners, name: version or "unknown"}
 
     def merge(self, other: ValidationResult) -> None:

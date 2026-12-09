@@ -49,8 +49,17 @@ README_RULES = ("readme_missing", "readme_limitations_missing")
 # Matchers that select every tool, besides a missing one.
 _MATCH_ALL = frozenset({"", "*", ".*"})
 _BLOCKING = (Severity.CRITICAL, Severity.HIGH)
+# Schema check findings about the manifest itself that carry no "schema:" prefix. A blocking one counts as
+# manifest_invalid: the manifest cannot be read, is spelled differently from the client path, or declares a
+# component path in a form the client rejects.
 _MANIFEST_STRUCTURE_CHECKS = frozenset(
-    {"manifest_unreadable", "plugin_manifest_unreadable", "manifest_case_variant", "plugin_component_path_style"}
+    {
+        "manifest_unreadable",
+        "plugin_manifest_unreadable",
+        "manifest_case_variant",
+        "plugin_component_path_style",
+        "plugin_component_path_invalid",
+    }
 )
 _MAX_LISTED = 3
 

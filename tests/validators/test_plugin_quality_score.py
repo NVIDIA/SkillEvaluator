@@ -136,7 +136,14 @@ def test_plugin_context_budget_excludes_bundled_skill(tmp_path, with_hook):
     ("changes", "check_name"),
     [
         ({CLAUDE: None, ".claude-plugin/Plugin.json": MANIFEST}, "manifest_case_variant"),
+        ({CLAUDE: None, ".Claude-Plugin/plugin.json": MANIFEST}, "manifest_case_variant"),
         ({CLAUDE: {**MANIFEST, "commands": ["commands/format.md"]}}, "plugin_component_path_style"),
+        # A component path the client rejects for another reason than its './' prefix.
+        (
+            {CLAUDE: {**MANIFEST, "commands": ["${CLAUDE_PLUGIN_ROOT}/commands/format.md"]}},
+            "plugin_component_path_invalid",
+        ),
+        ({CLAUDE: {**MANIFEST, "agents": "./scripts/fmt.sh"}}, "plugin_component_path_invalid"),
     ],
 )
 def test_structural_plugin_manifest_failure_gets_a_manifest_invalid_deduction(tmp_path, changes, check_name):

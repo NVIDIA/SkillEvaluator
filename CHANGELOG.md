@@ -81,7 +81,11 @@ All notable changes to SkillEvaluator are documented in this file.
   the same check, such as `HYGIENE.symlink_outside_skill`, including a finding
   in another skill of the same run. Before, the policy dropped those errors and
   the check passed. Reports list them as gate failures, so they also appear
-  under BENCHMARK.md's blocking findings and as JUnit `gate_failure` cases.
+  under BENCHMARK.md's blocking findings, as JUnit `gate_failure` cases and as
+  GitHub annotations titled `Code Integrity & Hygiene/gate_failure` instead of
+  `.../error`. In a plugin, the gate failure for a bundled skill starts with
+  its `[skills/<name>]` label. A dead link's error names the document by its
+  path in the skill, such as `references/README.md`, not just its file name.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

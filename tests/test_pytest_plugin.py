@@ -236,6 +236,39 @@ def test_path_without_skills_is_a_usage_error(pytester: pytest.Pytester) -> None
     assert "no skills found" in result.stderr.str()
 
 
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("--skillevaluator", "empty"), "no skills found"),
+        (("--skillevaluator", "skilz"), "path not found"),
+        (("--skillevaluator", "skills", "--skillevaluator-min-score=101"), "101 is not in the range 0<=x<=100"),
+    ],
+)
+def test_usage_errors_reach_the_user_under_xdist(
+    pytester: pytest.Pytester, args: tuple[str, ...], message: str
+) -> None:
+    pytest.importorskip("xdist")
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+    (pytester.path / "empty").mkdir()
+    _write_skill(pytester.path / "skills", "sample-skill")
+
+    result = _run(pytester, "-n", "2", *args)
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert message in result.stderr.str()
+
+
+def test_skill_items_run_under_xdist(pytester: pytest.Pytester) -> None:
+    pytest.importorskip("xdist")
+    pytester.makepyfile("def test_plain():\n    assert True\n")
+    _write_skill(pytester.path / "skills", "sample-skill")
+    _write_skill(pytester.path / "skills", "broken-skill", body=_BROKEN_SKILL_MD)
+
+    result = _run(pytester, "-n", "2", "--skillevaluator", "skills")
+
+    result.assert_outcomes(passed=2, failed=1)
+
+
 def test_ini_paths_enable_the_plugin_without_the_flag(pytester: pytest.Pytester) -> None:
     _write_skill(pytester.path / "skills", "sample-skill")
     pytester.makepyprojecttoml(

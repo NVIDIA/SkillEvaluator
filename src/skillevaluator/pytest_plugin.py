@@ -65,8 +65,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Refuse to enable the checks on a pytest that cannot run them."""
+    """Check the skill options once, on the process that reports errors.
+
+    With pytest-xdist, collection runs only in the workers and a usage error
+    raised there is dropped, so the run would print "no tests ran". Checking
+    here, on the controller (no ``workerinput``), stops a bad path or score
+    with the usage error before any worker starts.
+    """
     if _SUPPORTED:
+        if not hasattr(config, "workerinput") and _selected_paths(config) is not None:
+            _min_score(config)
         return
     if config.getoption("skillevaluator") is None and not config.getini("skillevaluator_paths"):
         return

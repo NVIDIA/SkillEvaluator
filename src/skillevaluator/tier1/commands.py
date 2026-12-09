@@ -584,9 +584,11 @@ def run_validation(
             active.remove((check_name, _builder))
             results.append(_not_applicable_result(check_name))
     with continue_on_failure_scope(continue_on_failure):
+        checked = 0  # results[:checked] already passed the stop check below
         for step_number, (check_name, builder) in enumerate(active, 1):
-            if fail_fast and not continue_on_failure and any(fails_under_policy(r, policy) for r in results):
+            if fail_fast and not continue_on_failure and any(fails_under_policy(r, policy) for r in results[checked:]):
                 break
+            checked = len(results)
             if on_check is not None:
                 on_check(check_name)
             else:

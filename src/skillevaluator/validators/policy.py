@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from skillevaluator.logging_config import get_logger
-from skillevaluator.models.result import Severity, ValidationResult
+from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_yaml
 from skillevaluator.validators.plugin_policy import normalize_plugin_allowlist, overlay_sets, plugin_policy_block
 
@@ -417,6 +417,15 @@ def resolve_policy(
 # ---------------------------------------------------------------------------
 
 
+def _policy_severity(finding: Finding, policy: ValidationPolicy) -> Severity | None:
+    """Return the severity *policy* gives *finding*, or ``None`` when it keeps the validator's."""
+    if isinstance(finding.metadata, dict) and finding.metadata.get("severity_locked") is True:
+        return None
+    current = finding.severity if isinstance(finding.severity, Severity) else Severity(str(finding.severity).lower())
+    new_severity = policy.severity_for(finding.category, finding.check_name, current)
+    return new_severity if new_severity != current else None
+
+
 def apply_policy(
     results: Iterable[ValidationResult],
     policy: ValidationPolicy | None,
@@ -438,13 +447,8 @@ def apply_policy(
         independent_errors: list[str] = []
         independent_warnings: list[str] | None = None
         for finding in result.findings:
-            if isinstance(finding.metadata, dict) and finding.metadata.get("severity_locked") is True:
-                continue
-            current = (
-                finding.severity if isinstance(finding.severity, Severity) else Severity(str(finding.severity).lower())
-            )
-            new_severity = policy.severity_for(finding.category, finding.check_name, current)
-            if new_severity != current:
+            new_severity = _policy_severity(finding, policy)
+            if new_severity is not None:
                 if independent_warnings is None:
                     # Read before any change: a mirrored line names the old severity.
                     independent_errors = result.independent_errors()
@@ -465,8 +469,9 @@ def apply_policy(
 def fails_under_policy(result: ValidationResult, policy: ValidationPolicy | None) -> bool:
     """Return whether *result* fails once :func:`apply_policy` sets its final severities.
 
-    The policy is applied to a copy, so *result* keeps the severities its validator gave.
+    A policy that changes no severity leaves pass/fail as it is. Otherwise the policy is
+    applied to a copy, so *result* keeps the severities its validator gave.
     """
-    if policy is None:
+    if policy is None or all(_policy_severity(finding, policy) is None for finding in result.findings):
         return not result.passed
     return not apply_policy([copy.deepcopy(result)], policy)[0].passed

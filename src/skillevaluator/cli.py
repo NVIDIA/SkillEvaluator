@@ -3216,11 +3216,11 @@ def validate(
         skip=skip,
         **static_options,
     )
-    # --fail-fast skips Tier 2 only for a result that still fails under the policy.
+    # --fail-fast skips Tier 2 only when a Tier 1 result still fails under the policy.
     # The DISPLAYED tier summary must also reflect policy-finalized severities or
     # the tier blocks can contradict the verdict panel (apply_policy is
     # idempotent, so emit_reports re-applying it later is a no-op).
-    tier1_failed = any(fails_under_policy(r, policy) for r in results)
+    tier1_failed = fail_fast and not continue_on_failure and any(fails_under_policy(r, policy) for r in results)
     if quiet:
         apply_policy(results, policy)
     # The compact view carries coverage notes when it is the only terminal report.
@@ -3235,7 +3235,7 @@ def validate(
     tier1_gate_results = list(results)
     tier2_gate_results: list[ValidationResult] = []
 
-    if dedup and not (fail_fast and not continue_on_failure and tier1_failed):
+    if dedup and not tier1_failed:
         if not quiet:
             _print_tier_banner(_TIER_BANNERS["tier2"])
         view.tier_start(tier2_index)

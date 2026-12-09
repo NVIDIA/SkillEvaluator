@@ -31,6 +31,7 @@ from skillevaluator.models import Finding, ValidationResult
 from skillevaluator.reporting.json_reporter import JSONReporter
 from skillevaluator.utils import scanner_install, tool_runner
 from skillevaluator.utils.tool_runner import ExternalTool, Tools
+from skillevaluator.validators import code_risk
 from skillevaluator.validators.code_risk import REQUIRE_SEMGREP_ENV, CodeRiskValidator
 from skillevaluator.validators.dependencies import DependencySecurityValidator
 from skillevaluator.validators.secrets import SecretsValidator
@@ -970,6 +971,166 @@ def pip_audit_reports_a_dependency_it_skipped(tmp_path, monkeypatch):
     )
 
 
+def running(tmp_path, first, later, version="1.0.0") -> str:
+    """A scanner program that prints the report *first* on its first run and runs the shell line *later* after it."""
+    runs = shlex.quote(str(tmp_path / "scanner-runs"))
+    return (
+        f'#!/bin/sh\nif [ "$1" = --version ]; then echo {version}; exit 0; fi\n'
+        f"echo run >> {runs}\n"
+        f'if [ "$(/usr/bin/wc -l < {runs})" -eq 1 ]; then echo {shlex.quote(json.dumps(first))}; else {later}; fi\n'
+    )
+
+
+UNREAD_FILE = {"results": [], "errors": [{"filename": "scripts/summarize.py", "reason": "syntax error while parsing"}]}
+
+
+def bandit_fails_after_its_first_run(tmp_path, monkeypatch, later):
+    """Bandit scans in two runs. The first reports a file it could not read; the second does *later*."""
+    scanner_program(monkeypatch, tmp_path, "bandit", running(tmp_path, UNREAD_FILE, later, "bandit 1.9.4"))
+    root = code_skill(tmp_path)
+    # The exclude patterns hide these files, so each is passed by name in a run of its own.
+    (root / "test_tools").mkdir()
+    for name in ("launch.py", "window.py"):
+        (root / "test_tools" / name).write_text("print('ready')\n", encoding="utf-8")
+    monkeypatch.setattr(code_risk, "_bandit_named_files_bytes", lambda: 1)
+    result = CodeRiskValidator()._run_bandit(root)
+    assert (tmp_path / "scanner-runs").read_text().count("run") > 1
+    return result
+
+
+def bandit_crashes_on_a_later_run(tmp_path, monkeypatch):
+    return bandit_fails_after_its_first_run(tmp_path, monkeypatch, "echo 'Traceback' >&2; exit 2")
+
+
+def bandit_is_killed_on_a_later_run(tmp_path, monkeypatch):
+    return bandit_fails_after_its_first_run(tmp_path, monkeypatch, "kill -9 $$")
+
+
+def bandit_prints_no_report_on_a_later_run(tmp_path, monkeypatch):
+    return bandit_fails_after_its_first_run(tmp_path, monkeypatch, "echo 'Segmentation fault'")
+
+
+def bandit_times_out_on_a_later_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(code_risk, "_BANDIT_TIMEOUT", 2)
+    return bandit_fails_after_its_first_run(tmp_path, monkeypatch, "exec /bin/sleep 30")
+
+
+def dependency_skill(tmp_path, files) -> Path:
+    root = skill(tmp_path, "dependency-skill")
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+def pip_audit_report(*audited, skipped=()) -> dict:
+    dependencies = [{"name": name, "version": version, "vulns": []} for name, version in audited]
+    dependencies += [{"name": name, "skip_reason": "not found on the index"} for name in skipped]
+    return {"dependencies": dependencies, "fixes": []}
+
+
+def pip_audit_is_not_given_a_file_without_a_pin(tmp_path, monkeypatch):
+    """One file is audited. pip-audit never runs on the other, which has no exact pin."""
+    report = pip_audit_report(("six", "1.16.0"))
+    scanner_program(monkeypatch, tmp_path, "pip_audit", printing(report, "pip-audit 2.9.0"))
+    files = {"requirements.txt": "six==1.16.0\n", "requirements-dev.txt": "requests>=2\n"}
+    return DependencySecurityValidator(use_safety=False)._validate_single_skill(dependency_skill(tmp_path, files))
+
+
+def pip_audit_is_not_given_the_lines_without_a_pin(tmp_path, monkeypatch):
+    """pip-audit audits the one pinned line of a file and never sees its four other lines."""
+    report = pip_audit_report(("six", "1.16.0"))
+    scanner_program(monkeypatch, tmp_path, "pip_audit", printing(report, "pip-audit 2.9.0"))
+    files = {"requirements.txt": "six==1.16.0\nrequests>=2\nflask\nnumpy>1\npandas~=2.0\n"}
+    return DependencySecurityValidator(use_safety=False)._validate_single_skill(dependency_skill(tmp_path, files))
+
+
+def pip_audit_crashes_on_a_second_file(tmp_path, monkeypatch):
+    """pip-audit reports a dependency it skipped in the first file and crashes on the second."""
+    first = pip_audit_report(skipped=["idna"])
+    program = running(tmp_path, first, "echo 'Traceback' >&2; exit 2", "pip-audit 2.9.0")
+    scanner_program(monkeypatch, tmp_path, "pip_audit", program)
+    # The files are audited in sorted order, requirements-dev.txt first.
+    files = {"requirements-dev.txt": "idna==3.7\n", "requirements.txt": "six==1.16.0\n"}
+    return DependencySecurityValidator(use_safety=False)._validate_single_skill(dependency_skill(tmp_path, files))
+
+
+def pip_audit_crashes_on_a_second_pyproject_batch(tmp_path, monkeypatch):
+    """Two pins of one package are audited in two runs; the second run crashes."""
+    first = pip_audit_report(("six", "1.15.0"))
+    program = running(tmp_path, first, "echo 'Traceback' >&2; exit 2", "pip-audit 2.9.0")
+    scanner_program(monkeypatch, tmp_path, "pip_audit", program)
+    pyproject = (
+        '[project]\nname = "example"\nversion = "1"\ndependencies = ["six==1.16.0"]\n'
+        '[project.optional-dependencies]\nlegacy = ["six==1.15.0"]\n'
+    )
+    return DependencySecurityValidator(use_safety=False)._validate_single_skill(
+        dependency_skill(tmp_path, {"pyproject.toml": pyproject})
+    )
+
+
+def exiting(report, exit_code, version="1.0.0") -> str:
+    """A scanner program that prints *report* and exits with *exit_code*."""
+    return (
+        f'#!/bin/sh\nif [ "$1" = --version ]; then echo {version}; exit 0; fi\n'
+        f"echo {shlex.quote(json.dumps(report))}\nexit {exit_code}\n"
+    )
+
+
+def skillspector_prints_an_empty_object(tmp_path, monkeypatch, exit_code=0):
+    scanner_program(monkeypatch, tmp_path, "skillspector", exiting({}, exit_code, "skillspector 2.13.3"))
+    return SecurityValidator(use_llm=False)._run_skillspector(code_skill(tmp_path))
+
+
+def skillspector_prints_an_empty_object_and_exits_1(tmp_path, monkeypatch):
+    return skillspector_prints_an_empty_object(tmp_path, monkeypatch, 1)
+
+
+NO_FINDINGS = {"results": [], "errors": []}
+
+
+def semgrep_exits_1_without_findings(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "semgrep", exiting(NO_FINDINGS, 1, "1.150.0"))
+    return CodeRiskValidator()._run_semgrep(code_skill(tmp_path))
+
+
+def bandit_exits_1_without_findings(tmp_path, monkeypatch):
+    scanner_program(monkeypatch, tmp_path, "bandit", exiting(NO_FINDINGS, 1, "bandit 1.9.4"))
+    return CodeRiskValidator()._run_bandit(code_skill(tmp_path))
+
+
+# A scanner whose version is recorded, because one of its runs returned a
+# report, although not every run did or the report contradicts itself.
+# scenario: (the incomplete scan, part of the diagnostic that the real code path writes)
+SCANNERS_WITH_A_RUN_WITHOUT_A_REPORT = {
+    bandit_crashes_on_a_later_run: ("bandit", "Bandit error (exit code 2)"),
+    bandit_is_killed_on_a_later_run: ("bandit", "Bandit error (exit code -9)"),
+    bandit_prints_no_report_on_a_later_run: ("bandit", "Bandit did not return valid JSON"),
+    # The runs share the time limit, so the seconds named are what the first run left.
+    bandit_times_out_on_a_later_run: ("bandit", "Bandit timed out after "),
+    pip_audit_is_not_given_a_file_without_a_pin: (
+        "pip-audit",
+        "requirements-dev.txt: line 1 requires an exact package version",
+    ),
+    pip_audit_is_not_given_the_lines_without_a_pin: (
+        "pip-audit",
+        "requirements.txt: line 5 requires an exact package version",
+    ),
+    pip_audit_crashes_on_a_second_file: ("pip-audit", "requirements.txt: pip-audit exited with unexpected code 2"),
+    pip_audit_crashes_on_a_second_pyproject_batch: (
+        "pip-audit",
+        "pyproject.toml: pip-audit did not complete successfully",
+    ),
+    skillspector_prints_an_empty_object: ("skillspector", "missing required 'issues' list"),
+    skillspector_prints_an_empty_object_and_exits_1: ("skillspector", "missing required 'issues' list"),
+    semgrep_exits_1_without_findings: ("semgrep", "Semgrep findings exit code 1 did not include findings"),
+}
+# The same contradiction, for which Bandit records no version.
+SCANNERS_WITHOUT_A_REPORT[bandit_exits_1_without_findings] = (
+    "bandit",
+    "Bandit findings exit code 1 did not include findings",
+)
+
+
 # scenario: (the incomplete scan, the version its report was recorded with, part of the diagnostic)
 SCANNERS_WITH_A_PARTIAL_REPORT = {
     skillspector_reports_partial_analysis: ("skillspector", "2.13.3", "reports incomplete analysis (status 'partial')"),
@@ -1027,6 +1188,28 @@ def test_a_scanner_that_returned_no_report_still_fails_a_reporting_run(tmp_path,
         "incomplete": "report",
         "incomplete_reported": False,
     }
+    output = capsys.readouterr().out
+    assert "::warning title=Tier 1 (incomplete)::" not in output
+    assert "incomplete=report does not apply to this run" in output and 'not recorded for: "skills/a".' in output
+
+
+@scanner_programs
+@pytest.mark.parametrize("scenario", SCANNERS_WITH_A_RUN_WITHOUT_A_REPORT, ids=lambda scenario: scenario.__name__)
+def test_a_report_from_one_run_does_not_account_for_a_run_without_one(tmp_path, monkeypatch, capsys, scenario):
+    scan, diagnostic = SCANNERS_WITH_A_RUN_WITHOUT_A_REPORT[scenario]
+    result = scenario(tmp_path, monkeypatch)
+    assert any(diagnostic in line for line in [*result.errors, *result.warnings]), (result.errors, result.warnings)
+    # The scanner's version is recorded, so that record alone would call the scan reported.
+    assert (result.incomplete_scans, list(result.scanners)) == ([scan], [scan])
+    assert result.reported_incomplete_scans == []
+
+    exit_code, summary, reports = reporting_run(tmp_path, [(1, scan_payload(result))])
+
+    assert exit_code == 1
+    assert summary["enforcement"]["incomplete_reported"] is False
+    check = json.loads((reports / "skill-001/skillevaluator-tier1.json").read_text())["results"][0]
+    assert (check["incomplete_scans"], list(check["scanners"])) == ([scan], [scan])
+    assert "reported_incomplete_scans" not in check
     output = capsys.readouterr().out
     assert "::warning title=Tier 1 (incomplete)::" not in output
     assert "incomplete=report does not apply to this run" in output and 'not recorded for: "skills/a".' in output

@@ -489,6 +489,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- A multi-step Tier 3 trial keeps its cached tokens when one step read nothing
+  from cache. Harbor leaves the cache count out for such a step, and the
+  merged trial lost its cached total, so token usage counted every cached
+  token as uncached and overstated the efficiency tokens of the trial.
 
 ### Documentation
 

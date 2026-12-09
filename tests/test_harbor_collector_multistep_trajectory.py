@@ -1519,6 +1519,20 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
     assert merged["final_metrics"]["extra"] == {"harbor_multi_step": True}
 
 
+@pytest.mark.parametrize("omitted", ["one", "two"])
+def test_merge_reads_an_omitted_cache_count_beside_prompt_tokens_as_zero(tmp_path: Path, omitted: str) -> None:
+    metrics = {"prompt_tokens": 4000, "completion_tokens": 2, "reasoning_tokens": 1, "cost_usd": 0.1}
+    steps = {name: _trajectory(name, (name,), **metrics) for name in ("one", "two")}
+    steps["two" if omitted == "one" else "one"]["final_metrics"]["total_cached_tokens"] = 3000
+    del steps[omitted]["final_metrics"]["total_cached_tokens"]
+    _write_multistep_trial(tmp_path, tuple(steps.items()), resume_trajectory=False)
+
+    merged = _merged_step_trajectory(tmp_path)
+
+    assert merged is not None
+    assert merged["final_metrics"]["total_cached_tokens"] == 3000
+
+
 def test_merge_omits_metric_when_terminal_cumulative_fragment_is_unknown(tmp_path: Path) -> None:
     first = _trajectory(
         "session-1",

@@ -3447,6 +3447,8 @@ def _sum_trajectory_metric_segments(
         final_metrics = trajectory.get("final_metrics")
         source = final_metrics.get("extra") if from_extra and isinstance(final_metrics, dict) else final_metrics
         value = source.get(key) if isinstance(source, dict) else None
+        if key == "total_cached_tokens" and isinstance(source, dict) and source.get("total_prompt_tokens") is not None:
+            value = source.get(key, 0)  # Harbor agents leave out a cache count of zero.
         try:
             is_finite_number = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
         except OverflowError:

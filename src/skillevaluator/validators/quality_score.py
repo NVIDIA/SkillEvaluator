@@ -998,19 +998,18 @@ class QualityScoreValidator(ValidatorBase):
                         break
 
             # Deeply nested references
-            for ref in refs_dir.glob("*.md"):
-                try:
-                    rc = ref.read_text(encoding="utf-8")
-                    if _has_nested_markdown_reference(rc):
-                        dim.deduct(
-                            10,
-                            "warning",
-                            f"Deeply nested references in {ref.name}",
-                            "Keep references one level deep from SKILL.md",
-                        )
-                        break
-                except Exception:
-                    pass
+            nested = self.quality_config["efficiency"]["nested_references"]
+            if nested["points"]:
+                for ref in refs_dir.glob("*.md"):
+                    try:
+                        rc = ref.read_text(encoding="utf-8")
+                        if _has_nested_markdown_reference(rc):
+                            dim.deduct(
+                                nested["points"], "warning", f"{nested['message']}: {ref.name}", nested["suggestion"]
+                            )
+                            break
+                    except Exception:
+                        pass
 
             # Non-doc files in references/
             non_doc = {".py", ".sh", ".json", ".csv", ".yaml", ".yml", ".toml"}

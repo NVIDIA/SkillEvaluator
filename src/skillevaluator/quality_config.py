@@ -129,6 +129,14 @@ class BroadDescriptionRule(TypedDict):
     longer_than: int
 
 
+class NestedReferencesRule(TypedDict):
+    """Deduction when a reference document links to another local Markdown document."""
+
+    points: int | float
+    message: str
+    suggestion: str
+
+
 class EfficiencyConfig(TypedDict):
     """Efficiency rules; a rule with points 0 is skipped."""
 
@@ -138,6 +146,7 @@ class EfficiencyConfig(TypedDict):
     list_format: HeadingsRule
     buzzwords: TermsRule
     reference_names: ReferenceNameRule
+    nested_references: NestedReferencesRule
 
 
 class DescriptionTooShortRule(TypedDict):
@@ -371,6 +380,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
             "min_chars": _validate_positive_int,
             "min_unspaced_chars": _validate_positive_int,
         },
+        "nested_references": {},
     },
     "discoverability": {
         "description_too_short": {"min_chars": _validate_positive_int},

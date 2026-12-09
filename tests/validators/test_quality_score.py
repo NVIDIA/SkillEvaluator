@@ -1265,7 +1265,7 @@ class TestQualityScoreDeterministicContracts:
 
         assert {
             "SKILL.md references README.md (pulls human-facing docs into agent context)",
-            "Deeply nested references in mechanisms.md",
+            "Deeply nested references: mechanisms.md",
         }.issubset(messages)
 
     def test_raw_html_encoded_trailing_space_remains_path_content(self, tmp_path: Path):
@@ -1335,7 +1335,7 @@ class TestQualityScoreDeterministicContracts:
 
         assert not result.passed
         assert result.metadata["quality_scores"]["overall_score"] == 98.5
-        assert "Deeply nested references in mechanisms.md" in [finding.message for finding in result.findings]
+        assert "Deeply nested references: mechanisms.md" in [finding.message for finding in result.findings]
 
     def test_percent_encoded_scheme_does_not_normalize_into_readme_reference(self, tmp_path: Path):
         skill_dir = _write_issue_skill(
@@ -1382,7 +1382,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     @pytest.mark.parametrize(
         "target",
@@ -1399,7 +1399,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     @pytest.mark.parametrize(
         "target",
@@ -1439,7 +1439,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     def test_external_url_with_balanced_parentheses_is_not_nested(self, tmp_path: Path):
         skill_dir = _write_issue_skill(tmp_path)
@@ -1479,7 +1479,7 @@ class TestQualityScoreDeterministicContracts:
 
         messages = _finding_messages(skill_dir)
 
-        assert "Deeply nested references in mechanisms.md" in messages
+        assert "Deeply nested references: mechanisms.md" in messages
 
     def test_instruction_action_verbs_do_not_match_inside_words(self, tmp_path: Path):
         messages = _finding_messages(
@@ -1971,6 +1971,87 @@ class TestEfficiencyListFormatConfig:
         assert other_messages(disabled) == other_messages(default)
         scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
         assert scores[1] == scores[0] + 5
+
+
+def _write_reference_skill(tmp_path: Path, references: dict[str, str]) -> Path:
+    skill_dir = tmp_path / "ref-skill"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: ref-skill\ndescription: Use for parsing application logs\n---\n\n"
+        "# Ref Skill\n\n## Instructions\n\n1. Run the skill\n",
+        encoding="utf-8",
+    )
+    for name, text in references.items():
+        (skill_dir / "references" / name).write_text(text, encoding="utf-8")
+    return skill_dir
+
+
+def _efficiency_issues(result, text: str) -> list[dict]:
+    issues = result.metadata["quality_scores"]["dimensions"]["efficiency"]["issues"]
+    return [issue for issue in issues if text in issue["message"]]
+
+
+def _finding_ids(result, text: str) -> list[str]:
+    return [finding.finding_id for finding in result.findings if text in finding.message]
+
+
+_NESTED_NOTES = {"notes.md": "See [details](details.md).\n"}
+
+
+class TestEfficiencyNestedReferencesConfig:
+    def test_packaged_rule_fires_for_a_link_to_another_reference(self, tmp_path: Path):
+        nested = _validate_with(_write_reference_skill(tmp_path / "a", _NESTED_NOTES), tmp_path)
+        back_to_skill = {"notes.md": "See [skill](../SKILL.md).\n"}
+        flat = _validate_with(_write_reference_skill(tmp_path / "b", back_to_skill), tmp_path)
+
+        (issue,) = _efficiency_issues(nested, "nested references")
+        assert issue["message"] == "Deeply nested references: notes.md"
+        assert issue["suggestion"] == "Keep references one level deep from SKILL.md"
+        assert issue["deduction"] == 10
+        assert issue["severity"] == "warning"
+        assert _efficiency_issues(flat, "nested references") == []
+
+    def test_packaged_finding_id_is_pinned(self, tmp_path: Path):
+        # The hard-coded rule gave SEF-9ef14b9cdd07196c4db5 for "Deeply nested references in notes.md".
+        # The message now reads "Deeply nested references: notes.md", so the id changed once.
+        result = _validate_with(_write_reference_skill(tmp_path, _NESTED_NOTES), tmp_path)
+
+        assert _finding_ids(result, "nested references") == ["SEF-c853ed2ac2ec0360c18a"]
+
+    def test_only_the_first_nested_reference_is_reported(self, tmp_path: Path):
+        links = {"a.md": "See [b](b.md).\n", "b.md": "See [a](a.md).\n"}
+
+        result = _validate_with(_write_reference_skill(tmp_path, links), tmp_path)
+
+        assert len(_efficiency_issues(result, "nested references")) == 1
+
+    def test_custom_points_message_and_suggestion_are_used(self, tmp_path: Path):
+        config = (
+            "efficiency:\n  nested_references:\n    points: 4\n"
+            "    message: Reference links onward\n    suggestion: Link from SKILL.md instead\n"
+        )
+        skill_dir = _write_reference_skill(tmp_path, _NESTED_NOTES)
+
+        result = _validate_with(skill_dir, tmp_path, config)
+
+        (issue,) = _efficiency_issues(result, "Reference links onward")
+        assert issue["message"] == "Reference links onward: notes.md"
+        assert issue["suggestion"] == "Link from SKILL.md instead"
+        assert issue["deduction"] == 4
+
+    def test_zero_points_turns_the_rule_off_without_changing_other_rules(self, tmp_path: Path):
+        skill_dir = _write_reference_skill(tmp_path, _NESTED_NOTES)
+        default = _validate_with(skill_dir, tmp_path)
+
+        disabled = _validate_with(skill_dir, tmp_path, "efficiency:\n  nested_references:\n    points: 0\n")
+
+        def other_messages(result) -> list[str]:
+            return [finding.message for finding in result.findings if "nested references" not in finding.message]
+
+        assert _efficiency_issues(disabled, "nested references") == []
+        assert other_messages(disabled) == other_messages(default)
+        scores = [r.metadata["quality_scores"]["dimensions"]["efficiency"]["score"] for r in (default, disabled)]
+        assert scores[1] == scores[0] + 10
 
 
 def _write_described_skill(tmp_path: Path, description: str) -> Path:

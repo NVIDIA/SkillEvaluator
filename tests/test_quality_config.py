@@ -840,6 +840,54 @@ def test_quality_config_rejects_invalid_list_format(tmp_path: Path, body: str, m
         load_quality_config(_write_config(tmp_path, body))
 
 
+PACKAGED_NESTED_REFERENCES = {
+    "points": 10,
+    "message": "Deeply nested references",
+    "suggestion": "Keep references one level deep from SKILL.md",
+}
+
+
+def test_packaged_nested_references_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["efficiency"]["nested_references"]
+
+    assert rule == PACKAGED_NESTED_REFERENCES
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_nested_reference_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text("efficiency:\n  nested_references:\n    points: 4\n", encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["efficiency"] == {
+        **packaged["efficiency"],
+        "nested_references": {**PACKAGED_NESTED_REFERENCES, "points": 4},
+    }
+    assert {key: value for key, value in config.items() if key != "efficiency"} == {
+        key: value for key, value in packaged.items() if key != "efficiency"
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        ("efficiency:\n  nested_references: 10\n", r"efficiency\.nested_references must be a mapping"),
+        (
+            "efficiency:\n  nested_references:\n    depth: 2\n",
+            r"unknown key\(s\) in efficiency\.nested_references: depth "
+            r"\(allowed: message, points, suggestion\)",
+        ),
+        ("efficiency:\n  nested_references:\n    points: -5\n", r"\.points must be a non-negative"),
+        ('efficiency:\n  nested_references:\n    message: ""\n', r"\.nested_references\.message must be a non-empty"),
+    ],
+)
+def test_quality_config_rejects_invalid_nested_references(tmp_path: Path, body: str, match: str) -> None:
+    with pytest.raises(QualityConfigError, match=rf"^{tmp_path}.*{match}"):
+        load_quality_config(_write_config(tmp_path, body))
+
+
 PACKAGED_DESCRIPTION_TOO_SHORT = {
     "points": 20,
     "message": "Description too short (recommend 50-150 chars)",
@@ -1249,6 +1297,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "list_format",
         "buzzwords",
         "reference_names",
+        "nested_references",
     }
     assert set(packaged["correctness"]) == {
         "reserved_name",

@@ -132,6 +132,12 @@ efficiency:
     terms: [doc, file, data, info, misc, temp, файл, данные, разное, 文件, 资料, 資料, 数据, 數據, 杂项, 雜項]
     min_chars: 4
     min_unspaced_chars: 2
+  # A .md file in references/ links to another local .md file (a link back to ../SKILL.md does not
+  # count). The check is fixed in code. The finding appends the first such file name to the message.
+  nested_references:
+    points: 10
+    message: "Deeply nested references"
+    suggestion: "Keep references one level deep from SKILL.md"
 
 # Discoverability rules. They overlay the same way as error_handling and efficiency.
 discoverability:

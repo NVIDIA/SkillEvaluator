@@ -12,6 +12,7 @@ It reads prose only: frontmatter, headings, code and quoted text are never repor
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from typing import NamedTuple
 from unicodedata import normalize
 
@@ -22,7 +23,8 @@ from skillevaluator.validators.markdown import markdown_prose
 # guillemets (U+00AB, U+00BB), corner brackets (U+300C to U+300F), curly single quotes
 # (U+2018, U+2019) and straight single quotes. A single quote opens only after a non-word
 # character, so the apostrophe in "don't" or "users'" opens nothing, and an apostrophe inside
-# a single-quoted span does not close it.
+# a single-quoted span does not close it. A single-quoted span is short: the length limit
+# also keeps a text full of unpaired apostrophes from being rescanned from each of them.
 _QUOTED_RE = re.compile(
     r'"[^"]*"'
     r"|\u201c[^\u201c\u201d]*\u201d"
@@ -31,26 +33,29 @@ _QUOTED_RE = re.compile(
     r"|\u300c[^\u300c\u300d]*\u300d"
     r"|\u300e[^\u300e\u300f]*\u300f"
     r"|(?<!\w)\u2018(?:[^\u2018\u2019]|\u2019(?=\w))*\u2019(?!\w)"
-    r"|(?<!\w)'(?=\S)(?:[^']|'(?=\w))*'(?!\w)"
+    r"|(?<!\w)'(?=\S)(?:[^']|'(?=\w)){0,200}'(?!\w)"
 )
 _CURLY_APOSTROPHE = "\u2019"
 _NOT_LINE_BREAK_RE = re.compile(r"[^\n]")
+_NOT_SPACE_RE = re.compile(r"\S")
+_WORD_CHAR_RE = re.compile(r"\w")
 # Where a sentence may end: Latin punctuation before whitespace, the CJK full stop, exclamation
 # mark or question mark (U+3002, U+FF01, U+FF1F), or a table cell border. Closing quotes and
 # brackets after the punctuation stay with the sentence.
 _SENTENCE_END_RE = re.compile(
     r"[.!?]+[\"'\u201d\u2019)\]]*(?=\s)|[\u3002\uff01\uff1f]+[\u300d\u300f\u201d\u2019\uff09]*|\|"
 )
-# A full stop after one of these does not end a sentence.
+# A full stop after one of these does not end a sentence. The longest is three characters.
 _ABBREVIATION_RE = re.compile(r"(?<![^\W\d_])(?:e\.g|i\.e|eg|ie|vs|cf)$", re.IGNORECASE)
+_MAX_ABBREVIATION_CHARS = 3
 # A semicolon (also U+FF1B), an em dash (U+2014) or a spaced hyphen or en dash (U+2013) starts
 # a new statement: no negation reaches across it, and an action on one side is not paired with
 # an unbounded term on the other.
 _STATEMENT_BREAK_RE = re.compile(r"[;\uff1b\u2014]|\s[-\u2013]+\s")
 # A comma (also U+FF0C) starts a new clause. Only a negation that opens its own clause reaches across it.
-_CLAUSE_BREAK_RE = re.compile(r"[,\uff0c]")
-_ANY_BREAK_RE = re.compile(rf"{_STATEMENT_BREAK_RE.pattern}|{_CLAUSE_BREAK_RE.pattern}")
-_WORD_CHAR_RE = re.compile(r"\w")
+_CLAUSE_BREAK_RE = re.compile(rf"{_STATEMENT_BREAK_RE.pattern}|[,\uff0c]")
+# An action is paired with an unbounded term that follows it within this many characters.
+_MAX_ACTION_TO_TERM_CHARS = 200
 # An unbounded term may come before its action only when they are next to each other, as in
 # "indefinitely retry" or "无限期地重试": nothing but punctuation, or a few characters with no
 # space, lies between them.
@@ -96,47 +101,105 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
     start = 0
     for match in _SENTENCE_END_RE.finditer(text):
         end = match.end()
-        if match.group()[0] in ".!?" and (
-            text[end:].lstrip()[:1].islower() or _ABBREVIATION_RE.search(text, start, match.start())
-        ):
-            continue
-        spans.append((start, end))
+        if match.group()[0] in ".!?":
+            following = _NOT_SPACE_RE.search(text, end)
+            if following is None or following.group().islower():
+                continue
+            if _ABBREVIATION_RE.search(text, max(start, match.start() - _MAX_ABBREVIATION_CHARS), match.start()):
+                continue
+        if _NOT_SPACE_RE.search(text, start, end):
+            spans.append((start, end))
         start = end
-    spans.append((start, len(text)))
-    return [(begin, end) for begin, end in spans if text[begin:end].strip()]
+    if _NOT_SPACE_RE.search(text, start):
+        spans.append((start, len(text)))
+    return spans
 
 
-def _opens_clause(sentence: str, position: int) -> bool:
-    """Return whether no word lies between the last comma, semicolon or dash and the position."""
-    clause_start = max((match.end() for match in _ANY_BREAK_RE.finditer(sentence, 0, position)), default=0)
-    return _WORD_CHAR_RE.search(sentence, clause_start, position) is None
+class _Negations:
+    """Where the negations of one sentence are, and which instructions they govern.
 
-
-def _is_negated(sentence: str, action_start: int, term: tuple[int, int], negations: list[tuple[int, int]]) -> bool:
-    """Return whether a negation governs the instruction made of an action and an unbounded term.
-
-    A negation governs it from directly before the term (``retry, but not forever``), from
-    between a leading term and its action (``永远不要重试``), or from before the instruction in
-    the same statement. From there it reaches across a comma only when it opens its own
-    clause: ``Never retry forever, loop indefinitely`` negates both instructions, while the
-    ``not`` of ``If the call does not succeed, retry until it works`` stays in the condition.
+    A negation governs an instruction from directly before its unbounded term (``retry,
+    but not forever``), from between a leading term and its action (``永远不要重试``), or
+    from before the instruction in the same statement. From there it reaches across a
+    comma only when it opens its own clause: ``Never retry forever, loop indefinitely``
+    negates both instructions, while the ``not`` of ``If the call does not succeed, retry
+    until it works`` stays in the condition.
     """
-    start = min(action_start, term[0])
-    for negation_start, negation_end in negations:
-        if negation_end <= term[0] and not sentence[negation_end : term[0]].strip():
+
+    def __init__(self, sentence: str, pattern: re.Pattern[str]) -> None:
+        self._sentence = sentence
+        self._statement_starts = [match.end() for match in _STATEMENT_BREAK_RE.finditer(sentence)]
+        self._clause_starts = [match.end() for match in _CLAUSE_BREAK_RE.finditer(sentence)]
+        spans = [match.span() for match in pattern.finditer(sentence)]
+        self._starts = [start for start, _end in spans]
+        self._ends = [end for _start, end in spans]
+        # Ends of the negations with no word between the start of their clause and themselves.
+        self._opening_ends = [
+            end
+            for start, end in spans
+            if _WORD_CHAR_RE.search(sentence, self._last_at_or_before(self._clause_starts, start), start) is None
+        ]
+
+    @staticmethod
+    def _last_at_or_before(positions: list[int], position: int) -> int:
+        """Return the last of the sorted positions that is not after ``position``, or 0."""
+        index = bisect_right(positions, position)
+        return positions[index - 1] if index else 0
+
+    def govern(self, action_start: int, term_start: int, term_end: int) -> bool:
+        """Return whether a negation governs the instruction made of this action and term."""
+        if not self._ends:
+            return False
+        # Directly before the term.
+        before_term = self._last_at_or_before(self._ends, term_start)
+        if before_term and _NOT_SPACE_RE.search(self._sentence, before_term, term_start) is None:
             return True
-        if term[1] <= negation_start and negation_end <= action_start:
+        # Between a leading term and its action.
+        index = bisect_left(self._starts, term_end)
+        if index < len(self._starts) and self._ends[index] <= action_start:
             return True
-        if negation_end > start or _STATEMENT_BREAK_RE.search(sentence, negation_end, start):
-            continue
-        if not _CLAUSE_BREAK_RE.search(sentence, negation_end, start) or _opens_clause(sentence, negation_start):
+        start = min(action_start, term_start)
+        index = bisect_right(self._ends, start)
+        if not index:
+            return False
+        # Before the instruction in its own clause.
+        if self._starts[index - 1] >= self._last_at_or_before(self._clause_starts, start):
             return True
-    return False
+        # Opening an earlier clause of the same statement.
+        opening = self._last_at_or_before(self._opening_ends, start)
+        return bool(opening) and opening > self._last_at_or_before(self._statement_starts, start)
 
 
-def _is_adjacent(gap: str) -> bool:
-    """Return whether the text between an unbounded term and the action after it joins them."""
-    return not _WORD_CHAR_RE.search(gap) or (len(gap) <= _MAX_UNSPACED_GAP_CHARS and not any(map(str.isspace, gap)))
+def _closest_action(sentence: str, starts: list[int], ends: list[int], term: re.Match[str]) -> int | None:
+    """Return the start of the action that an unbounded term belongs to, if it has one.
+
+    That is the closest action of the same statement: the last one before the term, at
+    most ``_MAX_ACTION_TO_TERM_CHARS`` away, or the first one after it when the two are
+    next to each other. An action further away on either side cannot qualify when the
+    closest one does not.
+    """
+    best: tuple[int, int] | None = None
+    index = bisect_right(starts, term.start())
+    if index:
+        gap = max(0, term.start() - ends[index - 1])
+        if gap <= _MAX_ACTION_TO_TERM_CHARS and not _STATEMENT_BREAK_RE.search(
+            sentence, ends[index - 1], max(ends[index - 1], term.start())
+        ):
+            best = (gap, starts[index - 1])
+    index = bisect_left(starts, term.end())
+    if index < len(starts):
+        gap = starts[index] - term.end()
+        # A short gap with no space is a few characters of an unspaced script, not a word.
+        adjacent = _WORD_CHAR_RE.search(sentence, term.end(), starts[index]) is None or (
+            gap <= _MAX_UNSPACED_GAP_CHARS and not any(map(str.isspace, sentence[term.end() : starts[index]]))
+        )
+        if (
+            adjacent
+            and (best is None or gap < best[0])
+            and not _STATEMENT_BREAK_RE.search(sentence, term.end(), starts[index])
+        ):
+            best = (gap, starts[index])
+    return None if best is None else best[1]
 
 
 def _unbounded_span(sentence: str, patterns: UnboundedRetryPatterns) -> tuple[int, int] | None:
@@ -144,23 +207,18 @@ def _unbounded_span(sentence: str, patterns: UnboundedRetryPatterns) -> tuple[in
     actions = [match.span() for match in patterns.actions.finditer(sentence)]
     if not actions:
         return None
-    negations = [match.span() for match in patterns.negations.finditer(sentence)]
+    starts = [start for start, _end in actions]
+    ends = [end for _start, end in actions]
+    negations: _Negations | None = None
     for term in patterns.terms.finditer(sentence):
-        # Pair the term with the closest action of the same statement, preferring one before it.
-        closest: tuple[int, bool, int, int] | None = None
-        for action_start, action_end in actions:
-            before = action_start <= term.start()
-            between = (action_end, term.start()) if before else (term.end(), action_start)
-            gap = sentence[between[0] : between[1]]
-            if _STATEMENT_BREAK_RE.search(gap) or not (before or _is_adjacent(gap)):
-                continue
-            candidate = (len(gap), not before, action_start, action_end)
-            if closest is None or candidate < closest:
-                closest = candidate
-        if closest is None:
+        action_start = _closest_action(sentence, starts, ends, term)
+        if action_start is None:
             continue
-        if not _is_negated(sentence, closest[2], term.span(), negations):
-            return min(closest[2], term.start()), max(closest[3], term.end())
+        if negations is None:
+            negations = _Negations(sentence, patterns.negations)
+        if not negations.govern(action_start, term.start(), term.end()):
+            action_end = ends[bisect_left(starts, action_start)]
+            return min(action_start, term.start()), max(action_end, term.end())
     return None
 
 
@@ -175,17 +233,18 @@ def _states_bound(sentence: str, patterns: UnboundedRetryPatterns) -> bool:
 def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> list[UnboundedRetry]:
     """Return the unbounded repeat instructions in a ``SKILL.md`` document, in document order."""
     sentences: list[_Sentence] = []
-    lines: list[tuple[str, int]] = []
+    paragraphs: list[tuple[str, int]] = []
     for paragraph, prose in enumerate(markdown_prose(content)):
         # Canonical forms compare equal, and both apostrophes spell the same contraction.
         text = normalize("NFC", prose.text)
         text = _QUOTED_RE.sub(_blank, text).replace(_CURLY_APOSTROPHE, "'")
-        lines.append((text, prose.line))
+        paragraphs.append((text, prose.line))
         sentences.extend(
             _Sentence(text[start:end], paragraph, start, prose.list_items) for start, end in _sentence_spans(text)
         )
 
     found: list[UnboundedRetry] = []
+    line_breaks: tuple[int, list[int]] | None = None
     for index, sentence in enumerate(sentences):
         span = _unbounded_span(sentence.text, patterns)
         if span is None or _states_bound(sentence.text, patterns):
@@ -200,7 +259,9 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
             and _states_bound(following.text, patterns)
         ):
             continue
-        text, first_line = lines[sentence.paragraph]
-        line = first_line + text.count("\n", 0, sentence.offset + span[0])
+        text, first_line = paragraphs[sentence.paragraph]
+        if line_breaks is None or line_breaks[0] != sentence.paragraph:
+            line_breaks = (sentence.paragraph, [match.start() for match in re.finditer("\n", text)])
+        line = first_line + bisect_left(line_breaks[1], sentence.offset + span[0])
         found.append(UnboundedRetry(line, " ".join(sentence.text[span[0] : span[1]].split())))
     return found

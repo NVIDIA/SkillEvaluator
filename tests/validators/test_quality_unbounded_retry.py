@@ -6,6 +6,7 @@
 """Tests for the opt-in unbounded-retry quality rule (issue #1037)."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -347,6 +348,8 @@ def test_a_bound_that_is_not_next_to_the_instruction_does_not_rescue_it(markdown
         pytest.param("Don't stop — retry until it works.", id="negation-before-a-dash"),
         pytest.param("Do not skip this step. Retry until success.", id="negation-in-the-sentence-before"),
         pytest.param("Never loop forever; continue to the next step until success.", id="second-statement-is-live"),
+        pytest.param("You can skip the check, then retry until success.", id="possibility-in-another-clause"),
+        pytest.param("You must always retry until it works.", id="obligation-is-an-instruction"),
     ],
 )
 def test_a_negation_of_something_else_does_not_hide_the_instruction(markdown: str) -> None:
@@ -406,6 +409,10 @@ def test_a_bound_in_the_same_or_the_next_sentence_rescues_the_instruction(markdo
         pytest.param("Do not, under any circumstances, retry forever.", id="negation-opening-the-sentence"),
         pytest.param("Avoid loops, e.g. retry forever.", id="abbreviation-does-not-end-the-sentence"),
         pytest.param("When the build fails, never retry forever, loop indefinitely or give up.", id="clause-opening"),
+        pytest.param("This can loop forever.", id="possibility-can"),
+        pytest.param("A naive client would retry forever.", id="possibility-would"),
+        pytest.param("Avoid recursion; it may loop forever.", id="possibility-after-a-semicolon"),
+        pytest.param("Do not use `while True` — it will loop forever.", id="possibility-after-a-dash"),
     ],
 )
 def test_negated_and_prohibited_instructions_are_not_reported(markdown: str) -> None:
@@ -502,11 +509,46 @@ def test_unrelated_wording_is_not_reported(markdown: str) -> None:
         pytest.param("Retry until the request succeeds.", False, id="unlisted-term"),
         pytest.param("Rerun the tests until they pass.", False, id="unlisted-success-condition"),
         # A negation after the instruction is not read.
-        pytest.param("Retrying is fine, but to retry forever is never acceptable.", True, id="negation-after"),
+        pytest.param("To retry forever is never acceptable.", True, id="negation-after"),
+        # Single quotes mark a quotation only around a short phrase.
+        pytest.param("Say 'retry until success" + " and wait" * 30 + "' aloud.", True, id="long-single-quoted-text"),
+        # A statement of possibility is not an instruction, even when it grants permission.
+        pytest.param("You may retry as many times as needed.", False, id="permission"),
     ],
 )
 def test_documented_matching_limits(markdown: str, reported: bool) -> None:
     assert bool(_found(markdown)) is reported
+
+
+def test_action_far_before_the_term_is_not_paired_with_it() -> None:
+    near = "Retry the upload " + "of the archive " * 12 + "until it succeeds."
+    far = "Retry the upload " + "of the archive " * 14 + "until it succeeds."
+
+    assert len(near) < 220 < len(far)
+    assert len(_found(near)) == 1
+    assert _found(far) == []
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        pytest.param("never " + "retry forever " * 8000, id="negated-run-on"),
+        pytest.param("a never, " * 8000 + "retry forever " * 8000, id="negations-then-instructions"),
+        pytest.param("forever " * 8000 + "retry " * 8000, id="terms-then-actions"),
+        pytest.param("retry " * 8000 + "forever " * 8000, id="actions-then-terms"),
+        pytest.param("a. " * 24000, id="full-stops-before-lowercase"),
+        pytest.param("'a " * 24000, id="unpaired-single-quotes"),
+        pytest.param("Retry forever.\n" * 8000, id="one-paragraph-of-instructions"),
+        pytest.param("`a\nb` retry forever " * 8000, id="code-spans-with-line-breaks"),
+        pytest.param("\\` " * 8000 + "`a\nb` retry forever", id="escaped-backticks-before-a-code-span"),
+    ],
+)
+def test_long_repetitive_text_is_read_in_bounded_time(markdown: str) -> None:
+    started = time.process_time()
+
+    _found(markdown)
+
+    assert time.process_time() - started < 10.0
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +568,7 @@ def test_documented_matching_limits(markdown: str, reported: bool) -> None:
         ("Повторяй запрос, пока не получится, но не более 3 раз.", []),
         ("Повторяй запрос до успеха. Остановись после пяти попыток.", []),
         ("Повторяй запрос, пока не сработает, до тайм-аута.", []),
+        ("Скрипт может повторять запрос бесконечно.", []),
         ("Продолжай к следующему шагу.", []),
         ("重试直到成功。", ["重试直到成功"]),
         ("无限重试。", ["无限重试"]),
@@ -540,6 +583,7 @@ def test_documented_matching_limits(markdown: str, reported: bool) -> None:
         ("重试直到成功，最多3次。", []),
         ("重试直到成功。3次后停止。", []),
         ("重试直到成功，超时则返回错误。", []),
+        ("这可能会无限循环。", []),
         ("继续下一步。", []),
     ],
 )
@@ -596,7 +640,7 @@ def test_two_instructions_on_one_line_name_the_line_once(tmp_path: Path) -> None
 
 
 def test_quoted_instruction_is_a_bounded_single_line(tmp_path: Path) -> None:
-    filler = " ".join(["the very large archive"] * 12)
+    filler = " ".join(["the very large archive"] * 6)
     skill_dir = _write_skill(tmp_path, f"1. Retry the upload of\n   {filler}\n   until it succeeds.\n2. Stop.")
 
     [finding] = _unbounded_findings(_validate(skill_dir, tmp_path))
@@ -720,7 +764,7 @@ def test_custom_message_suggestion_and_points_are_used(tmp_path: Path) -> None:
 def test_canonically_equivalent_terms_match(tmp_path: Path) -> None:
     # The config spells the term with a combining breve and the skill with the composed letter.
     skill_dir = _write_skill(tmp_path, "1. Повторяй запрос, пока не получится.\n2. Stop.")
-    decomposed = "повторяй"
+    decomposed = "повторяи\u0306"
 
     found = _unbounded_findings(_validate(skill_dir, tmp_path, _config(actions=f'["{decomposed}"]')))
 

@@ -58,6 +58,20 @@ All notable changes to SkillEvaluator are documented in this file.
   `statistics.json` under `power_planning` and shown as the "Power Analysis
   (advisory)" table. Scores, verdicts and gates are unchanged.
 
+- Add an opt-in `error_handling.unbounded_retry` rule to the `--quality-config`
+  file. With points, the quality check reports an instruction in the `SKILL.md`
+  body that repeats an action without a bound, such as `Retry until success.`
+  or `Continue indefinitely until the task is complete.`, and suggests a retry
+  count, a time budget or a stop condition. The rule compares wording only: it
+  skips frontmatter, headings, code and quoted text, prohibitions such as
+  `Do not retry until success`, and an instruction whose sentence or next
+  sentence states a bound. It gives one LOW finding per skill, with the line
+  number, and makes no model call. The packaged rule has `points: 0`, so
+  scores, findings and `finding_id`s do not change until a custom file turns
+  it on. The packaged `quality_config` digest changes once. A custom file keeps
+  its digest.
+  [Tier 1 reference](docs/tier1-reference.mdx#the-checks)
+
 ### Changed
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding

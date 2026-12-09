@@ -863,6 +863,46 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Each rule also takes `message` and `suggestion`. The `scripts` and `lib` findings append up to three file names to the message, as in `Scripts may lack error handling: run.py`. The `try:`/`except` pair always counts as error handling and is not configurable. See the packaged `quality-default.yaml` for every default term and marker. The `quality_config` digest in the report covers only the rules your file sets, not the packaged values it leaves out, so the digest changes only when your file's rules change.
 
+    **Unbounded retry instructions (opt-in).** The `error_handling` section has a fourth rule, `unbounded_retry`, which is off in the packaged file (`points: 0`), so it changes no score until you turn it on. Give it points and Reliability reports an instruction in the `SKILL.md` body that tells the agent to repeat an action without a bound, such as `Retry until success.` or `Continue indefinitely until the task is complete.` The finding asks the author to state a retry count, a time budget or a stop condition. The rule compares wording only and makes no model call. This file turns it on and changes nothing else:
+
+    ```yaml title="quality.yaml"
+    error_handling:
+      unbounded_retry:
+        points: 5
+    ```
+
+    The finding is advisory. It is LOW, so it does not fail the quality check by itself, but its deduction counts toward `--min-score`. A skill gets one finding and one deduction however many instructions match. The message quotes the first instruction with its line number and names up to three further lines, as in `Unbounded retry or loop instruction: "Retry until success" on line 12 (also lines 15, 22)`. The quoted text is one line of at most 80 characters, with terminal control characters removed and credentials masked. The finding's `line_number` in the reports is the line of that first instruction.
+
+    | Field | Packaged value | Meaning |
+    | --- | --- | --- |
+    | `points` | `0` | Non-negative number deducted from Reliability, once per skill. `0` keeps the rule off |
+    | `message` | `Unbounded retry or loop instruction` | Start of the finding message |
+    | `suggestion` | `State a retry count, a time budget, or an explicit stop condition, such as 'Retry at most 3 times, then return the error'` | Fix suggestion attached to the finding |
+    | `actions` | `retry`, `keep trying`, `keep retrying`, `try again`, `loop`, `continue`, `repeat`, `poll` and others | Verbs that repeat an action, in the form used to give an instruction |
+    | `terms` | `until success`, `until successful`, `until it succeeds`, `until it works`, `indefinitely`, `forever`, `without limit`, `as many times as needed` and others | Wording that sets no bound |
+    | `bounds` | `at most`, `up to`, `max`, `times`, `attempts`, `timeout`, `within`, `limit`, `stop after`, `give up after`, `then return the error` and others | A count, a time budget or a stop condition |
+    | `negations` | `do not`, `not`, `never`, `avoid`, `don't`, `instead of`, `can`, `may`, `might`, `will`, `bad example`, `bad instruction`, `bad:`, `❌` and others | A prohibition, a word that states a possibility rather than an instruction, or a label for an example of what not to write |
+
+    The four lists match whole words or phrases in any case, with the same rules as `error_handling.mentioned.terms`, and hold English, Russian and Chinese entries. A list you set replaces the packaged list. See the packaged `quality-default.yaml` for every entry.
+
+    A sentence is reported when all of these hold:
+
+    - **It is prose in the body.** Frontmatter, headings, fenced and indented code blocks, inline code, HTML blocks, HTML comments and text in quotation marks (`"…"`, `'…'`, `“…”`, `‘…’`, `«…»`, `「…」`) are not read. Single quotes count only around a phrase of up to 200 characters, so an apostrophe is not read as a quote. A sentence ends at `.`, `!` or `?` (or `。`, `！`, `？`), not at a line wrap, so an instruction wrapped over two lines is still found. A table row is read one cell at a time.
+    - **It has an action and a term.** The action comes at most 200 characters before the term, as in `Keep retrying the upload until it succeeds`, or directly after it, as in `Indefinitely retry`. A semicolon or a dash between them separates two statements.
+    - **No negation governs it.** A negation does when it comes before the instruction in the same clause (`Do not retry until success`, `You must never loop forever`), when it opens the sentence or an earlier clause (`Never retry forever, loop indefinitely or poll without a timeout`), or when it comes directly before the term (`Retry, but not forever`). A negation inside a condition does not, so `If the call does not succeed, retry until it works` is reported. The other entries work the same way: `This can loop forever`, `Bad: retry until success` and `The following is an example of a bad instruction: retry until success` are not reported.
+    - **No bound is next to it.** The sentence itself, or the sentence directly after it in the same paragraph or list item, contains none of the `bounds`. `Retry until success, at most three times` and `Retry until success. Stop after three failed attempts.` are not reported. A list item includes the items nested under it. A bound anywhere else, such as in the next list item or under another heading, does not count.
+
+    The rule prefers missing an instruction to reporting a sound one, and it has these limits:
+
+    - Only the listed terms and actions match. `Retry until the request succeeds` and `Rerun the tests until they pass` are not reported unless you add terms. The packaged actions are instructions, so a description such as `The client retries forever` is not reported.
+    - A bound is recognized by its wording, not its meaning. `Retry many times until it works` and `Retry forever, backing off up to 60 seconds between calls` are not reported, because `times` and `up to` are bounds. `Keep retrying for 30 seconds until it works` is reported, because it uses none of the listed bounds: write `for up to 30 seconds`.
+    - A negation that opens a sentence covers all of it, so `Do not stop, retry until success` is not reported. A negation after the instruction is not read, so `To retry forever is never acceptable` is reported.
+    - A sentence with `can`, `could`, `may`, `might`, `would` or `will` before the instruction is read as a statement, not an instruction, so the permission `You may retry as many times as needed` is not reported.
+    - A label covers its own sentence only. An example in the sentence after `This is a bad instruction.`, or in a list under a lead-in paragraph or an `## Anti-patterns` heading, is reported. Put such an example in quotation marks or code, or label each item.
+    - A full stop followed by a lowercase letter, or after `e.g.` or `i.e.`, does not end a sentence. Two sentences joined that way are read as one.
+
+    The packaged file now contains this rule, so the `quality_config` digest reported for the packaged configuration differs from the one earlier versions reported, although scores and findings are the same. The digest of a custom file changes only if the file sets the rule.
+
     **Token budget.** Efficiency deducts points when `SKILL.md` is larger than a token limit, set in the `efficiency` section under `token_budget`. As with `error_handling`, an omitted key keeps its packaged value and `points: 0` turns the rule off, so it adds no finding. This file raises the limit and changes nothing else:
 
     ```yaml title="quality.yaml"
@@ -975,7 +1015,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The finding appends the matched terms to `message`, as in `Name contains reserved word: claude`. Several matches still deduct `points` once. This is an error-level rule: its finding is HIGH and fails the quality check whatever the score, so `points: 0` removes that failure as well as the deduction. The schema check has its own fixed list (`anthropic`, `claude`) that this file does not change, so with the default checks a name containing either word is still rejected there. The same `correctness` section also configures the resource-documentation, example, script-documentation, and API-documentation rules described in **Word lists** above.
 
-    The file is checked before any validation runs. A file that is missing, unreadable, not UTF-8, invalid YAML, has an unknown key (such as `point` instead of `points`), lists the same heading twice, has a negative or non-numeric `points`, a `max_tokens`, `min_chars`, `min_unspaced_chars`, or `max_chars` that is not a whole number from 1 to 1,000,000,000, an empty `terms`, `negatives`, `markers` or `headings` list, a repeated entry in one of those lists, a `headings` entry that is not a single ATX heading, a `longer_than` that is not a whole number from 1 to 1,000,000,000, or a reserved-name term that could never match a skill name (such as `Claude Code` or `claude_code`) is a usage error: the command exits with code 2 and names the file and the problem. `validate` checks the file even when `--checks` leaves out `quality`.
+    The file is checked before any validation runs. A file that is missing, unreadable, not UTF-8, invalid YAML, has an unknown key (such as `point` instead of `points`), lists the same heading twice, has a negative or non-numeric `points`, a `max_tokens`, `min_chars`, `min_unspaced_chars`, or `max_chars` that is not a whole number from 1 to 1,000,000,000, an empty `terms`, `negatives`, `markers`, `headings`, `actions`, `bounds` or `negations` list, a repeated entry in one of those lists, a `headings` entry that is not a single ATX heading, a `longer_than` that is not a whole number from 1 to 1,000,000,000, or a reserved-name term that could never match a skill name (such as `Claude Code` or `claude_code`) is a usage error: the command exits with code 2 and names the file and the problem. `validate` checks the file even when `--checks` leaves out `quality`.
 
     ```text title="Example error"
     Error: Invalid value for '--quality-config': quality.yaml: unknown key(s) in expected_headers[0]: point (allowed: alternatives, heading, message, points, suggestion)

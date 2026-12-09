@@ -346,27 +346,32 @@ class MarkdownProse(NamedTuple):
     """One id for each list item the paragraph is inside, outermost first."""
 
 
-def _code_span_line_breaks(source: str, start: int, span: Token) -> tuple[int, int]:
+def _code_span_line_breaks(source: str, start: int, span: Token) -> tuple[int, int | None]:
     """Return the line breaks inside a code span and the offset after it in the paragraph source.
 
     The parser replaces a line break inside a code span with a space, so the span is found
-    again in the source. When it cannot be found, no line break is counted.
+    again in the source, trying each run of backticks of the span's length as its opening.
+    When it cannot be found, no line break is counted and the offset is ``None``.
     """
     fence = re.escape(span.markup)
-    for match in re.compile(rf"(?<!`){fence}(?!`)(.*?)(?<!`){fence}(?!`)", re.DOTALL).finditer(source, start):
+    pattern = re.compile(rf"(?<!`){fence}(?!`)(.*?)(?<!`){fence}(?!`)", re.DOTALL)
+    match = pattern.search(source, start)
+    while match is not None:
         code = match.group(1).replace("\n", " ")
         if code.strip(" ") and code[0] == " " == code[-1]:
             code = code[1:-1]
         if code == span.content:
             return match.group(1).count("\n"), match.end()
-    return 0, start
+        match = pattern.search(source, match.start() + len(span.markup))
+    return 0, None
 
 
 def _prose_text(inline: Token) -> str:
     """Join a paragraph's text, leaving out code spans, HTML tags and images."""
-    multiline = "\n" in inline.content
+    # Line breaks inside code spans are looked up only in a paragraph of several lines, and
+    # no further once a span is not found, so the paragraph source is not rescanned per span.
+    source_offset: int | None = 0 if "\n" in inline.content else None
     parts: list[str] = []
-    source_offset = 0
     for child in inline.children or []:
         if child.type == "text":
             parts.append(child.content)
@@ -374,7 +379,7 @@ def _prose_text(inline: Token) -> str:
             parts.append("\n")
         elif child.type == "code_inline":
             line_breaks = 0
-            if multiline:
+            if source_offset is not None:
                 line_breaks, source_offset = _code_span_line_breaks(inline.content, source_offset, child)
             parts.append(" " + "\n" * line_breaks)
         elif child.type in {"html_inline", "image"}:

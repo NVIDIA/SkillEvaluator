@@ -599,6 +599,10 @@ expected-heading list, the reserved-name words and resource-documentation terms
 Packaged prose and heading rules use English, Russian, and Chinese alternatives.
 The evaluator applies the same configured vocabulary to every skill without
 language detection.
+One Reliability rule is opt-in: `error_handling.unbounded_retry` is packaged with
+`points: 0`, so it deducts nothing until a custom file gives it points. It then
+reports an instruction that repeats an action without a bound, such as
+`Retry until success.`, once per skill.
 The token budget in force is reported as `metrics.recommended_max_tokens`; see
 [Tier 1 reference](/skills/skillevaluator/tier1-reference#the-checks).
 

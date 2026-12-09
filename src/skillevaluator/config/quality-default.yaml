@@ -130,13 +130,15 @@ error_handling:
              "затем верни ошибку", "затем верните ошибку",
              最多, 至多, 最大, 不超过, 不超過, 上限, 限制, 超时, 超時, 以内, 以內, 之内, 之內, 次后, 次後,
              后停止, 後停止, 后放弃, 後放棄, 停止重试, 停止重試]
-    # A prohibition, or a label that presents the text as an example of what not to write.
+    # A prohibition, a word that states a possibility rather than an instruction ("this can loop
+    # forever"), or a label that presents the text as an example of what not to write.
     negations: ["do not", not, "no", never, "don't", "doesn't", "won't", "can't", cannot, "shouldn't", "mustn't",
                 "isn't", "aren't", avoid, "instead of", "rather than", "refrain from", prohibited, forbidden,
+                can, could, may, might, would, will,
                 "bad example", "bad instruction", "bad practice", "anti-pattern", antipattern,
                 "bad:", "wrong:", "incorrect:", "❌",
-                не, никогда, нельзя, запрещено, запрещается, избегай, избегайте, вместо,
-                不要, 不得, 请勿, 請勿, 切勿, 禁止, 避免, 不可, 不能, 不应, 不應, 严禁, 嚴禁]
+                не, никогда, нельзя, запрещено, запрещается, избегай, избегайте, вместо, может, могут,
+                不要, 不得, 请勿, 請勿, 切勿, 禁止, 避免, 不可, 不能, 不应, 不應, 严禁, 嚴禁, 可能, 可以]
 
 # Efficiency rules. They overlay the same way as error_handling: a custom file may set any
 # subset, omitted keys keep the values below, and points: 0 turns a rule off.

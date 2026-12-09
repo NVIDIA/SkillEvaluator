@@ -31,48 +31,64 @@ def _digest(path: Path | None) -> str:
     return load_quality_config_with_provenance(path)[1]["digest"]
 
 
-def test_packaged_rule_is_off() -> None:
+# The packaged word lists, one "|"-separated string per list.
+PACKAGED_LISTS = {
+    "actions": (
+        "retry|re-try|keep trying|keep retrying|try again|reattempt|re-attempt|rerun|re-run|resend|"
+        "resubmit|loop|keep looping|continue|keep going|repeat|keep repeating|poll|keep polling|"
+        "keep checking|keep calling|keep running|iterate|повторяй|повторяйте|повтори|повторите|повторять|"
+        "повторить|продолжай|продолжайте|продолжать|продолжить|пробуй снова|пробуйте снова|"
+        "попробуй снова|попробуйте снова|опрашивай|опрашивайте|опрашивать|重试|重試|重新尝试|重新嘗試|再试|再試|循环|循環|继续|"
+        "繼續|重复|重複|轮询|輪詢"
+    ),
+    "terms": (
+        "until success|until successful|until it succeeds|until it works|until it is successful|"
+        "until it's successful|until you succeed|indefinitely|forever|endlessly|infinitely|ad infinitum|"
+        "without limit|without limits|without a limit|without any limit|with no limit|without a timeout|"
+        "with no timeout|no matter how many times|no matter how long|as many times as needed|"
+        "as many times as necessary|as many times as it takes|as often as needed|as long as it takes|"
+        "an unlimited number of times|unlimited retries|unlimited attempts|infinite retries|до успеха|"
+        "до успешного выполнения|до успешного завершения|пока не получится|пока не удастся|"
+        "пока не сработает|бесконечно|вечно|без ограничений|без ограничения|сколько угодно раз|"
+        "сколько потребуется|неограниченное число раз|неограниченное количество раз|直到成功|直至成功|无限|無限|永远|"
+        "永遠|无休止|無休止|不限次数|不限次數|不限制|没有上限|沒有上限|没有限制|沒有限制"
+    ),
+    "bounds": (
+        "at most|up to|no more than|not more than|maximum|max|times|attempts|attempt|tries|retries|"
+        "timeout|timeouts|time out|times out|timed out|deadline|within|no longer than|budget|limit|"
+        "limits|limited to|exceed|exceeds|exceeded|unless|or until|stop after|stop when|stop once|"
+        "stop if|stop retrying|stop trying|stop polling|give up after|give up when|give up if|"
+        "give up once|abort after|abort when|abort if|fail after|exit after|then stop|then fail|"
+        "then abort|then give up|then exit|then escalate|then return the error|then return an error|"
+        "then report the error|then report the failure|не более|не больше|не дольше|максимум|тайм-аут|"
+        "тайм-аута|таймаут|таймаута|попыток|попытки|раз|раза|лимит|лимита|остановись после|"
+        "остановитесь после|прекрати после|прекратите после|затем остановись|затем остановитесь|"
+        "затем верни ошибку|затем верните ошибку|最多|至多|最大|不超过|不超過|上限|限制|超时|超時|以内|以內|之内|之內|次后|次後|后停止|後停止|"
+        "后放弃|後放棄|停止重试|停止重試"
+    ),
+    "negations": (
+        "do not|not|no|never|don't|doesn't|won't|can't|cannot|shouldn't|mustn't|isn't|aren't|avoid|"
+        "instead of|rather than|refrain from|prohibited|forbidden|can|could|may|might|would|will|"
+        "bad example|bad instruction|bad practice|anti-pattern|antipattern|bad:|wrong:|incorrect:|❌|не|"
+        "никогда|нельзя|запрещено|запрещается|избегай|избегайте|вместо|может|могут|不要|不得|请勿|請勿|切勿|禁止|避免|"
+        "不可|不能|不应|不應|严禁|嚴禁|可能|可以"
+    ),
+}
+
+
+def test_packaged_rule_is_off_and_matches_the_expected_defaults() -> None:
     rule = _packaged_rule()
 
-    assert rule["points"] == 0
-    assert type(rule["points"]) is int
-    assert rule["message"] == "Unbounded retry or loop instruction"
-    assert "retry count" in rule["suggestion"]
-    assert set(rule) == {"points", "message", "suggestion", *LISTS}
-
-
-@pytest.mark.parametrize(
-    ("setting", "expected"),
-    [
-        ("actions", {"retry", "keep trying", "keep retrying", "try again", "loop", "continue", "repeat", "poll"}),
-        (
-            "terms",
-            {
-                "until success",
-                "until successful",
-                "until it works",
-                "until it succeeds",
-                "indefinitely",
-                "forever",
-                "without limit",
-                "as many times as needed",
-            },
+    assert rule == {
+        "points": 0,
+        "message": "Unbounded retry or loop instruction",
+        "suggestion": (
+            "State a retry count, a time budget, or an explicit stop condition, "
+            "such as 'Retry at most 3 times, then return the error'"
         ),
-        ("bounds", {"at most", "up to", "max", "timeout", "stop after", "give up after", "then return the error"}),
-        ("negations", {"do not", "never", "avoid", "don't", "bad instruction"}),
-    ],
-)
-def test_packaged_lists_hold_the_documented_english_wording(setting: str, expected: set[str]) -> None:
-    assert expected <= set(_packaged_rule()[setting])
-
-
-@pytest.mark.parametrize("setting", LISTS)
-def test_packaged_lists_cover_english_russian_and_chinese(setting: str) -> None:
-    entries = _packaged_rule()[setting]
-
-    assert any(entry.isascii() for entry in entries)
-    assert any("Ѐ" <= char <= "ӿ" for entry in entries for char in entry)
-    assert any("一" <= char <= "鿿" for entry in entries for char in entry)
+        **{setting: words.split("|") for setting, words in PACKAGED_LISTS.items()},
+    }
+    assert type(rule["points"]) is int
 
 
 def test_custom_file_that_omits_the_rule_keeps_it_off(tmp_path: Path) -> None:

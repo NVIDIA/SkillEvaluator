@@ -93,8 +93,8 @@ error_handling:
     message: "Unbounded retry or loop instruction"
     suggestion: "State a retry count, a time budget, or an explicit stop condition, such as 'Retry at most 3 times, then return the error'"
     # Imperative forms only, so a description such as "the script retries forever" is not reported.
-    actions: [retry, re-try, "keep trying", "keep retrying", "try again", reattempt, re-attempt, rerun, re-run,
-              resend, resubmit, loop, "keep looping", continue, "keep going", repeat, "keep repeating", poll,
+    actions: [retry, re-try, "keep trying", "keep retrying", "try again", reattempt, rerun, re-run, resend,
+              resubmit, loop, "keep looping", continue, "keep going", repeat, "keep repeating", poll,
               "keep polling", "keep checking", "keep calling", "keep running", iterate,
               повторяй, повторяйте, повтори, повторите, повторять, повторить,
               продолжай, продолжайте, продолжать, продолжить,

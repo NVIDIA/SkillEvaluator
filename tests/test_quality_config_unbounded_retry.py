@@ -34,12 +34,11 @@ def _digest(path: Path | None) -> str:
 # The packaged word lists, one "|"-separated string per list.
 PACKAGED_LISTS = {
     "actions": (
-        "retry|re-try|keep trying|keep retrying|try again|reattempt|re-attempt|rerun|re-run|resend|"
-        "resubmit|loop|keep looping|continue|keep going|repeat|keep repeating|poll|keep polling|"
-        "keep checking|keep calling|keep running|iterate|повторяй|повторяйте|повтори|повторите|повторять|"
-        "повторить|продолжай|продолжайте|продолжать|продолжить|пробуй снова|пробуйте снова|"
-        "попробуй снова|попробуйте снова|опрашивай|опрашивайте|опрашивать|重试|重試|重新尝试|重新嘗試|再试|再試|循环|循環|继续|"
-        "繼續|重复|重複|轮询|輪詢"
+        "retry|re-try|keep trying|keep retrying|try again|reattempt|rerun|re-run|resend|resubmit|loop|"
+        "keep looping|continue|keep going|repeat|keep repeating|poll|keep polling|keep checking|"
+        "keep calling|keep running|iterate|повторяй|повторяйте|повтори|повторите|повторять|повторить|"
+        "продолжай|продолжайте|продолжать|продолжить|пробуй снова|пробуйте снова|попробуй снова|"
+        "попробуйте снова|опрашивай|опрашивайте|опрашивать|重试|重試|重新尝试|重新嘗試|再试|再試|循环|循環|继续|繼續|重复|重複|轮询|輪詢"
     ),
     "terms": (
         "until success|until successful|until it succeeds|until it works|until it is successful|"

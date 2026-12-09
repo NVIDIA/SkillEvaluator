@@ -15,7 +15,7 @@ from unicodedata import category, normalize
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import html_inline
+from markdown_it.rules_inline import backtick, html_inline
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
 
@@ -63,6 +63,18 @@ def _guarded_html_inline(state: StateInline, silent: bool) -> bool:
 
 
 _MARKDOWN_PARSER.inline.ruler.at("html_inline", _guarded_html_inline)
+
+
+def _backtick_with_line_breaks(state: StateInline, silent: bool) -> bool:
+    """Record on each code span how many line breaks its source held: the parser turns them into spaces."""
+    start, pushed = state.pos, len(state.tokens)
+    matched = backtick(state, silent)
+    if matched and len(state.tokens) > pushed and state.tokens[-1].type == "code_inline":
+        state.tokens[-1].meta["line_breaks"] = state.src.count("\n", start, state.pos)
+    return matched
+
+
+_MARKDOWN_PARSER.inline.ruler.at("backticks", _backtick_with_line_breaks)
 
 
 def normalized_local_path(href: str, *, allow_directory: bool = False, reject_anchors: bool = False) -> str | None:
@@ -346,31 +358,8 @@ class MarkdownProse(NamedTuple):
     """One id for each list item the paragraph is inside, outermost first."""
 
 
-def _code_span_line_breaks(source: str, start: int, span: Token) -> tuple[int, int | None]:
-    """Return the line breaks inside a code span and the offset after it in the paragraph source.
-
-    The parser replaces a line break inside a code span with a space, so the span is found
-    again in the source, trying each run of backticks of the span's length as its opening.
-    When it cannot be found, no line break is counted and the offset is ``None``.
-    """
-    fence = re.escape(span.markup)
-    pattern = re.compile(rf"(?<!`){fence}(?!`)(.*?)(?<!`){fence}(?!`)", re.DOTALL)
-    match = pattern.search(source, start)
-    while match is not None:
-        code = match.group(1).replace("\n", " ")
-        if code.strip(" ") and code[0] == " " == code[-1]:
-            code = code[1:-1]
-        if code == span.content:
-            return match.group(1).count("\n"), match.end()
-        match = pattern.search(source, match.start() + len(span.markup))
-    return 0, None
-
-
 def _prose_text(inline: Token) -> str:
     """Join a paragraph's text, leaving out code spans, HTML tags and images."""
-    # Line breaks inside code spans are looked up only in a paragraph of several lines, and
-    # no further once a span is not found, so the paragraph source is not rescanned per span.
-    source_offset: int | None = 0 if "\n" in inline.content else None
     parts: list[str] = []
     for child in inline.children or []:
         if child.type == "text":
@@ -378,10 +367,7 @@ def _prose_text(inline: Token) -> str:
         elif child.type in {"softbreak", "hardbreak"}:
             parts.append("\n")
         elif child.type == "code_inline":
-            line_breaks = 0
-            if source_offset is not None:
-                line_breaks, source_offset = _code_span_line_breaks(inline.content, source_offset, child)
-            parts.append(" " + "\n" * line_breaks)
+            parts.append(" " + "\n" * child.meta.get("line_breaks", 0))
         elif child.type in {"html_inline", "image"}:
             parts.append(" " + "\n" * child.content.count("\n"))
         elif child.type == "link_open":

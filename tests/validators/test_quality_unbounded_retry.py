@@ -293,6 +293,11 @@ def test_unbounded_instructions_are_found(markdown: str, expected: list[tuple[in
             id="line-break-inside-a-code-span",
         ),
         pytest.param(
+            "Keep \\``first\nsecond` here, then\nretry until success.",
+            [(3, "retry until success")],
+            id="line-break-inside-a-code-span-after-an-escaped-backtick",
+        ),
+        pytest.param(
             "Open <a\nhref='https://example.com/x'>the page</a>, then\nretry until success.",
             [(3, "retry until success")],
             id="line-break-inside-an-html-tag",
@@ -591,6 +596,39 @@ def test_long_repetitive_text_is_read_in_bounded_time(markdown: str) -> None:
 )
 def test_russian_and_chinese_instructions(markdown: str, expected: list[str]) -> None:
     assert [text for _line, text in _found(markdown)] == expected
+
+
+def _language(entry: str) -> str:
+    if any("\u4e00" <= char <= "\u9fff" for char in entry):
+        return "chinese"
+    return "russian" if any("\u0400" <= char <= "\u04ff" for char in entry) else "english"
+
+
+@pytest.mark.parametrize(
+    ("language", "plain", "negated", "bounded"),
+    [
+        ("english", "{action} the request {term}.", "{negation} {action} the request {term}.", "{plain} {bound} 3."),
+        ("russian", "{action} запрос {term}.", "{negation} {action} запрос {term}.", "{plain} {bound} 3."),
+        ("chinese", "{action}{term}。", "{negation}{action}{term}。", "{plain}{bound}3。"),
+    ],
+)
+def test_every_packaged_entry_takes_effect(language: str, plain: str, negated: str, bounded: str) -> None:
+    """No packaged word is dead: each action and term is reported, and each negation and bound prevents it."""
+    rule = load_quality_config()["error_handling"]["unbounded_retry"]
+    actions, terms, bounds, negations = (
+        [entry for entry in rule[setting] if _language(entry) == language]
+        for setting in ("actions", "terms", "bounds", "negations")
+    )
+    assert actions and terms and bounds and negations
+
+    for action in actions:
+        for term in terms:
+            assert _found(plain.format(action=action, term=term)), (action, term)
+    for negation in negations:
+        assert not _found(negated.format(negation=negation, action=actions[0], term=terms[0])), negation
+    for bound in bounds:
+        sentence = plain.format(action=actions[0], term=terms[0])
+        assert not _found(bounded.format(plain=sentence, bound=bound)), bound
 
 
 # ---------------------------------------------------------------------------

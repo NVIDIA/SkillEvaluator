@@ -64,6 +64,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The skill schema check runs its remaining checks, such as the body heading
+  and folder structure, when a `--policy` lowers its frontmatter findings to a
+  severity that does not block. Before, any frontmatter finding stopped them,
+  so the skill passed without those checks.
 - The Tier 3 verifier retries a judge reply that is cut off on its HTTP
   providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
   connection closes before the declared length or the chunked body is complete,

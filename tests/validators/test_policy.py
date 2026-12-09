@@ -21,6 +21,7 @@ from skillevaluator.validators.policy import (
     load_profile,
     resolve_policy,
 )
+from skillevaluator.validators.schema import SchemaValidator
 
 
 @pytest.mark.parametrize("name", ["default", "external"])
@@ -218,6 +219,21 @@ def test_policy_digest_excludes_source_path() -> None:
     second = ValidationPolicy(profile="external", source=Path("/tmp/two.yaml"))
 
     assert first.digest == second.digest
+
+
+def test_override_that_lowers_a_frontmatter_finding_runs_the_later_schema_checks(tmp_path: Path) -> None:
+    """The frontmatter gate follows the policy, so a skill whose frontmatter finding it lowers is still checked."""
+    skill = tmp_path / "my-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: my--skill\ndescription: Use when testing.\n---\n\nNo heading.\n", encoding="utf-8"
+    )
+    policy = ValidationPolicy(severity_overrides={"SCHEMA.frontmatter_field": Severity.LOW})
+
+    (result,) = apply_policy([SchemaValidator(policy=policy).validate(skill)], policy)
+
+    assert [finding.check_name for finding in result.findings if finding.is_blocking] == ["body_heading"]
+    assert not result.passed
 
 
 @pytest.mark.parametrize("incomplete", [True, False])

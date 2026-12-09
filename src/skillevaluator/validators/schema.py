@@ -411,10 +411,14 @@ class SchemaValidator(ValidatorBase):
                 )
             )
 
-        # Frontmatter validation is prerequisite for other checks
+        # Frontmatter validation is prerequisite for other checks. The policy sets
+        # final severities, so only a frontmatter finding that blocks under it stops them.
         frontmatter_result = self._validate_frontmatter(skill_md)
         result.merge(frontmatter_result)
-        if not frontmatter_result.passed:
+        if any(
+            self.policy.severity_for(finding.category, finding.check_name, finding.severity).is_error()
+            for finding in frontmatter_result.findings
+        ):
             return result
 
         # Run remaining validations

@@ -3057,7 +3057,7 @@
                 <summary>Pass@{{ t3_max_attempts }} (supporting reliability)</summary>
                 <div class="t3-details-body">
                 <p style="color:var(--text-secondary);font-size:0.85rem;margin:0 0 0.75rem;">
-                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ "%.2f" | format(t3_attempt_policy.pass_threshold) }}{% else %}the configured Overall threshold{% endif %}. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
+                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ "%.2f" | format(t3_attempt_policy.pass_threshold) }}{% else %}the configured Overall threshold{% endif %} if any scored goal and security checks also pass. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
                 </p>
                 <div class="table-scroll" tabindex="0" role="region" aria-label="Pass at K summary table">
                 {% macro t3_attempts_passed(branch) %}

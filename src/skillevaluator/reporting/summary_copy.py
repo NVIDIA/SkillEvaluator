@@ -82,6 +82,7 @@ def pass_at_k_summary(pass_at_k: object, attempt_policy: object = None) -> str |
 
     return reword(
         f"Pass@{k} (supporting reliability: share of cases with a passing attempt, "
-        f"attempt passes at {threshold_text}): with skill {with_rate_text}, "
-        f"without skill {without_rate_text}; Pass-rate difference {delta_text}.{shared_clause}"
+        f"attempt passes at {threshold_text} if any scored goal and security checks also pass): "
+        f"with skill {with_rate_text}, without skill {without_rate_text}; "
+        f"Pass-rate difference {delta_text}.{shared_clause}"
     )

@@ -136,6 +136,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The Pass@k line in the terminal summary and the HTML report now states the
+  whole rule for a passing attempt: an attempt passes at the Overall threshold
+  only if any scored goal and security checks also pass. It previously named
+  only the Overall threshold, so attempts above it that missed their goal looked
+  miscounted.
+
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

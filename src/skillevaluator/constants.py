@@ -184,11 +184,19 @@ SCANNABLE_EXTENSIONS = {".py", ".sh", ".yaml", ".yml", ".json", ".md", ".mdc", "
 # Source languages whose line comments start with "//" and not "#".
 SLASH_COMMENT_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx"})
 
-# File extensions the PII scan reads: the ones above, those source languages and Ruby.
-PII_SCANNABLE_EXTENSIONS = frozenset(SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"})
+# Delimited data files the PII scan reads, with each file's field delimiter.
+PII_DELIMITED_EXTENSIONS = {".csv": ",", ".tsv": "\t"}
 
-# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment.
-LINE_COMMENT_PREFIXES = {".rb": ("#",), **dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",))}
+# File extensions the PII scan reads: the ones above, those source languages, Ruby and the delimited data files.
+PII_SCANNABLE_EXTENSIONS = frozenset(
+    SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"} | PII_DELIMITED_EXTENSIONS.keys()
+)
+
+# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment, and
+# a delimited data file has no comments: a row can start with "#".
+LINE_COMMENT_PREFIXES = (
+    {".rb": ("#",)} | dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",)) | dict.fromkeys(PII_DELIMITED_EXTENSIONS, ())
+)
 
 # Directories to skip at any depth during Tier 1 file-tree walks (scan artifact roots, version snapshots, build caches).
 SCAN_EXCLUDED_DIRS = frozenset(

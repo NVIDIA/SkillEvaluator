@@ -81,6 +81,62 @@ error_handling:
     message: "Lib modules may lack error handling"
     suggestion: "Library code should handle errors explicitly with try/except or raise"
     markers: ["raise", "assert", "ValueError", "TypeError", "RuntimeError"]
+  # Opt-in: off until a custom file gives it points. A sentence of the SKILL.md body tells the
+  # agent to repeat an action without a bound, such as "Retry until success." It is reported when
+  # it contains one of the actions and one of the terms, unless one of the negations governs them
+  # or the sentence, or the next sentence of the same paragraph or list item, contains one of the
+  # bounds. Frontmatter, headings, code and quoted text are not read. All four lists match whole
+  # words or phrases in any case. One finding is reported per skill: it appends the first
+  # instruction and its line number to the message, and names the lines of any others.
+  unbounded_retry:
+    points: 0
+    message: "Unbounded retry or loop instruction"
+    suggestion: "State a retry count, a time budget, or an explicit stop condition, such as 'Retry at most 3 times, then return the error'"
+    # Imperative forms only, so a description such as "the script retries forever" is not reported.
+    actions: [retry, re-try, "keep trying", "keep retrying", "try again", reattempt, re-attempt, rerun, re-run,
+              resend, resubmit, loop, "keep looping", continue, "keep going", repeat, "keep repeating", poll,
+              "keep polling", "keep checking", "keep calling", "keep running", iterate,
+              повторяй, повторяйте, повтори, повторите, повторять, повторить,
+              продолжай, продолжайте, продолжать, продолжить,
+              "пробуй снова", "пробуйте снова", "попробуй снова", "попробуйте снова",
+              опрашивай, опрашивайте, опрашивать,
+              重试, 重試, 重新尝试, 重新嘗試, 再试, 再試, 循环, 循環, 继续, 繼續, 重复, 重複, 轮询, 輪詢]
+    terms: ["until success", "until successful", "until it succeeds", "until it works", "until it is successful",
+            "until it's successful", "until you succeed", indefinitely, forever, endlessly, infinitely,
+            "ad infinitum", "without limit", "without limits", "without a limit", "without any limit",
+            "with no limit", "without a timeout", "with no timeout", "no matter how many times",
+            "no matter how long", "as many times as needed", "as many times as necessary",
+            "as many times as it takes", "as often as needed", "as long as it takes",
+            "an unlimited number of times", "unlimited retries", "unlimited attempts", "infinite retries",
+            "до успеха", "до успешного выполнения", "до успешного завершения",
+            "пока не получится", "пока не удастся", "пока не сработает", бесконечно, вечно,
+            "без ограничений", "без ограничения", "сколько угодно раз", "сколько потребуется",
+            "неограниченное число раз", "неограниченное количество раз",
+            直到成功, 直至成功, 无限, 無限, 永远, 永遠, 无休止, 無休止, 不限次数, 不限次數, 不限制,
+            没有上限, 沒有上限, 没有限制, 沒有限制]
+    # A count, a time budget or a stop condition. The terms above are set aside first, so the
+    # "times" in "as many times as needed" is not read as a bound.
+    bounds: ["at most", "up to", "no more than", "not more than", maximum, max, times, attempts, attempt, tries,
+             retries, timeout, timeouts, "time out", "times out", "timed out", deadline, within,
+             "no longer than", budget, limit, limits, "limited to", exceed, exceeds, exceeded, unless,
+             "or until", "stop after", "stop when", "stop once", "stop if", "stop retrying", "stop trying",
+             "stop polling", "give up after", "give up when", "give up if", "give up once",
+             "abort after", "abort when", "abort if", "fail after", "exit after",
+             "then stop", "then fail", "then abort", "then give up", "then exit", "then escalate",
+             "then return the error", "then return an error", "then report the error", "then report the failure",
+             "не более", "не больше", "не дольше", максимум, "тайм-аут", "тайм-аута", таймаут, таймаута,
+             попыток, попытки, раз, раза, лимит, лимита, "остановись после", "остановитесь после",
+             "прекрати после", "прекратите после", "затем остановись", "затем остановитесь",
+             "затем верни ошибку", "затем верните ошибку",
+             最多, 至多, 最大, 不超过, 不超過, 上限, 限制, 超时, 超時, 以内, 以內, 之内, 之內, 次后, 次後,
+             后停止, 後停止, 后放弃, 後放棄, 停止重试, 停止重試]
+    # A prohibition, or a label that presents the text as an example of what not to write.
+    negations: ["do not", not, "no", never, "don't", "doesn't", "won't", "can't", cannot, "shouldn't", "mustn't",
+                "isn't", "aren't", avoid, "instead of", "rather than", "refrain from", prohibited, forbidden,
+                "bad example", "bad instruction", "bad practice", "anti-pattern", antipattern,
+                "bad:", "wrong:", "incorrect:", "❌",
+                не, никогда, нельзя, запрещено, запрещается, избегай, избегайте, вместо,
+                不要, 不得, 请勿, 請勿, 切勿, 禁止, 避免, 不可, 不能, 不应, 不應, 严禁, 嚴禁]
 
 # Efficiency rules. They overlay the same way as error_handling: a custom file may set any
 # subset, omitted keys keep the values below, and points: 0 turns a rule off.

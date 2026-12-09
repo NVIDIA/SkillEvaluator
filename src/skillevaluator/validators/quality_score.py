@@ -42,9 +42,11 @@ from skillevaluator.models.skill import XML_TAG_RE
 from skillevaluator.quality_config import (
     CodeErrorHandlingRule,
     TermsRule,
+    UnboundedRetryRule,
     load_quality_config,
     load_quality_config_with_provenance,
 )
+from skillevaluator.utils.redaction import redact_printable_text
 from skillevaluator.utils.structured_data import (
     StructuredDataError,
     StructuredDataLimitError,
@@ -53,6 +55,7 @@ from skillevaluator.utils.structured_data import (
 from skillevaluator.validators.base import ValidatorBase
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 from skillevaluator.validators.markdown import markdown_atx_sections, markdown_has_list, markdown_link_targets
+from skillevaluator.validators.unbounded_retry import UnboundedRetryPatterns, find_unbounded_retries
 
 logger = get_logger(__name__)
 
@@ -98,6 +101,10 @@ _ARGUMENT_CHOICE_RE = re.compile(r"\S+|\"[^\"]*\"|'[^']*'")
 # or ``>=`` before a number after a space or bracket (``<n> > 0``, ``<count> (>0)``).
 _ARGUMENT_ARROW_OR_COMPARISON_RE = re.compile(r"(?<!\S)(?:->|=>|>=)(?!\S)|(?<![^\s(\[])>=? ?\d+(?:\.\d+)?(?![^\s)\],])")
 _URL_EDGE_C0_OR_SPACE_RE = re.compile(r"^[\x00-\x20]+|[\x00-\x20]+$")
+# The unbounded-retry finding quotes the instruction it found, cut to this many characters,
+# and names at most this many further lines.
+_UNBOUNDED_RETRY_EXCERPT_CHARS = 80
+_UNBOUNDED_RETRY_MAX_OTHER_LINES = 3
 
 
 def _is_argument_placeholder(body: str) -> bool:
@@ -214,6 +221,11 @@ def _contains_any_term(text: str, terms: Iterable[str], *, flexible_spacing: boo
     if not patterns:
         return False
     return re.search("|".join(patterns), normalize("NFC", text), re.IGNORECASE) is not None
+
+
+def _terms_regex(terms: Iterable[str]) -> re.Pattern[str]:
+    """Compile a word list into one pattern that matches any of its terms (whole word or phrase, any case)."""
+    return re.compile("|".join(_term_pattern(normalize("NFC", term)) for term in terms if term.strip()), re.IGNORECASE)
 
 
 def _contains_canonical_heading(content: str, headings: list[str]) -> bool:
@@ -528,6 +540,7 @@ class QualityScoreValidator(ValidatorBase):
                     check_name=f"quality_{qi.dimension}",
                     message=qi.message,
                     file_path=str(manifest),
+                    line_number=qi.line_number,
                     suggestion=qi.suggestion,
                     metadata={"dimension": qi.dimension, "deduction": qi.deduction},
                 )
@@ -879,6 +892,36 @@ class QualityScoreValidator(ValidatorBase):
             accepted_headings = [expected["heading"], *expected["alternatives"]]
             if not _contains_canonical_heading(content, accepted_headings):
                 dim.deduct(expected["points"], "info", expected["message"], expected["suggestion"])
+
+        self._check_unbounded_retry(dim, content, error_handling["unbounded_retry"])
+
+    @staticmethod
+    def _check_unbounded_retry(dim, content: str, rule: UnboundedRetryRule) -> None:
+        """Report instructions that repeat an action without a bound; points 0 turns the rule off.
+
+        The rule is advisory: one ``info`` finding per skill, however many instructions it
+        finds. The message quotes the first one and names the lines of the others.
+        """
+        if not rule["points"]:
+            return
+        patterns = UnboundedRetryPatterns(
+            *(_terms_regex(rule[setting]) for setting in ("actions", "terms", "bounds", "negations"))
+        )
+        found = find_unbounded_retries(content, patterns)
+        if not found:
+            return
+        first = found[0]
+        excerpt = redact_printable_text(
+            first.text, max_len=_UNBOUNDED_RETRY_EXCERPT_CHARS, max_input_chars=_UNBOUNDED_RETRY_EXCERPT_CHARS * 4
+        )
+        message = f'{rule["message"]}: "{excerpt}" on line {first.line}'
+        other_lines = sorted({instruction.line for instruction in found} - {first.line})
+        if other_lines:
+            shown = ", ".join(str(line) for line in other_lines[:_UNBOUNDED_RETRY_MAX_OTHER_LINES])
+            more = len(other_lines) - _UNBOUNDED_RETRY_MAX_OTHER_LINES
+            message += f" (also {'line' if len(other_lines) == 1 else 'lines'} {shown}"
+            message += f" and {more} more)" if more > 0 else ")"
+        dim.deduct(rule["points"], "info", message, rule["suggestion"], line_number=first.line)
 
     @staticmethod
     def _deduct_if_any_term(dim, text: str, rule: TermsRule, severity: str, *, flexible_spacing: bool = True) -> None:

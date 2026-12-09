@@ -10,6 +10,7 @@ from html import escape
 from html.parser import HTMLParser
 from inspect import signature
 from pathlib import PureWindowsPath
+from typing import NamedTuple
 from unicodedata import category, normalize
 from urllib.parse import unquote, urlsplit
 
@@ -330,6 +331,82 @@ def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[s
 def markdown_has_list(content: str) -> bool:
     """Return whether Markdown contains an ordered or unordered list."""
     return any(token.type in {"bullet_list_open", "ordered_list_open"} for token in _MARKDOWN_PARSER.parse(content))
+
+
+class MarkdownProse(NamedTuple):
+    """The prose of one paragraph, as :func:`markdown_prose` returns it."""
+
+    text: str
+    """The paragraph's text with each code span, HTML tag and image replaced by a space.
+    It holds one line break for every line break in the source, so counting them up to
+    an offset gives the line of that offset."""
+    line: int
+    """The 1-based line of the file on which the paragraph starts."""
+    list_items: tuple[int, ...]
+    """One id for each list item the paragraph is inside, outermost first."""
+
+
+def _code_span_line_breaks(source: str, start: int, span: Token) -> tuple[int, int]:
+    """Return the line breaks inside a code span and the offset after it in the paragraph source.
+
+    The parser replaces a line break inside a code span with a space, so the span is found
+    again in the source. When it cannot be found, no line break is counted.
+    """
+    fence = re.escape(span.markup)
+    for match in re.compile(rf"(?<!`){fence}(?!`)(.*?)(?<!`){fence}(?!`)", re.DOTALL).finditer(source, start):
+        code = match.group(1).replace("\n", " ")
+        if code.strip(" ") and code[0] == " " == code[-1]:
+            code = code[1:-1]
+        if code == span.content:
+            return match.group(1).count("\n"), match.end()
+    return 0, start
+
+
+def _prose_text(inline: Token) -> str:
+    """Join a paragraph's text, leaving out code spans, HTML tags and images."""
+    multiline = "\n" in inline.content
+    parts: list[str] = []
+    source_offset = 0
+    for child in inline.children or []:
+        if child.type == "text":
+            parts.append(child.content)
+        elif child.type in {"softbreak", "hardbreak"}:
+            parts.append("\n")
+        elif child.type == "code_inline":
+            line_breaks = 0
+            if multiline:
+                line_breaks, source_offset = _code_span_line_breaks(inline.content, source_offset, child)
+            parts.append(" " + "\n" * line_breaks)
+        elif child.type in {"html_inline", "image"}:
+            parts.append(" " + "\n" * child.content.count("\n"))
+        elif child.type == "link_open":
+            parts.append("\n" * str(child.attrGet("title") or "").count("\n"))
+    return "".join(parts)
+
+
+def markdown_prose(content: str) -> list[MarkdownProse]:
+    """Return the prose paragraphs of a Markdown document in document order.
+
+    Frontmatter, headings, fenced and indented code blocks and HTML blocks are left out.
+    A paragraph inside a list item or a block quote is returned like any other.
+    """
+    first_line = 1
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    if frontmatter := FRONTMATTER_PATTERN.match(content):
+        first_line += content.count("\n", 0, frontmatter.start(2))
+        content = frontmatter.group(2)
+
+    prose: list[MarkdownProse] = []
+    list_items: list[int] = []
+    tokens = _MARKDOWN_PARSER.parse(content)
+    for index, token in enumerate(tokens):
+        if token.type == "list_item_open":
+            list_items.append(index)
+        elif token.type == "list_item_close":
+            list_items.pop()
+        elif token.type == "inline" and token.map and tokens[index - 1].type == "paragraph_open":
+            prose.append(MarkdownProse(_prose_text(token), first_line + token.map[0], tuple(list_items)))
+    return prose
 
 
 def markdown_link_targets(content: str, *, include_images: bool = False) -> list[str]:

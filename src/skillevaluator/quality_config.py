@@ -61,12 +61,29 @@ class CodeErrorHandlingRule(TypedDict):
     markers: list[str]
 
 
+class UnboundedRetryRule(TypedDict):
+    """Deduction when an instruction repeats an action without a bound; packaged with points 0 (off).
+
+    A sentence is reported when it holds an action and an unbounded term, no negation governs
+    them, and neither it nor the next sentence holds a bound (all whole words or phrases, any case).
+    """
+
+    points: int | float
+    message: str
+    suggestion: str
+    actions: list[str]
+    terms: list[str]
+    bounds: list[str]
+    negations: list[str]
+
+
 class ErrorHandlingConfig(TypedDict):
     """Reliability error-handling rules; a rule with points 0 is skipped."""
 
     mentioned: MentionedRule
     scripts: CodeErrorHandlingRule
     lib: CodeErrorHandlingRule
+    unbounded_retry: UnboundedRetryRule
 
 
 class TokenBudgetRule(TypedDict):
@@ -333,6 +350,12 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         "mentioned": _TERMS,
         "scripts": _MARKERS,
         "lib": _MARKERS,
+        "unbounded_retry": {
+            **_TERMS,
+            "actions": partial(_validate_entries, matching="regex"),
+            "bounds": partial(_validate_entries, matching="regex"),
+            "negations": partial(_validate_entries, matching="regex"),
+        },
     },
     "efficiency": {
         "token_budget": {"max_tokens": _validate_positive_int},

@@ -17,12 +17,17 @@ _UNSET = object()
 
 
 def _decode_body(raw: bytes, headers) -> str:
-    """Decode a response body with the charset its Content-Type declares, else UTF-8."""
-    charset = headers.get_content_charset() if headers is not None else None
+    """Decode a response body as UTF-8, or with its declared charset when it is not valid UTF-8."""
     try:
-        return raw.decode(charset or "utf-8")
-    except LookupError:
         return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        charset = headers.get_content_charset() if headers is not None else None
+        if charset:
+            try:
+                return raw.decode(charset)
+            except (LookupError, ValueError):  # ValueError covers UnicodeError and a NUL in the name
+                pass
+        raise
 
 
 def make_request(

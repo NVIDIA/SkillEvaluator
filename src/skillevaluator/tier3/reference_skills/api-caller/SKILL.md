@@ -102,7 +102,7 @@ python scripts/call_api.py --spec "https://api.example.com/openapi.json" --opera
 ## Notes
 
 - For APIs requiring authentication, pass API keys via `--headers`
-- The skill automatically parses JSON responses. Response bodies are decoded with the charset their `Content-Type` declares, UTF-8 otherwise
+- The skill automatically parses JSON responses. `call_api.py` decodes response bodies as UTF-8 and, when a body is not valid UTF-8, with the charset its `Content-Type` declares. `parse_openapi.py` reads specs as UTF-8 only
 - Timeout is 30 seconds by default
 - OpenAPI 3 `servers` are resolved from the operation, then the path item, then the document, falling back to the spec URL origin; relative server URLs are resolved against the final spec URL after redirects. Swagger 2.0 specs use `schemes`, `host` and `basePath`, defaulting to the spec URL's scheme and host and `/`. Missing path parameters are reported as an input error before any request.
 - For complex API workflows, consider using `code-generator` skill instead

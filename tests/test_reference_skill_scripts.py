@@ -240,8 +240,21 @@ def test_call_api_preserves_explicit_falsey_json_bodies(
         ("application/json; charset=utf-16", '{"name": "caf\u00e9"}'.encode("utf-16"), {"name": "caf\u00e9"}),
         ("text/plain", "caf\u00e9".encode(), "caf\u00e9"),
         ("text/plain; charset=x-unknown", "caf\u00e9".encode(), "caf\u00e9"),
+        ("application/json; charset=us-ascii", '{"name": "caf\u00e9"}'.encode(), {"name": "caf\u00e9"}),
+        ("application/json; charset=ISO-8859-1", '{"name": "caf\u00e9"}'.encode(), {"name": "caf\u00e9"}),
+        ("text/plain; charset=undefined", "caf\u00e9".encode(), "caf\u00e9"),
+        ("application/json; charset=utf-7", b'{"expr": "1+1-0"}', {"expr": "1+1-0"}),
     ],
-    ids=["latin-1", "utf-16-json", "no-charset", "unknown-charset"],
+    ids=[
+        "latin-1",
+        "utf-16-json",
+        "no-charset",
+        "unknown-charset",
+        "utf-8-labelled-us-ascii",
+        "utf-8-labelled-latin-1",
+        "utf-8-labelled-undefined",
+        "ascii-labelled-utf-7",
+    ],
 )
 @pytest.mark.parametrize("status", [200, 404])
 def test_call_api_decodes_bodies_with_their_declared_charset(

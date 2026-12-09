@@ -47,6 +47,7 @@ from skillevaluator.reporting.run_status import Status, resolve_run_status, resu
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
 from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.version_comparison import version_comparison_lines
 
@@ -366,6 +367,12 @@ class MarkdownReporter(ReporterBase):
             lines.append("")
             if ae.get("baseline"):
                 lines.append(baseline_description(ae["baseline"]))
+                lines.append("")
+            selection = ae.get("case_selection") or (
+                ae["summary"].get("case_selection") if isinstance(ae.get("summary"), dict) else None
+            )
+            if selection_line := partial_case_selection_line(selection):
+                lines.append(html.escape(" ".join(_markdown_safe_characters(selection_line).split()), quote=False))
                 lines.append("")
             if comparison := ae.get("prior_version_comparison"):
                 lines.extend(html.escape(line) for line in version_comparison_lines(comparison))

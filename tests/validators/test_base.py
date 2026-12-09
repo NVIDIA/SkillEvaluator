@@ -333,17 +333,18 @@ class TestValidatorBase:
         assert any("skill-b" in m for m in result.messages)
 
     @pytest.mark.parametrize(
-        ("check_name", "continue_on_failure", "visited"),
+        ("check_name", "continue_on_failure", "critical_member", "visited"),
         [
-            ("configuration", False, ["skill-a"]),
+            ("configuration", False, "skill-a", ["skill-a"]),
             # No scope: the command, such as pii-scan, has no --continue-on-failure to suggest.
-            ("configuration", None, ["skill-a"]),
-            ("configuration", True, ["skill-a", "skill-b"]),
-            ("per-skill", False, ["skill-a", "skill-b"]),
+            ("configuration", None, "skill-a", ["skill-a"]),
+            ("configuration", False, "skill-b", ["skill-a", "skill-b"]),
+            ("configuration", True, "skill-a", ["skill-a", "skill-b"]),
+            ("per-skill", False, "skill-a", ["skill-a", "skill-b"]),
         ],
     )
     def test_validate_folder_or_skill_stops_at_a_critical_unless_its_check_is_exempt(
-        self, tmp_path, check_name, continue_on_failure, visited
+        self, tmp_path, check_name, continue_on_failure, critical_member, visited
     ):
         """A CRITICAL stops the walk, except for checks in _FAIL_FAST_EXEMPT_CHECKS."""
         root = tmp_path / "skills"
@@ -355,15 +356,16 @@ class TestValidatorBase:
         def validate_single(path):
             seen.append(path.name)
             result = ValidationResult()
-            result.add_structured_finding(
-                Finding(
-                    category="SECURITY",
-                    severity=Severity.CRITICAL,
-                    check_name=check_name,
-                    message="Critical",
-                    file_path="SKILL.md",
+            if path.name == critical_member:
+                result.add_structured_finding(
+                    Finding(
+                        category="SECURITY",
+                        severity=Severity.CRITICAL,
+                        check_name=check_name,
+                        message="Critical",
+                        file_path="SKILL.md",
+                    )
                 )
-            )
             return result
 
         class PerSkillValidator(ConcreteValidator):
@@ -464,8 +466,8 @@ class TestValidatorBase:
 
         result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
 
-        # A carried advisory also records its skill's folder under the scanned one; a failing skill's findings do not.
-        expected = [("[a-neighbor] SKILL.md", None, Severity.MEDIUM)] * failing_neighbor
+        # A finding records its skill's folder under the scanned root, even when its skill failed.
+        expected = [("[a-neighbor] SKILL.md", "a-neighbor", Severity.MEDIUM)] * failing_neighbor
         expected += [("[skill-a] SKILL.md", "group/skill-a", Severity.MEDIUM)]
         expected += [("[skill-a] notes.md", "group/skill-a", Severity.LOW)]
         assert [(f.file_path, f.metadata.get("collection_skill_path"), f.severity) for f in result.findings] == expected

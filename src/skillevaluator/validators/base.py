@@ -572,6 +572,7 @@ class ValidatorBase(ABC):
         for index, skill_dir in enumerate(skill_dirs):
             skill_result = single_skill_validator(skill_dir)
             skill_name = labels[skill_dir]
+            skill_rel = skill_dir.relative_to(skill_path).as_posix()
 
             if skill_result.passed:
                 result.summary.files_scanned += skill_result.summary.files_scanned
@@ -609,10 +610,9 @@ class ValidatorBase(ABC):
                 # Advisories of a passing skill stay in the folder report,
                 # named after the skill and located by its path under the
                 # folder. Its successes are summarized above.
-                skill_rel = skill_dir.relative_to(skill_path).as_posix()
                 result.merge_advisories_with_prefix(skill_result, skill_name, skill_rel)
             else:
-                result.merge_with_prefix(skill_result, skill_name)
+                result.merge_with_prefix(skill_result, skill_name, skill_path=skill_rel)
 
             # Fail fast on CRITICAL findings (e.g., missing API keys). These are
             # typically configuration errors that affect all skills, so by
@@ -623,20 +623,20 @@ class ValidatorBase(ABC):
                 for f in skill_result.findings
                 if f.severity == Severity.CRITICAL and f.check_name not in self._FAIL_FAST_EXEMPT_CHECKS
             ]
-            if critical_findings and not _CONTINUE_ON_FAILURE.get():
+            if critical_findings and index + 1 < len(skill_dirs) and not _CONTINUE_ON_FAILURE.get():
                 # The stop reads severities before a policy or LLM verification
                 # changes them. The skills it leaves unchecked make the scan
                 # incomplete, which still fails the result when that finding is
                 # later lowered, and the error that names them is kept.
-                if unchecked := [labels[later] for later in skill_dirs[index + 1 :]]:
-                    result.mark_scan_incomplete("catalog traversal")
-                    shown = ", ".join(unchecked[:5]) + (f" and {len(unchecked) - 5} more" if len(unchecked) > 5 else "")
-                    offers_flag = _CONTINUE_ON_FAILURE.get() is False
-                    hint = " Use --continue-on-failure to check every skill." if offers_flag else ""
-                    result.add_error(
-                        f"Stopped at a finding the check raised as CRITICAL in {skill_name}; "
-                        f"{len(unchecked)} more skill(s) not checked: {shown}.{hint}"
-                    )
+                result.mark_scan_incomplete("catalog traversal")
+                unchecked = [labels[later] for later in skill_dirs[index + 1 :]]
+                shown = ", ".join(unchecked[:5]) + (f" and {len(unchecked) - 5} more" if len(unchecked) > 5 else "")
+                offers_flag = _CONTINUE_ON_FAILURE.get() is False
+                hint = " Use --continue-on-failure to check every skill." if offers_flag else ""
+                result.add_error(
+                    f"Stopped at a finding the check raised as CRITICAL in {skill_name}; "
+                    f"{len(unchecked)} more skill(s) not checked: {shown}.{hint}"
+                )
                 return result
 
         return result

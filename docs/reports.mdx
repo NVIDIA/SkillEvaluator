@@ -954,83 +954,9 @@ completed run directly:
   evidence is incomplete is reported as an evaluation error with no score,
   which also leaves the trial's `overall_score` null; see
   [evidence budgets](/skills/skillevaluator/tier3-grading#evidence-budgets).
-  Besides common credential shapes, the exact value of a run credential is
-  masked in the files under `trials/<trial>/` (including the judge text in
-  `reward.json` and the error text in `failure.json`), in each arm's
-  `summary.json` and in the run's `result.json` (its `execution_errors`
-  included, which list the launch errors of a failed Harbor job or agent runtime
-  preflight and of a failed NeMo Gym run or rollout), and so in the reports
-  built from them. A run credential has eight or more characters and is the
-  provider's API key; the value of a variable named in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as your shell exports it or as a
-  `harbor.runtime_env` entry of that name holds it (the entry's whole value, so
-  the bare value of a variable that it wraps in more text, as in
-  `Bearer ${CORP_VALUE}`, is masked only when that variable is named too; the
-  names stay readable in these files); or, from a variable passed to Harbor, the value of one whose name contains
-  `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
-  nothing may replace `_`; any case) or `token` not followed by `s`, or the
-  user, the password, the `user:password` pair or all of a URL with credentials
-  that a value holds.
-
-  A variable is passed to Harbor when it is a `harbor.runtime_env` entry,
-  carries the provider's credentials, or is a host variable that Harbor takes
-  in every mode, such as the proxy variables, or that its environment mode
-  takes, such as `DOCKER_AUTH_CONFIG` in Docker mode. A credential that your shell exports without passing it
-  to Harbor, such as `GITHUB_TOKEN`, is not masked unless it is named in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
-
-  A NeMo Gym run masks the same files by the same rule, with the variables
-  that Gym receives in place of those passed to Harbor: the judge's and the
-  policy's credentials, the `harbor.runtime_env` entries and the host variables
-  Gym takes (listed under Credentials and environment in
-  [NeMo Gym integration](/skills/skillevaluator/nemo-gym)).
-  A credential that your shell exports without passing it to Gym is not masked
-  unless it is named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`. Where the Gym
-  runner writes text itself it masks those values, and also every other
-  `harbor.runtime_env` value, whatever its name, when they have four or more
-  characters: in `gym.log`, in the failure text of a trial, in the launch
-  errors that the run's `result.json` lists under `execution_errors` (and so in
-  the reports), in the trajectories and in a step's `test-stdout.txt`. The
-  judge text in `reward.json` and in a trial's `result.json`, and the reports
-  built from it, keep such an ordinary `harbor.runtime_env` value as written,
-  and a value of four to seven characters, which those copies do not match.
-  Apart from `gym.log`, what Gym writes under `_nemo-gym/` is kept as Gym wrote
-  it:
-  `rollouts.jsonl`, `rollouts_failures.jsonl` and the verifier files that Gym
-  leaves there (`reward.json`, `skill_evaluator_reward.json`,
-  `test-stdout.txt` and `trajectory.json`) hold every value as written.
-
-  A value is also found in the forms JSON writes it in, with or without `\u`
-  escapes, in the text that the Gym runner writes as well. It is masked
-  wherever it appears in text, so ordinary text that equals a run credential is
-  masked too. An object key that holds a value is masked in a trial's
-  `result.json` and `config.json`, and keys that then read alike are numbered
-  (`#2`, `#3`) so that no entry is dropped; a trajectory drops such an entry
-  instead. Not matched are shorter values (see below for where four to seven
-  characters are enough), placeholder keys such as `anything`, JSON numbers,
-  object keys in other files (a custom metric name is not masked; a failed
-  judge's metric names are), and URL-encoded, base64 or line-wrapped values;
-  `NAME=value` lines keep their key-shape masking. The marker is `<redacted>` between two `␟` characters,
-  with a third inside the label (`<redact␟ed>`) for a shortest value of 8 to 10
-  characters. The Gym runner's own masking marks failure text with a plain
-  `<redacted>` and splits the label further when its shortest value has four or
-  five characters. A value of four to seven characters is masked in the text
-  that the Gym runner writes, and in Harbor's own failure text (the launch
-  error of a failed Harbor job that quotes Harbor's output or its process
-  failure, and the failure of an agent runtime preflight) when it is a value
-  that Harbor receives, such as a `harbor.runtime_env` value; it is not matched
-  elsewhere. A value that only your shell holds needs eight characters in
-  Harbor's failure text, as in the copies. A value of fewer than four
-  characters is not matched in any text, so an approved flag such as `on` stays
-  readable. The names in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` stay readable in every text above except
-  Harbor's own failure text: the launcher and the preflight mask every value of
-  the environment they give Harbor, and that includes this variable, so the
-  names read as `<redacted>` there. The other launch errors, such as a failed
-  credential refresh, keep the names readable. A reused baseline arm keeps the
-  `reward.json`, `trajectory.json` and `result.json` of the earlier run as they
-  were; they are not masked again. `_harbor-jobs/` (`--harbor-keep-jobs`) is
-  not masked.
+  The exact value of a run credential is masked in these files, in
+  `summary.json` and in `result.json`, beyond the common credential shapes; see
+  [Masked run values](#masked-run-values).
 - **`<agent>/baseline_timeout_tolerance.json`** — written only for an agent
   kept scored by `--tolerate-baseline-timeouts`: the baseline attempts that hit
   the agent execution timeout. `result.json` carries the same record as
@@ -1055,6 +981,126 @@ completed run directly:
   incomplete current run from being interpreted as legacy output. The results
   tree is generated output: don't commit it.
 </Note>
+
+### Masked run values
+
+Besides common credential shapes, a Tier 3 run masks the exact value of a run
+credential, even one that matches no key shape, in the files under
+`trials/<trial>/` (including the judge text in `reward.json` and the error text
+in `failure.json`), in each arm's `summary.json` and in the run's `result.json`,
+and so in the reports built from them. The `execution_errors` of `result.json`
+list the launch errors of a failed Harbor job or agent runtime preflight and of
+a failed NeMo Gym run or rollout. Failure and exception text is masked before it
+is cut to its size limit.
+
+A run credential has eight or more characters and is:
+
+- the provider's API key;
+- the value of a variable named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as your
+  shell exports it or as a `harbor.runtime_env` entry of that name holds it. The
+  entry's whole value counts, so the bare value of a variable that the entry
+  wraps in more text, as in `Bearer ${CORP_VALUE}`, is masked only when that
+  variable is named too. The names stay readable in these files;
+- from a variable passed to Harbor, the value of one whose name contains
+  `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
+  nothing may replace `_`; any case) or `token` not followed by `s`, or the
+  user, the password, the `user:password` pair or all of a URL with credentials
+  that a value holds.
+
+A variable is passed to Harbor when it is a `harbor.runtime_env` entry, carries
+the provider's credentials, or is a host variable that Harbor takes in every
+mode, such as the proxy variables, or that its environment mode takes, such as
+`DOCKER_AUTH_CONFIG` in Docker mode. A credential that your shell exports
+without passing it to Harbor, such as `GITHUB_TOKEN`, is not masked unless it is
+named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
+
+A NeMo Gym run masks the same files by the same rule, with the variables that
+Gym receives in place of those passed to Harbor: the judge's and the policy's
+credentials, the `harbor.runtime_env` entries and the host variables Gym takes
+(listed under Credentials and environment in
+[NeMo Gym integration](/skills/skillevaluator/nemo-gym)). A credential that your
+shell exports without passing it to Gym is not masked unless it is named in
+`SKILLEVALUATOR_ALLOWED_MCP_SECRETS`. Where the Gym runner writes text itself it
+masks those values, and also every other `harbor.runtime_env` value, whatever
+its name, when they have four or more characters: in `gym.log`, in the failure
+text of a trial, in the launch errors that `result.json` lists under
+`execution_errors` and the warning that it lists for a run that could not be
+confirmed stopped (and so in the reports), in the trajectories and in a step's
+`test-stdout.txt`. The judge text in `reward.json` and in a trial's
+`result.json`, and the reports built from it, keep such an ordinary
+`harbor.runtime_env` value as written, and a value of four to seven characters,
+which those copies do not match. Apart from `gym.log`, what Gym writes under
+`_nemo-gym/` is kept as Gym wrote it: `rollouts.jsonl`,
+`rollouts_failures.jsonl` and the verifier files that Gym leaves there
+(`reward.json`, `skill_evaluator_reward.json`, `test-stdout.txt` and
+`trajectory.json`) hold every value as written.
+
+#### How a value is matched
+
+A value is matched as written and in the forms JSON writes it in, with or
+without `\u` escapes, in the text that the Gym runner writes as well. It is
+masked wherever it appears in text, so ordinary text that equals a run credential
+is masked too. An object key that holds a value is masked in a trial's
+`result.json` and `config.json`, and keys that then read alike are numbered
+(`#2`, `#3`) so that no entry is dropped; a trajectory drops such an entry
+instead. `NAME=value` lines keep their key-shape masking.
+
+How many characters a value needs depends on the text:
+
+| A run credential of | Collected copies | NeMo Gym runner text | Harbor's failure text |
+| --- | --- | --- | --- |
+| 8 or more characters | masked | masked | masked |
+| 4 to 7 characters that Harbor (or Gym) receives, such as a `harbor.runtime_env` value | not matched | masked | masked |
+| 4 to 7 characters that only your shell holds | not matched | masked | not matched |
+| fewer than 4 characters | not matched | not matched | not matched |
+
+Harbor's failure text is the launch error of a failed Harbor job that quotes
+Harbor's output or its process failure, and the failure of an agent runtime
+preflight. A value of fewer than four characters is not matched in any text, so
+an approved flag such as `on` stays readable. The user and the password of a URL
+with credentials are the exception: the launch error of a Harbor job and the
+text that the Gym runner writes mask them at any length. A failure or launch
+error masks one as a whole word (`bob` but not `bobby`); `gym.log`, the
+trajectories and `test-stdout.txt` mask it anywhere in a word.
+
+The marker is `<redacted>` between two `␟` characters. When the shortest masked
+value has fewer than 11 characters, further `␟` characters cut the label into
+pieces one character shorter than that value, so that the marker cannot contain a
+masked value: `␟<redact␟ed>␟` for 8 characters, `␟<re␟dac␟ted␟>␟` for 4. Text
+that goes through the progress redactor reads a plain `<redacted>`: the failure
+text of a Gym trial, the launch errors of a Gym run, and what Harbor's launcher
+and preflight mask in their own text (the names below among it), so a Harbor
+launch error can show both shapes.
+
+The names in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` stay readable in every text
+above except Harbor's failure text: the launcher and the preflight mask every
+value of the environment they give Harbor, and that includes this variable, so
+the names read as `<redacted>` there. The other launch errors, such as a failed
+credential refresh, keep the names readable.
+
+#### What is not masked
+
+- Shorter values (see the table), placeholder keys such as `anything`, JSON
+  numbers, object keys in other files (a custom metric name is not masked; a
+  failed judge's metric names are), and URL-encoded, base64 or line-wrapped
+  values.
+- A value that was JSON-escaped twice, such as a JSON document inside a JSON
+  string. Only one level of escaping is matched.
+- The paths that `result.json` and the reports record, such as `run_dir` and
+  `result_path`, which are left as written. Keep a credential out of the results
+  directory name.
+- A reused baseline arm keeps the `reward.json`, `trajectory.json` and
+  `result.json` of the run it comes from as they were; they are not masked
+  again. `_harbor-jobs/` (`--harbor-keep-jobs`) is not masked.
+- An unexpected error that stops a Harbor agent worker, as opposed to a failed
+  job: it is raised as it is, so the command prints its text unmasked, and no
+  file of the run holds it.
+
+In the text that the Gym runner writes, a value of four to seven characters is
+erased wherever it occurs, inside longer words and paths too: an approved
+`true` turns `untrue` into `un<redacted>`. Approve credentials only, and give a
+flag a value of fewer than four characters (`on`, `1`) or keep it out of
+`harbor.runtime_env` and `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`.
 
 ## Reading a live-eval report
 

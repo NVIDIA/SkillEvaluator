@@ -322,8 +322,9 @@ without `--harbor-keep-jobs`, the staged tasks and per-trial files are removed a
 the end; Gym's own `gym.log` and its `rollouts.jsonl` stay under
 `_nemo-gym/` in the run folder with each arm's `task_case_ids.json`, the case each
 staged task ran as, and the rollouts hold the raw agent responses. The runner masks
-the run's credential values in `gym.log` and in the launch errors that `result.json`
-and the reports list, as [Reports & Results](/skills/skillevaluator/reports) describes.
+the run's credential values in `gym.log` and in the launch errors and the warning that
+`result.json` and the reports list, as
+[Masked run values](/skills/skillevaluator/reports#masked-run-values) describes.
 Apart from `gym.log`, what Gym writes there, including any verifier files, is kept as
 Gym wrote it.
 

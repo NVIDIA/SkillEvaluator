@@ -58,65 +58,21 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- Tier 3 now masks the exact value of a run credential that matches no known
-  key shape, in the files under `<agent>/<arm>/trials/` (copies of logs,
-  `result.json`, `config.json`, `exception.txt` and trajectories, the judge
-  text in `reward.json` and the error text in `failure.json`), in each arm's
-  `summary.json` and in the run's `result.json` (its `execution_errors`
-  included, which list the launch errors of a failed Harbor job or agent
-  runtime preflight and of a failed NeMo Gym run or rollout), and so in the
-  reports built from them. A run credential has at least eight characters and
-  is the selected provider's API key; the value of a variable named in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, as the shell exports it or as a
-  `harbor.runtime_env` entry of that name holds it (the entry's whole value, so
-  the bare value of a variable that it wraps in more text is masked only when
-  that variable is named too; the names are not masked in these files); or,
-  from a variable passed to Harbor, the value of one whose name contains
-  `api_key`, `access_key`, `auth`, `credential`, `password` or `secret` (`-` or
-  nothing may replace `_`; any case) or `token` not followed by `s`, or the
-  user, the password, the `user:password` pair or all of a URL with credentials
-  that a value holds. A credential that the shell exports without passing it to
-  Harbor is not masked unless `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` names it. A
-  NeMo Gym run masks the same files by the same rule, with the variables that
-  Gym receives (the judge's and the policy's credentials, the
-  `harbor.runtime_env` entries and the host variables Gym takes) in place of
-  those passed to Harbor. Where its runner writes text itself it masks those
-  values, in the forms JSON writes them in too, and every other
-  `harbor.runtime_env` value, when they have four or more characters
-  (`gym.log`, the failure text of a trial, the launch errors that `result.json`
-  lists under `execution_errors` and the reports show, the trajectories and a
-  step's `test-stdout.txt`), but not such an ordinary value, nor a value of four
-  to seven characters, in the judge text of `reward.json` or of a trial's
-  `result.json`. Apart from `gym.log`, what Gym
-  writes under `_nemo-gym/` is kept as Gym wrote it: `rollouts.jsonl`,
-  `rollouts_failures.jsonl` and the verifier files that Gym leaves there
-  (`reward.json`, `skill_evaluator_reward.json`, `test-stdout.txt` and
-  `trajectory.json`) hold every value as written. An
-  object key that holds such a value is masked in a trial's `result.json` and
-  `config.json`; keys that then read alike are numbered (`#2`, `#3`) so that no
-  entry is dropped, and a trajectory drops such an entry. Shorter values (see
-  below for four to seven characters), placeholder keys such as `anything`,
-  JSON numbers, object keys in other files (a custom metric name is not masked;
-  a failed judge's metric names are), and URL-encoded, base64 or line-wrapped
-  values are not matched. Failure and
-  exception text is masked before it is cut to its size limit, and the recorded
-  results path is left as written. The marker is `<redacted>` between two `␟`
-  characters, with a third inside the label for a shortest value of 8 to 10
-  characters; the Gym runner's own masking marks failure text with a plain
-  `<redacted>` and splits the label further when its shortest value has four or
-  five characters. A value of four to seven characters is masked in the text
-  that the Gym runner writes, and in Harbor's own failure text (the launch
-  error of a failed Harbor job that quotes Harbor's output or its process
-  failure, and the failure of an agent runtime preflight) when it is a value
-  that Harbor receives; it is not matched elsewhere, and a value that only the
-  shell holds needs eight characters in Harbor's failure text. A value of fewer
-  than four characters is not matched in any text. The names in
-  `SKILLEVALUATOR_ALLOWED_MCP_SECRETS` stay readable in every text above except
-  Harbor's own failure text, where the launcher and the preflight mask every
-  value of the environment they give Harbor, this variable's among them; the
-  other launch errors, such as a failed credential refresh, keep the names. The
-  `_harbor-jobs/` directory kept by `--harbor-keep-jobs` is not masked, and a
-  reused baseline arm keeps the files of the earlier run as they were.
+- Tier 3 masks the exact value of a run credential, even one that matches no
+  known key shape, in the files a run keeps: the trial copies, each arm's
+  `summary.json` and `result.json` (with the launch errors in
+  `execution_errors`), and so the reports built from them. A run credential has
+  eight or more characters and is the provider's API key, the value of a
+  variable named in `SKILLEVALUATOR_ALLOWED_MCP_SECRETS`, or, from a variable
+  passed to Harbor, a credential-named value or the credentials of a URL. It is
+  matched as written and in the forms JSON writes it in. A NeMo Gym run does the
+  same for the variables Gym receives, and its runner masks them, with every
+  `harbor.runtime_env` value, from four characters on in the text it writes, so
+  a value such as `true` erases words there. Shorter values, values escaped
+  twice and the paths that `result.json` records are not matched, and an
+  unexpected Harbor worker error is printed unmasked. See
+  [Masked run values](docs/reports.mdx#masked-run-values) for the exact list,
+  the lengths and the other limits.
 - `create-eval-dataset` keeps model-written cases when the reply uses any
   code-fence tag (such as `JSON` or `jsonc`) or puts the JSON array after
   prose, including after an unrelated fenced example. Generation no longer

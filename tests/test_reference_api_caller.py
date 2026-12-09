@@ -126,6 +126,30 @@ def test_openapi_path_dot_segments_report_json_errors(
     }
 
 
+@pytest.mark.parametrize("paths", [None, ["/items"]], ids=["null-paths", "non-dict-paths"])
+def test_operations_in_specs_with_non_object_paths_report_json_errors(
+    paths: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    caller = _load_script("call_api")
+    spec = {"servers": [{"url": "https://example.invalid/v1"}], "paths": paths}
+    monkeypatch.setattr(caller, "fetch_openapi_spec", lambda url: (spec, url))
+    monkeypatch.setattr(
+        sys, "argv", ["call_api.py", "--spec", "https://example.invalid/spec", "--operation", "getItem"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        caller.main()
+
+    captured = capsys.readouterr()
+    assert exc.value.code == 1
+    assert captured.out == ""
+    assert json.loads(captured.err) == {
+        "success": False,
+        "error": "Operation 'getItem' not found in spec",
+        "available_operations": [],
+    }
+
+
 def test_api_caller_rejects_non_http_urls_without_opening_them() -> None:
     api_caller = _load_script("call_api")
 

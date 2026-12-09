@@ -8331,6 +8331,7 @@ class TestSkillspectorLlmStageDirectory:
             patch.object(Tools.skillspector, "resolution_source", "automatic"),
             # No version probe: every recorded process is a scan stage.
             patch.object(Tools.skillspector, "_skillspector_candidate", None),
+            patch.object(Tools.skillspector, "_version", "2.13.7"),
         ):
             yield records
 
@@ -8408,6 +8409,57 @@ class TestSkillspectorLlmStageDirectory:
         # The static stage keeps the caller's directory, where the relative values already resolve.
         assert static["cwd"] is None
         assert static["env"]["SSL_CERT_FILE"] == str(Path("certs", "ca.pem"))
+
+    @pytest.mark.parametrize(
+        ("xdg_data_home", "launcher", "pinned"),
+        [
+            pytest.param("/logins/xdg", "uv tool run", True, id="custom-data-home-with-managed-uv"),
+            pytest.param(None, "uv tool run", False, id="default-data-home"),
+            pytest.param("/logins/xdg", "automatic", False, id="skillspector-not-started-by-uv"),
+        ],
+    )
+    def test_forwarded_xdg_data_home_does_not_move_uv_directories(
+        self,
+        monkeypatch,
+        processes: list[dict],
+        sample_skill_dir: Path,
+        xdg_data_home: str | None,
+        launcher: str,
+        pinned: bool,
+    ) -> None:
+        """``uv tool run`` reads XDG_DATA_HOME too; the OpenCode login location must not move its Python."""
+        asked: list[tuple[list[str], dict]] = []
+        directories = {"python": "/uv-data/python", "tool": "/uv-data/tools"}
+        scan = subprocess.run  # the stand-in from ``processes``
+
+        def run(argv, **kwargs):
+            if argv[2:] != ["dir"]:
+                return scan(argv, **kwargs)
+            asked.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{directories[argv[1]]}\n", stderr="")
+
+        monkeypatch.setattr("skillevaluator.utils.scanner_install.subprocess.run", run)
+        monkeypatch.setattr(Tools.skillspector, "resolution_source", launcher)
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
+        if xdg_data_home is not None:
+            monkeypatch.setenv("XDG_DATA_HOME", xdg_data_home)
+
+        result = SecurityValidator(use_llm=True).validate_security_only(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        static, llm = processes
+        assert llm["env"].get("XDG_DATA_HOME") == xdg_data_home
+        uv_settings = {name: value for name, value in llm["env"].items() if name.startswith("UV_")}
+        if pinned:
+            assert uv_settings == {"UV_PYTHON_INSTALL_DIR": "/uv-data/python", "UV_TOOL_DIR": "/uv-data/tools"}
+            # uv is asked without the forwarded variable, outside the caller's directory.
+            assert [argv[1:] for argv, _ in asked] == [["python", "dir"], ["tool", "dir"]]
+            assert all("XDG_DATA_HOME" not in kwargs["env"] for _, kwargs in asked)
+            assert all(kwargs["cwd"] == llm["cwd"] for _, kwargs in asked)
+        else:
+            assert uv_settings == {}
+            assert asked == []
+        assert not any(name.startswith("UV_") or name == "XDG_DATA_HOME" for name in static["env"])
 
     @pytest.fixture
     def temporary_directory_inside_the_skill(self, monkeypatch, sample_skill_dir: Path) -> Path:

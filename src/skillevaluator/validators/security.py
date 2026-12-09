@@ -79,7 +79,7 @@ from skillevaluator.skillspector_references import (
 )
 from skillevaluator.spdx import is_spdx_only_html_comment
 from skillevaluator.utils.path_security import matches_filesystem_name
-from skillevaluator.utils.scanner_install import prepare_skillspector
+from skillevaluator.utils.scanner_install import prepare_skillspector, skillspector_uv_directory_env
 from skillevaluator.utils.secure_fs import (
     MAX_SECURE_DIRECTORY_DEPTH,
     SecurePathError,
@@ -780,6 +780,22 @@ def _skillspector_absolute_path_env(child_env: Mapping[str, str]) -> dict[str, s
             part if not part or Path(part).is_absolute() else str(Path.cwd() / part) for part in parts
         )
     return resolved
+
+
+def _skillspector_uv_data_env(child_env: Mapping[str, str], cwd: Path) -> dict[str, str]:
+    """Keep ``uv tool run`` on its own directories when ``XDG_DATA_HOME`` is forwarded.
+
+    ``opencode_cli`` forwards the variable to locate the OpenCode login, and
+    uv reads it too. A custom value would make uv choose another Python and
+    set SkillSpector up a second time, which fails without network access.
+    """
+    if "XDG_DATA_HOME" not in child_env or Tools.skillspector.resolution_source != "uv tool run":
+        return {}
+    uv = Tools.skillspector.path
+    if uv is None:
+        return {}
+    without = {name: value for name, value in child_env.items() if name != "XDG_DATA_HOME"}
+    return skillspector_uv_directory_env(uv, without, cwd)
 
 
 def _inside_scanned_tree(path: str | Path, roots: Iterable[Path], *, include_self: bool = False) -> bool:
@@ -4167,12 +4183,10 @@ class SecurityValidator(ValidatorBase):
                     )
                     result.mark_scan_incomplete(stage_name)
                     return result
+                llm_env = _skillspector_absolute_path_env(child_env)
+                llm_env.update(_skillspector_uv_data_env(llm_env, Path(workdir.name)))
                 tool_result = Tools.skillspector.run(
-                    args,
-                    timeout=timeout,
-                    env=_skillspector_absolute_path_env(child_env),
-                    replace_env=True,
-                    cwd=Path(workdir.name),
+                    args, timeout=timeout, env=llm_env, replace_env=True, cwd=Path(workdir.name)
                 )
         else:
             tool_result = Tools.skillspector.run(args, timeout=timeout, env=child_env, replace_env=True)

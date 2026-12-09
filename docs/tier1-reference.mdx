@@ -542,8 +542,9 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The first record is the header, so a title or comment line above the real header is read as the header and the
     columns below it are not recognized. A card-shaped or phone-shaped number is not reported when every column of its
-    row that contains it has a timestamp or digest header: one that holds `timestamp`, `time stamp`, `epoch`, `unix`,
-    `microseconds`, `nanoseconds`, `md5`, `sha256` (or `sha-256`), `hash`, `digest`, or `checksum`, in any letter case
+    row that contains it has a timestamp or digest header: one that holds `timestamp` (also `time stamp`, `time_stamp`, or
+    `time-stamp`), `epoch`, `unix`, `microsecond` or `nanosecond` (also in the plural), `md5`, `sha` followed by a
+    digit (`sha1`, `sha256`, `sha-256`, or `sha_256`), `hash`, `digest`, or `checksum`, in any letter case
     and anywhere in the header, as in `timestamp_utc`, `Timestamp (UTC)`, `eventTimestamp`, `unix time`, or
     `sha256sum`. The word counts inside a longer word too, so `hashtag`, `epochs`, `unix_user`, and `digest_recipient`
     are timestamp or digest headers, and a card-shaped or phone-shaped number in such a column is not reported unless

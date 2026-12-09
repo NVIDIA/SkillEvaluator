@@ -1075,6 +1075,15 @@ hypotheses and check them with another evaluation; answer quality depends on
 the configured model. Type `exit` or press Ctrl-D to end the chat. Ctrl-C
 during an answer discards that question and returns to the prompt.
 
+For the native Anthropic endpoint (`api.anthropic.com`), the chat marks its
+repeated instructions and run evidence for prompt caching. Anthropic caches
+the text if it meets the model's minimum cacheable length. The cache lasts
+five minutes from the start of the request that wrote or last read the entry.
+Cache writes cost 1.25× the standard input rate for that text. Cache reads
+cost 0.1×. To see the token counts Anthropic reports for cache writes and
+reads, run the command with the global `--verbose` option.
+The Anthropic SDK also logs the request payload in verbose mode.
+
 The chat uses the provider and model configured for LLM checks
 (`SKILL_EVAL_LLM_PROVIDER` and `SKILL_EVAL_LLM_MODEL`; see [Environment
 Variables](/skills/skillevaluator/environment-variables)). Each question sends the run's compact

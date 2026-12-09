@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -1626,8 +1627,13 @@ class TestChat:
         assert call_kwargs["stream"] is False
         assert messages == _CHAT_HISTORY
 
-    def test_anthropic_receives_the_system_text_separately(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("base_url", [None, "https://api.anthropic.com"])
+    def test_anthropic_receives_the_system_text_separately(
+        self, monkeypatch: pytest.MonkeyPatch, base_url: str | None
+    ) -> None:
         _use_provider(monkeypatch, "anthropic", "claude-opus-5-5")
+        if base_url is not None:
+            monkeypatch.setenv("ANTHROPIC_BASE_URL", base_url)
         mock_anthropic = MagicMock()
         mock_anthropic.messages.create.return_value = _anthropic_response("ok")
 
@@ -1635,7 +1641,7 @@ class TestChat:
             assert LLMClient().chat(_CHAT_HISTORY) == "ok"
 
         call_kwargs = mock_anthropic.messages.create.call_args.kwargs
-        # Every turn resends the system text, so the native endpoint caches it.
+        # The native endpoint receives a cache breakpoint for the repeated system text.
         assert call_kwargs["system"] == [
             {"type": "text", "text": "Use run evidence", "cache_control": {"type": "ephemeral"}}
         ]
@@ -1644,9 +1650,10 @@ class TestChat:
         assert call_kwargs["extra_headers"] == {"anthropic-beta": ANTHROPIC_SERVER_SIDE_FALLBACK_BETA}
         assert call_kwargs["extra_body"] == {"fallbacks": [{"model": ANTHROPIC_REFUSAL_FALLBACK_MODEL}]}
 
-    def test_anthropic_gateway_receives_plain_system_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("base_url", ["https://gateway.example", "https://api.anthropic.com.gateway.example"])
+    def test_anthropic_gateway_receives_plain_system_text(self, monkeypatch: pytest.MonkeyPatch, base_url: str) -> None:
         _use_provider(monkeypatch, "anthropic", "claude-opus-5-5")
-        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example")
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", base_url)
         mock_anthropic = MagicMock()
         mock_anthropic.messages.create.return_value = _anthropic_response("ok")
 
@@ -1654,6 +1661,49 @@ class TestChat:
             assert LLMClient().chat(_CHAT_HISTORY) == "ok"
 
         assert mock_anthropic.messages.create.call_args.kwargs["system"] == "Use run evidence"
+
+    def test_anthropic_completions_receives_plain_system_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _use_provider(monkeypatch, "anthropic", "claude-opus-5-5")
+        mock_anthropic = MagicMock()
+        mock_anthropic.messages.create.return_value = _anthropic_response("ok")
+
+        with patch("anthropic.Anthropic", return_value=mock_anthropic):
+            assert LLMClient().completions("Use run evidence", "hello") == "ok"
+
+        assert mock_anthropic.messages.create.call_args.kwargs["system"] == "Use run evidence"
+
+    def test_anthropic_chat_receives_whitespace_system_text_without_cache_marker(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _use_provider(monkeypatch, "anthropic", "claude-opus-5-5")
+        mock_anthropic = MagicMock()
+        mock_anthropic.messages.create.return_value = _anthropic_response("ok")
+        history = [{"role": "system", "content": " \t "}, *_CHAT_HISTORY[1:]]
+
+        with patch("anthropic.Anthropic", return_value=mock_anthropic):
+            assert LLMClient().chat(history) == "ok"
+
+        assert mock_anthropic.messages.create.call_args.kwargs["system"] == " \t "
+
+    @pytest.mark.parametrize(("created", "read"), [(7120, 0), (0, 7120), (None, None)])
+    def test_anthropic_chat_logs_prompt_cache_token_counts(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, created: int | None, read: int | None
+    ) -> None:
+        _use_provider(monkeypatch, "anthropic", "claude-opus-5-5")
+        response = _anthropic_response("ok")
+        if created is not None or read is not None:
+            response.usage = SimpleNamespace(cache_creation_input_tokens=created, cache_read_input_tokens=read)
+        mock_anthropic = MagicMock()
+        mock_anthropic.messages.create.return_value = response
+
+        with caplog.at_level(logging.DEBUG), patch("anthropic.Anthropic", return_value=mock_anthropic):
+            assert LLMClient().chat(_CHAT_HISTORY) == "ok"
+
+        cache_logs = [message for message in caplog.messages if message.startswith("Anthropic prompt cache")]
+        if created is None and read is None:
+            assert cache_logs == []
+        else:
+            assert cache_logs == [f"Anthropic prompt cache tokens written={created}, read={read}"]
 
     def test_bedrock_history_is_sent_through_litellm(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _use_provider(monkeypatch, "bedrock", "us.anthropic.claude-opus-5-5")

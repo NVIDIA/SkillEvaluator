@@ -62,6 +62,11 @@ All notable changes to SkillEvaluator are documented in this file.
   jobs use the project's clone depth and dotenv behavior again; set
   `GIT_DEPTH: 0` on any job that needs full history.
 
+- The Tier 3 feedback chat marks its instructions and run evidence for
+  Anthropic prompt caching on the native endpoint. When the repeated text
+  meets the model's minimum cacheable length, later turns can read it from
+  the provider's five-minute cache.
+
 ### Fixed
 
 - The Tier 3 verifier retries a judge reply that is cut off on its HTTP
@@ -804,9 +809,6 @@ All notable changes to SkillEvaluator are documented in this file.
 - Local OpenCode trials carry on after a denied permission request instead of
   ending the agent's turn: local mode runs OpenCode without
   `--dangerously-skip-permissions`, so such requests are always rejected.
-- The Tier 3 feedback chat marks its system text (instructions and run
-  evidence) for Anthropic prompt caching on the native Anthropic endpoint, so
-  later turns read the resent evidence from the cache.
 
 ### Fixed
 

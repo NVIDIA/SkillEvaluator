@@ -150,7 +150,7 @@ class TestBanditStructuredFindings:
 
         apply_policy([result], ValidationPolicy(severity_overrides={lowered: Severity.LOW}))
 
-        assert result.passed is not errors
+        assert result.passed is (not errors)
         assert result.errors == errors
 
     @patch.object(Tools.bandit, "_path", "/usr/bin/bandit")

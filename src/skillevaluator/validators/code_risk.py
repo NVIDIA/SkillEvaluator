@@ -512,7 +512,8 @@ class CodeRiskValidator(ValidatorBase):
         metadata["bandit_confidence"] = confidence
         # HIGH severity, or MEDIUM with MEDIUM or HIGH confidence, fails the
         # result. Recording the MEDIUM gate on the finding keeps it when a
-        # policy rebuilds the result from its findings.
+        # policy rebuilds the result from its findings. The gate follows
+        # Bandit's severity: a HIGH finding a policy lowers to MEDIUM is advisory.
         if severity_str == "MEDIUM" and confidence in ("HIGH", "MEDIUM"):
             metadata["fail_on_medium"] = True
 

@@ -302,6 +302,28 @@ _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV = {
     "bedrock": _SKILLSPECTOR_AWS_ENV_NAMES,
     "openai": frozenset({"OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_PROJECT_ID"}),
 }
+# Forwarded variables that name a file or directory. The LLM stage runs outside
+# the caller's directory, so a relative value is first resolved against it.
+# ``PATH`` is left as it is: its relative entries then no longer resolve inside
+# the caller's directory.
+_SKILLSPECTOR_PATH_ENV_NAMES = frozenset(
+    {
+        "AWS_CONFIG_FILE",
+        "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "CLAUDE_CONFIG_DIR",
+        "HOME",
+        "REQUESTS_CA_BUNDLE",
+        "SKILLSPECTOR_MODEL_REGISTRY",
+        "SSL_CERT_DIR",
+        "SSL_CERT_FILE",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "USERPROFILE",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -748,6 +770,39 @@ def _skillspector_operator_env(environ: Mapping[str, str]) -> dict[str, str]:
     )
 
 
+def _skillspector_absolute_path_env(child_env: Mapping[str, str]) -> dict[str, str]:
+    """Return *child_env* with relative path-valued variables resolved against the current directory."""
+    resolved = dict(child_env)
+    for name in _SKILLSPECTOR_PATH_ENV_NAMES & resolved.keys():
+        # OpenSSL reads SSL_CERT_DIR as a list of directories.
+        parts = resolved[name].split(os.pathsep) if name == "SSL_CERT_DIR" else [resolved[name]]
+        resolved[name] = os.pathsep.join(
+            part if not part or Path(part).is_absolute() else str(Path.cwd() / part) for part in parts
+        )
+    return resolved
+
+
+def _inside_scanned_tree(path: str | Path, roots: Iterable[Path], *, include_self: bool = False) -> bool:
+    """Whether *path*, as named or with symbolic links resolved, lies inside one of *roots*.
+
+    A path that cannot be resolved counts as inside, so the caller fails closed.
+    """
+    roots = tuple(roots)
+    try:
+        locations = dict.fromkeys((Path(path).absolute(), Path(path).resolve()))
+    except (OSError, RuntimeError):
+        return True
+    for location in locations:
+        for ancestor in (location, *location.parents) if include_self else location.parents:
+            for root in roots:
+                try:
+                    if ancestor.samefile(root):
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
 def _ci_environment_marker(environ: Mapping[str, str] | None = None) -> str | None:
     """Return the first variable that marks a CI runner, or ``None`` outside CI."""
     source = os.environ if environ is None else environ
@@ -848,7 +903,14 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
             child_env["SKILLSPECTOR_PROVIDER"] = skillspector_provider
             if skillspector_model:
                 child_env["SKILLSPECTOR_MODEL"] = skillspector_model
-            child_env.update(_copy_selected_environment(source, cli_provider.login_env))
+            login_env = _copy_selected_environment(source, cli_provider.login_env)
+            # The XDG Base Directory specification makes a relative value
+            # invalid, and ``uv tool run`` reads this variable as well when it
+            # starts SkillSpector, so only an absolute one is forwarded.
+            xdg_data_home = login_env.get("XDG_DATA_HOME")
+            if xdg_data_home is not None and not Path(xdg_data_home).is_absolute():
+                del login_env["XDG_DATA_HOME"]
+            child_env.update(login_env)
             return child_env, skillspector_provider
         if cli_provider is not None:
             # Refused in CI. The stage is not started; should it be, this
@@ -3992,6 +4054,11 @@ class SecurityValidator(ValidatorBase):
             if staged is not None:
                 staged.cleanup()
 
+    def _scanned_roots(self, scan_root: Path, original_root: Path | None) -> list[Path]:
+        """The directories under review: the scanned tree, its original and the target they belong to."""
+        roots = (scan_root, original_root, self.target_root, self._scan_target_root, self.skillspector_reference_root)
+        return [root for root in dict.fromkeys(roots) if root is not None]
+
     def _run_skillspector_once(
         self,
         scan_root: Path,
@@ -4004,9 +4071,10 @@ class SecurityValidator(ValidatorBase):
         """Run one SkillSpector stage and validate its process/report contract."""
         result = ValidationResult()
         stage_name = "skillspector-llm" if use_llm else "skillspector"
-        args = ["scan", str(scan_root), "--format", "json"]
+        # The LLM stage runs in a directory of its own, so its paths are absolute.
+        args = ["scan", str(scan_root.absolute() if use_llm else scan_root), "--format", "json"]
         if baseline is not None:
-            args.extend(["--baseline", str(baseline)])
+            args.extend(["--baseline", str(baseline.absolute() if use_llm else baseline)])
         if not use_llm:
             args.append("--no-llm")
 
@@ -4031,7 +4099,39 @@ class SecurityValidator(ValidatorBase):
         # Read from the parent environment: the isolated child environment omits it.
         timeout = _skillspector_timeout_seconds()
         result.metadata["skillspector_timeout_seconds"] = timeout
-        tool_result = Tools.skillspector.run(args, timeout=timeout, env=child_env, replace_env=True)
+        if use_llm:
+            # The LLM providers act on the text of an untrusted skill, and an
+            # agent CLI reads project settings from the directory it starts
+            # in. The stage therefore never starts in the caller's directory,
+            # which is often the scanned skill or a repository that holds it.
+            try:
+                workdir = tempfile.TemporaryDirectory(prefix="skillspector-llm-", ignore_cleanup_errors=True)
+            except OSError as exc:
+                result.add_error(
+                    f"skillspector-llm did not run: its working directory could not be created ({type(exc).__name__})"
+                )
+                result.mark_scan_incomplete(stage_name)
+                return result
+            with workdir:
+                # SkillSpector starts the agent CLI below the same temporary directory.
+                if cli_provider is not None and _inside_scanned_tree(
+                    workdir.name, self._scanned_roots(scan_root, original_root), include_self=True
+                ):
+                    result.add_error(
+                        "skillspector-llm did not run: the temporary directory is inside the directory being "
+                        "scanned. Point TMPDIR at a directory outside it, or rerun without --llm."
+                    )
+                    result.mark_scan_incomplete(stage_name)
+                    return result
+                tool_result = Tools.skillspector.run(
+                    args,
+                    timeout=timeout,
+                    env=_skillspector_absolute_path_env(child_env),
+                    replace_env=True,
+                    cwd=Path(workdir.name),
+                )
+        else:
+            tool_result = Tools.skillspector.run(args, timeout=timeout, env=child_env, replace_env=True)
         try:
             data = parse_json_output(tool_result.stdout)
         except (RecursionError, ValueError):

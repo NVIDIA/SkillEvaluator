@@ -131,14 +131,14 @@ def _contains_manifest(directory: Path) -> bool:
     return False
 
 
-def _existing_target(path: Path) -> Path:
-    """Resolve a symlink the caller named, without following links during the walk."""
-    if not is_link_or_reparse(path):
-        return path
+def _resolve_directory_alias(path: Path) -> Path:
+    """Resolve explicitly named directory links and keep file links with their owner."""
     try:
-        return path.resolve()
+        if is_link_or_reparse(path) and path.is_dir():
+            return _resolved(path)
     except OSError:
-        return path
+        pass
+    return path
 
 
 def _resolve_within(resolved_path: Path, resolved_boundary: Path) -> bool:
@@ -231,7 +231,7 @@ def nearest_skill_root(path: str | Path, *, cwd: Path | None = None) -> Path | N
     candidate = Path(path)
     if not candidate.is_absolute():
         candidate = base / candidate
-    candidate = _existing_target(candidate)
+    candidate = _resolve_directory_alias(candidate)
     try:
         is_dir = candidate.is_dir()
     except OSError:
@@ -264,7 +264,7 @@ def scan_skill_path(raw: str | Path, cwd: Path) -> tuple[list[Path], list[str]]:
     candidate = Path(raw)
     if not candidate.is_absolute():
         candidate = cwd / candidate
-    candidate = _existing_target(candidate)
+    candidate = _resolve_directory_alias(candidate)
     try:
         is_dir = candidate.is_dir()
     except OSError:

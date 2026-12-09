@@ -11,7 +11,7 @@ import pytest
 
 from skillevaluator import pytest_plugin
 from skillevaluator.constants import QUALITY_DEFAULT_MIN_SCORE
-from skillevaluator.precommit import CHECKS, run_precommit
+from skillevaluator.precommit import CHECKS, run_precommit, skill_root_for
 from skillevaluator.testing import assert_skill, nearest_skill_root, skill_roots_from_paths, skipped_skills
 
 REFERENCE_SKILLS = Path(__file__).resolve().parents[1] / "src" / "skillevaluator" / "tier3" / "reference_skills"
@@ -559,6 +559,28 @@ def test_directory_scan_warns_about_linked_and_excluded_skills(pytester: pytest.
         ],
         consecutive=False,
     )
+
+
+def test_explicit_linked_manifest_checks_its_owning_skill(pytester: pytest.Pytester) -> None:
+    target = _write_skill(pytester.path, "target")
+    owner = pytester.path / "owner"
+    owner.mkdir()
+    manifest = owner / "SKILL.md"
+    try:
+        manifest.symlink_to(target / "SKILL.md")
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    assert skill_root_for(manifest, cwd=pytester.path) == owner.resolve()
+    assert skill_roots_from_paths([manifest], cwd=pytester.path) == [owner.resolve()]
+    with pytest.raises(AssertionError, match="FAIL  owner  schema"):
+        assert_skill(manifest)
+
+    result = _run(pytester, "--skillevaluator=owner/SKILL.md", "-v")
+
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*skill::owner FAILED*"])
+    result.stdout.no_fnmatch_line("*skill::target*")
 
 
 def test_directory_scan_warns_about_linked_folder_holding_skills(pytester: pytest.Pytester) -> None:

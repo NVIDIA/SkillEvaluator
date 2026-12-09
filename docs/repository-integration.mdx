@@ -287,12 +287,14 @@ Pass skill directories or files after `--skillevaluator`. A directory is
 scanned for skill roots: a directory that contains `SKILL.md`, or a lowercase
 `skill.md` that the schema check then flags. Manifests under `evals/`,
 `.versions/`, and the other folders the hooks skip are not separate skills.
-Directory scans skip symlinks. Pass a linked skill or linked folder directly
-to check it. Pytest warns about skipped linked skills and linked folders that
-contain skills outside the scan. It also warns about skipped skills under
-`evals`, `results`, and `versions` folders or their dot-prefixed forms when
-those folders sit outside an enclosing skill. The scan prunes dependency and
-VCS folders (`.venv`, `node_modules`, `.git`, and `__pycache__`) without warning.
+Directory scans skip symlinks. Pass a linked directory directly to check its
+skills. Selecting a linked manifest or another linked file checks the skill
+that contains the link. Pytest warns about skipped linked skills and linked
+folders that contain skills outside the scan. It also warns about skipped
+skills under `evals`, `results`, and `versions` folders or their dot-prefixed
+forms when those folders sit outside an enclosing skill. The scan prunes
+dependency and VCS folders (`.venv`, `node_modules`, `.git`, and `__pycache__`)
+without warning.
 The item id is `skill::<name>`, using the skill directory name. Two skills
 that share a directory name get distinct ids.
 

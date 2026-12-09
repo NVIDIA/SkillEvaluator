@@ -409,6 +409,15 @@
         {"default": "reports", "name": "output_dir", "opts": ["--output-dir", "-o"], "param_type": "option", "type": "directory"}
       ]
     },
+    "report-diff": {
+      "params": [
+        {"name": "base", "opts": ["base"], "param_type": "argument", "required": true, "type": "path"},
+        {"name": "new", "opts": ["new"], "param_type": "argument", "required": true, "type": "path"},
+        {"default": "False", "is_flag": true, "name": "fail_on_new", "opts": ["--fail-on-new"], "param_type": "option", "type": "boolean"},
+        {"choices": ["info", "low", "medium", "high", "critical"], "name": "min_severity", "opts": ["--min-severity"], "param_type": "option"},
+        {"name": "json_path", "opts": ["--json"], "param_type": "option", "type": "file"}
+      ]
+    },
     "rubric-eval": {
       "params": [
         {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},

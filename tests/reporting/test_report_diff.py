@@ -998,10 +998,13 @@ def test_deep_relative_target_path_tries_only_suffixes_the_finding_paths_can_hol
 def test_repeated_folder_names_locate_roots_in_linear_work() -> None:
     """Every suffix size is tried across thousands of matches without cubic work or memory.
 
-    The located root pairs both findings across checkouts.
+    The skill folder sits above the repeated folders, so no suffix longer than
+    ``skill`` alone matches and all 3,001 sizes are tried before the located
+    root pairs both findings across checkouts.
     """
     depth = 3_000
     target = "a/" * depth + "skill"
+    nested = "skill/" + "a/" * depth
 
     def scan(root: str, tag: str) -> dict:
         return {
@@ -1017,12 +1020,12 @@ def test_repeated_folder_names_locate_roots_in_linear_work() -> None:
                     "occurrences": [
                         {
                             "occurrence_id": f"{tag}-0",
-                            "file_path": f"{root}/{target}/scripts/run.py",
+                            "file_path": f"{root}/{nested}run.py",
                             "line_number": 3,
                         },
                         {
                             "occurrence_id": f"{tag}-1",
-                            "file_path": f"{root}/{target}/references/guide.md",
+                            "file_path": f"{root}/{nested}guide.md",
                             "line_number": 4,
                         },
                     ],

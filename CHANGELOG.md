@@ -6,6 +6,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Add opt-in case/attempt interleaving for structured skill-interaction suites,
+  with a reproducible rotated configuration schedule, retained step evidence,
+  and cross-block checks of the actual retained outcome scorer. Stage only the
+  current case and retain dataset generation/review provenance, including native
+  YAML dates and timestamps. Native task suites and runs with run-wide budget
+  caps require sequential execution.
+
 - Add `discoverability.name_too_short` to the `--quality-config` file. It sets
   `points`, `message`, `suggestion` and `min_chars` for the check that a skill's
   folder name has at least five characters, and `points: 0` turns it off.
@@ -103,8 +110,16 @@ All notable changes to SkillEvaluator are documented in this file.
   now the resolved absolute scan root instead of `null`, so `report-diff` pairs
   their reports across checkout directories.
 
+- The Tier 3 feedback chat marks its instructions and run evidence for
+  Anthropic prompt caching on the native endpoint. When the repeated text
+  meets the model's minimum cacheable length, later turns can read it from
+  the provider's five-minute cache.
+
 ### Fixed
 
+- Omit incidental OS metadata and Python tool caches from runtime skill copies
+  and decoy identities. Decoy manifests use the version-3 runtime digest and
+  older selections must be regenerated; publication source hashes are unchanged.
 - The Tier 3 verifier retries a judge reply that is cut off on its HTTP
   providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`): the
   connection closes before the declared length or the chunked body is complete,
@@ -270,11 +285,21 @@ All notable changes to SkillEvaluator are documented in this file.
 - Reject ambiguous LLM replies with another JSON object after a Markdown-fenced
   answer instead of silently accepting the first object. A single fenced answer
   followed by explanatory prose remains accepted.
+- The api-caller reference skill's `call_api.py` adds `--params` to a
+  `--url` query before its `#fragment`. They were appended after the
+  fragment, so `--url "https://api.example.com/items#top"` with
+  `--params '{"limit": 5}'` requested `/items` without `limit=5`.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI
   operation's query string. They went out as Python values, `True`, `None` and
   `tags=%5B%27a%27%2C+%27b%27%5D`, which APIs reject or misread.
+- The api-caller reference skill's `call_api.py` decodes a response body that
+  is not valid UTF-8 with the charset its `Content-Type` declares. It only
+  tried UTF-8, so an HTTP 200 reply declared `charset=ISO-8859-1` with a
+  non-ASCII character was reported as a failure with a decode error and no
+  body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
+  decoded as UTF-8 whatever charset it declares.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -335,9 +360,17 @@ All notable changes to SkillEvaluator are documented in this file.
   keeps quality results for healthy members of the same directory. Unreadable
   members, including manifests that disappear after discovery, fail validation
   without receiving a numeric quality score.
+- The text-analyzer reference skill counts a word in curly or low (`„` `‚`)
+  quotes, guillemets or Markdown `*` emphasis as the word itself in its top
+  words. Only ASCII quotes and brackets were stripped, so `yes` in curly
+  quotes or guillemets, or written `**yes**`, was counted apart from `yes`.
+  Asterisks are stripped only in matching pairs, so `*args` keeps its own.
 - Parallel catalog validation records worker exceptions, abrupt worker exits,
   and rejected jobs as failed members in the catalog summary. Completed
   members keep their reports, and the command still fails the validation gate.
+- The text-analyzer reference skill rejects `--file ""` with a usage error
+  and exit code 2. An empty path fell through to the inline-text branch and
+  stopped with an `AttributeError` traceback.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.
@@ -452,6 +485,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - `validate`, `quality-check`, `rubric-eval` and the pre-commit hooks reject a
   `--min-score` outside 0 to 100 with a usage error (exit `2`), as `tier1` already
   did. A negative value previously turned the quality gate off and still passed.
+- The FILE CHANGES evidence given to Tier 3 judges shows a deletion made with
+  `Edit` or `MultiEdit` (`new_string: ""`), as it already did for OpenCode's
+  `edit` and `multiedit`. The entry listed only the file path, so a judge could
+  not tell a deletion from an edit whose replacement text was missing.
 - The api-caller reference skill's `parse_openapi.py` lists an operation whose
   JSON request body uses an OpenAPI 3.1 boolean schema, for the body or for a
   property, or a property with a null `description`. It stopped with a
@@ -479,6 +516,11 @@ All notable changes to SkillEvaluator are documented in this file.
   it shows its errors and findings table, without the error and warning counts
   it stored while it passed, and the line on referenced artifacts SkillSpector
   could not completely inspect.
+- The calculator reference skill reports a conversion or percentage whose
+  number or result is beyond the floating-point range (about 1.8e308) as
+  `Error: number is outside the floating-point range` or
+  `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
+  instead, such as `inf celsius = inf fahrenheit`.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.

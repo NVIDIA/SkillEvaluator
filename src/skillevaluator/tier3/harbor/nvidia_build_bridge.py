@@ -1751,8 +1751,11 @@ def _anthropic_message_to_chat(message: dict[str, Any]) -> list[dict[str, Any]]:
         translated.append(
             {"role": role, "content": "".join(text_parts), **({"tool_calls": tool_calls} if tool_calls else {})}
         )
-    translated.extend(tool_messages)
-    return translated
+    # Claude may append a reminder to the same user turn as tool results.
+    # Chat Completions requires every tool reply before the next user message.
+    if role == "user":
+        return [*tool_messages, *translated]
+    return [*translated, *tool_messages]
 
 
 def _anthropic_tool_use_to_chat(block: dict[str, Any]) -> dict[str, Any]:

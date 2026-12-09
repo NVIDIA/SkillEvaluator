@@ -2252,6 +2252,34 @@ def test_anthropic_text_tool_and_tool_result_become_chat_request() -> None:
     }
 
 
+def test_claude_parallel_tool_results_precede_the_same_turns_user_text() -> None:
+    request = {
+        "model": "test-model",
+        "messages": [
+            {"role": "user", "content": "Read both files."},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": call, "name": "Read", "input": {"path": call}} for call in ("a", "b")
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "a", "content": "first file"},
+                    {"type": "tool_result", "tool_use_id": "b", "content": "second file"},
+                    {"type": "text", "text": "Finish the task."},
+                ],
+            },
+        ],
+    }
+    assert anthropic_to_chat_request(request)["messages"][2:] == [
+        {"role": "tool", "tool_call_id": "a", "content": "first file"},
+        {"role": "tool", "tool_call_id": "b", "content": "second file"},
+        {"role": "user", "content": "Finish the task."},
+    ]
+
+
 def test_anthropic_tool_result_becomes_chat_tool_message() -> None:
     request = {
         "model": "nvidia/nemotron-3-super-120b-a12b",

@@ -319,12 +319,27 @@ class MarkdownReporter(ReporterBase):
             lines.append("|------------|----------|---------|-------------|------------|")
             # The table is capped, so list the most severe findings first.
             shown_groups = groups_by_display_priority(finding_summary)[: self.max_findings_shown]
+            detailed_ids = {
+                finding.finding_id
+                for result in results
+                if not is_cleanly_skipped(result)
+                for finding in result.findings[: self.max_findings_shown]
+            }
             for group in shown_groups:
                 # Finding text and validator names are untrusted report input.
+                message = _markdown_untrusted_table_cell(group["message"])
+                if group["finding_id"] not in detailed_ids:
+                    # A finding in this table can be omitted by the separate per-validator cap.
+                    located = next(
+                        (item for item in group["occurrences"] if item["file_path"] and item["line_number"]), None
+                    )
+                    if located is not None:
+                        location = _markdown_untrusted_table_cell(f"{located['file_path']}:{located['line_number']}")
+                        message += f"<br><code>{location}</code>"
                 lines.append(
                     f"| `{group['finding_id']}` "
                     f"| {_markdown_untrusted_table_cell(str(group['severity']).upper())} "
-                    f"| {_markdown_untrusted_table_cell(group['message'])} "
+                    f"| {message} "
                     f"| {group['occurrence_count']} "
                     f"| {_markdown_untrusted_table_cell(', '.join(group['validators']))} |"
                 )

@@ -1492,7 +1492,11 @@ def test_markdown_reconciliation_table_lists_the_most_severe_findings_first() ->
     table = markdown.split("## Finding Reconciliation", 1)[1].split("\n\n", 2)[1]
     rows = [line for line in table.splitlines() if line.startswith("| `SEF-")]
     assert len(rows) == 10
-    assert rows[0].startswith(f"| `{critical.finding_id}` | CRITICAL | {critical.message} |")
+    # The critical row is outside the per-validator detail cap, so keep its
+    # source location with the summary row that still displays the finding.
+    assert rows[0].startswith(
+        f"| `{critical.finding_id}` | CRITICAL | {critical.message}<br><code>config.py:4</code> |"
+    )
     assert "*3 more unique findings*" in table
     # Machine output stays ordered by finding_id.
     assert [group["finding_id"] for group in json_data["finding_groups"]] == finding_ids

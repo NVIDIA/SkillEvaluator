@@ -124,8 +124,9 @@ def safe_eval(expr: str) -> float:
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 
 CONVERSIONS = {
-    ("celsius", "fahrenheit"): lambda c: c * 9 / 5 + 32,
-    ("fahrenheit", "celsius"): lambda f: (f - 32) * 5 / 9,
+    # One multiplication by 9 / 5 or 5 / 9, so a large value does not overflow before the division.
+    ("celsius", "fahrenheit"): lambda c: c * (9 / 5) + 32,
+    ("fahrenheit", "celsius"): lambda f: (f - 32) * (5 / 9),
     ("miles", "km"): lambda m: m * 1.60934,
     ("km", "miles"): lambda k: k / 1.60934,
     ("kg", "lbs"): lambda k: k * 2.20462,

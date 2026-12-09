@@ -489,6 +489,10 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- Tier 3 accepts a custom Dockerfile that declares `ARG` instructions before
+  its first `FROM`, as Docker allows. `tier3 validate` reported that the
+  Dockerfile must start with a FROM instruction, generated tasks dropped it for
+  the default image, and native Harbor tasks failed to stage.
 
 ### Documentation
 

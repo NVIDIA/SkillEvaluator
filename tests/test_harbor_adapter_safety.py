@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.tier3.evals_spec import validate_skillevaluators
 from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_IMPORT_SMOKE,
     _copy_custom_grader,
@@ -325,12 +326,17 @@ def test_generated_tasks_accept_distinct_portable_ids(tmp_path: Path) -> None:
     assert [path.name for path in task_paths] == ["case-001", "Case_002"]
 
 
-def test_generated_task_rebases_custom_dockerfile_content(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("preamble", "original_from"),
+    [("", "FROM python:3.11-slim"), ("ARG PYTHON_TAG=3.11-slim\n", "FROM python:${PYTHON_TAG}")],
+    ids=["from-first", "arg-before-from"],
+)
+def test_generated_task_rebases_custom_dockerfile_content(tmp_path: Path, preamble: str, original_from: str) -> None:
     skill = _write_generated_skill(tmp_path, ["case-001"])
     custom_environment = skill / "evals" / "environment"
     custom_environment.mkdir()
     (custom_environment / "Dockerfile").write_text(
-        "FROM python:3.11-slim\nRUN echo generated-custom-layer\n",
+        f"{preamble}{original_from}\nRUN echo generated-custom-layer\n",
         encoding="utf-8",
     )
 
@@ -341,9 +347,32 @@ def test_generated_task_rebases_custom_dockerfile_content(tmp_path: Path) -> Non
     )[0]
 
     dockerfile = (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
-    assert dockerfile.startswith("FROM registry.example/eval-base:verified\n")
+    assert dockerfile.startswith(f"{preamble}FROM registry.example/eval-base:verified\n")
     assert dockerfile.index("RUN echo generated-custom-layer\n") < dockerfile.index(
-        "# SkillEvaluator: original base was FROM python:3.11-slim\n"
+        f"# SkillEvaluator: original base was {original_from}\n"
+    )
+    assert not [
+        result
+        for result in validate_skillevaluators(skill)
+        if result.path == "evals/environment/Dockerfile" and result.status == "error"
+    ]
+
+
+def test_generated_task_rejects_continued_arg_before_from(tmp_path: Path) -> None:
+    skill = _write_generated_skill(tmp_path, ["case-001"])
+    custom_environment = skill / "evals" / "environment"
+    custom_environment.mkdir()
+    (custom_environment / "Dockerfile").write_text(
+        "ARG NOTE=1 \\\nFROM python:3.11-slim\nFROM other.example/base:1\n",
+        encoding="utf-8",
+    )
+
+    task = generate_harbor_tasks(skill, tmp_path / "tasks", base_image="registry.example/eval-base:verified")[0]
+
+    assert "other.example" not in (task / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert any(
+        result.path == "evals/environment/Dockerfile" and result.status == "error"
+        for result in validate_skillevaluators(skill)
     )
 
 

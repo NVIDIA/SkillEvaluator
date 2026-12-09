@@ -2576,7 +2576,7 @@ def _validate_custom_dockerfile(path: Path) -> str | None:
     if path.stat().st_size > 20_000:
         return "Dockerfile exceeds 20KB limit"
     lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if not lines or not lines[0].upper().startswith("FROM"):
+    if not next((ln for ln in lines if not re.match(r"(?i)ARG\s.*[^\\`]$", ln)), "").upper().startswith("FROM"):
         return "Dockerfile must start with a FROM instruction"
     return None
 

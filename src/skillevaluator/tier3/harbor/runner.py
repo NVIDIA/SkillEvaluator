@@ -4421,9 +4421,10 @@ def _trial_codex_private_dirs_ignore(job_path: Path) -> IgnoreCallback:
         ):
             return set()
         if is_provider_state:
+            from skillevaluator.tier3.harbor.collector import _read_json
             from skillevaluator.tier3.harbor.fabric_agents import is_container_fabric_codex_trial
 
-            config = _read_json_mapping_no_follow(job_root / parts[0] / "config.json")
+            config = _read_json(job_root / parts[0] / "config.json")
             return {"custom-provider-home"} if is_container_fabric_codex_trial(config) else set()
         return _LOCAL_CODEX_PRIVATE_AGENT_DIRS.intersection(names)
 

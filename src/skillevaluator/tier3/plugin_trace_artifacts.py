@@ -17,6 +17,7 @@ from typing import Any
 from skillevaluator.tier3.harbor.collector import (
     _materialized_trial_trajectory,
     _read_bounded_text,
+    _read_json,
     _safe_trial_path_component,
 )
 from skillevaluator.utils.secure_fs import stat_is_link_or_reparse
@@ -33,6 +34,38 @@ _CODEX_SESSION_FILES = 8
 _CODEX_SESSION_WALK_ENTRIES = 4_096
 _CODEX_MCP_CALLS = 4_000
 _CODEX_SERVER_NAME_RE = re.compile(r"[^\x00-\x1f\x7f-\x9f]{1,128}")
+
+
+def fabric_trial_output(
+    logs: Path, *, harness: str, max_bytes: int, adapter_id: str | None = None
+) -> dict[str, Any] | None:
+    """Read the SDK output matching the single spec/result token written by Harbor for this agent directory."""
+    specs = list(islice(logs.glob("fabric-run-*.json"), 2))
+    results = list(islice(logs.glob("fabric-result-*.json"), 2))
+    if len(specs) != 1 or len(results) != 1:
+        return None
+    spec, result_path = specs[0], results[0]
+    token = spec.stem.removeprefix("fabric-run-")
+    if (
+        re.fullmatch(r"[0-9a-f]{32}", token) is None
+        or result_path.name != f"fabric-result-{token}.json"
+        or spec.is_symlink()
+        or not spec.is_file()
+    ):
+        return None
+    if adapter_id is not None:
+        payload = _read_json(spec)
+        config = payload.get("config") if isinstance(payload, dict) else None
+        selected = config.get("harness") if isinstance(config, dict) else None
+        if not isinstance(selected, dict) or selected.get("adapter_id") != adapter_id:
+            return None
+    text = _read_bounded_text(result_path, max_bytes=max_bytes)
+    try:
+        result = json.loads(text) if text is not None else None
+    except (ValueError, RecursionError):
+        return None
+    output = result.get("output") if isinstance(result, dict) else None
+    return output if isinstance(output, dict) and output.get("harness") == harness else None
 
 
 def _codex_server(value: Any) -> str | None:
@@ -135,6 +168,55 @@ def _codex_item_status(item: Mapping[str, Any]) -> str | None:
     if isinstance(status, str) and status.strip().casefold() in {"failed", "completed"}:
         return status.strip().casefold()
     return None
+
+
+def _fabric_codex_mcp_calls(logs: Path, trajectory: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """Correlate the SDK's finished items with exact, unambiguous calls in this trial's Relay ATIF."""
+    output = fabric_trial_output(
+        logs, harness="codex", max_bytes=_CODEX_LOG_MAX_BYTES, adapter_id="nvidia.fabric.codex"
+    )
+    if not output or output.get("adapter") != "sdk" or output.get("mode") != "codex_sdk_runtime":
+        return {}, {}
+    events = output.get("events")
+    if not isinstance(events, list) or len(events) > _CODEX_MCP_CALLS:
+        return {}, {}
+    # A reused ID in either artifact cannot identify one call, even when both
+    # tools share an unqualified name or their arguments happen to match.
+    calls = {}
+    for step in trajectory.get("steps", []):
+        for call in step.get("tool_calls") or ():
+            call_id = call.get("tool_call_id")
+            if isinstance(call_id, str) and call_id:
+                calls[call_id] = None if call_id in calls else call
+            if len(calls) > _CODEX_MCP_CALLS:
+                return {}, {}
+    seen = set()
+    servers, statuses = {}, {}
+    for event in events:
+        call_id = event.get("id") if isinstance(event, dict) else None
+        if not isinstance(call_id, str) or not (call := calls.get(call_id)):
+            continue
+        if call_id in seen:
+            servers.pop(call_id, None)
+            statuses.pop(call_id, None)
+            continue
+        seen.add(call_id)
+        if event.get("type") != "mcpToolCall" or event.get("tool") != call.get("function_name"):
+            continue
+        server = _codex_server(event.get("server"))
+        status = _codex_item_status(event)
+        args = _codex_args_key(event["arguments"]) if "arguments" in event else None
+        if (
+            not server
+            or not status
+            or args is None
+            or "arguments" not in call
+            or args != _codex_args_key(call["arguments"])
+        ):
+            continue
+        servers[call_id] = server
+        statuses[call_id] = "unknown" if status == "completed" and not isinstance(event.get("result"), dict) else status
+    return servers, statuses
 
 
 def _codex_txt_items(agent_dir: Path) -> list[dict[str, Any]]:
@@ -515,9 +597,26 @@ class TrialTraceArtifacts:
                     trajectory = None
                     break
                 try:
-                    local_servers, statuses = _codex_mcp_calls(source_root, source)
-                    errors = _opencode_call_errors(source_root)
-                    statuses.update(dict.fromkeys(errors, "error"))
+                    logs = source_root / "agent"
+                    fabric_codex = False
+                    if next(logs.glob("fabric-result-*.json"), None) is not None:
+                        from skillevaluator.tier3.harbor.fabric_agents import is_container_fabric_codex_trial
+
+                        config = _read_json(trial_root / "config.json")
+                        fabric_codex = isinstance(config, dict) and is_container_fabric_codex_trial(config)
+                    if fabric_codex:
+                        local_servers, statuses = _fabric_codex_mcp_calls(logs, source)
+                        # An SDK-confirmed failure can lack an ATIF observation.
+                        # Preserve the outcome without copying provider error text.
+                        errors = {
+                            key: "Fabric Codex reported an MCP tool failure"
+                            for key, value in statuses.items()
+                            if value == "failed"
+                        }
+                    else:
+                        local_servers, statuses = _codex_mcp_calls(source_root, source)
+                        errors = _opencode_call_errors(source_root)
+                        statuses.update(dict.fromkeys(errors, "error"))
                     marked = _with_harness_statuses(source, statuses, errors)
                 except Exception:
                     # Advisory harness logs cannot discard an authorized trajectory.

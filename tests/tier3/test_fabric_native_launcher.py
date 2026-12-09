@@ -103,3 +103,6 @@ def test_fabric_codex_home_is_omitted_only_at_its_trial_path(tmp_path, agent, ex
         )
     for unrelated in (trial / "agent" / "other" / suffix, trial / "verifier" / suffix):
         assert ignore(str(unrelated), ["custom-provider-home"]) == set()
+
+    (trial / "config.json").write_text("[]")
+    assert ignore(str(trial / "agent" / suffix), ["custom-provider-home"]) == set()

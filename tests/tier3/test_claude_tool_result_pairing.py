@@ -7,6 +7,9 @@ import json
 
 import pytest
 
+from skillevaluator.tier3.eval_core.atif_helpers import build_metric_evidence_bundles, extract_tool_calls_as_dicts
+from skillevaluator.tier3.eval_core.checks import check_error_recovery
+from skillevaluator.tier3.eval_core.declarative_checks import evaluate_declarative_checks
 from skillevaluator.tier3.eval_core.log_converters import synthetic_trajectory_from_claude_stream_jsonl
 
 
@@ -24,6 +27,66 @@ def _result(call_id, content, **extra):
 
 def _trajectory(*events):
     return synthetic_trajectory_from_claude_stream_jsonl("\n".join(json.dumps(event) for event in events))
+
+
+@pytest.mark.parametrize(
+    ("background", "receipt", "passed"),
+    [
+        (True, "Command running in background with ID: b123. Output is being written to: /tmp/tasks/b123.output", None),
+        (
+            False,
+            "Command running in background with ID: b123. Output is being written to: /tmp/tasks/b123.output",
+            None,
+        ),
+        (True, "Exit code: 7", False),
+        (True, "Exit code: 0", True),
+        (False, "calculation complete", True),
+    ],
+)
+def test_command_success_requires_a_process_exit(background, receipt, passed):
+    script = "scripts/calc.py"
+    call = {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "Bash",
+        "input": {"command": f"python {script}", "run_in_background": background},
+    }
+    trajectory = _trajectory(
+        _message("assistant", [call]), _message("user", [_result("toolu_1", receipt, is_error=False)])
+    )
+    (check,) = evaluate_declarative_checks(
+        [{"type": "command_succeeded", "script": script}],
+        tool_calls=extract_tool_calls_as_dicts(trajectory),
+        final_response="",
+        workspace_roots=[],
+    )
+    assert check["passed"] is passed
+    failed = {"action": "Bash", "action_input": {"command": f"python {script}"}, "observation": "Exit code: 7"}
+    recovery = check_error_recovery([failed, *extract_tool_calls_as_dicts(trajectory)], script)
+    assert recovery["failures"][0]["recovered"] is (passed is True)
+
+
+@pytest.mark.parametrize(
+    ("text", "verified"),
+    [
+        ("Command running in background with ID: b123. Output is being written to: /tmp/tasks/b123.output", False),
+        ("Exit code: 7\nError from the previous run.", True),
+    ],
+)
+def test_cat_output_is_not_process_metadata(monkeypatch, text, verified):
+    monkeypatch.setenv("SKILL_EVAL_BEHAVIOR_FINAL_RESPONSE_LIMIT", "500")
+    path = "/workspace/output/report.txt"
+    call = {"type": "tool_use", "id": "r", "name": "Bash", "input": {"command": f"cat {path}"}}
+    trajectory = _trajectory(
+        _message("assistant", [call]),
+        _message("user", [_result("r", text, is_error=False)]),
+        {"type": "result", "result": "A" * 3000 + "MISSING_MIDDLE" + "B" * 3000},
+    )
+    omitted = build_metric_evidence_bundles(trajectory, "Check the file", expected_behavior=[f"Read {path}"])[
+        "behavior_check"
+    ]["omitted"]
+    assert omitted["required_missing"] == ["final response"]
+    assert omitted["expected_behaviors_verified"] is verified
 
 
 def test_delayed_out_of_order_and_repeated_results_keep_their_steps():

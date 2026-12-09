@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import sys
+import uuid
 import xml.etree.ElementTree as ET
 import zlib
 from concurrent.futures import Future
@@ -5418,6 +5419,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         monkeypatch.setenv("OPENAI_API_KEY", "unrelated-openai-key")
         monkeypatch.setenv("ANTHROPIC_API_KEY", "unrelated-anthropic-key")
         monkeypatch.setenv(retired_name, "unrelated-retired-key")
+        monkeypatch.delenv("SKILL_EVAL_LLM_MODEL", raising=False)
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
         tool_result = ToolResult(
             success=True,
@@ -5600,23 +5602,165 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         assert "ANTHROPIC_API_KEY" not in child_env
         assert "NVIDIA_API_KEY" not in child_env
 
-    def test_skillspector_child_environment_maps_openai_compatible_provider(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        ("extra_headers", "adapter", "prefix"),
+        [(None, "openai", "OPENAI"), ('{"x-session": "{uuid}"}', "openai_compatible", "SKILLSPECTOR_COMPAT")],
+    )
+    def test_skillspector_child_environment_maps_openai_compatible_provider(
+        self, monkeypatch, extra_headers, adapter, prefix
+    ) -> None:
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
         monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "compatible-test-key")
         monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://llm.example.test/v1")
         monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "compatible-model")
+        if extra_headers:
+            monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", extra_headers)
+        else:
+            monkeypatch.delenv("SKILL_EVAL_LLM_EXTRA_HEADERS", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+        monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+        monkeypatch.delenv("SKILLSPECTOR_MODEL_REGISTRY", raising=False)
+
+        child_env = _skillspector_child_env()
+
+        assert child_env is not None
+        assert child_env["SKILLSPECTOR_PROVIDER"] == adapter
+        assert child_env["SKILLSPECTOR_MODEL"] == "compatible-model"
+        assert child_env[f"{prefix}_API_KEY"] == "compatible-test-key"
+        assert child_env[f"{prefix}_BASE_URL"] == "https://llm.example.test/v1"
+        assert "OPENAI_API_KEY" not in os.environ
+        if extra_headers:
+            assert uuid.UUID(json.loads(child_env["SKILLSPECTOR_COMPAT_HEADERS"])["x-session"])
+            assert "OPENAI_API_KEY" not in child_env
+            assert Path(child_env["SKILLSPECTOR_MODEL_REGISTRY"]).is_file()
+        else:
+            assert "SKILLSPECTOR_MODEL_REGISTRY" not in child_env
+
+    def test_skillspector_header_routed_scan_uses_compat_adapter_for_openai_only_model(
+        self, monkeypatch
+    ) -> None:
+        """Pin P2-A: a model with only an `openai` registry entry still scans via `openai_compatible`."""
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+        monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "compatible-test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://llm.example.test/v1")
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "gpt-6.1-sol")
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"x-session": "{uuid}"}')
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
 
         child_env = _skillspector_child_env()
 
-        assert child_env is not None
+        assert child_env["SKILLSPECTOR_PROVIDER"] == "openai_compatible"
+        assert child_env["SKILLSPECTOR_MODEL"] == "gpt-6.1-sol"
+        assert uuid.UUID(json.loads(child_env["SKILLSPECTOR_COMPAT_HEADERS"])["x-session"])
+        assert "OPENAI_API_KEY" not in child_env
+
+    def test_pinned_skillspector_header_routing_preserves_model_budgets(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from importlib.metadata import version
+
+        from skillevaluator.utils.scanner_install import SKILLSPECTOR_VERSION
+
+        scanner_python = os.environ.get("SKILLSPECTOR_TEST_PYTHON")
+        if not scanner_python:
+            pytest.importorskip("skillspector")
+            if version("skillspector") != SKILLSPECTOR_VERSION:
+                pytest.skip(f"requires SkillSpector {SKILLSPECTOR_VERSION}")
+            scanner_python = sys.executable
+
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
+        monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "compatible-test-key")
+        monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", "https://llm.example.test/v1")
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "gpt-6.1-sol")
+        for name in (
+            "SKILLSPECTOR_PROVIDER",
+            "SKILLSPECTOR_MODEL",
+            "SKILLSPECTOR_MODEL_REGISTRY",
+            "SKILL_EVAL_LLM_EXTRA_HEADERS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+        script = """
+import hashlib
+import json
+import sys
+from importlib.metadata import version
+from importlib.resources import files
+from skillspector.model_info import get_max_input_tokens, get_max_output_tokens
+from skillspector.providers import get_metadata_provider
+
+assert version("skillspector") == sys.argv[1]
+assert type(get_metadata_provider()).__name__ == sys.argv[2]
+native_registry = files("skillspector.providers.openai").joinpath("model_registry.yaml")
+print(json.dumps({
+    "registry_sha256": hashlib.sha256(native_registry.read_bytes()).hexdigest(),
+    "budgets": {
+        model: [get_max_input_tokens(model), get_max_output_tokens(model)]
+        for model in ("gpt-6.1-sol", "unlisted-model")
+    },
+}))
+"""
+
+        def probe(adapter: str, child_env: dict[str, str]):
+            result = subprocess.run(
+                [scanner_python, "-c", script, SKILLSPECTOR_VERSION, adapter],
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+
+        baseline = probe("OpenAIProvider", _skillspector_child_env())
+        assert baseline["budgets"]["gpt-6.1-sol"] == [787_500, 128_000]
+
+        monkeypatch.setenv("SKILL_EVAL_LLM_EXTRA_HEADERS", '{"x-session": "{uuid}"}')
+        routed_env = _skillspector_child_env()
+        assert probe("OpenAICompatibleProvider", routed_env)["budgets"] == baseline["budgets"]
+        bundled_registry = Path(routed_env["SKILLSPECTOR_MODEL_REGISTRY"])
+        assert hashlib.sha256(bundled_registry.read_bytes()).hexdigest() == baseline["registry_sha256"]
+
+        custom_registry = tmp_path / "models.yaml"
+        custom_registry.write_text(
+            '{"models": {"gpt-6.1-sol": {"context_length": 200000, "max_output_tokens": 20000}}}',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("SKILLSPECTOR_MODEL_REGISTRY", str(custom_registry))
+        custom_env = _skillspector_child_env()
+        assert custom_env["SKILLSPECTOR_MODEL_REGISTRY"] == str(custom_registry)
+        assert probe("OpenAICompatibleProvider", custom_env)["budgets"]["gpt-6.1-sol"] == [150_000, 20_000]
+
+    def test_skillspector_extra_headers_without_api_key_runs_without_headers(
+        self, monkeypatch, caplog
+    ) -> None:
+        """Headers without a key are dropped with a debug log; the scan runs without them."""
+        from skillevaluator.provider_config import ProviderConfig
+
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "compatible-model")
+        monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+        monkeypatch.delenv("SKILLSPECTOR_MODEL", raising=False)
+        with patch("skillevaluator.validators.security.resolve_llm_provider") as mock_resolve:
+            mock_resolve.return_value = ProviderConfig(
+                provider="openai-compatible",
+                model="compatible-model",
+                api_key=None,
+                base_url="https://llm.example.test/v1",
+                litellm_model="openai/compatible-model",
+                credential_env="SKILL_EVAL_LLM_API_KEY",
+                base_url_env="SKILL_EVAL_LLM_BASE_URL",
+                extra_headers=(("x-session", "abc"),),
+            )
+            with caplog.at_level("DEBUG", logger="skillevaluator.validators.security"):
+                child_env = _skillspector_child_env()
+
         assert child_env["SKILLSPECTOR_PROVIDER"] == "openai"
-        assert child_env["SKILLSPECTOR_MODEL"] == "compatible-model"
-        assert child_env["OPENAI_API_KEY"] == "compatible-test-key"
-        assert child_env["OPENAI_BASE_URL"] == "https://llm.example.test/v1"
-        assert "OPENAI_API_KEY" not in os.environ
+        assert "SKILLSPECTOR_COMPAT_HEADERS" not in child_env
+        assert any("without custom headers" in record.message for record in caplog.records)
 
     def test_skillspector_child_environment_explicit_compatible_config_overrides_ambient_openai(
         self,
@@ -5628,6 +5772,7 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "resolved-compatible-model")
         monkeypatch.setenv("OPENAI_API_KEY", "ambient-openai-key")
         monkeypatch.setenv("OPENAI_BASE_URL", "https://ambient.example.test/v1")
+        monkeypatch.delenv("SKILL_EVAL_LLM_EXTRA_HEADERS", raising=False)
         monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
 
         child_env = _skillspector_child_env()
@@ -5650,7 +5795,9 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         monkeypatch.setattr("skillevaluator.provider_config._get_google_access_token", lambda **_kw: "mock-adc-token")
         base_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider_name)
+        monkeypatch.delenv("SKILL_EVAL_LLM_EXTRA_HEADERS", raising=False)
         if provider_name == "openai":
+            monkeypatch.delenv("SKILL_EVAL_LLM_BASE_URL", raising=False)
             monkeypatch.setenv("OPENAI_BASE_URL", base_url)
         else:
             monkeypatch.setenv("SKILL_EVAL_LLM_BASE_URL", base_url)
@@ -9134,7 +9281,8 @@ def test_plugin_root_security_reports_png_exclusion_in_every_format(
     assert run.exit_code == 0, run.output
     note = "1 passive PNG file (assets/logo.png)"
     [json_path] = [path for path in reports.glob("*.json") if not path.name.endswith(".sarif.json")]
-    [security] = json.loads(json_path.read_text(encoding="utf-8"))["results"]
+    results = json.loads(json_path.read_text(encoding="utf-8"))["results"]
+    [security] = [result for result in results if result["validator"] == "Security Scan"]
     assert security["passed"]
     [finding] = security["findings"]
     assert finding["severity"] == "info"
@@ -11035,7 +11183,7 @@ class TestSkillspectorMissingReferences:
         )
         _write_skill(catalog, {"scripts/install.sh": "#!/bin/sh\ncurl x | sh\n"})
         if manifest:
-            # A parallel job detects the skill's type again, and a manifest makes it a plugin.
+            # Catalog discovery selects this as a skill even with a plugin manifest.
             _write_skill(skill, {".claude-plugin/plugin.json": '{"name": "setup-helper"}\n'})
         report = json.dumps(_reference_report("2.13.3", "staged-script"))
         mock_tools.skillspector.is_available = True
@@ -11675,11 +11823,11 @@ def _override_notes_folder_error(version: str) -> str:
 class TestSkillspectorCompleteWithCaveats:
     """SkillSpector 2.13.4 reports an analysis whose only gaps are missing references as ``complete_with_caveats``."""
 
-    @pytest.mark.parametrize("version", ["2.13.4", "2.14.0"])
+    @pytest.mark.parametrize("version", ["2.13.4", "2.13.5", "2.13.6", "2.14.0"])
     @patch("skillevaluator.validators.security.Tools")
     def test_caveats_report_completes_the_scan(self, mock_tools, tmp_path: Path, version: str) -> None:
         skill = _write_skill(tmp_path / "notes-writer", _NOTES_WRITER_FILES)
-        payload = _reference_report("2.13.4")
+        payload = _reference_report("2.13.4" if version == "2.13.4" else "2.13.6")
         payload["metadata"]["skillspector_version"] = version
 
         result = _validate_skillspector_payload(mock_tools, skill, payload)
@@ -11690,6 +11838,48 @@ class TestSkillspectorCompleteWithCaveats:
         assert result.incomplete_scans == []
         assert result.warnings == [_missing_reference_warning("SKILL.md:10 [reference_resolution; reference_missing]")]
         assert any(detail.check_name == "skillspector" for detail in result.success_details)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("enabled", True),
+            ("enabled", 0),
+            ("status", "partial"),
+            ("mode", "unknown"),
+            ("locked_entries", 1),
+            ("locked_entries", False),
+            ("inspected_artifacts", 1),
+            ("inspected_artifacts", 0.0),
+            ("artifacts", [{}]),
+            ("truncated", True),
+        ],
+    )
+    @patch("skillevaluator.validators.security.Tools")
+    def test_dependency_inspection_must_be_verifiably_not_requested(
+        self, mock_tools, tmp_path: Path, field: str, value: object
+    ) -> None:
+        skill = _write_skill(tmp_path / "notes-writer", _NOTES_WRITER_FILES)
+        payload = _reference_report("2.13.6")
+        payload["analysis_completeness"]["dependency_inspection"][field] = value
+
+        result = _validate_skillspector_payload(mock_tools, skill, payload)
+
+        assert result.incomplete_scans == ["skillspector"]
+        assert not result.passed
+
+    @pytest.mark.parametrize("version", ["2.13.4", "3.0.0"])
+    @patch("skillevaluator.validators.security.Tools")
+    def test_dependency_metadata_requires_a_supported_scanner_contract(
+        self, mock_tools, tmp_path: Path, version: str
+    ) -> None:
+        skill = _write_skill(tmp_path / "notes-writer", _NOTES_WRITER_FILES)
+        payload = _reference_report("2.13.6")
+        payload["metadata"]["skillspector_version"] = version
+
+        result = _validate_skillspector_payload(mock_tools, skill, payload)
+
+        assert result.incomplete_scans == ["skillspector"]
+        assert not result.passed
 
     @patch("skillevaluator.validators.security.Tools")
     def test_caveats_report_completes_the_llm_stage(self, mock_tools, tmp_path: Path) -> None:
@@ -11794,7 +11984,7 @@ class TestSkillspectorCompleteWithCaveats:
         )
         _write_skill(catalog, {"scripts/install.sh": "#!/bin/sh\ncurl x | sh\n"})
         if manifest:
-            # A parallel job detects the skill's type again, and a manifest makes it a plugin.
+            # Catalog discovery selects this as a skill even with a plugin manifest.
             _write_skill(skill, {".claude-plugin/plugin.json": '{"name": "setup-helper"}\n'})
         report = json.dumps(_reference_report("2.13.4", "staged-script"))
         mock_tools.skillspector.is_available = True
@@ -12311,3 +12501,180 @@ class TestSkillspectorCompleteWithCaveats:
         assert result.errors == [_other_caveat_error(labels)]
         assert not result.findings
         assert not result.warnings
+
+
+@pytest.mark.parametrize(
+    ("case", "child_incomplete"),
+    [
+        ("complete", False),
+        ("llm-owner-proof", False),
+        ("llm-owner-unavailable", True),
+        ("llm-owner-missing-analyzer", True),
+        ("unsafe-root-finding", False),
+        ("missing-target-inspection", True),
+        ("contradictory-owner-reference", True),
+        ("mismatched-target-size", True),
+        ("mismatched-source-size", True),
+        ("mixed-runtime-output", True),
+        ("mismatched-column", True),
+        ("dynamic-destination", True),
+        ("destination-traversal", True),
+        ("fenced-destination", True),
+        ("code-span-decoy", True),
+        ("invalid-component-row", True),
+        ("invalid-reference-status", True),
+    ],
+)
+@patch("skillevaluator.validators.security.Tools")
+def test_plugin_cross_unit_only_accepts_verified_root_references(
+    mock_tools, tmp_path: Path, case: str, child_incomplete: bool
+) -> None:
+    from skillevaluator.tier1.plugin_public import run_public_plugin_validation
+
+    target = "bin/$helper" if case == "dynamic-destination" else "bin/summarize.py"
+    href = f"${{CLAUDE_PLUGIN_ROOT}}/{target}"
+    if case == "destination-traversal":
+        href = "${CLAUDE_PLUGIN_ROOT}/../bin/summarize.py"
+    link = f"Read [the included helper]({href}) before running it."
+    if case == "code-span-decoy":
+        encoded = href.replace("{", "%7B").replace("}", "%7D")
+        link = f"`[decoy]({href})` followed by [actual link]({encoded})."
+    output = "Write the summary to `output/notes.md` and keep it short."
+    header = "---\nname: notes\ndescription: Summarize meeting text into notes.\n---\n\n# Notes\n\n"
+    markdown = header + (f"```md\n{link}\n```\n" if case == "fenced-destination" else link + "\n")
+    if case == "mixed-runtime-output":
+        markdown += f"\n{output}\n"
+    root = _write_skill(
+        tmp_path / "plugin",
+        {
+            ".claude-plugin/plugin.json": '{"name":"notes-plugin"}',
+            target: "print('sample')\n",
+            "skills/notes/SKILL.md": markdown,
+        },
+    )
+
+    llm_enabled = case.startswith("llm-")
+    provenance = json.loads(_SKILLSPECTOR_2_12_LLM_PROVENANCE.read_text(encoding="utf-8"))
+    runs: list[tuple[bool, bool]] = []
+
+    def scanner(args, **_kwargs):
+        view = Path(args[1])
+        child = view.name == "notes"
+        enrichment = "--no-llm" not in args
+        runs.append((child, enrichment))
+        payload = _reference_report("2.13.6")
+        payload["metadata"].update(skillspector_version="2.13.7", has_executable_scripts=not child)
+        payload["skill"]["source"] = str(view)
+        paths = ["SKILL.md"] if child else [".claude-plugin/plugin.json", target]
+        if not child and (case == "missing-target-inspection" or (llm_enabled and not enrichment)):
+            paths.remove(target)
+            payload["metadata"]["has_executable_scripts"] = False
+        payload["components"] = [
+            {
+                "path": path,
+                "type": "python" if path == target else "markdown" if child else "json",
+                "executable": path == target,
+                "size_bytes": (view / path).stat().st_size + int(
+                    (child and case == "mismatched-source-size") or (path == target and case == "mismatched-target-size")
+                ),
+                "lines": len((view / path).read_text().splitlines()),
+            }
+            for path in paths
+        ]
+        ledger = payload["analysis_completeness"]
+        if enrichment:
+            payload["metadata"].update(
+                llm_requested=True,
+                llm_available=child or case != "llm-owner-unavailable",
+                llm_provenance=provenance,
+            )
+            for row in ledger["analyzer_statuses"]:
+                if row["status"] == "disabled":
+                    row.update(status="completed", planned_work=1, completed=1)
+                    row.pop("reason_code", None)
+                    row.pop("message", None)
+            if not child and case == "llm-owner-missing-analyzer":
+                ledger["analyzer_statuses"] = [
+                    row for row in ledger["analyzer_statuses"]
+                    if row["analyzer_id"] != "semantic_security_discovery"
+                ]
+        for field in ("total_components", "scanned_components", "fully_inspected_files"):
+            ledger[field] = len(paths)
+        _set_universal_analyzer_work(payload)
+        caveat = ledger["ledger_exceptions"][0]
+        reference = ledger["references"][1]
+        ledger.update(references=[], ledger_exceptions=[])
+        exit_code = 0
+        if child:
+            sources = [(link, "markdown_link", link.index("$") + 1 + (case == "mismatched-column"))]
+            if case == "mixed-runtime-output":
+                sources.append((output, "quoted_or_code", output.index("output") + 1))
+            for text, kind, column in sources:
+                line = markdown.splitlines().index(text) + 1
+                ledger["references"].append(dict(reference, line=line, reference_kind=kind, column=column, evidence=text))
+                ledger["ledger_exceptions"].append(dict(caveat, start_line=line, end_line=line))
+            if case == "invalid-component-row":
+                payload["components"].insert(0, None)
+            if case == "invalid-reference-status":
+                ledger["references"][0]["status"] = []
+        else:
+            ledger["status"] = "complete"
+            if case == "contradictory-owner-reference":
+                ledger["references"].append(dict(reference, status="uninspected", target_path=target))
+            if case == "unsafe-root-finding":
+                payload["issues"].append(
+                    {
+                        "id": "PE3",
+                        "finding_id": "unsafe-root",
+                        "severity": "HIGH",
+                        "pattern": "Credential Access",
+                        "confidence": 1.0,
+                        "finding": "Unsafe access in root helper",
+                        "location": {"file": target, "start_line": 1},
+                    }
+                )
+                payload["risk_assessment"].update(score=80, severity="HIGH", recommendation="DO_NOT_INSTALL")
+                ledger.update(findings_before_filtering=1, findings_after_filtering=1)
+                exit_code = 1
+        return ToolResult(success=exit_code == 0, stdout=json.dumps(payload), stderr="", exit_code=exit_code)
+
+    mock_tools.skillspector.is_available = True
+    mock_tools.skillspector.version = "2.13.7"
+    mock_tools.skillspector.run.side_effect = scanner
+
+    results = run_public_plugin_validation(root, checks="security", use_llm=llm_enabled)
+    child = next(result for result in results if result.metadata.get("plugin_member") == "skills/notes")
+    owner = next(result for result in results if result.metadata.get("plugin_scan_scope") == "root_owned")
+
+    if case == "llm-owner-proof":
+        assert owner.passed, owner.errors
+        assert owner.metadata["skillspector_llm_provenance"] == provenance
+        assert runs == [(False, False), (False, True), (True, False), (True, True)]
+        assert child.metadata["skillspector_llm_provenance"] == provenance
+        assert "skillspector_llm_applicability" in child.metadata
+        report = json.loads(JSONReporter(include_timestamp=False).render_all([owner, child]))
+        assert [row["skillspector_llm_provenance"] for row in report["results"]] == [provenance, provenance]
+    elif llm_enabled:
+        assert owner.incomplete_scans == ["skillspector-llm"]
+        reason = (
+            "did not confirm available LLM analysis"
+            if case == "llm-owner-unavailable"
+            else "is missing required analyzer evidence"
+        )
+        assert any(reason in error for error in owner.errors)
+        assert runs == [(False, False), (False, True), (True, False)]
+    assert child.is_incomplete is child_incomplete, child.errors
+    if case == "invalid-component-row":
+        assert child.incomplete_scans == ["skillspector"]
+        assert any("'components' entries must be objects" in error for error in child.errors)
+    if case == "invalid-reference-status":
+        assert child.incomplete_scans == ["skillspector"]
+        assert any("reference_missing" in error for error in child.errors)
+    if not child_incomplete:
+        assert child.passed
+        assert any(f"inspected plugin-root file {target}" in warning for warning in child.warnings)
+    if case == "unsafe-root-finding":
+        assert not owner.passed
+        assert owner.metadata["skillspector_score"] == 80
+        assert owner.metadata["skillspector_applicability"]["applicable_risk_score"] == 80
+        assert any(finding.file_path == target and finding.severity == Severity.HIGH for finding in owner.findings)

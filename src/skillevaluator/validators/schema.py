@@ -42,8 +42,9 @@ from skillevaluator.utils.structured_data import (
     StructuredDataSyntaxError,
     load_bounded_yaml,
 )
-from skillevaluator.validators.base import ValidationResult, ValidatorBase
+from skillevaluator.validators.base import ValidationResult, ValidatorBase, find_layout_folder
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN, format_validation_location
+from skillevaluator.validators.markdown import markdown_has_atx_title
 from skillevaluator.validators.policy import AUTHOR_SHAPE_PATTERN, ValidationPolicy, default_policy
 
 logger = get_logger(__name__)
@@ -201,7 +202,7 @@ def _duplicate_frontmatter_keys(frontmatter_yaml: str) -> list[tuple[str, int]]:
     """Return ``(dotted_key, line)`` for every repeated mapping key (PyYAML keeps the last silently)."""
     try:
         root = yaml.compose(frontmatter_yaml, Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError, ValueError):
+    except (yaml.YAMLError, RecursionError, ValueError, OverflowError):
         # ``compose`` recurses once per nesting level, and the scanner raises a plain ValueError
         # for an over-long ``%YAML`` number or an out-of-range ``\U`` escape. The caller that
         # parses the same text reports those; this helper only looks for repeated keys.
@@ -252,10 +253,10 @@ class SchemaValidator(ValidatorBase):
     def description(self) -> str:
         return "Validate SKILL.md frontmatter and repository structure"
 
-    def validate(self, skill_path: Path) -> ValidationResult:
+    def validate(self, skill_path: Path, manifest: Path | None = None) -> ValidationResult:
         """Validate skill(s) at path for schema and structure compliance."""
-        if self._is_skill_directory(skill_path):
-            return self._validate_single_skill(skill_path)
+        if manifest is not None or self._is_skill_directory(skill_path):
+            return self._validate_single_skill(skill_path, manifest)
 
         # Folder-level validation with compliance checks
         skill_dirs = self._find_all_skills(skill_path)
@@ -283,8 +284,10 @@ class SchemaValidator(ValidatorBase):
         result.merge(self._validate_folder_compliance(skill_path))
 
         declared_ids: dict[str, list[Path]] = {}
+        labels = self._member_labels(skill_path, skill_dirs)
         for skill_dir in skill_dirs:
             skill_result = self._validate_single_skill(skill_dir)
+            skill_name = labels[skill_dir]
             metadata_id = skill_result.metadata.get("metadata_id")
             if isinstance(metadata_id, str):
                 declared_ids.setdefault(metadata_id, []).append(skill_dir)
@@ -303,7 +306,7 @@ class SchemaValidator(ValidatorBase):
 
                 advisories = len(skill_result.findings)
                 result.add_success(
-                    check_name=skill_dir.name,
+                    check_name=skill_name,
                     message=(
                         "All schema and structure checks passed"
                         if not advisories
@@ -317,13 +320,9 @@ class SchemaValidator(ValidatorBase):
                 # named after the skill they came from, without merging its
                 # successes a second time; the roll-up above only says that
                 # nothing blocked.
-                result.merge_advisories_with_prefix(skill_result, skill_dir.name)
+                result.merge_advisories_with_prefix(skill_result, skill_name)
             else:
-                result.merge_with_prefix(skill_result, skill_dir.name)
-                # merge_with_prefix copies errors/warnings, but not severity
-                # counters. Count findings once in this collection's summary.
-                for finding in skill_result.findings:
-                    result.summary.tally_severity(finding.severity)
+                result.merge_with_prefix(skill_result, skill_name)
 
         result.merge(self._validate_metadata_id_uniqueness(declared_ids, skill_path))
         return result
@@ -369,10 +368,11 @@ class SchemaValidator(ValidatorBase):
             )
         return result
 
-    def _validate_single_skill(self, skill_path: Path) -> ValidationResult:
+    def _validate_single_skill(self, skill_path: Path, manifest: Path | None = None) -> ValidationResult:
         """Run all schema validation checks on a single skill directory."""
         result = ValidationResult()
-        skill_md = self._find_skill_manifest(skill_path)
+        # An explicit manifest (a harness-check file argument) replaces canonical discovery.
+        skill_md = manifest or self._find_skill_manifest(skill_path)
 
         if not skill_md:
             result.add_finding(
@@ -525,7 +525,7 @@ class SchemaValidator(ValidatorBase):
                     check_name="duplicate_key",
                     message=(
                         f"Duplicate frontmatter key '{key}': YAML parsers disagree on it "
-                        "(Codex, OpenCode, Copilot CLI and OpenClaw drop the skill; others keep the last value)"
+                        "(Codex, OpenCode, Copilot CLI, OpenClaw and pi drop the skill; others keep the last value)"
                     ),
                     file_path=file_path,
                     line_number=line_number,
@@ -570,9 +570,9 @@ class SchemaValidator(ValidatorBase):
         result = ValidationResult()
         parts = skill_path.parts
         file_path = str(skill_path)
+        idx = find_layout_folder(skill_path, "skills", "team-skills")
 
-        if "skills" in parts:
-            idx = parts.index("skills")
+        if idx is not None and parts[idx] == "skills":
             if idx == len(parts) - 2:
                 result.add_success(
                     check_name="folder_hierarchy",
@@ -590,8 +590,7 @@ class SchemaValidator(ValidatorBase):
                     ),
                     fail_on_medium=False,
                 )
-        elif "team-skills" in parts:
-            idx = parts.index("team-skills")
+        elif idx is not None:
             depth = len(parts) - idx - 1
             if depth >= 2:
                 result.add_success(
@@ -930,7 +929,7 @@ class SchemaValidator(ValidatorBase):
         match = FRONTMATTER_PATTERN.match(content)
         body = match.group(2) if match else content
 
-        if not re.search(r"^# .+", body, re.MULTILINE):
+        if not markdown_has_atx_title(body):
             result.add_finding(
                 Finding(
                     category="SCHEMA",

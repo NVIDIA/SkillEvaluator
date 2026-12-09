@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from skillevaluator.cli_core import detect_content_type, resolve_plugin_path
+from skillevaluator.harness.overlay import PROFILES_DIR
 from skillevaluator.models.result import ValidationResult
 from skillevaluator.publication_identity import publication_target_from_path
 from skillevaluator.tier1.commands import run_validation
@@ -131,7 +132,7 @@ def plugin_with_local_scanners(tmp_path, monkeypatch):
     return root, member.parent
 
 
-def test_default_plugin_retains_real_checks_and_records_harness_applicability(plugin_with_local_scanners):
+def test_default_plugin_retains_real_checks_and_assesses_harness_compatibility(plugin_with_local_scanners):
     from skillevaluator.publication_evidence import tier1_required_checks
     from skillevaluator.reporting.base import missing_tier1_publication_checks
     from skillevaluator.reporting.presentation import result_execution_status
@@ -142,11 +143,14 @@ def test_default_plugin_retains_real_checks_and_records_harness_applicability(pl
     assert set(tier1_required_checks(skill_like=True)) <= {result.metadata.get("plugin_check") for result in results}
     assert missing_tier1_publication_checks(results) == ()
     harness = next(result for result in results if result.validator_name == "Harness Compatibility")
-    assert result_execution_status(harness) == "not_applicable"
-    assert harness.findings == []
-    assert "harness_compatibility" not in harness.metadata
-    assert "native plugin loading" in harness.success_details[0].message
-    assert "harness-check" in harness.success_details[0].message
+    assert result_execution_status(harness) != "not_applicable"
+    assert harness.metadata["harness_compatibility"]
+    assert any(
+        row.get("artifact_type") == "plugin"
+        for rows in harness.metadata["harness_compatibility"].values()
+        for row in rows
+    )
+    assert not any(detail.metadata.get("not_applicable") for detail in harness.success_details)
     assert all("harness" not in result.metadata["tier1_required_checks"] for result in results)
 
 
@@ -158,7 +162,8 @@ def test_default_skill_keeps_the_actual_harness_check(plugin_with_local_scanners
 
     harness = next(result for result in results if result.validator_name == "Harness Compatibility")
     assert result_execution_status(harness) == "pass"
-    assert len(harness.metadata["harness_compatibility"][str(member)]) == 6
+    # One row per harness profile: main counted six, this branch adds pi.
+    assert len(harness.metadata["harness_compatibility"][str(member)]) == len(list(PROFILES_DIR.glob("*.yaml")))
     assert not any(detail.metadata.get("not_applicable") for detail in harness.success_details)
 
 

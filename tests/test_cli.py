@@ -6,6 +6,10 @@ from __future__ import annotations
 import builtins
 import contextlib
 import json
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import click
@@ -78,6 +82,64 @@ def test_quickstart_quality_check_matches_documented_result(
     assert "88.8/100" in result.output
 
 
+def test_quality_check_writes_badge_endpoint(tmp_path: Path) -> None:
+    """``-r badge`` writes a shields.io endpoint file for the reference skill."""
+    skill = Path(__file__).resolve().parents[1] / "src/skillevaluator/tier3/reference_skills/text-analyzer"
+    reports = tmp_path / "reports"
+
+    result = CliRunner().invoke(cli, ["quality-check", str(skill), "-r", "badge", "-o", str(reports)])
+
+    assert result.exit_code == 0, result.output
+    path = reports / "skillevaluator-quality.badge.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schemaVersion"] == 1
+    assert payload["label"] == "skill quality"
+    assert payload["message"] == "88.8/100 B"
+    assert payload["color"] == "green"
+    assert isinstance(payload["message"], str)
+    assert isinstance(payload["color"], str)
+    assert payload["cacheSeconds"] == 3600
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="The documentation recipe requires POSIX Bash and jq.",
+)
+def test_ci_quality_gate_recipe_reads_only_full_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The documented jq gate passes a mixed json,badge,sarif run and still reads the full report."""
+    monkeypatch.delenv("SKILLEVALUATOR_PROFILE", raising=False)
+    monkeypatch.delenv("SKILLEVALUATOR_PREVIOUS_VERSION", raising=False)
+    repo = Path(__file__).resolve().parents[1]
+    skill = tmp_path / "text-analyzer"
+    shutil.copytree(repo / "src/skillevaluator/tier3/reference_skills/text-analyzer", skill)
+    reports = tmp_path / "reports"
+    args = ["validate", str(skill), "--tiers", "1", "--no-llm", "--checks", "quality"]
+    result = CliRunner().invoke(cli, [*args, "-r", "json,badge,sarif", "-o", str(reports)])
+    assert result.exit_code == 0, result.output
+    assert len(list(reports.glob("skillevaluator-output-*.badge.json"))) == 1
+    assert len(list(reports.glob("skillevaluator-output-*.sarif.json"))) == 1
+
+    docs = (repo / "docs" / "ci-integration.mdx").read_text(encoding="utf-8")
+    recipe = re.search(r'```bash title="Gate on quality score with jq"\n(.*?)```', docs, re.DOTALL)
+    assert recipe is not None
+
+    def gate() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", "-c", recipe.group(1)], cwd=tmp_path, capture_output=True, text=True)
+
+    passed = gate()
+    assert passed.returncode == 0, passed.stderr
+
+    # A failing score in the full report still fails the gate.
+    [full_report] = [path for path in reports.glob("skillevaluator-output-*.json") if path.suffixes == [".json"]]
+    payload = json.loads(full_report.read_text(encoding="utf-8"))
+    for summary in payload["quality_summary"]:
+        summary["overall_score"] = 50
+    full_report.write_text(json.dumps(payload), encoding="utf-8")
+    failed = gate()
+    assert failed.returncode == 1
+    assert full_report.name in failed.stderr
+
+
 def test_top_level_help_groups_commands_by_workflow() -> None:
     result = CliRunner().invoke(cli, ["--help"])
 
@@ -130,6 +192,20 @@ def test_similarity_help_exposes_catalog_workflow_and_hides_legacy_cache_names()
     assert "--save-catalog" in result.output
     assert "--cache" not in result.output
     assert "--save-cache" not in result.output
+
+
+@pytest.mark.parametrize("command", ["validate", "quality-check", "rubric-eval", "precommit-run"])
+@pytest.mark.parametrize("value", ["-1", "101"])
+def test_min_score_outside_0_to_100_is_a_usage_error(tmp_path: Path, command: str, value: str) -> None:
+    """An out-of-range gate must not run: -5 would otherwise disable the quality gate and still pass."""
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: sample\ndescription: Sample skill\n---\n")
+
+    result = CliRunner().invoke(cli, [command, "--min-score", value, str(skill)])
+
+    assert result.exit_code == 2, result.output
+    assert "0<=x<=100" in result.output
 
 
 def test_similarity_cli_rejects_nonfinite_and_out_of_range_thresholds(tmp_path: Path) -> None:

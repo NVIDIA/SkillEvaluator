@@ -32,7 +32,7 @@ import tokenize
 import unicodedata
 import zlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
@@ -45,9 +45,11 @@ from skillevaluator import finding_verification_policy
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
     HOME_PATH_SUBMITTER_ENV_VARS,
+    LINE_COMMENT_PREFIXES,
+    PII_DELIMITED_EXTENSIONS,
+    PII_SCANNABLE_EXTENSIONS,
     SCAN_EXCLUDED_DIRS,
     SCAN_EXCLUDED_FILES,
-    SCANNABLE_EXTENSIONS,
     SKILL_MANIFEST_VARIANTS,
 )
 from skillevaluator.logging_config import get_logger
@@ -61,7 +63,10 @@ from skillevaluator.provider_config import (
 )
 from skillevaluator.skillspector_diagnostics import completeness_record, merge_completeness
 from skillevaluator.skillspector_provenance import SKILLSPECTOR_LLM_ANALYZERS, sanitize_skillspector_llm_provenance
-from skillevaluator.skillspector_reference_caveats import REFERENCE_COMPLETENESS_FIELDS, reference_caveat_metadata
+from skillevaluator.skillspector_reference_caveats import (
+    reference_caveat_metadata,
+    reference_completeness_fields_supported,
+)
 from skillevaluator.skillspector_references import (
     AE1_PATTERN,
     AE1_RULE_ID,
@@ -85,12 +90,15 @@ from skillevaluator.utils.secure_fs import (
 from skillevaluator.utils.structured_data import preflight_json_structure, reject_duplicate_object_pairs
 from skillevaluator.utils.tool_runner import Tools, parse_json_output
 from skillevaluator.validators.base import (
+    DelimitedColumns,
     Finding,
     Severity,
     ValidationResult,
     ValidatorBase,
+    is_package_path_value,
     iter_scannable_files,
     path_resolves_inside,
+    script_suffix,
 )
 from skillevaluator.validators.hook_review_artifact import HookReviewArtifact, capture_hook_review_artifact
 from skillevaluator.validators.hook_waivers import HookWaiver, load_hook_waivers
@@ -247,6 +255,7 @@ _SKILLSPECTOR_PROVIDER_MAP = {
     "openai": "openai",
     "openai-compatible": "openai",
 }
+_SKILLSPECTOR_OPENAI_REGISTRY = Path(__file__).resolve().parents[1] / "config" / "skillspector-openai-model-registry.yaml"
 _SKILLSPECTOR_PROCESS_ENV_NAMES = frozenset(
     {
         "COMSPEC",
@@ -316,9 +325,9 @@ _YAML_FENCE_LANGS = frozenset({"yaml", "yml"})
 _SHELL_FENCE_LANGS = frozenset({"sh", "bash", "shell", "zsh"})
 
 
-def _leading_hash_or_slash_comment_lines(lines: list[str]) -> frozenset[int]:
-    """Lines whose first non-space text is `#` or `//`."""
-    return frozenset(index for index, line in enumerate(lines, 1) if line.lstrip().startswith(("#", "//")))
+def _leading_hash_or_slash_comment_lines(lines: list[str], prefixes: tuple[str, ...] = ("#", "//")) -> frozenset[int]:
+    """Lines whose first non-space text starts with one of ``prefixes``: `#` or `//` by default."""
+    return frozenset(index for index, line in enumerate(lines, 1) if line.lstrip().startswith(prefixes))
 
 
 def _shift_line_numbers(line_numbers: frozenset[int], offset: int) -> frozenset[int]:
@@ -451,7 +460,7 @@ def _markdown_comment_line_numbers(lines: list[str]) -> frozenset[int]:
 
 def _comment_line_numbers(file_path: Path, lines: list[str]) -> frozenset[int]:
     """Lines to skip as comments for the file's actual comment syntax."""
-    suffix = file_path.suffix.lower()
+    suffix = file_path.suffix.lower() or script_suffix(lines[0] if lines else "")
     if suffix == ".py":
         return _python_comment_line_numbers("\n".join(lines))
     if suffix in {".yaml", ".yml"}:
@@ -460,7 +469,7 @@ def _comment_line_numbers(file_path: Path, lines: list[str]) -> frozenset[int]:
         return _shell_comment_line_numbers(lines)
     if suffix in {".md", ".mdc", ".markdown"}:
         return _markdown_comment_line_numbers(lines)
-    return _leading_hash_or_slash_comment_lines(lines)
+    return _leading_hash_or_slash_comment_lines(lines, LINE_COMMENT_PREFIXES.get(suffix, ("#", "//")))
 
 
 def _skillspector_llm_stderr_failed(stderr: str) -> bool:
@@ -473,6 +482,16 @@ def _skillspector_llm_stderr_failed(stderr: str) -> bool:
     """
     normalized = (stderr or "").casefold()
     return any(marker in normalized for marker in _SKILLSPECTOR_LLM_FAILURE_MARKERS)
+
+
+def _skillspector_report_confirms_llm(data: dict) -> bool:
+    """Check that a SkillSpector report confirms the requested LLM stage."""
+    metadata = data.get("metadata")
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("llm_requested") is True
+        and metadata.get("llm_available") is True
+    )
 
 
 def _skillspector_report_llm_provenance(report: object) -> dict | None:
@@ -746,10 +765,22 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
     )
 
     if provider.provider in {"nv_build", "openai-compatible"}:
+        # Only SkillSpector's openai_compatible adapter sends custom headers; it needs an API key.
+        prefix = "SKILLSPECTOR_COMPAT" if provider.extra_headers and provider.api_key else "OPENAI"
+        if provider.extra_headers and not provider.api_key:
+            logger.debug(
+                "SKILL_EVAL_LLM_EXTRA_HEADERS is set but no API key is configured; "
+                "SkillSpector scan runs without custom headers"
+            )
+        if prefix == "SKILLSPECTOR_COMPAT":
+            child_env["SKILLSPECTOR_PROVIDER"] = "openai_compatible"
+            child_env["SKILLSPECTOR_COMPAT_HEADERS"] = json.dumps(provider.extra_headers_dict())
+            # Keep the OpenAI adapter's model budgets when only the transport changes.
+            child_env.setdefault("SKILLSPECTOR_MODEL_REGISTRY", str(_SKILLSPECTOR_OPENAI_REGISTRY))
         if provider.api_key:
-            child_env["OPENAI_API_KEY"] = provider.api_key
+            child_env[f"{prefix}_API_KEY"] = provider.api_key
         if provider.base_url:
-            child_env["OPENAI_BASE_URL"] = provider.base_url
+            child_env[f"{prefix}_BASE_URL"] = provider.base_url
     else:
         child_env.update(provider.child_environment())
         if provider.provider == "bedrock":
@@ -2121,7 +2152,7 @@ def _skillspector_reference_row_is_advisory(
     statuses = {
         reference.get("status")
         for reference in _skillspector_references_on_line(references, row.get("path"), line)
-        if reference.get("status") in {"missing", "ambiguous"}
+        if reference.get("status") in ("missing", "ambiguous")
     }
     return statuses == {"missing"}
 
@@ -2742,7 +2773,7 @@ def _skillspector_missing_reference_warning(rows: list[Mapping[str, object]]) ->
 
 
 def _skillspector_missing_references_have_rows(references: list, rows: list[Mapping[str, object]]) -> bool:
-    """Whether *references* holds only objects, none ``ambiguous``, each ``missing`` one on the line of a row in *rows*.
+    """Whether *references* has string statuses and each missing reference has a ledger row.
 
     Only the line of a row is read for the names it holds
     (:func:`_skillspector_reference_line_avoids`), so a ``missing`` entry on
@@ -2750,9 +2781,12 @@ def _skillspector_missing_references_have_rows(references: list, rows: list[Mapp
     """
     locations = {(row.get("path"), row.get("start_line")) for row in rows}
     for reference in references:
-        if not isinstance(reference, dict) or reference.get("status") == "ambiguous":
+        if not isinstance(reference, dict):
             return False
-        if reference.get("status") == "missing":
+        status = reference.get("status")
+        if not isinstance(status, str) or status == "ambiguous":
+            return False
+        if status == "missing":
             path, line = reference.get("source_path"), reference.get("line")
             if not isinstance(path, str) or type(line) is not int or (path, line) not in locations:
                 return False
@@ -2828,7 +2862,7 @@ def _skillspector_missing_reference_notes(
     # A bounded subset cannot establish that every reference was checked.
     # Keep unknown evidence fields (including truncation markers) outside the
     # same report contract used by the report-only reference-caveat gate.
-    if set(analysis_completeness) != REFERENCE_COMPLETENESS_FIELDS:
+    if not reference_completeness_fields_supported(analysis_completeness, skillspector_version):
         return None
     reference_rows = [row for row in ledger_exceptions if row.get("phase") == "reference_resolution"]
     other_rows = [row for row in ledger_exceptions if row.get("phase") != "reference_resolution"]
@@ -3680,7 +3714,12 @@ class SecurityValidator(ValidatorBase):
 
         return result
 
-    def _run_skillspector(self, skill_path: Path) -> ValidationResult:
+    def _run_skillspector(
+        self,
+        skill_path: Path,
+        *,
+        verify_reviewed: Callable[[ValidationResult, Path], ValidationResult] | None = None,
+    ) -> ValidationResult:
         """Execute skillspector security scan via CLI on a single directory.
 
         Runs `skillspector scan <path> --format json`; adds `--no-llm` when
@@ -3696,6 +3735,8 @@ class SecurityValidator(ValidatorBase):
         An explicitly selected baseline is passed to both stages with
         ``--baseline``. When it lives inside a staged skill, the staged copy is
         passed instead so SkillSpector excludes the file it actually scans.
+
+        *verify_reviewed* runs on the attested package snapshot while it exists.
         """
         result = ValidationResult()
 
@@ -3807,6 +3848,8 @@ class SecurityValidator(ValidatorBase):
                     static_summary=static_summary,
                 )
             if hook_review is not None:
+                if verify_reviewed is not None and not result.is_incomplete:
+                    result = verify_reviewed(result, scan_root)
                 try:
                     unchanged = capture_hook_review_artifact(skill_path) == hook_review.artifact
                 except (OSError, ValueError):
@@ -3973,8 +4016,7 @@ class SecurityValidator(ValidatorBase):
             result.mark_scan_incomplete(stage_name)
             return result
 
-        metadata = data.get("metadata") or {}
-        if use_llm and not (metadata.get("llm_requested") is True and metadata.get("llm_available") is True):
+        if use_llm and not _skillspector_report_confirms_llm(data):
             result.add_error(
                 "skillspector-llm did not confirm available LLM analysis; provider or model diagnostics were redacted"
             )
@@ -4076,6 +4118,7 @@ class SecurityValidator(ValidatorBase):
         baseline_requested: bool = False,
         scanned_root: Path | None = None,
         reference_root: Path | None = None,
+        reconcile_references: Callable[[dict], list[str] | None] | None = None,
     ) -> bool:
         """Return whether JSON is a trustworthy SkillSpector findings report.
 
@@ -4656,6 +4699,8 @@ class SecurityValidator(ValidatorBase):
                             # SkillSpector reports any other gap as partial or failed.
                             result.add_error(_skillspector_reference_caveat_error(ledger_exceptions))
                             return False
+                        # A partitioned caller can prove the targets in another
+                        # scan unit after these source and analyzer checks pass.
                         caveat_notes = _skillspector_reference_caveat_notes(
                             ledger_exceptions,
                             analyzer_statuses,
@@ -4666,9 +4711,11 @@ class SecurityValidator(ValidatorBase):
                             scanned_root,
                             references=analysis_completeness.get("references"),
                             skillspector_version=skillspector_version,
-                            reference_root=reference_root,
+                            reference_root=scanned_root if reconcile_references is not None else reference_root,
                             analysis_completeness=analysis_completeness,
                         )
+                        if caveat_notes is not None and reconcile_references is not None:
+                            caveat_notes = reconcile_references(data)
                         if caveat_notes is None:
                             # As for a partial report's gaps, the findings are
                             # still checked and kept.
@@ -6724,6 +6771,12 @@ class SecurityValidator(ValidatorBase):
     _PAYMENT_LABEL_WORDS = frozenset(
         {"card", "cards", "cc", "ccn", "pan", "credit", "debit", "payment", "visa", "mastercard", "amex"}
     )
+    # A column header holds these anywhere in a word (``creditcard``); ``cc`` and ``pan`` must be whole words.
+    _PAYMENT_HEADER_PARTS = _PAYMENT_LABEL_WORDS - {"cc", "pan"}
+    # A column header with one of these anywhere (``timestamp_utc``, ``sha256sum``) names a timestamp or digest.
+    _HEADER_NUMBER_LABEL_PATTERN = re.compile(
+        r"(?i)time[ _-]?stamp|epoch|unix|(?:micro|nano)seconds?|md5|sha[ _-]?\d|hash|digest|checksum"
+    )
     # A timestamp or digest label that directly precedes a value
     # (``timestamp_microseconds: ``, ``"sha256": "``, ``checksum=``). An
     # underscore separates words, so snake_case prefixes such as
@@ -6752,10 +6805,6 @@ class SecurityValidator(ValidatorBase):
     )
     _PACKAGE_VERSION_CALL_PATTERN = re.compile(
         r"(?i)\b[a-z_]\w*(?:wheel|archive|artifact|package|conda)[a-z_]*\([^)]*\Z"
-    )
-    _PACKAGE_ARTIFACT_SUFFIX_PATTERN = (
-        r"(?:7z|apk|conda|crate|deb|egg|gem|jar|nupkg|rpm|tgz|tbz2|txz|whl|zip|"
-        r"tar\.(?:bz2|gz|xz|zst))"
     )
     _NETWORK_ADDRESS_PATTERN = re.compile(
         r"(?i)(?:^|[^a-z0-9])(?:address|dns|endpoint|gateway|host|hostname|ip|mirror|nameserver|proxy|"
@@ -6850,6 +6899,14 @@ class SecurityValidator(ValidatorBase):
         return False
 
     @classmethod
+    def _is_non_payment_header(cls, header: str) -> bool:
+        """Return whether a column header names a timestamp or digest (``timestamp_utc``) and has no payment word."""
+        words = re.split(r"[\W_]+", cls._CAMEL_CASE_BOUNDARY.sub("_", header).lower())
+        return cls._HEADER_NUMBER_LABEL_PATTERN.search(header) is not None and not any(
+            word in ("cc", "pan") or any(part in word for part in cls._PAYMENT_HEADER_PARTS) for word in words
+        )
+
+    @classmethod
     def _cue_text_variants(cls, text: str) -> tuple[str, ...]:
         """Return *text* with underscores as spaces, unsplit and camelCase-split.
 
@@ -6867,54 +6924,74 @@ class SecurityValidator(ValidatorBase):
         return any(pattern.search(text) for text in variants)
 
     @classmethod
-    def _lacks_geospatial_context(
-        cls, line: str, context: str, pair_start: int | None = None, label_start: int = 0
-    ) -> bool:
-        """Return whether GPS-shaped pairs on *line* have no geospatial cue.
+    @functools.lru_cache(maxsize=2)
+    def _geospatial_verdicts(cls, line: str, context: str) -> tuple[bool, bool]:
+        """Return whether a pair lacks a cue when a technical label comes before it, and when none does.
+
+        Both answers hold for every pair on *line*, so a wide row decides them once. *context* holds *line*, so a
+        line without a cue in its context has none of its own, and most rows are decided by the first two searches.
+        """
+        nearby = cls._cue_text_variants(context)
+        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby):
+            return False, False
+        if not cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, nearby):
+            return True, True
+        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, cls._cue_text_variants(line)):
+            return True, False
+        return True, cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby)
+
+    @classmethod
+    def _holds_technical_label(cls, text: str, start: int = 0) -> bool:
+        """Return whether *text*, searched from index *start*, holds a technical coordinate or vector label."""
+        return any(
+            pattern.search(variant, start)
+            for variant in cls._cue_text_variants(text)
+            for pattern in (cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, cls._TECHNICAL_VECTOR_CONTEXT_PATTERN)
+        )
+
+    @classmethod
+    def _pairs_lacking_geospatial_context(cls, line: str, context: str, pairs: Sequence[re.Match[str]]) -> list[bool]:
+        """Return for each GPS-shaped match in *pairs* on *line* whether it has no geospatial cue.
 
         Precise vectors, poses, quaternions, and waypoints have the same shape
         as coordinates, so a pair needs a cue. *context* is the file name, up to
         two lines before *line*, and *line*. Keys and file names often use
         snake_case or camelCase, so underscores and case changes separate words.
-        Vector labels such as ``waypoint`` count only before the pair at
-        *pair_start*; a GPS cue after a separator can limit that label segment.
+        Vector labels such as ``waypoint`` count only before a pair; a GPS cue
+        after a separator (``;`` or ``|``) can limit that label segment.
+
+        The labels of the text since the last separator are carried along the
+        row, so a row of many pairs costs time in proportion to its width. A
+        label holds no digit and a pair ends in one, so no label spans a pair.
         """
-        local = cls._cue_text_variants(line)
-        # A technical label labels the pair only when it comes before it, so
-        # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
-        label_end = len(line) if pair_start is None else pair_start
-        label_segment = line[label_start:label_end]
-        last_separator = max(label_segment.rfind(";"), label_segment.rfind("|"))
-        tail = label_segment[last_separator + 1 :]
-        tail_variants = cls._cue_text_variants(tail)
-        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
-            cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
-        ):
-            label_segment = tail
-        label = cls._cue_text_variants(label_segment)
-        nearby = cls._cue_text_variants(context)
-        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, local):
-            return False
-        inherits_technical_label = False
-        if label_start and ";" not in line[label_start:label_end] and "|" not in line[label_start:label_end]:
-            previous_separator = max(line.rfind(";", 0, label_start), line.rfind("|", 0, label_start))
-            previous_label = cls._cue_text_variants(line[previous_separator + 1 : label_start])
-            inherits_technical_label = cls._search_cue(
-                cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, previous_label
-            ) or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, previous_label)
-        if (
-            cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, label)
-            or cls._search_cue(cls._TECHNICAL_VECTOR_CONTEXT_PATTERN, label)
-            or inherits_technical_label
-        ):
-            return not cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby)
-        if cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, local):
-            return False
-        if cls._search_cue(cls._GPS_STRONG_CONTEXT_PATTERN, nearby):
-            return False
-        if cls._search_cue(cls._TECHNICAL_COORDINATE_CONTEXT_PATTERN, nearby):
-            return True
-        return not cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, nearby)
+        labelled, plain = cls._geospatial_verdicts(line, context)
+        if labelled == plain:
+            return [plain] * len(pairs)
+        lacking = []
+        previous_end = 0
+        inherited = False  # a technical label is in the text from the last separator to the previous pair
+        for pair in pairs:
+            # A technical label labels the pair only when it comes before it, so
+            # ``Location: 37.77, -122.41 (map scale 1:5000)`` keeps its location cue.
+            between = line[previous_end : pair.start()]
+            last_separator = max(between.rfind(";"), between.rfind("|"))
+            if last_separator < 0:
+                technical = cls._holds_technical_label(between) or (previous_end > 0 and inherited)
+                start, skip = max(previous_end - 1, 0), min(previous_end, 1)
+            else:
+                tail = between[last_separator + 1 :]
+                tail_variants = cls._cue_text_variants(tail)
+                cued = cls._search_cue(cls._GPS_SOFT_CONTEXT_PATTERN, tail_variants) or cls._search_cue(
+                    cls._GPS_STRONG_CONTEXT_PATTERN, tail_variants
+                )
+                technical = cls._holds_technical_label(tail if cued else between)
+                start, skip, inherited = previous_end + last_separator + 1, 0, False
+            lacking.append(labelled if technical else plain)
+            if not inherited:
+                # Search what is new since the last pair or separator, with the digit before it as context.
+                inherited = cls._holds_technical_label(line[start : pair.end()], skip)
+            previous_end = pair.end()
+        return lacking
 
     @classmethod
     def _geojson_coordinate_lines(cls, lines: list[str]) -> frozenset[int]:
@@ -6988,15 +7065,7 @@ class SecurityValidator(ValidatorBase):
         if cls._URL_AUTHORITY_PREFIX_PATTERN.search(prefix):
             return False
 
-        literal = re.escape(match.group())
-        artifact_pattern = re.compile(
-            rf"(?i)[a-z0-9_./+\\-]*{literal}[a-z0-9_.+\\-]*\."
-            rf"{cls._PACKAGE_ARTIFACT_SUFFIX_PATTERN}(?:[?#][^\s\"']*)?"
-        )
-        if any(
-            artifact.start() <= match.start() and artifact.end() >= match.end()
-            for artifact in artifact_pattern.finditer(line)
-        ):
+        if is_package_path_value(match, line):
             return True
 
         if (
@@ -7119,6 +7188,8 @@ class SecurityValidator(ValidatorBase):
             return []
 
         lines = content.split("\n")
+        delimiter = PII_DELIMITED_EXTENSIONS.get(file_path.suffix.lower())
+        columns = DelimitedColumns(lines, delimiter, self._is_non_payment_header) if delimiter else None
         author_emails = self._frontmatter_author_emails(file_path, lines)
         skill_root = file_path.parent if skill_root is None else skill_root
         is_root_manifest = skill_root in (file_path.parent, file_path)
@@ -7142,6 +7213,7 @@ class SecurityValidator(ValidatorBase):
                 comment_lines,
                 ownership_spans,
                 waive=waive,
+                columns=columns,
             )
         return findings
 
@@ -7201,6 +7273,7 @@ class SecurityValidator(ValidatorBase):
         ownership_spans: dict[int, list[tuple[int, int]]] | None = None,
         *,
         waive: Callable[[str, int, str], bool] | None = None,
+        columns: DelimitedColumns | None = None,
     ) -> None:
         """Check all lines against a single compiled PII pattern.
 
@@ -7208,7 +7281,8 @@ class SecurityValidator(ValidatorBase):
         filtered before that choice, so a value that is not reported (a version
         literal, the Proton profile, an unrelated home directory, a number that
         is not a card number, or a waived value) does not hide another value on
-        the same line.
+        the same line. ``columns`` is the header of a delimited data file: in an attributed row a card or phone
+        candidate is read cell by cell, not reported in a timestamp or digest column, and excepted only by its own cell.
         """
         protected_usernames = protected_usernames or set()
         author_emails = author_emails or {}
@@ -7236,11 +7310,17 @@ class SecurityValidator(ValidatorBase):
                 )
 
             matches = list(regex.finditer(scan_line))
+            if matches and columns is not None and category in ("credit_cards", "phone_numbers"):
+                matches = columns.cell_matches(regex, line_num, line, matches)
             if excepted_card_digits:
                 matches = [
                     match for match in matches if re.sub(r"[\s-]", "", match.group()) not in excepted_card_digits
                 ]
-            if not matches or any(exc in line for exc in line_exceptions):
+            if matches and any(exc in line for exc in line_exceptions):
+                # In an attributed row of a delimited file, a phrase hides only a value in its own field.
+                clean = columns.fields_without(line_num, line_exceptions) if columns is not None else None
+                matches = [match for match in matches if clean is not None and match.group() in clean]
+            if not matches:
                 continue
             if category in ("credit_cards", "phone_numbers"):
                 matches = [match for match in matches if not self._is_numeric_pii_false_positive(category, match, line)]
@@ -7253,13 +7333,8 @@ class SecurityValidator(ValidatorBase):
                     geojson_lines = self._geojson_coordinate_lines(lines)
                 if line_num not in geojson_lines:
                     context = "\n".join((file_path.name, *lines[max(0, line_num - 3) : line_num]))
-                    previous_end = 0
-                    kept_matches = []
-                    for pair in matches:
-                        if not self._lacks_geospatial_context(line, context, pair.start(), label_start=previous_end):
-                            kept_matches.append(pair)
-                        previous_end = pair.end()
-                    matches = kept_matches
+                    lacking = self._pairs_lacking_geospatial_context(line, context, matches)
+                    matches = [pair for pair, lacks in zip(matches, lacking, strict=True) if not lacks]
                     if not matches:
                         continue
             if category == "ip_addresses":
@@ -7441,12 +7516,11 @@ class SecurityValidator(ValidatorBase):
     # ------------------------------------------------------------------
 
     def _get_scannable_files(self, skill_path: Path) -> list[Path]:
-        """Collect files with scannable extensions from path.
+        """Collect the files the PII scan reads: its extensions and extensionless Python or shell scripts.
 
-        Skips evaluation-artifact directories (``evals/``, ``results/``,
-        ``versions/`` and the dot-prefixed variants) at any depth via
-        :func:`iter_scannable_files` -- those trees contain LLM agent
-        transcripts and JSON score files whose random digit sequences
-        produce false-positive PII matches.
+        Evaluation-artifact directories (``evals/``, ``results/``, ``versions/`` and the dot-prefixed variants) are
+        skipped at any depth: their agent transcripts and score files hold digit sequences that match PII patterns.
         """
-        return iter_scannable_files(skill_path, SCANNABLE_EXTENSIONS)
+        return iter_scannable_files(
+            skill_path, PII_SCANNABLE_EXTENSIONS, include_shebang_scripts=True, ignore_case_for=PII_DELIMITED_EXTENSIONS
+        )

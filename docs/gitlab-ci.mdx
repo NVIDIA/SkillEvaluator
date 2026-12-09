@@ -3,11 +3,12 @@ title: "GitLab CI/CD"
 description: "Add quality and security checks to GitLab with no model key required."
 ---
 
-Bring quality and security checks to your repository. No model key required.
-Optional LLM checks are available. Point the reusable GitLab CI job at your skills
-and choose a quality threshold; merge requests evaluate changed skills
-without installing scanners or adding evaluation code to your repository.
+Point the keyless GitLab CI job at your skills and choose a quality threshold.
+Merge requests evaluate changed skills without installing scanners or adding
+evaluation code to your repository.
 The shared container includes SkillSpector security scanning.
+For optional LLM security checks, use the protected Tier 1 job in the
+[all-tier CI setup](/skills/skillevaluator/advanced-ci).
 
 ## Get started
 
@@ -15,8 +16,8 @@ The shared image applies one default validation policy to public and private
 repositories. No `internal`/`external` variable is needed. Older image reports
 label the same policy `external`; repository access still controls scan artifacts.
 
-Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.2.0/gitlab-skill-checks.yml)
-from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.2.0).
+Copy [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/gitlab-skill-checks.yml)
+from the [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.4.0).
 It includes the pinned shared configuration and scanner image. You do not need
 a GitLab mirror or a local onboarding CLI.
 
@@ -132,7 +133,7 @@ skill-junit:
 ```
 
 `skillevaluator validate` on a folder of skills writes one file per skill
-instead, as `reports/<skill>/skillevaluator-output-<timestamp>.junit.xml`;
+instead, as `reports/<skill>/skillevaluator-output-<timestamp>-<run-id>.junit.xml`;
 point `junit:` at `reports/**/*.junit.xml` to include nested skill folders.
 
 The [public examples](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/examples/README.md)
@@ -178,12 +179,23 @@ Skill result: "skills/glossary-builder" — FAILED
   <Accordion title="When does it run?">
     `SKILL_EVAL_SCAN_MODE: auto` evaluates changed skills in detached
     merge-request pipelines and all configured skills on the default branch or
-    a manual pipeline. Set it to `all` for a full scan each time. Changed-only
+    a manual pipeline. Set it to `all` to scan every configured skill each time. Changed-only
     selection needs the merge-request diff base and full Git history; missing
     history is an error, not a pass. Merged-results and merge-train pipelines
     must use `all` until changed-only selection is supported for them. Shared
     files outside skill directories do not select dependent skills; use `all`
     when those changes require a complete scan.
+  </Accordion>
+  <Accordion title="Scan a packaged plugin">
+    The reusable job invokes Tier 1 on directories containing `SKILL.md`.
+    Package and scan the plugin in a separate job when CI needs coverage for
+    its root manifest, hooks, bundled scripts, and member skills. From that
+    job, run the pinned SkillEvaluator CLI on your build's package directory.
+
+    ```bash
+    skillevaluator validate dist/packaged-plugin --type plugin --tiers 1 \
+      --no-llm --continue-on-failure -r json -o plugin-validation-reports
+    ```
   </Accordion>
   <Accordion title="Fit the job into an existing pipeline">
     GitLab requires merge-request `rules` in the root `.gitlab-ci.yml`, even
@@ -214,7 +226,10 @@ For GitHub and other CI systems, see [Repository Integration](/skills/skillevalu
 <div id="merge-into-an-existing-root-configuration">
 
 For the explicit all-tier opt-in and its prerequisites, see [Advanced CI](/skills/skillevaluator/advanced-ci).
-The [GitLab setup](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/all-tiers/README.md#gitlab-checks-and-feedback) and [all-tier pipeline migration](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/all-tiers/README.md#merge-into-an-existing-root-configuration) references preserve the detailed contracts.
+To keep an existing pipeline's includes, add the evaluation jobs and use GitLab
+artifacts for their reports. Trusted MR comments have separate setup requirements.
+[Checks with existing includes](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/all-tiers/README.md#run-checks-with-existing-includes) ·
+[Trusted MR feedback](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/all-tiers/README.md#merge-into-an-existing-root-configuration)
 
 </div>
 </div>

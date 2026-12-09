@@ -72,16 +72,10 @@ def prepare_case_sources(
     entries: Sequence[dict[str, Any]], frozen: Sequence[Path], evaluator: Path, root: Path
 ) -> dict[str, list[Path]]:
     """Keep skill bytes and dataset provenance fixed while selecting each case."""
-    from skillevaluator.tier3.dataset_utils import find_eval_file
+    from skillevaluator.tier3.dataset_utils import find_eval_file, parse_dataset_text
 
     dataset = find_eval_file(evaluator)
-    document = None
-    if dataset is not None and dataset.suffix.lower() == ".json":
-        document = json.loads(dataset.read_text(encoding="utf-8"))
-    elif dataset is not None and dataset.suffix.lower() in {".yaml", ".yml"}:
-        import yaml
-
-        document = yaml.safe_load(dataset.read_text(encoding="utf-8"))
+    document = parse_dataset_text(dataset.read_text(encoding="utf-8"), dataset.suffix) if dataset is not None else None
     sources = {}
     for ordinal, entry in enumerate(entries):
         selected_document: Any = [entry]

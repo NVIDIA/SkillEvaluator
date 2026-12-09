@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import unicodedata
 from collections import deque
@@ -159,6 +160,13 @@ class StreamingSecretRedactor:
         self._coverage: deque[tuple[int, int]] = deque()
         self._redaction_open = False
         self._replacement = collision_safe_redaction_marker(secrets)
+
+    def fresh(self) -> StreamingSecretRedactor:
+        """Return an unused matcher for the same values that shares this one's automaton, so nothing is rebuilt."""
+        clone = copy.copy(self)
+        clone._state, clone._pending, clone._pending_start, clone._processed = self._root, "", 0, 0
+        clone._coverage, clone._redaction_open = deque(), False
+        return clone
 
     def _add_coverage(self, start: int, end: int) -> None:
         merged_start = start

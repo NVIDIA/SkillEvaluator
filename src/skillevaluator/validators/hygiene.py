@@ -21,11 +21,12 @@ from skillevaluator.validators.base import (
     iter_scannable_files,
     path_resolves_inside,
 )
-from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_path
+from skillevaluator.validators.markdown import markdown_link_targets, normalized_local_destination
 
 logger = get_logger(__name__)
 
 _TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
+_CLAUDE_PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}"
 
 
 def _link_display(value: str) -> str:
@@ -99,7 +100,7 @@ class HygieneValidator(ValidatorBase):
             )
         return result
 
-    def _check_dead_links(self, skill_path: Path) -> ValidationResult:
+    def _check_dead_links(self, skill_path: Path, *, plugin_root: Path | None = None) -> ValidationResult:
         """Verify all relative markdown links point to existing files.
 
         Markdown files under Tier 1 artifact directories (``evals/``,
@@ -107,6 +108,8 @@ class HygieneValidator(ValidatorBase):
         via :func:`iter_scannable_files` so that snapshot copies of the
         live skill do not produce duplicate dead-link reports.
         """
+        from skillevaluator.plugin_paths import PluginRootReader, normalize_declared_path
+
         result = ValidationResult()
         md_files = iter_scannable_files(skill_path, {".md"})
 
@@ -123,6 +126,7 @@ class HygieneValidator(ValidatorBase):
             message=f"Checking {len(md_files)} markdown files for dead links",
             file_count=len(md_files),
         )
+        root_reader = PluginRootReader(plugin_root) if plugin_root is not None else None
         for md_file in md_files:
             try:
                 content = md_file.read_text(encoding="utf-8")
@@ -130,31 +134,47 @@ class HygieneValidator(ValidatorBase):
                 result.add_warning(f"Could not read {md_file}: {e}")
                 continue
 
-            seen_targets: set[str] = set()
+            seen_targets: set[tuple[str, bool]] = set()
             seen_invalid: set[str] = set()
             for link_href in markdown_link_targets(content, include_images=True):
                 try:
-                    local_path = normalized_local_path(link_href, allow_directory=True, reject_anchors=True)
+                    local_path, rooted = normalized_local_destination(
+                        link_href,
+                        allow_directory=True,
+                        reject_anchors=True,
+                        root_prefix=_CLAUDE_PLUGIN_ROOT if plugin_root is not None else None,
+                    )
                 except ValueError:
                     if link_href in seen_invalid:
                         continue
                     seen_invalid.add(link_href)
-                    result.add_error(
-                        f"Invalid local link in {_link_display(md_file.name)}: {_link_display(link_href)} "
-                        "(absolute or drive-relative path)"
+                    self._record_link_error(
+                        result, md_file, link_href, plugin_root, invalid="absolute or drive-relative path"
                     )
                     continue
-                if local_path is None or local_path in seen_targets:
+                if local_path is None or (local_path, rooted) in seen_targets:
                     continue
-                seen_targets.add(local_path)
-                target = md_file.parent / local_path
-
+                seen_targets.add((local_path, rooted))
                 try:
-                    exists = target.exists()
+                    if rooted and root_reader is not None:
+                        # The marker already anchors the path. Preserve literal names such as ~overview.md.
+                        target = normalize_declared_path(f"./{local_path}", ())
+                        if target.rel is None:
+                            self._record_link_error(
+                                result,
+                                md_file,
+                                link_href,
+                                plugin_root,
+                                invalid="unsafe path relative to the plugin root",
+                            )
+                            continue
+                        exists = root_reader.kind(target.rel) in {"file", "dir"}
+                    else:
+                        exists = (md_file.parent / local_path).exists()
                 except (OSError, ValueError):
                     exists = False
                 if not exists:
-                    result.add_error(f"Dead link in {_link_display(md_file.name)}: {_link_display(link_href)}")
+                    self._record_link_error(result, md_file, link_href, plugin_root)
 
         if not result.errors:
             result.add_success(
@@ -164,6 +184,26 @@ class HygieneValidator(ValidatorBase):
             )
 
         return result
+
+    @staticmethod
+    def _record_link_error(
+        result: ValidationResult, document: Path, href: str, plugin_root: Path | None, *, invalid: str = ""
+    ) -> None:
+        label = "Invalid local link" if invalid else "Dead link"
+        target = _link_display(href) + (f" ({invalid})" if invalid else "")
+        if plugin_root is None:
+            result.add_error(f"{label} in {_link_display(document.name)}: {target}")
+            return
+        result.add_structured_finding(
+            Finding(
+                category="HYGIENE",
+                severity=Severity.MEDIUM,
+                check_name="invalid_local_link" if invalid else "dead_link",
+                message=f"{label}: {target}",
+                file_path=document.relative_to(plugin_root).as_posix(),
+                metadata={"fail_on_medium": True, "severity_locked": True},
+            )
+        )
 
     def _audit_dependencies(self, skill_path: Path) -> ValidationResult:
         """Check for unpinned or banned packages in dependency files."""
@@ -202,7 +242,7 @@ class HygieneValidator(ValidatorBase):
         result = ValidationResult()
 
         try:
-            lines = req_file.read_text(encoding="utf-8").strip().split("\n")
+            lines = req_file.read_text(encoding="utf-8-sig").splitlines()
         except Exception as e:
             result.add_warning(f"Could not read {req_file}: {e}")
             return result
@@ -211,8 +251,8 @@ class HygieneValidator(ValidatorBase):
             check_name="dependency_audit",
             message=f"Auditing {req_file.name}",
         )
-        pkg_pattern = re.compile(r"^([a-zA-Z0-9_-]+)")
-        banned_lower = {p.lower() for p in BANNED_PACKAGES}
+        pkg_pattern = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9._-]*)")
+        banned_normalized = {re.sub(r"[-_.]+", "-", p.lower()) for p in BANNED_PACKAGES}
 
         for line_num, line in enumerate(lines, 1):
             line = line.strip()
@@ -224,6 +264,7 @@ class HygieneValidator(ValidatorBase):
                 continue
 
             pkg_name = match.group(1).lower()
+            pkg_normalized = re.sub(r"[-_.]+", "-", pkg_name)
             # Pip strips inline comments introduced by whitespace before it
             # parses a requirement. Remove them here as well so an "@" in a
             # comment cannot be mistaken for a direct-reference separator;
@@ -238,7 +279,7 @@ class HygieneValidator(ValidatorBase):
             _, direct_reference_separator, direct_reference_target = requirement_part.partition("@")
             is_direct_reference = bool(direct_reference_separator and direct_reference_target.strip())
 
-            if pkg_name in banned_lower:
+            if pkg_normalized in banned_normalized:
                 result.add_error(f"{req_file.name}:{line_num} - Banned package: {pkg_name}")
             elif not is_direct_reference and not re.search(r"[=<>!]", requirement_part):
                 result.add_warning(f"{req_file.name}:{line_num} - Unpinned: {pkg_name}")

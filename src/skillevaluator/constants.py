@@ -6,7 +6,7 @@
 Based on SkillEvaluator HOW_TO_CONTRIBUTE_SKILLS.md, HOW_TO_CONTRIBUTE_WORKFLOW_RULES.md specifications.
 """
 
-from skillevaluator.provider_config import CHAT_DEFAULT_OPENAI, EMBEDDING_DEFAULT_NVIDIA, MAX_COMPLETION_TOKENS
+from skillevaluator.provider_config import CHAT_DEFAULT_OPENAI, MAX_COMPLETION_TOKENS
 
 # =============================================================================
 # SKILLS CONSTANTS
@@ -181,6 +181,23 @@ BANNED_PACKAGES = [
 # File extensions to scan
 SCANNABLE_EXTENSIONS = {".py", ".sh", ".yaml", ".yml", ".json", ".md", ".mdc", ".txt"}
 
+# Source languages whose line comments start with "//" and not "#".
+SLASH_COMMENT_EXTENSIONS = frozenset({".c", ".cc", ".cpp", ".cu", ".go", ".java", ".js", ".jsx", ".rs", ".ts", ".tsx"})
+
+# Delimited data files the PII scan reads, with each file's field delimiter.
+PII_DELIMITED_EXTENSIONS = {".csv": ",", ".tsv": "\t"}
+
+# File extensions the PII scan reads: the ones above, those source languages, Ruby and the delimited data files.
+PII_SCANNABLE_EXTENSIONS = frozenset(
+    SCANNABLE_EXTENSIONS | SLASH_COMMENT_EXTENSIONS | {".rb"} | PII_DELIMITED_EXTENSIONS.keys()
+)
+
+# Line-comment markers of those source languages. A Ruby line that starts with "//" opens a regex, not a comment, and
+# a delimited data file has no comments: a row can start with "#".
+LINE_COMMENT_PREFIXES = (
+    {".rb": ("#",)} | dict.fromkeys(SLASH_COMMENT_EXTENSIONS, ("//",)) | dict.fromkeys(PII_DELIMITED_EXTENSIONS, ())
+)
+
 # Directories to skip at any depth during Tier 1 file-tree walks (scan artifact roots, version snapshots, build caches).
 SCAN_EXCLUDED_DIRS = frozenset(
     {
@@ -258,8 +275,8 @@ SIMILARITY_LOW_THRESHOLD = 0.50  # LOOSELY_RELATED
 # Default --threshold flag: reports CRITICAL + HIGH + MEDIUM by default
 SIMILARITY_DEFAULT_THRESHOLD = 0.75
 
-# Embedding model configuration
-SIMILARITY_DEFAULT_MODEL = EMBEDDING_DEFAULT_NVIDIA
+# Fallback for explicit embedding endpoints other than NVIDIA Build.
+SIMILARITY_DEFAULT_MODEL = "nvidia/nemotron-3-embed-1b"
 SIMILARITY_CHUNK_SIZE = 512  # tokens per chunk for full-body mode
 SIMILARITY_CHUNK_OVERLAP = 64  # token overlap between chunks
 
@@ -320,6 +337,9 @@ SIMILARITY_DEFAULT_MAX_SCALAR_COMPARISONS = 128_000_000
 # Reasoning effort for the dedup verdict model (GPT-6 and Claude 5.5 or later only):
 # a DUPLICATE verdict creates a blocking finding, so precision outweighs latency.
 CONTENT_DEDUP_LLM_REASONING_EFFORT = "medium"
+# Output ceiling for a dedup verdict reply. GPT-5 and GPT-6 reasoning models are
+# raised to REASONING_MAX_COMPLETION_TOKENS by completion_token_limit.
+CONTENT_DEDUP_LLM_MAX_TOKENS = MAX_COMPLETION_TOKENS
 
 CONTENT_DEDUP_SCANNABLE_EXTENSIONS = frozenset({".md", ".mdc", ".py", ".sh"})
 CONTENT_DEDUP_BINARY_EXTENSIONS = frozenset(
@@ -589,6 +609,23 @@ LIFT_BOOTSTRAP_SEED = 0
 LIFT_BOOTSTRAP_CONFIDENCE = 0.95
 LIFT_CI_MIN_PAIRED_CASES = 5
 LIFT_CI_LOW_PRECISION_WIDTH = 0.20
+
+# Advisory power planning for the paired lift. It derives what lift this run
+# could detect and how many paired cases a target lift would need from the
+# observed per-case differences; it changes no score or verdict.
+#
+# The plan and the lift interval have to describe the same two-sided test, so
+# alpha is derived from the interval's confidence rather than repeated as a
+# second literal. The target lift is its own constant so retuning the
+# interval-width rule cannot silently change the plan. 0.20 is the interval
+# width ``lift_precision`` calls narrow, reused here as an effect size: a rerun
+# at the planned count still has a normal-theory interval about
+# ``2 * 1.96 / 2.80 * 0.20 = 0.28`` wide and can still be labelled low
+# precision. It is not the 0.05 lift the report colours as a pass; sizing for
+# 0.05 would take 16 times the cases.
+POWER_ANALYSIS_ALPHA = round(1.0 - LIFT_BOOTSTRAP_CONFIDENCE, 12)
+POWER_ANALYSIS_POWER = 0.8
+POWER_PLANNING_TARGET_LIFT = 0.20
 
 AGENT_EVAL_DATASET_REQUIRED_FIELDS = [
     "id",

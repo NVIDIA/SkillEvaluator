@@ -24,6 +24,7 @@ from skillevaluator.reporting.declarative_coverage import render_declarative_cov
 from skillevaluator.reporting.harbor_viewer import harbor_job_links, normalize_harbor_viewer_for_display
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, lift_style
+from skillevaluator.subject_wording import bundle_run_wording, is_bundle_result, reword
 from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import evidence_volume_for_conditions, format_evidence_volume
@@ -82,6 +83,11 @@ def _score_cell(value: object, *, unavailable: str = "NO SCORE") -> tuple[Text, 
 
 
 _NOT_APPLICABLE_LABEL = "N/A"
+
+
+def _condition_label_width() -> int:
+    """Width of the with-arm label column: 10 for a skill run, wide enough for the bundle's label otherwise."""
+    return max(10, len(reword("With Skill")))
 
 
 def _not_applicable_cell() -> tuple[Text, Text]:
@@ -362,22 +368,48 @@ def _attempt_coverage(data: Mapping[str, Any]) -> str:
     return ""
 
 
-def _recovered_timeout_lines(agents: Mapping[str, Any]) -> list[str]:
-    """One line per agent whose agent timeouts a later scored attempt recovered."""
+def _recovered_attempt_lines(agents: Mapping[str, Any]) -> list[str]:
+    """One line per agent whose failed attempts a later scored attempt recovered.
+
+    An agent timeout is the usual case. An attempt that Harbor typed as a
+    transient provider or network failure says so, so the line neither calls it
+    a timeout nor states its cause as fact.
+    """
+
+    def positive(value: object) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
     lines = []
     for agent, raw in agents.items():
         conditions = raw.get("conditions") if isinstance(raw, Mapping) else None
         if not isinstance(conditions, Mapping):
             continue
         counts: dict[str, int] = {}
-        for variant, label in (("with_skill", "with skill"), ("without_skill", "baseline")):
+        transient = 0
+        for variant, label in (("with_skill", reword("with skill")), ("without_skill", "baseline")):
             condition = conditions.get(variant)
-            count = condition.get("recovered_attempts_total") if isinstance(condition, Mapping) else None
-            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            count = positive(condition.get("recovered_attempts_total")) if isinstance(condition, Mapping) else 0
+            if count:
                 counts[label] = count
+                transient += min(count, positive(condition.get("recovered_transient_total")))
         total = sum(counts.values())
         if total:
             arms = ", ".join(f"{count} {label}" for label, count in counts.items())
+            if transient:
+                kinds = " and ".join(
+                    f"{count} {noun.format('s' if count != 1 else '')}"
+                    for count, noun in (
+                        (total - transient, "agent timeout{}"),
+                        (transient, "attempt{} typed by Harbor as a transient provider or network failure"),
+                    )
+                    if count
+                )
+                lines.append(
+                    f"{agent}: {total} failed attempt{'s' if total != 1 else ''} recovered by a later scored "
+                    f"attempt ({arms}; {kinds}); the failed attempt{'s are' if total != 1 else ' is'} not scored "
+                    f"and stay{'s' if total == 1 else ''} in the run history."
+                )
+                continue
             subject = "the timed-out attempt is" if total == 1 else "timed-out attempts are"
             lines.append(
                 f"{agent}: {total} agent timeout{'s' if total != 1 else ''} recovered by a later scored "
@@ -399,7 +431,7 @@ def _concise_trial_reason(reason: str) -> str:
 
 def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console, safe: Any) -> set[str]:
     """Show execution evidence once, without implying an unscored skill failed."""
-    body = Text("Evaluation did not complete; skill lift was not measured.\n")
+    body = Text(reword("Evaluation did not complete; skill lift was not measured.") + "\n")
     coverage = _attempt_coverage(result)
     if coverage:
         body.append(f"Scored attempts: {coverage}\n", style="bold")
@@ -562,6 +594,8 @@ def _responsive_conditions(table: Table, console: Console) -> Table:
     compact.add_column(str(table.columns[0].header), ratio=1, overflow="fold")
     compact.add_column("Conditions", no_wrap=True, min_width=26)
     columns = [list(column.cells) for column in table.columns]
+    width = _condition_label_width()
+    arms = ((1, reword("With Skill")), (3, reword("No Skill")))
     for index, row in enumerate(table.rows):
         cells = [column[index] for column in columns]
         conditions = Text()
@@ -569,18 +603,18 @@ def _responsive_conditions(table: Table, console: Console) -> Table:
             # Agent header rows carry no scores; keep them as a single heading line.
             compact.add_row(cells[0], conditions, end_section=row.end_section)
             continue
-        for offset, label in ((1, "With Skill"), (3, "No Skill")):
+        for offset, label in arms:
             if offset >= len(cells):
                 continue
             if conditions:
                 conditions.append("\n")
-            conditions.append(f"{label:<10} ", style="dim")
+            conditions.append(f"{label:<{width}} ", style="dim")
             conditions.append(cells[offset])
             if offset + 1 < len(cells):
                 conditions.append(" ")
                 conditions.append(cells[offset + 1])
         if len(cells) > 5:
-            conditions.append("\nLift       ", style="dim")
+            conditions.append(f"\n{'Lift':<{width}} ", style="dim")
             conditions.append(cells[5])
         compact.add_row(cells[0], conditions, end_section=row.end_section)
     compact.caption = table.caption
@@ -625,7 +659,7 @@ def _agent_score_headlines(
             for value in (overall.get("with_skill"), overall.get("without_skill"), overall.get("delta"))
         )
     ):
-        lift_label = "OVERALL SKILL LIFT"
+        lift_label = reword("OVERALL SKILL LIFT")
         if budget_partial:
             lift_label += " (admitted attempts only)"
         if verdict_reason and _finite_number(overall.get("delta")) is not None and overall["delta"] > 0:
@@ -726,10 +760,10 @@ def _render_agent_scores(
         expand=True,
     )
     table.add_column("Evaluator", style=TEXT, min_width=14, ratio=2)
-    table.add_column("With Skill", justify="right", no_wrap=True, width=10)
+    table.add_column(reword("With Skill"), justify="right", no_wrap=True, width=_condition_label_width())
     table.add_column("", no_wrap=True, width=10)
     if show_baseline:
-        table.add_column("No Skill", justify="right", no_wrap=True, width=9)
+        table.add_column(reword("No Skill"), justify="right", no_wrap=True, width=9)
         table.add_column("", no_wrap=True, width=10)
         table.add_column("Lift", justify="right", no_wrap=True, width=8)
 
@@ -809,7 +843,9 @@ def _render_agent_scores(
             else None
         )
         table.add_row(
-            Text("Overall" if result.get("metric_set") == CUSTOM_ONLY_METRIC_SET else "Skill Lift", style="bold"),
+            Text(
+                "Overall" if result.get("metric_set") == CUSTOM_ONLY_METRIC_SET else reword("Skill Lift"), style="bold"
+            ),
             with_score,
             with_bar,
             baseline_score,
@@ -857,7 +893,7 @@ def _render_agent_scores(
     content: Table | Group = table
     if never_activated:
         content = Group(
-            Text("INCONCLUSIVE: skill never activated", style="bold yellow"),
+            Text(reword("INCONCLUSIVE: skill never activated"), style="bold yellow"),
             Text("Scores are diagnostic only; no lift verdict was computed.", style="dim"),
             Text(""),
             table,
@@ -881,12 +917,13 @@ def _render_agent_scores(
             )
         )
         if has_overall_lift:
+            lift_prefix = reword("OVERALL SKILL LIFT")
             lift_index = next(
-                (index for index, headline in enumerate(headlines) if headline.plain.startswith("OVERALL SKILL LIFT")),
+                (index for index, headline in enumerate(headlines) if headline.plain.startswith(lift_prefix)),
                 None,
             )
             if lift_index is not None:
-                headlines.insert(lift_index + 1, Text(SKILL_LIFT_DEFINITION, style="dim"))
+                headlines.insert(lift_index + 1, Text(reword(SKILL_LIFT_DEFINITION), style="dim"))
         if headlines:
             content = Group(*headlines, Text(""), table)
     console.print(
@@ -915,9 +952,9 @@ def _render_dimensions(
         expand=True,
     )
     table.add_column("Dimension", style=TEXT, min_width=15, ratio=2, no_wrap=True)
-    table.add_column("With Skill", justify="right", no_wrap=True, width=10)
+    table.add_column(reword("With Skill"), justify="right", no_wrap=True, width=_condition_label_width())
     table.add_column("", no_wrap=True, width=10)
-    table.add_column("No Skill", justify="right", no_wrap=True, width=9)
+    table.add_column(reword("No Skill"), justify="right", no_wrap=True, width=9)
     table.add_column("", no_wrap=True, width=10)
     table.add_column("Lift", justify="right", no_wrap=True, width=8)
 
@@ -979,7 +1016,7 @@ def _render_dimensions(
             table.add_row(*row)
 
     caption = (
-        "Each row shows with-skill, no-skill, and dimension lift. "
+        f"Each row shows {reword('with-skill')}, {reword('no-skill')}, and dimension lift. "
         "Dimensions are report-only rollups; custom metrics do not change them."
     )
     table.caption = caption
@@ -1162,8 +1199,20 @@ def render_evaluation_result(
 
     The case-first summary always leads; ``verbose`` adds the per-evaluator and
     per-dimension tables and the metric findings report, which are also shown
-    when the result has no per-case rows.
+    when the result has no per-case rows. The result of a run on a prepared
+    runtime package names its arms and lift after the bundle.
     """
+    with bundle_run_wording(is_bundle_result(result)):
+        _render_evaluation_result(result, console=console, verbose=verbose, skill_path=skill_path)
+
+
+def _render_evaluation_result(
+    result: Mapping[str, Any],
+    *,
+    console: Console,
+    verbose: bool,
+    skill_path: Path | None,
+) -> None:
     secret_values = secret_values_from_environment(os.environ)
 
     def safe(value: object) -> str:
@@ -1314,6 +1363,10 @@ def render_evaluation_result(
 
         _render_dimensions(console=console, agents=agents, safe=safe)
 
+        from skillevaluator.reporting.tier3_statistics import render_statistics_tables
+
+        render_statistics_tables(console, agents, text=safe)
+
         _render_token_usage(console, result, safe)
 
         # The per-evaluator findings report — evaluator reasonings, evidence
@@ -1344,8 +1397,8 @@ def render_evaluation_result(
 
     render_declarative_coverage(console, agents, text=safe)
 
-    # A recovered timeout is neither a failure nor a score; say so instead of staying silent.
-    for line in _recovered_timeout_lines(agents) if isinstance(agents, Mapping) else []:
+    # A recovered timeout or transient failure is neither a failure nor a score; say so instead of staying silent.
+    for line in _recovered_attempt_lines(agents) if isinstance(agents, Mapping) else []:
         console.print(Text(safe(line), style="yellow"))
 
     errors = result.get("execution_errors") or result.get("error") or []

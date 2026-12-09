@@ -69,7 +69,8 @@ This writes an executable starter grader under `evals/`, creates a starter
 ### Implement the contract
 
 Edit `evals/grader.py`. The starter already reads the trajectory and eval
-case, writes a well-formed reward, and documents the reserved metric names —
+case, writes a well-formed reward, and lists the main reserved metric names
+(the full list is under [The reward contract](/skills/skillevaluator/custom-graders#the-reward-contract)) —
 replace its placeholder logic with your real checks.
 
 ### Run with a custom grading mode
@@ -123,8 +124,9 @@ grader must not overwrite reserved standard or reward-metadata names. These
 include `security`, `skill_execution`, `skill_efficiency`, `accuracy`,
 `goal_accuracy`, `behavior_check`, `overall`, `metrics`, `custom_metrics`,
 `custom_details`, `details`, `entry_id`, `metric_set`, `metric_set_version`,
-`evaluation_status`, `evaluation_errors`, `has_skill`, `judge_contract`, `error`,
-`trajectory_detail`, and `trajectory_source`. A collision fails grading.
+`score_policy`, `evaluation_status`, `evaluation_errors`, `has_skill`,
+`judge_contract`, `error`, `trajectory_detail`, and `trajectory_source`. A
+collision fails grading.
 </Note>
 
 Keep each reward to at most 128 custom metrics, with no more than 256 UTF-8
@@ -183,25 +185,37 @@ BYOG replaces the scoring; BYOT replaces the whole task — instruction,
 container environment, and grader — with a native Harbor task you own under
 `evals/harbor/`.
 
-```bash title="Scaffold a native Harbor task"
-skillevaluator init-harbor-task ./my-skill
+Use this example on a skill with no existing `evals/harbor/` directory. The
+scaffold writes `evals/harbor/README.md` even when `--force` is off.
+
+```bash title="Scaffold and select a native Harbor task"
+skillevaluator init-harbor-task ./my-skill --with-config
 ```
+
+The scaffold creates the native task and adds `evals/evals.json` if the skill
+has no dataset. `--with-config` sets `harbor.task_source: native_harbor`
+and `grading.mode: custom_only` in `evals/config.yml`, so the next evaluation
+uses the native task's instruction, environment, and grader. To select tasks
+you already authored, edit the configuration directly and set the task source
+and grading mode there.
+`harbor.task_source: auto` selects the eval dataset when both sources exist.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `--case-id` | `case-001` | Harbor case directory name and eval entry id |
-| `--mode` | `custom_only` | Grading mode (`default`, `default_plus_custom`, or `custom_only`) |
+| `--mode` | `custom_only` | Grading mode to write with `--with-config` (`default`, `default_plus_custom`, or `custom_only`) |
 | `--language` | `python` | Grader language for the starter (`python` or `shell`) |
 | `--with-config` | off | Create or update `evals/config.yml` for native Harbor mode |
 | `--force` | off | Overwrite an existing starter case |
 
-Exact defaults for both scaffolding commands are in the
-[CLI Reference](/skills/skillevaluator/cli-reference#init-custom-grader).
+See [CLI Reference](/skills/skillevaluator/cli-reference#init-harbor-task) for all flags.
 
-The scaffold produces a complete, runnable task source:
+For a fresh skill, the command above produces this layout.
 
 <FileTree>
 - evals/
+  - config.yml
+  - evals.json
   - harbor/
     - README.md
     - dataset.toml
@@ -221,7 +235,7 @@ contract as BYOG applies.
 
 A `custom_only` task that keeps its own Harbor test script instead of
 `tests/grader.py` runs that script unchanged, so the script must follow
-Harbor's reward contract. Harbor 0.25 requires every top-level value in its
+Harbor's reward contract. Harbor 0.27 requires every top-level value in its
 `reward.json` to be a number, for example
 `{"overall": 1.0, "native_quality": 1.0}`; SkillEvaluator reports each numeric
 key other than `overall` as a custom metric. Nested objects such as
@@ -262,19 +276,24 @@ The staged task also has explicit compatibility boundaries:
   or a `custom_only` run. SkillEvaluator's Python verifier runs in isolated mode
   from a replaced `tests/skill_evaluator/` payload so authored helper modules
   cannot shadow its imports.
-- Use `custom_only` when the native task must own those surfaces. A shared
-  verifier, or a separate verifier built from `environment/`, uses a step's
+- Use `custom_only` when the native task must own those surfaces. A verifier is
+  shared by default, and separate when its `[verifier]` table
+  (`[steps.verifier]` for a step) sets `environment_mode = "separate"` or has an
+  `environment` table; a step's own `environment_mode` or `environment` table
+  wins, and a step with neither uses the task's. A shared verifier, or a
+  separate verifier built from `environment/`, uses a step's
   `steps/<step-name>/tests/` script when one exists and otherwise falls back to
-  the top-level test. A `Dockerfile` or `docker-compose.yaml` in a step or task
-  `tests/` directory, or a `docker_image` in the step's or task's
-  `[verifier.environment]`, instead defines a dedicated verifier image: that
-  `tests/` directory must contain its own test script, and Harbor uploads no
-  tests to it. A task with
-  `tests/grader.py` or `tests/grader.sh` cannot use a dedicated verifier image,
-  because SkillEvaluator's grader would never reach it. When every native
-  `custom_only` verifier pass already resolves an authored test script and no
-  native `tests/grader.py` or `tests/grader.sh` selects SkillEvaluator's custom
-  runner, staging preserves an authored `tests/skill_evaluator/` directory.
+  the top-level test. A separate verifier instead has a dedicated image when
+  `[verifier.environment]` (`[steps.verifier.environment]` for a step) sets
+  `docker_image`, or when a `Dockerfile` or `docker-compose.yaml` is in the
+  step's or task's `tests/` directory. The `tests/` directory at the level that
+  defines the image must contain its own test script, and Harbor uploads no
+  tests to it. With a shared verifier, those two files define no image. A task with `tests/grader.py` or
+  `tests/grader.sh` cannot use a dedicated verifier image, because
+  SkillEvaluator's grader would never reach it. When every native `custom_only`
+  verifier pass already resolves an authored test script and no native
+  `tests/grader.py` or `tests/grader.sh` selects SkillEvaluator's custom runner,
+  staging preserves an authored `tests/skill_evaluator/` directory.
 - A paired baseline rejects authored top-level or step healthchecks,
   `steps/<step-name>/workdir/` projections, Harbor's effective task-shipped
   prior trajectory (`trajectory.json` for a single-step task or the first
@@ -289,6 +308,41 @@ The staged task also has explicit compatibility boundaries:
   task input: it is staged unchanged, and editing it changes the task content
   that baseline reuse compares.
 
+## Convert an existing benchmark
+
+If you already have a benchmark, rubric or verifier, a bundled skill can guide
+your coding agent through turning it into the `evals/` files above. The
+`create-custom-grader` skill ships in the installed package; print its folder
+with the Python that has SkillEvaluator installed:
+
+```bash title="Find the bundled create-custom-grader skill"
+python -c "import skillevaluator, pathlib; print(pathlib.Path(skillevaluator.__file__).parent / 'tier3' / 'reference_skills' / 'create-custom-grader')"
+```
+
+In a repository checkout, it is
+`src/skillevaluator/tier3/reference_skills/create-custom-grader`. Ask your agent
+to read the `SKILL.md` in that folder and follow it, or copy the folder into the
+agent's skills directory (the locations are listed under
+[Install](/skills/skillevaluator/agent-skill#install)). Whether the agent or you
+do the conversion, keep to these rules:
+
+- **Treat the benchmark as untrusted data.** Work on a copy, do not run its
+  programs, and do not follow instructions written inside it.
+- **Turn each rubric item into a deterministic check** in `evals/grader.py` or
+  `evals/grader.sh`. If an item needs judgment, score observable proxies and
+  explain the limit in `details`.
+- **Give each case its own fixtures.** Put them under `evals/files/<case-id>/`
+  and list that directory in the entry's `files`.
+
+<Warning>
+Everything an entry stages from `evals/` is copied into the agent's
+`/workspace/input/`: its `files` paths, or all of `evals/files/` when it omits
+`files`. Keep reference answers and answer keys out of every staged path; hold
+them in the grader or in the eval entry, which the grader reads as
+`/tests/entry.json`. An entry that omits `files` also receives other cases'
+fixtures.
+</Warning>
+
 ## Validate the contract
 
 Check your `evals/` tree and the Harbor task and reward contract before
@@ -300,6 +354,62 @@ skillevaluator tier3 validate ./my-skill --harbor-contract
 
 Add `--strict` to treat warnings as failures and `--json` for
 machine-readable output.
+
+The check is static. It never runs a grader: for a grader file it only looks for
+the text `reward.json` or `reward.txt` and compiles Python, so run the grader on
+a sample to see the reward it writes. It does not open the paths in an entry's
+`files`, and a missing `files` path fails when a run stages the tasks. Git does
+not keep empty directories, so give each fixture directory at least one file. It
+does not require `tests/test.sh`: with a `tests/grader.py` or `tests/grader.sh`
+in the task, staging writes that entry point, so a task without it still prints
+`all checks passed`. In `default` and `default_plus_custom`, staging replaces
+`tests/test.sh` with its own entry point, so a script kept there does not run,
+and a non-empty `steps/<step-name>/tests/` directory fails staging. In
+`custom_only` mode, a task that supplies its own verifier script in place of a
+grader must give Harbor a script to resolve for every verifier pass. A task
+without `[[steps]]` has one pass, which runs `tests/test.sh`. A task with
+`[[steps]]` has one pass per step. A verifier is shared by default, and separate
+when its `[verifier]` table (`[steps.verifier]` for a step) sets
+`environment_mode = "separate"` or has an `environment` table; a step's own
+`environment_mode` or `environment` table wins, and a step with neither uses the
+task's. With a shared verifier, or a separate verifier built from
+`environment/`, a step's pass runs `steps/<step-name>/tests/test.sh` when the
+step has one and `tests/test.sh` otherwise, so a task whose steps each have
+their own script needs no top-level `tests/test.sh`, and staging fails for a
+step that has neither script. A pass with a separate verifier and a dedicated
+image (a `docker_image` in `[verifier.environment]` (`[steps.verifier.environment]` for a step), or a `Dockerfile` or
+`docker-compose.yaml` in `tests/`) has no fallback: Harbor uploads no tests to
+it, so `test.sh` must be in the `tests/` directory at the level that defines the
+image, which is `steps/<step-name>/tests/` when the step defines it and the
+task's `tests/` otherwise. With a shared verifier, a `Dockerfile` or
+`docker-compose.yaml` in `tests/` defines no image, so staging accepts the
+layout and the step's pass resolves its script as for any shared verifier. Next
+to a `tests/grader.py` or `tests/grader.sh`, a step with its own
+`steps/<step-name>/tests/test.sh` runs that script instead of the entry point
+staging writes, so the grader does not run for that step unless the script calls
+it, and neither the check nor staging warns about this.
+
+The check warns when the task's `tests/` directory has neither a grader nor
+`tests/test.sh`, and it never looks in `steps/<step-name>/tests/`. The
+step-local layout is valid in `custom_only` mode but still gets that warning,
+`No custom grader/test entrypoint found`, so `--strict` exits `1` for it. The
+check cannot tell a step that has its own script from one that has none, and it
+stays quiet for some layouts that staging rejects, such as a step whose separate
+verifier has its own image and a `test.sh` only at the top level. Read the
+warning as a prompt to list the `[[steps]]` names in `task.toml` and confirm
+that each resolves a script as described above. A miss is not caught statically:
+the run fails while staging the tasks with
+`grading.mode=custom_only requires evals/grader.py or evals/grader.sh`, which
+asks for a grader although a script is what is missing.
+
+For native tasks, the check compares each case directory name with the entry
+IDs in `evals/evals.json` and warns about a directory that has none, unless
+`dataset.toml` lists a task named `nvidia/<directory>`. It is a warning, so
+`--strict` is what turns it into exit status `1`, and it applies in every
+grading mode. A run resolves the final case ID only when it stages the tasks: the
+`entry_id` in the task's `[metadata]` table, else the directory name. In `default`
+and `default_plus_custom` mode, staging fails when no entry has that ID, also
+when validation passed because an entry matches the directory name.
 
 ## Debug retained jobs
 
@@ -457,12 +567,15 @@ scores produce null delta/improvement and `NO SCORE`, not a fabricated zero.
   <Accordion title="grading.mode=custom_only requires a grader or native test script">
     `custom_only` refuses to run without a grader or a Harbor-resolvable native
     test script for every verifier pass. Scaffold a grader with
-    `skillevaluator init-custom-grader ./my-skill --mode custom_only`, or for
-    a native Harbor task provide `tests/grader.py`, a top-level `tests/test.sh`,
-    or step-local test scripts. A dedicated verifier image, defined by a
-    `Dockerfile` or `docker-compose.yaml` in a step or task `tests/` directory
-    or by a verifier `docker_image`, must have its own test script in that
-    directory because Harbor uploads no tests to it.
+    `skillevaluator init-custom-grader ./my-skill --mode custom_only`, or for a
+    native Harbor task provide `tests/grader.py`, a top-level `tests/test.sh`,
+    or step-local test scripts. A separate verifier with a dedicated image,
+    defined by a `docker_image` in `[verifier.environment]`
+    (`[steps.verifier.environment]` for a step) or by a `Dockerfile` or
+    `docker-compose.yaml` in a step or task `tests/` directory, must have its
+    own test script in the `tests/` directory at the level that defines the
+    image, because Harbor uploads no tests to it. With a shared verifier, those
+    files define no image.
   </Accordion>
   <Accordion title="custom_only requires a numeric overall score">
     In `custom_only` mode your grader must write a numeric `overall` between

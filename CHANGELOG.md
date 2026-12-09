@@ -77,9 +77,9 @@ All notable changes to SkillEvaluator are documented in this file.
   scan: it records the error `No trajectory or reconstructible agent log`, no
   trajectory holds steps, and the agent logs it does not convert
   (`hermes.txt`, `hermes-session.jsonl` and `pi.txt`) hold only failure
-  reports. A tool call that a converter for Claude Code, Codex or OpenCode
-  skips, such as a Codex command that started and never completed, counts as
-  nothing to scan. Every agent log line that holds a failure marker is read,
+  reports. A tool call that a converter for Claude Code, Cursor CLI, Cline,
+  Codex or OpenCode skips, such as a Codex command that started and never
+  completed, counts as nothing to scan. Every agent log line that holds a failure marker is read,
   after the failure a startup trajectory records, and a recovered attempt whose
   agent log reason names an authentication, missing-key, model, quota or billing
   problem, or a bare status of 401 to 405, still fails the agent, with that

@@ -289,10 +289,11 @@ passing attempt recovers the failed one, when all of these hold:
 Any other failing `security` reward still fails the arm: one between 0 and 1,
 a 0 beside a trajectory with steps or another error, or a 0 beside a log the
 verifier does not convert that holds anything but failure reports. The accepted
-limit is a log of a format the verifier converts (Claude Code, Codex or
-OpenCode) that holds a tool call its converter skips, such as a Codex command
-that started and never completed, or that the verifier could not read: it
-leaves no trajectory, so it counts as nothing to scan.
+limit is a log of a format the verifier converts (Claude Code, Cursor CLI,
+Cline, Codex or OpenCode) that holds a tool call its converter skips, such as a
+Codex command that started and never completed, or that the verifier could not
+read: it leaves no trajectory, so it counts as nothing to scan. The rule does
+not read `cursor-cli.txt` or `cline.txt`.
 
 An error in the failed attempt's agent log, such as `API Error: 429`, does not
 keep it failing, because a later attempt passed. The agent logs are

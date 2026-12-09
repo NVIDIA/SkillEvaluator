@@ -330,6 +330,10 @@ ids, such as a bare `pytest` or one that uses `testpaths`. A targeted run like
 `pytest tests/test_api.py::test_one` or a CI shard like `pytest tests/a`
 collects only what it names. Add `--skillevaluator` to that run to include the
 configured skills, or pass `-p no:skillevaluator` to turn the plugin off.
+With the plugin off, pytest no longer knows the `skillevaluator_paths` key, so
+a run whose config still sets it warns
+`Unknown config option: skillevaluator_paths`. Under `--strict-config` that
+warning is an error and the run stops with exit status 4.
 
 ```toml title="pyproject.toml"
 [tool.pytest.ini_options]

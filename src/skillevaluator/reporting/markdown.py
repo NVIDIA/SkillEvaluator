@@ -152,6 +152,14 @@ def _markdown_untrusted_table_cell(value: object, *, limit: int | None = None) -
     return _markdown_inline_text(value, limit=limit).replace("|", "&#124;")
 
 
+def _markdown_untrusted_multiline_cell(value: object) -> str:
+    """Return one inert table cell that keeps the line breaks of its text."""
+    if not isinstance(value, str):
+        return _markdown_untrusted_table_cell(value)
+    lines = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "<br>".join(_markdown_untrusted_table_cell(line) for line in lines)
+
+
 def _markdown_untrusted_path_cell(value: str) -> str:
     """Return a source location as one inert table cell that keeps the spaces of its path."""
     escaped = html.escape(_markdown_safe_characters(value), quote=False)
@@ -690,7 +698,7 @@ class MarkdownReporter(ReporterBase):
         for finding in shown_findings:
             emoji = finding.severity.emoji
             severity_upper = finding.severity.value.upper()
-            message = _markdown_untrusted_table_cell(finding.message)
+            message = _markdown_untrusted_multiline_cell(finding.message)
             verification = finding_verification(finding)
             if verification:
                 label = f"{verification.verdict} ({verification.confidence} confidence)"

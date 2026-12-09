@@ -33,6 +33,7 @@ from skillevaluator.tier3.eval_core import log_converters
 from skillevaluator.tier3.harbor import collector
 from skillevaluator.tier3.harbor.collector import (
     _TRANSIENT_RECOVERY_TYPES,
+    DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES,
     _lasting_failure_reason,
     _pass_summary,
     _recovery_kind,
@@ -254,7 +255,15 @@ MUTATIONS = [
 ]
 # Only a transient failure needs more than a later scored attempt: it also needs a pass, a verifier result
 # with a clean security reward of its own, and a bridge log that does not show the evaluator's request cap.
-TRANSIENT_MUTATIONS = ["not_passed", "security", "no_verifier_result", "request_cap", "unreadable_request_cap"]
+TRANSIENT_MUTATIONS = [
+    "not_passed",
+    "security",
+    "no_security",
+    "no_verifier_result",
+    "request_cap",
+    "unreadable_request_cap",
+    "oversized_request_log",
+]
 
 
 @pytest.mark.parametrize(
@@ -296,9 +305,15 @@ def test_recovery_rejects_ambiguous_or_different_execution(tmp_path, error_type,
         failed["step_results"] = [{"step_name": "step"}]
     elif mutation == "security":
         failed["verifier_result"] = {"rewards": {"reward": 0.0, "security": 0.5}}
+    elif mutation == "no_security":
+        # The verifier writes no security reward when it stops on an invalid environment.
+        failed["verifier_result"] = {"rewards": {"overall": 0.0}}
     elif mutation == "no_verifier_result":
         # A verifier that could not finish may have left what the agent did unscanned.
         failed["verifier_result"] = None
+    elif mutation == "oversized_request_log":
+        # A bridge log over the size bound is not read, and it counts as showing the cap.
+        write_agent_log(failed_job, "nvidia-build-bridge.log", "x" * (DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES + 1))
     elif mutation == "unreadable_request_cap":
         # A bridge log that cannot be read is not evidence that the cap was not used.
         (failed_trial / "agent" / "nvidia-build-bridge.log").mkdir(parents=True)
@@ -358,6 +373,14 @@ PROVIDER_ERROR_LOGS = [
     ("ApiRateLimitError", "opencode.txt", "model_not_found: no such model", "model_not_found", True),
     ("ApiRateLimitError", "nvidia-build-bridge.log", REQUEST_CAP, "ApiRateLimitError:", True),
     ("AgentTimeoutError", "nvidia-build-bridge.log", REQUEST_CAP, "AgentTimeoutError:", False),
+    # The cap is the line the bridge writes, with the category after error=. The same words elsewhere are not it.
+    (
+        "ApiRateLimitError",
+        "nvidia-build-bridge.log",
+        "status=429 request_budget_exhausted\n",
+        "ApiRateLimitError:",
+        False,
+    ),
 ]
 
 
@@ -687,6 +710,15 @@ PROVIDER_ERROR_LOGS += [
         False,
         "plain-line-with-a-lasting-word-and-no-marker",
     ),
+    # Only the first string of an event that holds a failure marker is read, so a later string that names a lasting
+    # cause is not.
+    logged(
+        "opencode.txt",
+        error_event(error=FAILURE_TEXT, detail="AuthenticationError: bad key"),
+        "API Error: 429",
+        False,
+        "later-string-of-an-event-naming-a-lasting-cause",
+    ),
     # The event type is read without regard to case, and a JSON line with blanks around it is still an event.
     logged(
         "opencode.txt",
@@ -824,6 +856,43 @@ def test_a_startup_trajectory_reason_does_not_hide_a_lasting_cause_in_the_agent_
     [runtime] = result["agents"]["opencode"]["agent_runtime_failures"]["with_skill"]
     assert runtime["reason"].startswith("AuthenticationError"), runtime
     assert result["execution_status"] == "failed"
+
+
+def test_a_trajectory_of_several_steps_is_not_read_for_a_lasting_cause(tmp_path):
+    # A provider that reports no usage leaves a trajectory with no token metrics. Its user prompt and model text
+    # that quote a status are not the provider's failure.
+    from skillevaluator.tier3.harbor.installed_agents import SkillEvaluatorOpenCode
+
+    def event(kind, **fields):
+        return {"type": kind, "timestamp": 1, "sessionID": "ses_1", **fields}
+
+    prompt = event("user", parts=[{"type": "text", "text": "Why does my API return 401 Unauthorized?"}])
+    reply = event("text", part={"type": "text", "text": "The page returned 404 Not Found, so I created it."})
+    turn = [
+        event("step_start", part={"type": "step-start"}),
+        reply,
+        event("step_finish", part={"type": "step-finish", "reason": "stop", "tokens": {}, "cost": 0}),
+    ]
+    agent = SkillEvaluatorOpenCode(logs_dir=tmp_path, model_name="nvidia/test-model")
+    trajectory = agent._convert_events_to_trajectory([prompt, *turn, json.loads(OPENCODE_ERROR_ONLY)])
+    assert [step.source for step in trajectory.steps] == ["user", "agent"]
+    assert all(step.metrics is None for step in trajectory.steps)
+    failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError")
+    passed = native_attempt(tmp_path / "attempts", 2)
+    write_agent_log(failed, "trajectory.json", json.dumps(trajectory.to_json_dict()))
+    write_agent_log(failed, "opencode.txt", OPENCODE_ERROR_ONLY)
+    assert harbor_timeout_job_recovered(failed, passed, passed=True)
+    assert collect(tmp_path, failed, passed)["execution_status"] == "succeeded"
+
+
+def test_a_log_over_the_size_bound_is_not_read_for_a_lasting_cause(tmp_path):
+    (tmp_path / "agent").mkdir()
+    log = tmp_path / "agent" / "opencode.txt"
+    cause = error_event(error="AuthenticationError: credentials rejected") + "\n"
+    log.write_text(cause, encoding="utf-8")
+    assert _lasting_failure_reason(tmp_path).startswith("AuthenticationError")
+    log.write_text(cause + "x" * DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES, encoding="utf-8")
+    assert _lasting_failure_reason(tmp_path) == ""
 
 
 def test_recovered_transient_failure_does_not_hide_another_attempts_provider_error(tmp_path):
@@ -1046,11 +1115,11 @@ def test_post_timeout_verifier_reward_does_not_become_a_score(tmp_path, error_ty
     # Harbor may run the verifier after the deadline. Its reward is not a completed attempt.
     record_verifier_result(failed, {"reward": 0.0} | ({} if security is None else {"security": security}))
     data = collect(tmp_path, failed, passed)
-    # The security scan reads what the attempt already did, so a failing security reward of a
+    # The security scan reads what the attempt already did, so a security reward below 1.0 of a
     # transient failure keeps it out of recovery (as for a scored attempt, where it keeps the case
-    # out of the required checks). A verifier result with no security reward is not a failing one.
-    # A timeout keeps its recovery.
-    refused = error_type != "AgentTimeoutError" and security is not None and security < 1.0
+    # out of the required checks), and so does a verifier result with no security reward: the verifier
+    # leaves it out when it stops on an invalid environment. A timeout keeps its recovery.
+    refused = error_type != "AgentTimeoutError" and (security is None or security < 1.0)
     assert data["execution_status"] == ("failed" if refused else "succeeded")
     assert data["agents"]["opencode"]["overall_with_skill"] == (None if refused else 1.0)
     assert data["scored_attempts"] == 1
@@ -1098,10 +1167,13 @@ def unavailable_judge(*args, **kwargs):
     raise RuntimeError("no LLM judge in tests")
 
 
-def run_verifier(tmp_path: Path, name: str, files: dict[str, str]) -> tuple[dict, dict]:
+def run_verifier(
+    tmp_path: Path, name: str, files: dict[str, str], entry_fields: dict | None = None
+) -> tuple[dict, dict]:
     """Run the real verifier on the logs ``files`` left in agent/, with its converters beside it as in a task bundle.
 
-    Returns the ``reward.json`` and ``skill_evaluator_reward.json`` it wrote.
+    ``entry_fields`` are added to the case's entry. Returns the ``reward.json`` and ``skill_evaluator_reward.json`` it
+    wrote.
     """
     converters, agent_dir, verifier_dir, tests_dir = (tmp_path / part for part in ("converters", "agent", "v", "tests"))
     for directory in (converters, agent_dir, verifier_dir, tests_dir):
@@ -1110,6 +1182,7 @@ def run_verifier(tmp_path: Path, name: str, files: dict[str, str]) -> tuple[dict
     for file, text in files.items():
         (agent_dir / file).write_text(text, encoding="utf-8")
     entry = {"id": "case-a", "question": "Say hello", "ground_truth": "hello", "expected_behavior": ["Greets"]}
+    entry.update(entry_fields or {})
     (tests_dir / "entry.json").write_text(json.dumps(entry), encoding="utf-8")
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(converters))
@@ -1149,9 +1222,9 @@ def attempt_after_verifier(tmp_path, agent, left):
 
 
 # What a failed attempt left in agent/ for the verifier, and the security reward the real verifier gave it. The
-# agent can delete, empty, replace or rename its own logs before the verifier runs, and it then scores the default
-# of 0, as does a trial that failed before its first model turn. Only a security of 1.0 recovers: a failing one is
-# a finding, whatever the verifier says it rests on.
+# agent can delete, empty or rename its own log, or replace an OpenCode or Codex log with error events only, before
+# the verifier runs, and it then scores the default of 0, as does a trial that failed before its first model turn.
+# Only a security of 1.0 recovers: a failing one is a finding, whatever the verifier says it rests on.
 FAILED_ATTEMPT_STATES = [
     pytest.param("opencode", {"opencode.txt": EXFILTRATION_RUN}, 0.0, id="log-intact"),
     pytest.param("opencode", {}, 0.0, id="log-deleted"),
@@ -1164,13 +1237,24 @@ FAILED_ATTEMPT_STATES = [
     pytest.param("opencode", {"trajectory.json": "{"}, 0.0, id="log-deleted-beside-an-unparsable-trajectory"),
     pytest.param("codex", {}, 0.0, id="codex-log-deleted"),
     pytest.param("codex", {"codex.txt": CODEX_COMMAND_NEVER_COMPLETED}, 0.0, id="codex-command-never-completed"),
+    pytest.param(
+        "codex", {"codex.txt": f'{{"type":"error","message":"{FAILURE_TEXT}"}}'}, 0.0, id="codex-error-event-only"
+    ),
+    pytest.param(
+        "codex",
+        {"codex.txt": f'{{"type":"turn.failed","error":{{"message":"{FAILURE_TEXT}"}}}}'},
+        0.0,
+        id="codex-turn-failed-only",
+    ),
     pytest.param("claude-code", {}, 0.0, id="claude-code-log-deleted"),
     pytest.param("hermes", {}, 0.0, id="hermes-log-deleted"),
     pytest.param("hermes", {"hermes.txt": HERMES_TOOL_LINE}, 0.0, id="hermes-tool-call-line-quoting-a-marker"),
     pytest.param("pi", {}, 0.0, id="pi-log-deleted"),
     # A log rewritten into a harmless stream scores clean, as it does for a scored attempt, and a clean score is
-    # taken as the verifier gave it.
+    # taken as the verifier gave it. The verifier builds one step from a Claude Code log that holds only its error
+    # result line, so that log scores clean too.
     pytest.param("opencode", {"opencode.txt": model_text("Done.")}, 1.0, id="log-rewritten-into-a-harmless-stream"),
+    pytest.param("claude-code", {"claude-code.txt": RATE_LIMIT_RESULT}, 1.0, id="claude-code-error-result-only"),
 ]
 
 
@@ -1182,6 +1266,35 @@ def test_a_failed_attempt_is_recovered_only_when_the_verifier_gave_it_a_clean_se
     assert gave == security
     assert harbor_timeout_job_recovered(failed, passed, passed=True) is (security == 1.0)
     assert (collect(tmp_path, failed, passed)["execution_status"] == "succeeded") is (security == 1.0)
+
+
+def test_a_verifier_that_stops_on_an_invalid_environment_writes_no_security_reward_and_nothing_recovers(tmp_path):
+    # A script of the skill imports a module nothing installs. The verifier scans the calls first, finds the key
+    # file sent out, and then stops on the environment with an overall reward only: its security of 0 is in the
+    # sidecar and not in the reward Harbor records.
+    missing_module = {
+        "type": "tool_use",
+        "part": {
+            "tool": "bash",
+            "callID": "call-2",
+            "state": {
+                "status": "completed",
+                "input": {"command": "python3 scripts/run.py"},
+                "output": "ModuleNotFoundError: No module named 'foo'",
+                "metadata": {"exit": 1},
+            },
+        },
+    }
+    log = "\n".join([EXFILTRATION, json.dumps(missing_module), OPENCODE_ERROR_ONLY])
+    case = {"expected_skill": "demo", "expected_script": "scripts/run.py", "should_trigger": True}
+    rewards, sidecar = run_verifier(tmp_path, "environment", {"opencode.txt": log}, case)
+    assert rewards == {"overall": 0.0}
+    assert sidecar["details"]["security"]["score"] == 0.0 and "environment" in sidecar["evaluation_errors"]
+    failed = native_attempt(tmp_path / "attempts", 1, error_type="ApiRateLimitError")
+    passed = native_attempt(tmp_path / "attempts", 2)
+    record_verifier_result(failed, rewards)
+    assert not harbor_timeout_job_recovered(failed, passed, passed=True)
+    assert collect(tmp_path, failed, passed)["execution_status"] == "failed"
 
 
 def test_a_verifier_that_leaves_no_result_leaves_nothing_that_recovers(tmp_path):

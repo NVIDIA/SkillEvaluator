@@ -1009,18 +1009,21 @@ def _provider_failure(event: dict[str, Any]) -> Any:
 def _lasting_failure_reason(trial_dir: Path) -> str:
     """Return the first reason in a failed attempt's logs that names a credential, model, quota or billing problem.
 
-    Only the provider's own failure counts: a startup trajectory's reason, the JSON events of
-    ``_provider_failure``, and every line that is not a JSON object (a CLI error line, a line of Hermes's
-    plain-text log). A JSON object of any other kind, such as a tool result or model text, is skipped, so a tool
-    result that shows ``404 Not Found`` is not a reason. A reason is read as ``_text_contains_agent_runtime_failure``
-    reads one, from the first failure marker of a string, and matched against ``_CONFIGURATION_FAILURE_REASON``.
-    A provider failure event whose status field is a number of 401 to 405 (``_LASTING_STATUS_FIELD``) counts as
-    well. A line that is not a JSON object is searched for a marker only when it holds a lasting word at all, and
-    each line is parsed once.
+    Only the provider's own failure counts: the reason of a trajectory of one step (what a failure before the first
+    model turn records), the JSON events of ``_provider_failure``, and every line that is not a JSON object (a CLI
+    error line, a line of Hermes's plain-text log). A JSON object of any other kind, such as a tool result or model
+    text, is skipped, so a tool result that shows ``404 Not Found`` is not a reason, and neither is a message of a
+    trajectory of several steps. A reason is read as ``_text_contains_agent_runtime_failure`` reads one, from the
+    first failure marker of a string, and matched against ``_CONFIGURATION_FAILURE_REASON``. A provider failure
+    event whose status field is a number of 401 to 405 (``_LASTING_STATUS_FIELD``) counts as well. A line that is
+    not a JSON object is searched for a marker only when it holds a lasting word at all, and each line is parsed
+    once.
     """
     for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
-        if trajectory_path.exists():
-            reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
+        trajectory = _read_json(trajectory_path)
+        steps = trajectory.get("steps") if isinstance(trajectory, dict) else None
+        if isinstance(steps, list) and len(steps) == 1:
+            reason = _trajectory_agent_runtime_failure_reason(trajectory)
             if _CONFIGURATION_FAILURE_REASON.search(reason):
                 return reason
     for path in _agent_log_paths(trial_dir):
@@ -6998,12 +7001,13 @@ def _recovery_kind(
     errors. The original result is never rewritten, and an unscored failure never
     contributes a zero reward. Harbor types a transient failure by matching text, so it
     is recovered only when the later attempt ``passed`` (the lost attempt then cannot
-    change pass@k), when the failed attempt recorded a verifier result with no failing
-    ``security`` reward, and when its bridge log does not show that it used up the
-    evaluator's request cap. Any ``security`` below 1.0 is a finding, the verifier's
-    default of 0 for a trial it found no trajectory for included, and a missing verifier
-    result is not a clean one: a trial the verifier could not finish may hold what the
-    agent did.
+    change pass@k), when the failed attempt recorded a verifier result with a ``security``
+    reward of 1.0, and when its bridge log does not show that it used up the evaluator's
+    request cap. Any ``security`` below 1.0 is a finding, the verifier's default of 0 for
+    a trial it found no trajectory for included. A missing ``security`` reward is a
+    finding too, and so is a missing verifier result: the verifier leaves out ``security``
+    when it stops on an invalid environment, after it has seen what the agent did, and a
+    trial it could not finish may hold what the agent did.
     """
     try:
         from harbor.models.trial.result import TrialResult
@@ -7028,7 +7032,7 @@ def _recovery_kind(
             and (
                 not passed
                 or before.verifier_result is None
-                or (before.verifier_result.rewards or {}).get("security", 1.0) < 1.0
+                or (before.verifier_result.rewards or {}).get("security", 0.0) < 1.0
                 or _bridge_budget_used_up(failed_trial)
             )
         )

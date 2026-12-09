@@ -130,14 +130,11 @@ def _choice(value, choices) -> bool:
 def scanners_reported(report: dict) -> bool:
     """Whether a scanner's own report accounts for every incomplete scan of a per-skill report.
 
-    The evaluator records a scanner under a result's ``scanners`` only once
-    that scanner has returned a report that could be read. An incomplete scan
-    without that record is a scanner that did not start, crashed or timed out,
-    so ``incomplete: report`` never covers it. Neither does it cover a stage
-    that keeps no such record, such as an LLM stage. Only this structure
-    decides: diagnostic text is redacted with values taken from the scanned
-    skill. Scan names are compared exactly, so a name that redaction changed
-    is not covered either.
+    The evaluator records version provenance under ``scanners``. It separately
+    records gaps under ``reported_incomplete_scans`` only when every incomplete
+    invocation of that scanner returned validated coverage evidence. Older
+    reports and invocations without coverage evidence stay blocking. Scan
+    names are compared exactly, so redacted names also stay blocking.
     """
     results = report.get("results") if isinstance(report, dict) else None
     if not isinstance(results, list):
@@ -150,9 +147,10 @@ def scanners_reported(report: dict) -> bool:
         if not scans and result.get("status") != "incomplete":
             continue
         scanners = result.get("scanners")
-        if not isinstance(scans, list) or not scans or not isinstance(scanners, dict):
+        reported = result.get("reported_incomplete_scans")
+        if not _scanner_list(scans) or not scans or not _scanner_list(reported) or not isinstance(scanners, dict):
             return False
-        if any(not isinstance(scan, str) or scan not in REPORTING_SCANNERS or scan not in scanners for scan in scans):
+        if set(scans) != set(reported) or any(scan not in REPORTING_SCANNERS or scan not in scanners for scan in scans):
             return False
         covered = True
     return covered

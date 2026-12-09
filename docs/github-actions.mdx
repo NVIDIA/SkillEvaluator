@@ -263,19 +263,18 @@ error, 10 warning, and 10 notice annotations per step; see
     `enforcement: {mode: advisory, incomplete: report, incomplete_reported: true}`.
     Hosted reports and PR comments are published for these results.
 
-    `report` covers a scan whose scanner ran and returned a report. A check
-    lists a scanner under `scanners` in the per-skill JSON report once
-    SkillSpector, Bandit, Semgrep, Gitleaks or pip-audit has returned a report
-    that could be read, and the job stays green only when every incomplete
-    scan has that record. It does not cover:
+    `report` covers gaps identified in validated scanner reports. The per-skill
+    JSON lists scanner versions under `scanners` and separately lists covered
+    gaps under `reported_incomplete_scans`. The job stays green only when
+    every incomplete scanner has validated coverage evidence for every one of
+    its incomplete invocations. The following still fail the job:
 
     - a scanner that did not start, crashed or timed out;
     - an incomplete LLM stage when `llm: true`;
     - a dependency file without an exact pin, on which pip-audit never runs;
     - an evaluator error, the scan time limit, or missing or malformed evidence.
 
-    Each of these still fails the job. Diagnostic text never decides which
-    case applies.
+    The adapter makes this decision from the structured result fields.
 
     With `upload-sarif: true`, an incomplete full scan is never published to
     Code Scanning. When the run reported the incomplete scan, the upload is

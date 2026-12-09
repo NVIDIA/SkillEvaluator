@@ -59,7 +59,7 @@ def skill(workspace, path):
 def payload(passed=True, status="passed", incomplete=None, findings=1, ran=True, scan=None):
     """Build the JSON report of one skill.
 
-    ``ran`` says which scanners returned a report, as record_scanner notes:
+    ``ran`` says which scanners reported their incomplete coverage:
     True for every incomplete scan, False for none, or the names that did.
     ``scan`` is a result that a real validator produced; it becomes the first check.
     """
@@ -86,8 +86,11 @@ def payload(passed=True, status="passed", incomplete=None, findings=1, ran=True,
             )
         )
     if status == "incomplete":
-        results[0].metadata["incomplete_scans"] = incomplete or ["semgrep"]
-        for name in results[0].incomplete_scans if ran is True else ran or ():
+        scans = incomplete or ["semgrep"]
+        reported = scans if ran is True else ran or ()
+        for name in scans:
+            results[0].mark_scan_incomplete(name, reported=name in reported)
+        for name in reported:
             results[0].record_scanner(name, "1.0.0")
         if not passed and not findings:
             results[0].add_error("Scanner execution did not complete")
@@ -649,7 +652,11 @@ def test_cli_incomplete_flag_keeps_incomplete_evidence(tmp_path, arguments, expe
     ],
 )
 def test_only_a_recorded_scanner_report_accounts_for_an_incomplete_scan(scans, scanners, expected):
-    result = {"status": "incomplete" if scans else "passed", "incomplete_scans": scans}
+    result = {
+        "status": "incomplete" if scans else "passed",
+        "incomplete_scans": scans,
+        "reported_incomplete_scans": scans,
+    }
     if scanners is not None:
         result["scanners"] = scanners
     complete = {"status": "passed", "incomplete_scans": [], "scanners": {"gitleaks": "8.30.0"}}
@@ -658,6 +665,30 @@ def test_only_a_recorded_scanner_report_accounts_for_an_incomplete_scan(scans, s
     for text in ("skillspector not installed", "skillspector analysis was partial"):
         result["legacy"] = {"errors": [text], "warnings": [text], "messages": []}
         assert runner.scanners_reported({"results": [complete, result]}) is expected
+    result.pop("reported_incomplete_scans")
+    assert runner.scanners_reported({"results": [complete, result]}) is False
+
+
+def test_unreported_coverage_is_preserved_across_result_aggregation():
+    covered = ValidationResult(validator_name="Coverage")
+    covered.mark_scan_incomplete("first", reported=True)
+    covered.mark_scan_incomplete("second", reported=True)
+    pending = ValidationResult(validator_name="Coverage")
+    pending.mark_scan_incomplete("first")
+    pending.mark_scan_incomplete("first", reported=True)
+    assert pending.reported_incomplete_scans == []
+
+    for reverse in (False, True):
+        for prefix in (False, True):
+            merged = ValidationResult(validator_name="Combined coverage")
+            results = (pending, covered) if reverse else (covered, pending)
+            for result in results:
+                if prefix:
+                    merged.merge_with_prefix(result, "inventory")
+                else:
+                    merged.merge(result)
+            assert set(merged.incomplete_scans) == {"first", "second"}
+            assert merged.reported_incomplete_scans == ["second"]
 
 
 def test_an_incomplete_check_without_named_scans_is_not_accounted_for():

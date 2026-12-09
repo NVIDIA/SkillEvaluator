@@ -82,11 +82,11 @@ the HTML and JSON reports, and `summary.json` keeps `overall_passed: false`, the
 workflow warning that names the skills and records `incomplete: report` and
 `incomplete_reported: true` under `enforcement` in `summary.json`.
 
-`incomplete: report` covers only that case. A check lists a scanner under
-`scanners` in the per-skill JSON report once SkillSpector, Bandit, Semgrep,
-Gitleaks or pip-audit has returned a report that could be read. The job stays
-green only when every incomplete scan of every skill has that record. A scanner
-that did not start, crashed or timed out has none and still fails the job. So do
+The per-skill JSON lists scanner versions under `scanners` and records gaps
+from validated reports under `reported_incomplete_scans`. The job stays green
+only when every incomplete scanner has validated coverage evidence for every
+one of its incomplete invocations. A scanner that did not start, crashed or
+timed out still fails the job, even if an earlier invocation returned a report. So do
 an incomplete LLM stage with `llm: true`, a dependency file without an exact
 pin, on which pip-audit never runs, an evaluator error, the scan time limit,
 and missing or contradictory report evidence. Diagnostic text never decides

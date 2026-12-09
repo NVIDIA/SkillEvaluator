@@ -375,6 +375,7 @@ class JSONReporter(ReporterBase):
         if finding_summary is None:
             finding_summary = summarize_findings([result])
         skipped = is_cleanly_skipped(result)
+        reported_scans = result.reported_incomplete_scans
         data: dict[str, Any] = {
             "validator": result.validator_name,
             "description": result.validator_description,
@@ -383,6 +384,7 @@ class JSONReporter(ReporterBase):
             "skipped": skipped,
             "skip_reason": get_skip_reason(result) if skipped else None,
             "incomplete_scans": result.incomplete_scans,
+            **({"reported_incomplete_scans": reported_scans} if reported_scans else {}),
             **({"scanners": result.scanners} if result.scanners else {}),
             "summary": {
                 "files_scanned": result.summary.files_scanned,

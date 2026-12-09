@@ -190,8 +190,8 @@ def incomplete_report(*, scanner_ran=True):
         legacy={"errors": ["skillspector analysis was partial"], "warnings": [], "messages": []},
     )
     if scanner_ran:
-        # The evaluator records a scanner only once it has returned a report.
         payload["results"][0]["scanners"] = {"skillspector": "2.13.7"}
+        payload["results"][0]["reported_incomplete_scans"] = ["skillspector"]
     payload["results"][0]["summary"]["errors"] = 1
     return payload
 
@@ -1439,8 +1439,12 @@ def test_a_report_field_of_the_wrong_type_is_a_publication_error(change):
         # Only part of the incomplete scans come from a scanner that ran.
         lambda result: result.update(incomplete_scans=["skillspector", "gitleaks"]),
         # An LLM stage and a redacted name are never accounted for.
-        lambda result: result.update(incomplete_scans=["skillspector-llm"]),
-        lambda result: result.update(incomplete_scans=["[REDACTED]"], scanners={"[REDACTED]": "1"}),
+        lambda result: result.update(
+            incomplete_scans=["skillspector-llm"], reported_incomplete_scans=["skillspector-llm"]
+        ),
+        lambda result: result.update(
+            incomplete_scans=["[REDACTED]"], reported_incomplete_scans=["[REDACTED]"], scanners={"[REDACTED]": "1"}
+        ),
     ],
 )
 def test_a_reported_incomplete_scan_needs_its_scanners_report(change):

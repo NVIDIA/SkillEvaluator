@@ -457,7 +457,7 @@ class CodeRiskValidator(ValidatorBase):
             for error in errors[: max(error_limit, 0)]:
                 detail = error.get("reason") or error.get("message") if isinstance(error, dict) else str(error)
                 result.add_error(f"Bandit scan error: {str(detail or 'Unknown error')[:200]}")
-            result.mark_scan_incomplete("bandit")
+            result.mark_scan_incomplete("bandit", reported=True)
 
         if exit_code == 1 and not issues:
             result.add_error("Bandit findings exit code 1 did not include findings; scan did not complete")
@@ -651,7 +651,7 @@ class CodeRiskValidator(ValidatorBase):
             message = str(error.get("message") or error.get("type") or "Unknown scan error")
             result.add_error(f"Semgrep scan error: {message[:100]}")
         if scan_errors:
-            result.mark_scan_incomplete("semgrep")
+            result.mark_scan_incomplete("semgrep", reported=True)
 
         if exit_code == 1 and not findings:
             result.add_error("Semgrep findings exit code 1 did not include findings; scan did not complete")

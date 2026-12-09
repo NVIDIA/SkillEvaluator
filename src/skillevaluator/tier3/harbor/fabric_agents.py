@@ -11,23 +11,23 @@ the Fabric adapter, so Claude Code and Codex can reach NVIDIA Build models.
 from __future__ import annotations
 
 import os
+from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
 
 from harbor.agents.installed.fabric import FabricAgent
 
+from skillevaluator.tier3.harbor.fabric_routing import (  # noqa: F401 (existing POC imports)
+    FABRIC_AGENT_IMPORT_PATHS,
+    FABRIC_LAUNCHER_ENV,
+    fabric_launcher_enabled,
+    is_container_fabric_codex_trial,
+)
 from skillevaluator.tier3.harbor.local_agents import _NvidiaBuildBridgeAgent
 
 if TYPE_CHECKING:
     from harbor.environments.base import BaseEnvironment
 
-FABRIC_LAUNCHER_ENV = "SKILLEVALUATOR_FABRIC_LAUNCHER"
 FABRIC_TELEMETRY_ENV = "SKILLEVALUATOR_FABRIC_TELEMETRY"
-FABRIC_VERSION = "0.5.0"
-
-FABRIC_AGENT_IMPORT_PATHS = {
-    "claude-code": "skillevaluator.tier3.harbor.fabric_agents:SkillEvaluatorFabricClaudeCode",
-    "codex": "skillevaluator.tier3.harbor.fabric_agents:SkillEvaluatorFabricCodex",
-}
 
 # Construction-time placeholder: Fabric validates the model schema in __init__,
 # but the in-trial bridge URL is only known once the bridge starts in run().
@@ -40,20 +40,21 @@ _ADAPTERS = {
 }
 
 
-def fabric_launcher_enabled() -> bool:
-    return os.environ.get(FABRIC_LAUNCHER_ENV, "").strip().lower() in {"1", "true", "yes"}
-
-
 def fabric_agent_kwargs(agent: str) -> dict[str, Any]:
     """Harbor ``--ak`` values for the Fabric launcher of ``agent``."""
 
     adapter_id, extra, settings = _ADAPTERS[agent]
     telemetry = os.environ.get(FABRIC_TELEMETRY_ENV, "relay").strip() or "relay"
     extras = f"{extra},relay" if telemetry == "relay" else extra
+    # Harbor constructs the Fabric spec on the host and deserializes it in the guest.
+    try:
+        fabric_version = version("nemo-fabric")
+    except PackageNotFoundError:
+        fabric_version = "0.5.0"  # Original POC pin for command construction without the optional extra.
     return {
         "fabric_adapter_id": adapter_id,
         "fabric_workspace": "/workspace",
-        "fabric_package": f"nemo-fabric[{extras}]=={FABRIC_VERSION}",
+        "fabric_package": f"nemo-fabric[{extras}]=={fabric_version}",
         "fabric_telemetry": telemetry,
         "fabric_harness_settings": settings,
         "fabric_runtime_timeout_seconds": 600,
@@ -144,6 +145,7 @@ def fabric_launcher_path(agent: str, selected_path: str, *, local: bool) -> str:
     """Preserve the plugin arm selected by the evaluator when switching launchers."""
     from skillevaluator.tier3.loose_parts import LOOSE_PARTS_AGENT_IMPORT_PATHS
     from skillevaluator.tier3.plugin_native import (
+        FABRIC_CLAUDE_COMPARISON_PATHS,
         NATIVE_AGENT_IMPORT_PATHS,
         NATIVE_FABRIC_AGENT_IMPORT_PATHS,
         PRIVATE_AGENT_IMPORT_PATHS,
@@ -151,7 +153,11 @@ def fabric_launcher_path(agent: str, selected_path: str, *, local: bool) -> str:
     )
 
     if selected_path in LOOSE_PARTS_AGENT_IMPORT_PATHS.values():
-        raise PluginLoadError("The Fabric POC does not support the loose-parts launcher")
+        selected_path = FABRIC_CLAUDE_COMPARISON_PATHS["loose_parts"]
+    if selected_path in FABRIC_CLAUDE_COMPARISON_PATHS.values():
+        if local or agent != "claude-code":
+            raise PluginLoadError("Fabric plugin ladder controls require a Claude Code task container")
+        return selected_path
     if any(name == agent and path == selected_path for (name, _), path in NATIVE_AGENT_IMPORT_PATHS.items()):
         if local:
             raise PluginLoadError("Native plugin loading through Fabric requires a task container")
@@ -161,21 +167,6 @@ def fabric_launcher_path(agent: str, selected_path: str, *, local: bool) -> str:
         suffix = {"claude-code": "ClaudeCode", "codex": "Codex"}[agent]
         return f"{module}:Private{'Local' if local else ''}Fabric{suffix}"
     return (FABRIC_LOCAL_AGENT_IMPORT_PATHS if local else FABRIC_AGENT_IMPORT_PATHS)[agent]
-
-
-def is_container_fabric_codex_trial(config: object) -> bool:
-    """Identify POC container launchers that place a custom Codex home under Fabric artifacts."""
-    from skillevaluator.tier3.plugin_native import NATIVE_FABRIC_AGENT_IMPORT_PATHS
-
-    agent = config.get("agent") if isinstance(config, dict) else None
-    if not isinstance(agent, dict):
-        return False
-    paths = (
-        FABRIC_AGENT_IMPORT_PATHS["codex"],
-        NATIVE_FABRIC_AGENT_IMPORT_PATHS["codex"],
-        "skillevaluator.tier3.harbor.fabric_native_agents:PrivateFabricCodex",
-    )
-    return agent.get("name") in paths or agent.get("import_path") in paths
 
 
 def fabric_local_agent_kwargs(agent: str) -> dict[str, Any]:

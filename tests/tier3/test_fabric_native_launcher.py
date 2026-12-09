@@ -45,7 +45,9 @@ def test_fabric_census_uses_the_actual_sdk_startup_and_rejects_ambiguous_results
     token = "1" * 32
     (logs / f"fabric-result-{token}.json").write_text(json.dumps(result))
     assert _claude_trial_init(plugin_native, logs) is None
-    (logs / f"fabric-run-{token}.json").write_text("{}")
+    (logs / f"fabric-run-{token}.json").write_text(
+        json.dumps({"config": {"harness": {"adapter_id": "nvidia.fabric.claude"}}})
+    )
     assert _claude_trial_init(plugin_native, logs) == init
     (logs / f"fabric-result-{'2' * 32}.json").write_text(json.dumps(result))
     assert _claude_trial_init(plugin_native, logs) is None

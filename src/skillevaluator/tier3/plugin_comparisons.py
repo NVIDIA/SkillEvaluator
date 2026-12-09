@@ -242,13 +242,20 @@ class ComparisonRuntime:
             self.loose_plan.not_measured[agent] = "with-skill arm disabled; private comparison arms require it"
             return ()
         jobs = []
+        loose = self.loose_plan.arm_for(agent)
         if self.members:
             paths = tuple(emit_control(VARIANTS[ARM_SUM_OF_PARTS], self.members))
             if not paths:
                 raise PreparationError("member-skills arm has no emitted tasks")
             staged[ARM_SUM_OF_PARTS] = paths
-            jobs.append((VARIANTS[ARM_SUM_OF_PARTS], paths[0].parent, base_import_path))
-        loose = self.loose_plan.arm_for(agent)
+            member_path = base_import_path
+            if loose is not None:
+                from skillevaluator.tier3.harbor.fabric_routing import fabric_launcher_enabled
+                from skillevaluator.tier3.plugin_native import FABRIC_CLAUDE_COMPARISON_PATHS
+
+                if fabric_launcher_enabled():
+                    member_path = FABRIC_CLAUDE_COMPARISON_PATHS["sum_of_parts"]
+            jobs.append((VARIANTS[ARM_SUM_OF_PARTS], paths[0].parent, member_path))
         if loose is not None:
             from skillevaluator.tier3.harbor.native_staging import stage_native_bundle
 
@@ -290,9 +297,10 @@ class ComparisonRuntime:
                 loose.content.update(equal_across_arms=None, error="Expected emitted task coverage is incomplete")
 
     def _cache_init_events(self) -> None:
-        """Read loose-arm startup evidence once, alongside the observer's artifact cache."""
+        """Cache startup evidence from the launcher used by each comparison control."""
         from skillevaluator.tier3 import plugin_native
         from skillevaluator.tier3.plugin_evidence import _trial_roots
+        from skillevaluator.tier3.plugin_execution import _claude_trial_init
 
         cache = getattr(self.native, "trial_init_events", None)
         if cache is None:
@@ -300,7 +308,7 @@ class ComparisonRuntime:
         for agent in self.agents:
             if self.loose_plan.arm_for(agent) is None:
                 continue
-            for arm in (ARM_SUM_OF_PARTS, ARM_LOOSE_PARTS):
+            for arm in (ARM_WITHOUT, ARM_SUM_OF_PARTS, ARM_LOOSE_PARTS):
                 job = self.jobs.get(agent, {}).get(arm)
                 if job is None or not job.is_dir():
                     continue
@@ -308,8 +316,7 @@ class ComparisonRuntime:
                 for root in roots:
                     if root in cache:
                         continue
-                    text = collector._read_bounded_text(root / "agent" / "claude-code.txt", max_bytes=8 * 1024 * 1024)
-                    cache[root] = plugin_native.claude_init_event(text) if text else None
+                    cache[root] = _claude_trial_init(plugin_native, root / "agent")
 
     def collect_evidence(self, jobs_dir: Path, result: dict[str, Any] | None) -> None:
         try:

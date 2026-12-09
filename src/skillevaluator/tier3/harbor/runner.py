@@ -1947,9 +1947,11 @@ def build_harbor_run_command(
     else:
         command.extend(["--agent", agent_import_path or agent, "--env", harbor_environment_type(env_mode)])
     agent_kwargs = _harbor_agent_kwargs(agent, model, env_mode)
-    from skillevaluator.tier3.harbor import fabric_agents
+    from skillevaluator.tier3.harbor.fabric_routing import FABRIC_AGENT_IMPORT_PATHS, fabric_launcher_enabled
 
-    if fabric_agents.fabric_launcher_enabled() and agent in fabric_agents.FABRIC_AGENT_IMPORT_PATHS:
+    if fabric_launcher_enabled() and agent in FABRIC_AGENT_IMPORT_PATHS:
+        from skillevaluator.tier3.harbor import fabric_agents
+
         agent_index = command.index("--agent") + 1
         command[agent_index] = fabric_agents.fabric_launcher_path(
             agent, command[agent_index], local=env_mode == ENV_MODE_LOCAL
@@ -4422,7 +4424,7 @@ def _trial_codex_private_dirs_ignore(job_path: Path) -> IgnoreCallback:
             return set()
         if is_provider_state:
             from skillevaluator.tier3.harbor.collector import _read_json
-            from skillevaluator.tier3.harbor.fabric_agents import is_container_fabric_codex_trial
+            from skillevaluator.tier3.harbor.fabric_routing import is_container_fabric_codex_trial
 
             config = _read_json(job_root / parts[0] / "config.json")
             return {"custom-provider-home"} if is_container_fabric_codex_trial(config) else set()

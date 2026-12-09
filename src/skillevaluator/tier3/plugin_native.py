@@ -2279,12 +2279,17 @@ def resolve_plugin_load(
 
 _NATIVE_AGENTS = "skillevaluator.tier3.harbor.native_agents"
 _LOCAL_AGENTS = "skillevaluator.tier3.harbor.local_agents"
-#: (agent, base Harbor import path or ``None`` for the stock agent) -> native wrapper import path.
+FABRIC_CLAUDE_COMPARISON_PATHS = {
+    "loose_parts": "skillevaluator.tier3.harbor.fabric_native_agents:LoosePartsFabricClaudeCode",
+    "sum_of_parts": "skillevaluator.tier3.harbor.fabric_native_agents:MemberSkillsFabricClaudeCode",
+}
+
 NATIVE_FABRIC_AGENT_IMPORT_PATHS = {
     "claude-code": "skillevaluator.tier3.harbor.fabric_native_agents:NativeFabricClaudeCode",
     "codex": "skillevaluator.tier3.harbor.fabric_native_agents:NativeFabricCodex",
 }
 
+#: (agent, base Harbor import path or ``None`` for the stock agent) -> native wrapper import path.
 NATIVE_AGENT_IMPORT_PATHS: dict[tuple[str, str | None], str] = {
     ("claude-code", None): f"{_NATIVE_AGENTS}:NativeClaudeCode",
     # The container wrapper the Docker-engine and GKE baselines run (Vertex AI routing, the Node/npm skip).

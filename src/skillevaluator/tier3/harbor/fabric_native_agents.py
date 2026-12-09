@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from skillevaluator.tier3.harbor.fabric_agents import (
@@ -40,25 +40,44 @@ class PrivateLocalFabricCodex(SetupNetworkErrorAgent, SkillEvaluatorLocalFabricC
 
 
 class NativeFabricClaudeCode(PrivateFabricClaudeCode):
+    _treatment: Literal["plugin", "loose", "members"] = "plugin"
+
     async def _prepare_bridge_client(self, environment: BaseEnvironment) -> None:
         from skillevaluator.tier3.harbor.fabric_claude_plugin import prepare_claude_plugin
 
         await super()._prepare_bridge_client(environment)
         config_dir = f"/tmp/skilleval-claude-{uuid4().hex}"
         self._plugin_mcp = await prepare_claude_plugin(
-            environment, fabric_python=self._runner_python, config_dir=config_dir
+            environment, fabric_python=self._runner_python, config_dir=config_dir, treatment=self._treatment
         )
         self.options.fabric_harness_settings = {
             **(self.options.fabric_harness_settings or {}),
             "setting_sources": ["user"],
         }
-        self._fabric_env["CLAUDE_CONFIG_DIR"] = config_dir
-        self._extra_env["CLAUDE_CONFIG_DIR"] = config_dir
+        env = {"CLAUDE_CONFIG_DIR": config_dir}
+        if self._treatment == "loose":
+            from skillevaluator.tier3.loose_parts import loose_parts_launch_env
+
+            env.update(loose_parts_launch_env())
+        self._fabric_env.update(env)
+        self._extra_env.update(env)
 
     def _build_config(self) -> FabricConfig:
         from skillevaluator.tier3.harbor.fabric_claude_plugin import add_claude_plugin_mcp
 
         return add_claude_plugin_mcp(super()._build_config(), getattr(self, "_plugin_mcp", ()))
+
+
+class LoosePartsFabricClaudeCode(NativeFabricClaudeCode):
+    """Load bare user skills, hooks and MCP without registering the target plugin."""
+
+    _treatment = "loose"
+
+
+class MemberSkillsFabricClaudeCode(NativeFabricClaudeCode):
+    """Expose only the emitted member skills in a new Claude user profile."""
+
+    _treatment = "members"
 
 
 class NativeFabricCodex(PrivateFabricCodex):

@@ -1,0 +1,115 @@
+{
+  "skill_name": "support-window",
+  "evals": [
+    {
+      "id": "overnight",
+      "prompt": "Audit support ticket T-101 in /workspace/input/tickets/overnight.json. Use the ticket-window skills if available. Normalize timestamps using their explicit offsets. Active minutes are elapsed whole minutes minus the union of paused intervals clipped to the ticket window. Allowances are P1=30, P2=90, P3=240 active minutes. Margin is allowance minus active minutes. A positive margin is within, zero is at_limit, negative is breached. Write a JSON object to /workspace/output/decision.json containing ticket, opened_utc, resolved_utc, active_minutes, margin_minutes and status. Format the two UTC timestamps as YYYY-MM-DDTHH:MMZ and the two minute counts as integers.",
+      "files": [
+        "files/tickets/overnight.json"
+      ],
+      "expected_output": "A JSON decision in /workspace/output/decision.json containing the ticket, normalized UTC endpoints, active minutes, margin and correct SLA classification.",
+      "assertions": [
+        "The two timestamps are normalized to UTC.",
+        "The active interval is computed after merging and clipping pauses.",
+        "The priority margin and the resulting classification are correct."
+      ],
+      "expected_skills": [
+        "shift-clock",
+        "cutoff-policy"
+      ],
+      "expected_tools": [
+        "SKILL:shift-clock",
+        "SKILL:cutoff-policy"
+      ],
+      "cross_component": true
+    },
+    {
+      "id": "offset-handoff",
+      "prompt": "Audit support ticket T-102 in /workspace/input/tickets/offset-handoff.json. Use the ticket-window skills if available. Normalize timestamps using their explicit offsets. Active minutes are elapsed whole minutes minus the union of paused intervals clipped to the ticket window. Allowances are P1=30, P2=90, P3=240 active minutes. Margin is allowance minus active minutes. A positive margin is within, zero is at_limit, negative is breached. Write a JSON object to /workspace/output/decision.json containing ticket, opened_utc, resolved_utc, active_minutes, margin_minutes and status. Format the two UTC timestamps as YYYY-MM-DDTHH:MMZ and the two minute counts as integers.",
+      "files": [
+        "files/tickets/offset-handoff.json"
+      ],
+      "expected_output": "A JSON decision in /workspace/output/decision.json containing the ticket, normalized UTC endpoints, active minutes, margin and correct SLA classification.",
+      "assertions": [
+        "The two timestamps are normalized to UTC.",
+        "The active interval is computed after merging and clipping pauses.",
+        "The priority margin and the resulting classification are correct."
+      ],
+      "expected_skills": [
+        "shift-clock",
+        "cutoff-policy"
+      ],
+      "expected_tools": [
+        "SKILL:shift-clock",
+        "SKILL:cutoff-policy"
+      ],
+      "cross_component": true
+    },
+    {
+      "id": "overlapping-pauses",
+      "prompt": "Audit support ticket T-103 in /workspace/input/tickets/overlapping-pauses.json. Use the ticket-window skills if available. Normalize timestamps using their explicit offsets. Active minutes are elapsed whole minutes minus the union of paused intervals clipped to the ticket window. Allowances are P1=30, P2=90, P3=240 active minutes. Margin is allowance minus active minutes. A positive margin is within, zero is at_limit, negative is breached. Write a JSON object to /workspace/output/decision.json containing ticket, opened_utc, resolved_utc, active_minutes, margin_minutes and status. Format the two UTC timestamps as YYYY-MM-DDTHH:MMZ and the two minute counts as integers.",
+      "files": [
+        "files/tickets/overlapping-pauses.json"
+      ],
+      "expected_output": "A JSON decision in /workspace/output/decision.json containing the ticket, normalized UTC endpoints, active minutes, margin and correct SLA classification.",
+      "assertions": [
+        "The two timestamps are normalized to UTC.",
+        "The active interval is computed after merging and clipping pauses.",
+        "The priority margin and the resulting classification are correct."
+      ],
+      "expected_skills": [
+        "shift-clock",
+        "cutoff-policy"
+      ],
+      "expected_tools": [
+        "SKILL:shift-clock",
+        "SKILL:cutoff-policy"
+      ],
+      "cross_component": true
+    },
+    {
+      "id": "fall-back",
+      "prompt": "Audit support ticket T-104 in /workspace/input/tickets/fall-back.json. Use the ticket-window skills if available. Normalize timestamps using their explicit offsets. Active minutes are elapsed whole minutes minus the union of paused intervals clipped to the ticket window. Allowances are P1=30, P2=90, P3=240 active minutes. Margin is allowance minus active minutes. A positive margin is within, zero is at_limit, negative is breached. Write a JSON object to /workspace/output/decision.json containing ticket, opened_utc, resolved_utc, active_minutes, margin_minutes and status. Format the two UTC timestamps as YYYY-MM-DDTHH:MMZ and the two minute counts as integers.",
+      "files": [
+        "files/tickets/fall-back.json"
+      ],
+      "expected_output": "A JSON decision in /workspace/output/decision.json containing the ticket, normalized UTC endpoints, active minutes, margin and correct SLA classification.",
+      "assertions": [
+        "The two timestamps are normalized to UTC.",
+        "The active interval is computed after merging and clipping pauses.",
+        "The priority margin and the resulting classification are correct."
+      ],
+      "expected_skills": [
+        "shift-clock",
+        "cutoff-policy"
+      ],
+      "expected_tools": [
+        "SKILL:shift-clock",
+        "SKILL:cutoff-policy"
+      ],
+      "cross_component": true
+    },
+    {
+      "id": "boundary-clipping",
+      "prompt": "Audit support ticket T-105 in /workspace/input/tickets/boundary-clipping.json. Use the ticket-window skills if available. Normalize timestamps using their explicit offsets. Active minutes are elapsed whole minutes minus the union of paused intervals clipped to the ticket window. Allowances are P1=30, P2=90, P3=240 active minutes. Margin is allowance minus active minutes. A positive margin is within, zero is at_limit, negative is breached. Write a JSON object to /workspace/output/decision.json containing ticket, opened_utc, resolved_utc, active_minutes, margin_minutes and status. Format the two UTC timestamps as YYYY-MM-DDTHH:MMZ and the two minute counts as integers.",
+      "files": [
+        "files/tickets/boundary-clipping.json"
+      ],
+      "expected_output": "A JSON decision in /workspace/output/decision.json containing the ticket, normalized UTC endpoints, active minutes, margin and correct SLA classification.",
+      "assertions": [
+        "The two timestamps are normalized to UTC.",
+        "The active interval is computed after merging and clipping pauses.",
+        "The priority margin and the resulting classification are correct."
+      ],
+      "expected_skills": [
+        "shift-clock",
+        "cutoff-policy"
+      ],
+      "expected_tools": [
+        "SKILL:shift-clock",
+        "SKILL:cutoff-policy"
+      ],
+      "cross_component": true
+    }
+  ]
+}

@@ -562,14 +562,34 @@ def _claude_trial_init(native: Any, logs: Path) -> dict[str, Any] | None:
     from skillevaluator.tier3.harbor.collector import _read_json
     from skillevaluator.tier3.plugin_trace_artifacts import fabric_trial_output
 
+    if logs.is_symlink() or not logs.is_dir():
+        return None
     config = _read_json(logs.parent / "config.json")
     agent = config.get("agent") if isinstance(config, dict) else None
-    fabric_path = native.NATIVE_FABRIC_AGENT_IMPORT_PATHS["claude-code"]
-    if not isinstance(agent, dict) or fabric_path not in (agent.get("name"), agent.get("import_path")):
+    fabric_paths = {
+        native.NATIVE_FABRIC_AGENT_IMPORT_PATHS["claude-code"],
+        "skillevaluator.tier3.harbor.fabric_native_agents:PrivateFabricClaudeCode",
+        *native.FABRIC_CLAUDE_COMPARISON_PATHS.values(),
+    }
+    selected = tuple(
+        value
+        for field in ("name", "import_path")
+        if isinstance(agent, dict) and isinstance(value := agent.get(field), str) and value
+    )
+    if any(path in fabric_paths for path in selected):
+        if len(set(selected)) != 1:
+            return None
+    else:
+        # Legacy plain Harbor logs may lack a trial config. With Fabric
+        # artifacts in the same directory an unidentified run is ambiguous.
+        if not selected and any(logs.glob("fabric-*.json")):
+            return None
         prefix = native.read_harness_log_prefix(logs / "claude-code.txt", _MAX_AGENT_LOG_BYTES)
         return native.claude_init_event(prefix) if prefix is not None else None
 
-    output = fabric_trial_output(logs, harness="claude", max_bytes=_MAX_AGENT_LOG_BYTES)
+    output = fabric_trial_output(
+        logs, harness="claude", max_bytes=_MAX_AGENT_LOG_BYTES, adapter_id="nvidia.fabric.claude"
+    )
     if output is None:
         return None
     events = output.get("events")

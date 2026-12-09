@@ -1,0 +1,5 @@
+{
+  "name": "support-window",
+  "version": "1.0.0",
+  "description": "Audit support-ticket response windows by normalizing event times and applying the service-level policy."
+}

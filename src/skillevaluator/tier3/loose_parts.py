@@ -1586,6 +1586,16 @@ def loose_parts_load_evidence(
         for event in events
         for entry in event.get("plugins") or ()
     )
+    if not full and plugin_listed:
+        # A bare name can coexist with the registered target plugin. This
+        # would give the control both treatments and invalidate its contrast.
+        return {
+            "arm_isolation": {
+                "loaded": False,
+                "source": _EVIDENCE_INIT,
+                "evidence": f"Claude Code also registered the target plugin {plugin} in the {arm} control",
+            }
+        }
     servers = [placement.name for placement in placements if placement.kind == "mcp"]
     calls = dict(mcp_calls) if mcp_calls is not None else _successful_mcp_calls(trajectory, servers, plugin)
     evidence: dict[str, dict[str, Any]] = {}
@@ -1602,7 +1612,7 @@ def loose_parts_load_evidence(
             evidence[placement.id] = {
                 "loaded": False,
                 "source": _EVIDENCE_NONE,
-                "evidence": "no system/init event in the Claude Code log (the agent did not start)",
+                "evidence": "no system/init event available for this Claude Code trial",
             }
             continue
         if full and not plugin_listed:

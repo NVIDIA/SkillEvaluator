@@ -110,6 +110,7 @@ def test_secure_docker_exec_redacts_persistent_and_per_call_credentials_from_all
     environment.environment_dir = tmp_path
     environment._resources_compose_path = None
     environment._env_compose_path = None
+    environment._ssh_compose_path = None
     environment._mounts_compose_path = None
     environment._stream_compose_path = None
     environment._use_prebuilt = True
@@ -496,6 +497,19 @@ def test_secure_docker_preflight_consumes_stdin_key_before_docker_child(monkeypa
     secure_docker_environment.SkillEvaluatorSecureDockerEnvironment.preflight()
 
     assert observed == [secret]
+
+
+def test_secure_docker_preflight_forwards_harbor_environment_options(monkeypatch) -> None:
+    from harbor.environments.docker.docker import DockerEnvironment
+
+    from skillevaluator.tier3.harbor.secure_docker_environment import SkillEvaluatorSecureDockerEnvironment
+
+    received = []
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.setattr(DockerEnvironment, "preflight", classmethod(lambda _cls, *, kwargs: received.append(kwargs)))
+    options = {"share_memory": True}
+    SkillEvaluatorSecureDockerEnvironment.preflight(kwargs=options)
+    assert received == [options]
 
 
 def test_stdin_handoff_fails_closed_without_marker(monkeypatch) -> None:

@@ -600,7 +600,7 @@ class TrialTraceArtifacts:
                     logs = source_root / "agent"
                     fabric_codex = False
                     if next(logs.glob("fabric-result-*.json"), None) is not None:
-                        from skillevaluator.tier3.harbor.fabric_agents import is_container_fabric_codex_trial
+                        from skillevaluator.tier3.harbor.fabric_routing import is_container_fabric_codex_trial
 
                         config = _read_json(trial_root / "config.json")
                         fabric_codex = isinstance(config, dict) and is_container_fabric_codex_trial(config)

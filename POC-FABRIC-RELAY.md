@@ -85,6 +85,19 @@ All four plugin reports marked execution as succeeded and evidence as incomplete
 
 **Scope.** This qualifies native plugins in Docker for these two harnesses and this case. Remote or credential-referenced plugin MCP configurations, the loose-parts comparison and native plugin runs in local mode remain outside this qualification.
 
+### Claude Code four-arm plugin evaluation
+
+The [support-window fixture](poc-assets/eval-window-plugin/evals/evals.json) pairs two skills. `shift-clock` converts a ticket timeline to active minutes. `cutoff-policy` uses those minutes to decide whether the ticket breached its deadline. Five cases cover overnight work, offset handoff, overlapping pauses, a daylight-saving transition and year-end clipping. Every prompt gives the policy, so a baseline agent can solve the task independently.
+
+| Harbor condition | What Claude Code receives |
+|---|---|
+| No plugin | The ticket and its task instructions |
+| Member skills | The same task and the two standalone skills |
+| Loose parts | Both standalone skills plus the standalone rule and command |
+| Full plugin | The same capabilities registered together as the native `support-window` plugin |
+
+On the Docker Fabric route, the two middle conditions use a fresh Claude user profile for each trial. The evaluator reads Claude's startup event to verify bare or plugin-qualified component names and uses the trajectory to check subsequent actions. Bundle lift compares full plugin with member skills. Integration lift compares full plugin with loose parts on the same cases. The evaluator also reports a cross-component integration estimate that includes shared routing and efficiency dimensions when available. The [artifact grader](poc-assets/eval-window-plugin/evals/grader.py) checks all six fields of the final decision separately from these standard scores.
+
 ### Linux POC run scores
 
 The table shows rounded scores. Skill Lift was calculated from underlying values, so subtracting displayed values can differ by 0.01. A dash means that result was not recorded.

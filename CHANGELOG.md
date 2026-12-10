@@ -145,6 +145,10 @@ All notable changes to SkillEvaluator are documented in this file.
   records `catalog traversal` in `incomplete_scans`, as for `security-scan`
   and `pii-scan`, so a `--policy` that lowers that finding no longer lets the
   run pass with those skills unchecked.
+- The default `validate` console wraps the long rows of its tier boxes, such as
+  `what to fix` items and their actions, by terminal cells instead of by
+  characters, so text in wide characters, such as Chinese or Japanese, stays
+  in the value column instead of running under the row labels.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

@@ -30,7 +30,6 @@ import math
 import os
 import re
 import sys
-import textwrap
 import threading
 import time
 import unicodedata
@@ -71,7 +70,7 @@ from skillevaluator.reporting.terminal_styles import (
 from skillevaluator.reporting.tier2_views import tier2_scope_views
 from skillevaluator.skillspector_references import reference_summary_message
 from skillevaluator.subject_wording import bundle_run_wording, reword
-from skillevaluator.utils.rich_markup import strip_terminal_controls
+from skillevaluator.utils.rich_markup import strip_terminal_controls, wrap_cells
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -484,8 +483,8 @@ def _fit_row(row: TierRow, room: int) -> list[list[tuple[str, str]]]:
     if row.fit != "wrap" or not row.segments:
         return _wrap_segments(row.segments, room)
     *prefix, (text, style) = row.segments
-    indent = sum(len(chunk) for chunk, _ in prefix)
-    wrapped = textwrap.wrap(text, max(room - indent, 20), break_on_hyphens=False) or [""]
+    indent = sum(cell_len(chunk) for chunk, _ in prefix)
+    wrapped = wrap_cells(text, max(room - indent, 20)) or [""]
     return [[*prefix, (wrapped[0], style)]] + [[(" " * indent + line, style)] for line in wrapped[1:]]
 
 

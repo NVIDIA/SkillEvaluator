@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 
 import pytest
+from rich.cells import cell_len
 
 from skillevaluator.reporting import HTMLReporter
 from skillevaluator.reporting.console_ui import _fit_row, summarize_tier1
@@ -26,6 +27,8 @@ from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 # A folder name long enough that five of them overflow the 300-character "unchecked" row.
 _LONG = "-".join(["long-skill-folder-name"] * 3)
+# A folder name of wide characters: 42 terminal cells in 21 characters.
+_WIDE = "技能目录名称很长的例子一二三四五六七八九十"
 
 
 class TestValidationResult:
@@ -440,6 +443,13 @@ class TestValidatorBase:
                 f"not checked: {', '.join(f'{letter}-{_LONG}' for letter in 'bcdef')} and 1 more.",
                 id="long-names",
             ),
+            pytest.param(
+                [f"{letter}-{_WIDE}" for letter in "abcd"],
+                f"a-{_WIDE}",
+                f"Catalog traversal stopped at a finding the check raised as CRITICAL in a-{_WIDE}; 3 more skill(s) "
+                f"not checked: b-{_WIDE}, c-{_WIDE}, d-{_WIDE}.",
+                id="wide-names",
+            ),
         ],
     )
     def test_validate_folder_or_skill_names_the_skills_a_stop_leaves_unchecked(self, tmp_path, members, critical, stop):
@@ -481,7 +491,9 @@ class TestValidatorBase:
         cut = named if len(named) <= 300 else named[:299] + "…"
         assert ["".join(text for text, _ in row.segments) for row in unchecked] == ([cut] if stop else [])
         for room in (40, 60):  # 60: the value column of an 80-column box
-            assert all(len("".join(c for c, _ in line)) <= room for row in unchecked for line in _fit_row(row, room))
+            assert all(
+                cell_len("".join(c for c, _ in line)) <= room for row in unchecked for line in _fit_row(row, room)
+            )
         labels = [row.label for row in rows]
         assert not stop or labels.index("unchecked") < labels.index("what to fix")
 

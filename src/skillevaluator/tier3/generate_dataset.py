@@ -463,9 +463,9 @@ _SECTION_CUES = (
     r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
     r"off.skill|counterexamples?)\b"
 )
-# A comment spans lines only when `<!--` starts its line and its `-->` ends one; comment-only lines are removed.
+# A comment spans lines only when `<!--` starts a line and `-->` ends one; a line keeps its indent; comment-only lines go.
 _EVAL_COMMENT = re.compile(
-    r"(?m)^[ \t]*+<!--(?s:(?!<!--|-->).)*-->[ \t]*$"
+    r"(?m)^[ \t]*+<!--(?s:(?!<!--|-->).)*-->[ \t]*$|^([ \t]*+)(?:<!--(?:(?!<!--|-->).)*-->[ \t]*+)+"
     r"|^[ \t]*+(?:[-*+]|\d+[.)])?(?:[ \t]*+<!--(?:(?!<!--|-->).)*-->)+[ \t]*$|<!--(?:(?!<!--|-->).)*-->"
 )
 _NOTES_HEADING = re.compile(
@@ -478,7 +478,7 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
     """Sort EVAL.md lines into hints by heading; a line indented deeper than a hint's start continues that hint."""
     hints: dict[str, list[list[str]]] = {"questions": [], "behaviors": [], "notes": [], "negatives": []}
     current_section, hint_col = "notes", None
-    for line in _EVAL_COMMENT.sub("", eval_prompt).split("\n"):
+    for line in _EVAL_COMMENT.sub(r"\1", eval_prompt).split("\n"):
         stripped, indent = line.strip(), len(line.expandtabs()) - len(line.expandtabs().lstrip())
         if stripped.startswith(("## ", "# ")):
             heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", stripped.lower().lstrip("# ")).strip()

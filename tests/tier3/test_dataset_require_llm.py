@@ -190,7 +190,15 @@ def test_require_llm_rejects_unusable_matching_cases(tmp_path, monkeypatch, repl
 
 @pytest.mark.parametrize(
     "returned",
-    [{}, {"expected_skill": None, "expected_script": "scripts/close.py", "acceptable_alternates": ["close-books"]}],
+    [
+        {},
+        {
+            "expected_skill": None,
+            "expected_script": "scripts/close.py",
+            "acceptable_alternates": ["close-books"],
+            "should_trigger": True,
+        },
+    ],
     ids=["omitted", "changed"],
 )
 @pytest.mark.parametrize("args", [["--grounding", "trace"], ["--refine"]], ids=["explicit-trace", "auto-trace"])
@@ -200,6 +208,7 @@ def test_require_llm_keeps_the_authored_prompt_and_routing_fields(tmp_path, monk
         "expected_skill": "sample-skill",
         "expected_script": "scripts/reconcile.py",
         "acceptable_skills": ["ledger"],
+        "should_trigger": False,
     }
     authored = json.loads(output.read_text(encoding="utf-8"))
     authored["evals"][0].update(routing)
@@ -217,6 +226,53 @@ def test_require_llm_keeps_the_authored_prompt_and_routing_fields(tmp_path, monk
     assert _CASE["expected_behavior"][0] in case["assertions"]  # The reply's refinement is still used.
     refined_fields = ("id", "expected_output", "assertions", "review")
     assert {key: case[key] for key in case if key not in refined_fields} == {"prompt": "Reconcile", **routing}
+
+
+@pytest.mark.parametrize("behaviors", [["N/A"], ["  none  ", "null", "-"]])
+def test_require_llm_rejects_placeholder_only_assertions(tmp_path, monkeypatch, behaviors):
+    skill, _output = _skill(tmp_path, monkeypatch, authored=1)
+    before = _paths(skill)
+    reply = {**_CASE, "ground_truth": None, "expected_behavior": behaviors}
+    _llm(monkeypatch, json.dumps([reply]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == 1
+    assert _ERROR.format("refinement", _INVALID) in result.output
+    assert _paths(skill) == before
+
+
+@pytest.mark.parametrize(
+    ("proposed", "behaviors", "exit_code"),
+    [
+        ({"matched": True}, ["Report the account number."], 0),
+        ({"matched": True}, ["Report the total.", "N/A"], 1),
+        ({"matched": 1}, ["Report the account number."], 1),
+    ],
+    ids=["echo-with-new-assertion", "echo-without-new-assertion", "changed-outcome"],
+)
+def test_require_llm_accepts_an_echoed_structured_outcome_with_a_new_assertion(
+    tmp_path, monkeypatch, proposed, behaviors, exit_code
+):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1)
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    dataset["evals"][0].update(expected_output={"matched": True}, assertions=["Report the total."])
+    output.write_text(json.dumps(dataset), encoding="utf-8")
+    before = _paths(skill)
+    reply = {**_CASE, "ground_truth": proposed, "expected_behavior": behaviors, "should_trigger": False}
+    _llm(monkeypatch, json.dumps([reply]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == exit_code, result.output
+    if exit_code:
+        assert _paths(skill) == before
+    else:
+        case = json.loads(output.read_text(encoding="utf-8"))["evals"][0]
+        assert case["expected_output"] == {"matched": True}
+        assert "Report the account number." in case["assertions"]
+        assert "Report the total." in case["assertions"]
+        assert "should_trigger" not in case
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["agentskills", "legacy"])
@@ -260,6 +316,11 @@ def test_require_llm_refinement_failure_after_collection_restores_the_dataset(
 ):
     skill, output = _skill(tmp_path, monkeypatch, authored)
     monkeypatch.undo()  # No retained trace here: this run collects one.
+    # Explicit trace grounding loads the authored routing before writing the temporary Harbor dataset.
+    if authored and "trace" in args:
+        dataset = json.loads(output.read_text(encoding="utf-8"))
+        dataset["evals"][0]["should_trigger"] = False
+        output.write_text(json.dumps(dataset), encoding="utf-8")
     before = _paths(skill, mtime=False).get("evals/evals.json")
     trajectory = _TRAJECTORY if valid_trajectory else {"steps": ["not a trajectory step"]}
     discoveries = iter([({}, {}), ({_CASE["id"]: trajectory}, {})])
@@ -283,6 +344,8 @@ def test_require_llm_refinement_failure_after_collection_restores_the_dataset(
     else:
         assert "Cannot refine case sample-skill-001: its trajectory has no usable agent steps." in result.output
     assert staged[0] != (before and before[0])  # Collection replaced the dataset before refinement failed.
+    if authored and "trace" in args:
+        assert json.loads(staged[0])["evals"][0]["should_trigger"] is False
     assert _paths(skill, mtime=False).get("evals/evals.json") == before
 
 

@@ -459,10 +459,10 @@ get template-based updates and `review.status: needs_review`, as they do
 without the flag. A returned case with no prompt or no refined expectation
 counts as left out. With the flag, an authored case that the command loads and
 refines keeps its prompt and routing fields (`expected_skill`,
-`expected_script`, `acceptable_skills` and its legacy alias
-`acceptable_alternates`). Without the flag, `--grounding trace` can still
-rewrite them. Results from
-a trajectory collection that finished before the failure are kept.
+`expected_script`, `should_trigger`, `acceptable_skills` and its legacy
+alias `acceptable_alternates`). Without the flag, `--grounding trace`
+can still rewrite them. The command keeps results from trajectory collection
+that finished before the failure.
 `--require-llm` cannot be combined with
 `--no-llm`; that is a usage error and exits `2`. From Python, set
 `require_llm=True` on `DatasetOptions`; the failure is raised as

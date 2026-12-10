@@ -87,6 +87,7 @@ def _to_agentskills_dataset(
     generation: dict[str, Any] | None = None,
     *,
     preserve_authored_metadata: bool = False,
+    preserve_authored_trigger: bool = False,
 ) -> dict[str, Any]:
     """Convert SkillEvaluator's runtime case shape to the preferred agentskills.io file shape."""
     evals: list[dict[str, Any]] = []
@@ -115,6 +116,8 @@ def _to_agentskills_dataset(
         for key in _ROUTING_FIELDS:
             if key in case:
                 entry[key] = case[key]
+        if preserve_authored_trigger and "should_trigger" in case:
+            entry["should_trigger"] = case["should_trigger"]
         if isinstance(case.get("review"), dict):
             entry["review"] = case["review"]
         evals.append(entry)
@@ -1217,6 +1220,7 @@ def _run_agent_collect_trajectories(
     *,
     return_sources: bool = False,
     strict: bool = False,
+    preserve_authored_trigger: bool = False,
 ) -> dict[str, dict[str, Any]] | tuple[dict[str, dict[str, Any]], dict[str, Path]]:
     """Run claude-code agent via Harbor and return trajectories and optional source paths.
 
@@ -1266,7 +1270,8 @@ def _run_agent_collect_trajectories(
         skill_path.name,
     )
     with output_path.open("w", encoding="utf-8", errors="backslashreplace") as f:
-        json.dump(_to_agentskills_dataset(str(skill_name), cases), f, indent=2, ensure_ascii=False)
+        dataset = _to_agentskills_dataset(str(skill_name), cases, preserve_authored_trigger=preserve_authored_trigger)
+        json.dump(dataset, f, indent=2, ensure_ascii=False)
     print(f"  Wrote initial {len(cases)} case(s) to {output_path}")
 
     _ensure_project_imports()
@@ -1420,7 +1425,7 @@ Return ONLY the refined JSON array. No other text."""
             "You refine JSON evaluation datasets using execution evidence.",
             prompt,
         )
-        input_ids = {case.get("id") for case in cases}
+        input_by_id = {case["id"]: case for case in cases}
 
         def has_usable_case_fields(case: dict[str, Any]) -> bool:
             question = case.get("question")
@@ -1431,11 +1436,21 @@ Return ONLY the refined JSON array. No other text."""
                 not isinstance(step, str) or not step.strip() for step in behaviors
             ):
                 return False
+            ignored_behaviors = {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
             outcome = case.get("ground_truth")
             if outcome is not None and not isinstance(outcome, str):
-                return False
-            return bool(outcome and outcome.strip()) or any(
-                step not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR} for step in behaviors
+                case_id = case["id"]
+                if authored_case_ids is not None and case_id not in authored_case_ids:
+                    return False
+                authored = input_by_id[case_id]
+                # A structured outcome can be echoed as-is; it does not count as new content.
+                if json.dumps(outcome, sort_keys=True) != json.dumps(authored.get("ground_truth"), sort_keys=True):
+                    return False
+                original_behaviors = authored.get("expected_behavior")
+                if isinstance(original_behaviors, list):
+                    ignored_behaviors.update(step for step in original_behaviors if isinstance(step, str))
+            return (isinstance(outcome, str) and bool(outcome.strip())) or any(
+                step not in ignored_behaviors for step in normalize_expected_behaviors(behaviors)
             )
 
         def is_usable_refinement(value: list[dict[str, Any]]) -> bool:
@@ -1448,7 +1463,7 @@ Return ONLY the refined JSON array. No other text."""
             ids = [case.get("id") for case in value if isinstance(case.get("id"), str)]
             return any(
                 isinstance(case_id := case.get("id"), str)
-                and case_id in input_ids
+                and case_id in input_by_id
                 and ids.count(case_id) == 1
                 and (not require_llm or has_usable_case_fields(case))
                 for case in value
@@ -1462,7 +1477,7 @@ Return ONLY the refined JSON array. No other text."""
         duplicate_ids: set[str] = set()
         for case in refined:
             case_id = case.get("id")
-            if not isinstance(case_id, str) or case_id not in input_ids:
+            if not isinstance(case_id, str) or case_id not in input_by_id:
                 continue
             if case_id in refined_by_id:
                 duplicate_ids.add(case_id)
@@ -1479,6 +1494,8 @@ Return ONLY the refined JSON array. No other text."""
             case.pop("bucket", None)
             behaviors = case.get("expected_behavior")
             behaviors = behaviors if isinstance(behaviors, list) else []
+            if require_llm:
+                behaviors = normalize_expected_behaviors(behaviors)
             case["expected_behavior"] = [
                 behavior for behavior in behaviors if behavior not in {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
             ]
@@ -1500,7 +1517,7 @@ Return ONLY the refined JSON array. No other text."""
             if require_llm and is_authored:
                 # The reply refines expectations only, so it cannot rewrite or drop an authored prompt or routing field.
                 case["question"] = authored["question"]
-                for field in _ROUTING_FIELDS:
+                for field in (*_ROUTING_FIELDS, "should_trigger"):
                     case.pop(field, None)
                     if field in authored:
                         case[field] = authored[field]
@@ -2106,6 +2123,7 @@ Agent-refined mode (--refine):
     else:
         cases = asyncio.run(_generate_with_llm(skill, full=args.full))
 
+    preserve_authored_trigger = args.require_llm and bool(authored_case_ids)
     print(f"\nPrepared {len(cases)} initial test case(s):")
     for case in cases:
         neg = " (negative)" if case.get("expected_skill") is None else ""
@@ -2141,6 +2159,7 @@ Agent-refined mode (--refine):
                         results_dir=args.results_dir,
                         return_sources=True,
                         strict=trace_requested,
+                        preserve_authored_trigger=preserve_authored_trigger,
                     )
                 except DatasetGenerationError as exc:
                     collection_error = str(exc)
@@ -2238,7 +2257,11 @@ Agent-refined mode (--refine):
             {"kind": "dataset", "path": "evals/evals.json", "sha256": hashlib.sha256(original_dataset).hexdigest()}
         )
     dataset = _to_agentskills_dataset(
-        skill["name"], cases, generation, preserve_authored_metadata=auto_authored_dataset is not None
+        skill["name"],
+        cases,
+        generation,
+        preserve_authored_metadata=auto_authored_dataset is not None,
+        preserve_authored_trigger=preserve_authored_trigger,
     )
     if isinstance(auto_authored_dataset, dict) and any(
         isinstance(auto_authored_dataset.get(key), list) for key in ("evals", "cases")

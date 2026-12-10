@@ -37,7 +37,7 @@ Two things to know before reading further:
 | [`accuracy`](#accuracy) | same | 0.0–1.0 in steps of 0.2, unitless | LLM judge (5 boolean criteria) |
 | [`goal_accuracy`](#goal_accuracy) | same | 0.0 or 1.0, unitless | LLM judge (one boolean) |
 | [`behavior_check`](#behavior_check) | same | 0.0–1.0, unitless | LLM judge, plus declared checks when a case has them |
-| [`token_efficiency`](#token_efficiency-report-only) | Token usage panel | 0.0–1.0, unitless | Deterministic, from token counters |
+| [`token_efficiency`](#token_efficiency-report-only) | `statistics.json` and `private_comparisons.json` of a bundle lift run; no report | 0.0–1.0, unitless | Deterministic, from token counters |
 | [The five dimensions](#the-five-dimensions) | CLI, HTML, `BENCHMARK.md` | 0.0–1.0 (shown as a percentage) | Weighted mean of the signals above |
 | [Overall Score](#overall-score) | CLI, HTML, `BENCHMARK.md` | 0.0–1.0 (shown as a percentage) | Equal-weight mean of the five dimensions |
 | [pass@k rate](#attempt-verdicts-and-passk) | CLI, HTML, `pass_at_k_lift.json` | 0.0–1.0 (shown as a percentage) | Counting cases with at least one passing attempt |
@@ -261,7 +261,7 @@ checks-only case makes no judge call at all.
 
 ### `token_efficiency` (report-only)
 
-**Measures:** how much of the token budget a trial consumed, on a soft curve.
+**Measures:** how many uncached tokens a trial used, on a soft curve.
 
 **Formula** ([`stats.py`](https://github.com/NVIDIA/SkillEvaluator/blob/main/src/skillevaluator/tier3/harbor/stats.py)):
 
@@ -271,12 +271,24 @@ token_efficiency = 1 / (1 + U / 200000)
 ```
 
 A trial at 200,000 uncached tokens scores 0.50; the constant is a single tunable
-in `constants.py`. The arm's value is the mean over its trials, and it is
-unavailable rather than zero when any trial lacks usable token counters.
+(`TOKEN_EFFICIENCY_HALF_LIFE` in `constants.py`). The arm's value is the mean over
+its trials, rounded to four decimals. It is unavailable rather than zero when any
+trial lacks usable token counters or used no uncached tokens, or when the arm's
+trial records are incomplete.
 
 **This signal is deliberately not part of any dimension or the Overall Score.**
 The source says why: including it would let token usage alone change the quality
-verdict. It is reported beside the scores, never inside them.
+verdict. "Report-only" means that it is never scored, not that a report shows it.
+
+**Where it appears.** An ordinary skill run does not compute it. A bundle run
+computes it for each arm only when its lift mode (`--lift-mode`, or an authored
+`plugin.lift_mode`) is `integration`, `both` or `ladder` and the run launches a
+comparison arm, and writes it to
+`<run>/<agent>/statistics.json` under `token_efficiency`, for example
+`{"with_skill": 0.4348, "without_skill": 0.625}`. The same value is recorded in
+`<run>/private_comparisons.json`. No report prints the value; the
+reports show the measured token counts instead, described under
+[Token usage](/skills/skillevaluator/reports#token-usage).
 
 ## The five dimensions
 
@@ -462,7 +474,12 @@ report (`validate --verbose`, or the detailed view of `tier3 evaluate`:
 `--verbose`, or when no per-case summary is shown). The collector
 withholds it when an arm fails, the recorded activation evidence shows the skill
 never activated in any with-skill trial, or an arm's cases make different
-numbers of attempts, as after `--stop-on-pass`. The **precision** label is `insufficient` below 5
+numbers of attempts, as after `--stop-on-pass`. Only scored attempts are
+counted, so an attempt that a later one recovered (a timeout, or a failure that
+Harbor typed as transient) does not make the counts differ: a case that lost
+its first attempt that way and passed on the second counts one attempt, like a
+first-try pass, and the interval is still published. A case whose first
+attempt scored and failed counts two. The **precision** label is `insufficient` below 5
 paired cases, `low` below 10 paired cases or when the interval is wider than
 0.20, and `adequate` otherwise. `partial` is true when fewer cases were paired
 than expected. When the interval includes zero, the Lift Uncertainty table marks

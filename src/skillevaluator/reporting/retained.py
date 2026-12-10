@@ -327,6 +327,12 @@ def retained_results(
             members = row["quality_all"]
             _require(isinstance(members, list), "Invalid quality_all: expected array")
             metadata["quality_scores_all"] = copy.deepcopy(members) if copy_metadata else members
+        if "quality_unscored" in row:
+            # Dropping this list would let a rewritten catalog report pass
+            # report-diff and read the unscored members' findings as fixed.
+            unscored = _strings(row["quality_unscored"], "quality_unscored")
+            _require(bool(unscored), "Invalid quality_unscored: expected a non-empty array")
+            metadata["quality_unscored"] = unscored
         if "skillspector_version" in row:
             metadata["skillspector_version"] = _text(row["skillspector_version"], "skillspector_version")
         # Revalidated like every report boundary; a non-canonical record is left out.

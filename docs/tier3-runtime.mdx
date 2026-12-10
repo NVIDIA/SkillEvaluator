@@ -421,6 +421,20 @@ See [retained CI evidence](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci
     the warning too; rerun that case with a longer `--timeout-multiplier` to
     tell the two apart.
   </Accordion>
+  <Accordion title="A trial fails with AgentSetupTimeoutError">
+    Setting up the agent in the environment, such as downloading and installing
+    its CLI, did not finish within 360 seconds (1200 for `hermes`) times
+    `--timeout-multiplier`, so the agent never ran. The failure reads
+    `Agent setup timed out after 360.0 seconds`, with the scaled value when a
+    multiplier is set. The run keeps the failed trial's `trial.log` and
+    `exception.txt` as redacted copies in the arm's `trials/` directory, for
+    example `codex/with-skill/trials/`. Check network access and the package
+    mirror from the environment, then rerun. If it repeats, raise
+    `--timeout-multiplier` to give the setup more time. If installs are slow only
+    when many environments start at once, lower `--n-concurrent` or
+    `--max-agents` so fewer install together. See
+    [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency).
+  </Accordion>
   <Accordion title="Results look wrong or a case is hard to diagnose">
     Re-run with `--harbor-keep-jobs` — Harbor artifacts are transient and
     deleted by default whether the run succeeds or fails. With retention on,

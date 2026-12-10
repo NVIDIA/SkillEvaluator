@@ -14,6 +14,8 @@ from skillevaluator.cli import cli
 from skillevaluator.evaluation import DatasetGenerationError, DatasetOptions, EvaluationService
 from skillevaluator.provider_config import ProviderConfigurationError
 from skillevaluator.tier3 import generate_dataset
+from skillevaluator.tier3.dataset_utils import load_dataset_entries
+from skillevaluator.tier3.eval_core.checks import resolve_should_trigger
 
 _CASE = {
     "id": "sample-skill-001",
@@ -24,6 +26,7 @@ _CASE = {
     "expected_behavior": ["The agent lists each mismatched invoice."],
 }
 _REPLY = json.dumps([_CASE])
+_STANDARD = [generate_dataset._FINAL_RESPONSE_BEHAVIOR, generate_dataset.SECURITY_BEHAVIOR]
 _TRAJECTORY = {"steps": [{"source": "agent", "message": "Reconciled 42 invoices; three mismatches were recorded."}]}
 _TIMED_OUT = "LLM request timed out. Check provider availability and retry."
 _INVALID = "LLM configuration or response was invalid. Check configuration and the model's structured-output support."
@@ -228,7 +231,36 @@ def test_require_llm_keeps_the_authored_prompt_and_routing_fields(tmp_path, monk
     assert {key: case[key] for key in case if key not in refined_fields} == {"prompt": "Reconcile", **routing}
 
 
-@pytest.mark.parametrize("behaviors", [["N/A"], ["  none  ", "null", "-"]])
+@pytest.mark.parametrize(
+    "reply",
+    [_CASE, {**_CASE, "should_trigger": True}, {**_CASE, "id": "sample-skill-002", "should_trigger": False}],
+    ids=["refined", "relabelled", "left-out"],
+)
+def test_require_llm_trace_refinement_grades_a_should_trigger_case_as_before(tmp_path, monkeypatch, reply):
+    skill, output = _skill(tmp_path, monkeypatch, authored=2)
+    authored = json.loads(output.read_text(encoding="utf-8"))
+    # A negative control that relies on the label: the loader gives it the default expected_skill.
+    authored["evals"][0]["should_trigger"] = False
+    output.write_text(json.dumps(authored), encoding="utf-8")
+    before = [resolve_should_trigger(case) for case in load_dataset_entries(output)]
+    # The reply refines the negative control, with or without a label of its own, or leaves it out and labels
+    # the other case, which never had one.
+    _llm(monkeypatch, json.dumps([reply]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == 0, result.output
+    assert before == [False, True]
+    assert [resolve_should_trigger(case) for case in load_dataset_entries(output)] == before
+    saved = json.loads(output.read_text(encoding="utf-8"))["evals"]
+    assert [case.get("should_trigger", "absent") for case in saved] == [False, "absent"]
+
+
+@pytest.mark.parametrize(
+    "behaviors",
+    [["N/A"], ["  none  ", "null", "-"], [f" {step}\n" for step in _STANDARD]],
+    ids=["one-placeholder", "placeholders", "padded-standard-behaviors"],
+)
 def test_require_llm_rejects_placeholder_only_assertions(tmp_path, monkeypatch, behaviors):
     skill, _output = _skill(tmp_path, monkeypatch, authored=1)
     before = _paths(skill)
@@ -275,8 +307,26 @@ def test_require_llm_accepts_an_echoed_structured_outcome_with_a_new_assertion(
         assert "should_trigger" not in case
 
 
+def test_require_llm_saves_refined_assertions_as_a_later_load_reads_them(tmp_path, monkeypatch):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1)
+    refined = _CASE["expected_behavior"][0]
+    _llm(monkeypatch, json.dumps([{**_CASE, "expected_behavior": ["N/A", f"  {refined} ", f" {_STANDARD[1]} "]}]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(output.read_text(encoding="utf-8"))["evals"][0]["assertions"] == [refined, *_STANDARD]
+
+
+@pytest.mark.parametrize(
+    "unusable",
+    [{"id": "sample-skill-002"}, {"id": "sample-skill-002", "question": "Reconcile", "expected_behavior": ["N/A"]}],
+    ids=["id-only", "placeholder-only"],
+)
 @pytest.mark.parametrize("legacy", [False, True], ids=["agentskills", "legacy"])
-def test_require_llm_keeps_authored_prompt_for_an_unusable_row_in_a_partial_reply(tmp_path, monkeypatch, legacy):
+def test_require_llm_keeps_authored_prompt_for_an_unusable_row_in_a_partial_reply(
+    tmp_path, monkeypatch, legacy, unusable
+):
     skill, output = _skill(tmp_path, monkeypatch, authored=2)
     if legacy:
         authored = json.loads(output.read_text(encoding="utf-8"))["evals"]
@@ -284,15 +334,20 @@ def test_require_llm_keeps_authored_prompt_for_an_unusable_row_in_a_partial_repl
             {"id": case["id"], "question": case["prompt"], "ground_truth": case["expected_output"]} for case in authored
         ]
         output.write_text(json.dumps({"cases": cases}), encoding="utf-8")
-    _llm(monkeypatch, json.dumps([_CASE, {"id": "sample-skill-002"}]))
+    _llm(monkeypatch, json.dumps([_CASE, unusable]))
 
     result = _run(skill, "--grounding", "trace", "--require-llm")
 
     assert result.exit_code == 0, result.output
     dataset = json.loads(output.read_text(encoding="utf-8"))
     assert dataset["generation"]["mode"] == "llm"
+    assert _CASE["expected_behavior"][0] in dataset["evals"][0]["assertions"]  # The refined row is still used.
     assert dataset["evals"][1]["prompt"] == "Reconcile"
-    assert dataset["evals"][1]["review"]["status"] == "needs_review"
+    assert "assertions" not in dataset["evals"][1]
+    assert dataset["evals"][1]["review"] == {
+        "status": "needs_review",
+        "reasons": ["refinement output did not return this case"],
+    }
 
 
 def test_non_strict_refinement_retains_fallback_for_malformed_reply(tmp_path, monkeypatch):

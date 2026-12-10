@@ -220,6 +220,10 @@ Precedence, highest to lowest: `--policy` overlay, `--profile` flag, `SKILLEVALU
   quality score or waive its `--min-score` requirement. Even an override of
   `QUALITY.*: info` leaves a below-minimum quality score failing. Nor do they
   complete an `INCOMPLETE` scan, whose report keeps the error that says why.
+  A dead or invalid local link and a banned package in `requirements.txt` or
+  `requirements-dev.txt` fail the code-integrity check under any override,
+  `HYGIENE.*: info` included. Only `--skip code-integrity`, which leaves out
+  the whole check, stops them failing the run.
 </Accordion>
 
 <Accordion title="Permit reviewed ownership contacts without allowing other email addresses">
@@ -398,6 +402,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     - The standard hierarchy is `skills/<skill-name>/` or `team-skills/<team>/<skill-name>/`. A nonstandard standalone location is reported as an advisory finding.
     - Recognized skill-root subdirectories are `agents/`, `references/`, `scripts/`, `assets/`, `evals/`, `tests/`, `tools/`, and `config/`; anything else gets a LOW advisory finding. Extend the set per repository with `SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS` (comma-separated names are added to the defaults, never replace them).
     - `SKILL.md` should stay at or below 500 lines; larger files receive an advisory finding.
+    - A frontmatter finding stops the later schema checks. A [policy](#validation-profiles-and-policies) that lowers it, such as `SCHEMA.frontmatter_field: low`, lets them run, except the name against the folder name, author, `metadata.id` and harness portability checks. Those need frontmatter that validates, so while it does not they are skipped, and a LOW `frontmatter_checks_skipped` finding says so. If `SKILL.md` cannot be read and the policy lowers `SCHEMA.file_readable`, the line-count and body checks each report a LOW finding that they could not check it.
     - Harness portability: patterns the spec allows but common agent harnesses (Claude Code, Codex, OpenCode, OpenClaw, Hermes, Copilot CLI) load differently are reported; override any of them with `SCHEMA.<check_name>` in the validation policy.
       - A duplicate frontmatter key is HIGH (`duplicate_key`; several harnesses drop the skill), and a UTF-8 BOM is MEDIUM (`manifest_bom`).
       - A description within 1,024 characters but over 1,024 UTF-16 units is MEDIUM (`description_utf16_length`), and no "Use when ..." trigger in the first 60 characters is LOW (`description_trigger`).
@@ -563,12 +568,13 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     - `skillspector_finding_stages` is `true` when the report records finding attribution for the static and LLM stages. Each attributed finding has `metadata.skillspector_stage` set to `static` or `llm`.
     - `skillspector_llm_provenance`: SkillSpector's provider adapter, the model and SkillSpector revision behind each LLM analyzer, the requested and forwarded temperature, seed, and reasoning-effort controls, and a determinism classification. Provider output is never guaranteed to be identical.
     - `skillspector_provider_id` records the SkillEvaluator provider the scan
-      was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`,
-      or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build` provider and
-      model registry with OpenAI-compatible transport. For
+      was bridged from (`nv_build`, `openai`, `openai-compatible`, `aimlapi`,
+      `anthropic`, or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build`
+      provider and model registry with OpenAI-compatible transport. For
       `openai-compatible`, the bridge uses SkillSpector's `openai_compatible`
       adapter when both extra headers and an API key are set. Otherwise it
-      uses the `openai` adapter. `skillspector_llm_provenance` records the adapter that ran.
+      uses the `openai` adapter. The bridge maps `aimlapi` to SkillSpector's
+      `openai` adapter. `skillspector_llm_provenance` records the adapter that ran.
       An explicit `SKILLSPECTOR_PROVIDER` selection takes precedence over the
       bridge. The field is omitted when `SKILLSPECTOR_PROVIDER` directly
       selects `anthropic`, `bedrock`, or `openai`, or names an unsupported

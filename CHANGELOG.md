@@ -170,6 +170,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- BENCHMARK.md's Blocking Findings list ends with a count of the items its
+  five lines leave out, split into gate failures and findings, such as
+  `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
+  come first. Before, a skill with six dead local links and a HIGH PII finding
+  listed five of the links and said nothing about the sixth or the finding.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

@@ -25,14 +25,15 @@ These variables select and configure the provider used for LLM-backed checks and
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILL_EVAL_LLM_PROVIDER` | auto-selected (see below) | Provider for chat and judging: `openai`, `anthropic`, `nv_build`, `bedrock`, or `openai-compatible`. |
-| `SKILL_EVAL_LLM_MODEL` | OpenAI: `gpt-6.1-sol`; Anthropic: `claude-opus-5-5`; NVIDIA Build: `nvidia/nemotron-3.5-lightning-30b-a3b`; OpenAI-compatible: `nvidia/nvidia/nemotron-3-super-120b-long-ctx`; Bedrock: `us.anthropic.claude-opus-5-5` | Chat model override. For gateways, use the exact catalog ID when it differs from the default. Setting it to an empty string is a configuration error. For a lower-cost OpenAI option, use `gpt-5.4-mini`. |
-| `SKILL_EVAL_LLM_BASE_URL` | provider default endpoint | Endpoint override; takes precedence over `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL`. Required for `openai-compatible`. Ignored by `nv_build`, whose endpoint is fixed to `https://integrate.api.nvidia.com/v1` — point a custom endpoint at the `openai-compatible` provider instead. |
+| `SKILL_EVAL_LLM_PROVIDER` | auto-selected (see below) | Provider for chat and judging: `openai`, `anthropic`, `nv_build`, `aimlapi`, `bedrock`, or `openai-compatible`. |
+| `SKILL_EVAL_LLM_MODEL` | OpenAI: `gpt-6.1-sol`; Anthropic: `claude-opus-5-5`; NVIDIA Build: `nvidia/nemotron-3.5-lightning-30b-a3b`; AI/ML API: `openai/gpt-6.1-sol`; OpenAI-compatible: `nvidia/nvidia/nemotron-3-super-120b-long-ctx`; Bedrock: `us.anthropic.claude-opus-5-5` | Chat model override. For gateways, use the exact catalog ID when it differs from the default. Setting it to an empty string is a configuration error. For a lower-cost OpenAI option, use `gpt-5.4-mini`. |
+| `SKILL_EVAL_LLM_BASE_URL` | provider default endpoint | Endpoint override; takes precedence over `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL`. Required for `openai-compatible`. Ignored by `nv_build` and `aimlapi`, whose endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1` — point a custom endpoint at the `openai-compatible` provider instead. |
 | `SKILL_EVAL_LLM_REASONING_MODEL` | unset | For `openai-compatible` using an API key, names the underlying GPT-5 or GPT-6 model behind the deployment alias in `SKILL_EVAL_LLM_MODEL`. Azure OpenAI v1 reasoning requests use `max_completion_tokens` and omit custom `temperature`. The reasoning identity applies only to requests for that deployment, including judge overrides that select it. Requests for a different judge or fallback model use their own identity. |
 | `SKILL_EVAL_LLM_API_KEY` | — | API key for the `openai-compatible` provider (local servers still require it to be set). |
 | `SKILL_EVAL_MODEL_CATALOG_ALLOW_HTTP_HOSTS` | unset | Comma-separated hosts whose model catalog may be read over plain HTTP. Catalog reads otherwise require HTTPS unless the host is loopback, because the request carries a bearer token. Use this only when the transport is already encrypted and authenticated below HTTP — a WireGuard or comparable tunnel peer, for example — where the tool cannot see that the link is protected. Each entry matches one whole host as written, with no resolution, no suffix matching, and no wildcards. A plain-HTTP request to an accepted host also bypasses any inherited HTTP proxy, so the bearer token is never offered to an intermediary. The transport rechecks authorization before dispatch and rejects hosts that are no longer allowed. HTTPS routing is unchanged. |
 | `NVIDIA_API_KEY` | — | Credential for the `nv_build` provider (NVIDIA Build). |
 | `OPENAI_API_KEY` | — | Credential for the `openai` provider. |
+| `AIMLAPI_API_KEY` | — | Credential for the `aimlapi` provider (AI/ML API, fixed endpoint `https://api.aimlapi.com/v1`). Used only when `SKILL_EVAL_LLM_PROVIDER=aimlapi` (or `SKILL_EVAL_EMBEDDING_PROVIDER=aimlapi`); it does not take part in auto-selection. |
 | `ANTHROPIC_API_KEY` | — | Credential for the `anthropic` provider. |
 | `SKILL_EVAL_LLM_EXTRA_HEADERS` | unset | JSON object of extra HTTP headers for host-side `openai-compatible` chat calls and the Tier 1 SkillSpector LLM security scan, for gateways that need a routing header (for example `{"x-opencode-session": "{uuid}"}`). Use ASCII values without surrounding whitespace. A `{uuid}` placeholder is replaced once per client or scan with a random UUID. Other providers ignore it. Values are never printed. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Alternate OpenAI endpoint; `SKILL_EVAL_LLM_BASE_URL` wins when both are set. |
@@ -126,6 +127,8 @@ When `SKILL_EVAL_LLM_PROVIDER` is unset, auto-selection only happens when exactl
 - `OPENAI_API_KEY` → `openai`
 - `ANTHROPIC_API_KEY` → `anthropic`
 
+`AIMLAPI_API_KEY` is not used for auto-selection; select that provider with `SKILL_EVAL_LLM_PROVIDER=aimlapi`.
+
 If none is set, LLM-backed commands fail with a configuration error. If more than one is set, that is also a configuration error — there is no silent preference order, so set `SKILL_EVAL_LLM_PROVIDER` explicitly when multiple keys are exported.
 
 ### SkillSpector bridge
@@ -135,7 +138,7 @@ The `--llm` security analysis runs [SkillSpector](https://github.com/NVIDIA/Skil
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `SKILLSPECTOR_PROVIDER` | bridged from your provider | Overrides the provider SkillSpector uses. Must name a supported public provider (`openai`, `anthropic`, `bedrock`, or `nv_build`) — only that provider's credential variables are forwarded. Any other value fails closed: SkillSpector runs without a credential. Without an override, `openai-compatible` is bridged to `openai`, or to `openai_compatible` with `SKILLSPECTOR_COMPAT_*` credentials when extra headers and an API key are set; `skillspector_llm_provenance` records whichever adapter ran. |
-| `SKILLSPECTOR_MODEL` | `SKILL_EVAL_LLM_MODEL` when set, else the SkillSpector default for your provider | Model SkillSpector uses for its LLM analysis. SkillSpector defaults: OpenAI `gpt-6.1-sol`, Anthropic `claude-opus-5-5`, Bedrock `us.anthropic.claude-opus-5-5`, NVIDIA Build `nvidia/nemotron-3.5-lightning-30b-a3b`, OpenAI-compatible `nvidia/nvidia/nemotron-3-super-120b-long-ctx`. They track the models the pinned SkillSpector release supports, not the chat defaults. |
+| `SKILLSPECTOR_MODEL` | `SKILL_EVAL_LLM_MODEL` when set, else the SkillSpector default for your provider | Model SkillSpector uses for its LLM analysis. SkillSpector defaults: OpenAI `gpt-6.1-sol`, Anthropic `claude-opus-5-5`, Bedrock `us.anthropic.claude-opus-5-5`, NVIDIA Build `nvidia/nemotron-3.5-lightning-30b-a3b`, AI/ML API `openai/gpt-6.1-sol`, OpenAI-compatible `nvidia/nvidia/nemotron-3-super-120b-long-ctx`. They track the models the pinned SkillSpector release supports, not the chat defaults. |
 | `SKILLSPECTOR_MODEL_<SLOT>` | unset | Per-analyzer model override, such as `SKILLSPECTOR_MODEL_META_ANALYZER`. Forwarded as set. |
 | `SKILLSPECTOR_MODEL_REGISTRY` | Pinned OpenAI model registry for header-routed scans. Otherwise unset. | Path to a complete custom SkillSpector model registry. An explicit path always takes precedence. Header-routed scans use the OpenAI registry from SkillEvaluator's pinned SkillSpector release by default, including when an executable override selects a different release. |
 | `SKILLSPECTOR_REASONING_EFFORT` | `medium` for GPT-6 models, else unset | Reasoning effort for every SkillSpector analyzer. Your value wins. SkillEvaluator sets it only when every SkillSpector model, including `SKILLSPECTOR_MODEL_<SLOT>` overrides, is a GPT-6 model, so never for Claude. |
@@ -147,10 +150,10 @@ Tier 2 semantic checks use an OpenAI-compatible embeddings API. Workflow context
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILL_EVAL_EMBEDDING_PROVIDER` | falls back to `SKILL_EVAL_LLM_PROVIDER` | Embedding provider: `openai`, `nv_build`, or `openai-compatible`. `anthropic` and `bedrock` are rejected — they provide no embeddings API. |
-| `SKILL_EVAL_EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI, `nvidia/nemotron-3.5-embed-1b` for NVIDIA Build on GitHub main, `nvidia/nvidia/nemotron-3-embed-1b` for OpenAI-compatible gateways | Select an embedding model using the exact provider catalog ID. With NVIDIA Build on PyPI 1.2.1, set this to `nvidia/nemotron-3.5-embed-1b` because the built-in endpoint retired. |
-| `SKILL_EVAL_EMBEDDING_BASE_URL` | provider default endpoint | Embedding endpoint override; for `openai-compatible` it falls back to `SKILL_EVAL_LLM_BASE_URL`. Ignored by `nv_build`, whose endpoint is fixed to `https://integrate.api.nvidia.com/v1` — use `openai-compatible` for a custom endpoint. |
-| `SKILL_EVAL_EMBEDDING_API_KEY` | falls back to `SKILL_EVAL_LLM_API_KEY` | API key for `openai-compatible` embeddings. `openai` and `nv_build` use their own provider keys. |
+| `SKILL_EVAL_EMBEDDING_PROVIDER` | falls back to `SKILL_EVAL_LLM_PROVIDER` | Embedding provider: `openai`, `nv_build`, `aimlapi`, or `openai-compatible`. `anthropic` and `bedrock` are rejected — they provide no embeddings API. |
+| `SKILL_EVAL_EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI, `nvidia/nemotron-3.5-embed-1b` for NVIDIA Build on GitHub main, `text-embedding-3-small` for AI/ML API, `nvidia/nvidia/nemotron-3-embed-1b` for OpenAI-compatible gateways | Select an embedding model using the exact provider catalog ID. With NVIDIA Build on PyPI 1.2.1, set this to `nvidia/nemotron-3.5-embed-1b` because the built-in endpoint retired. |
+| `SKILL_EVAL_EMBEDDING_BASE_URL` | provider default endpoint | Embedding endpoint override; for `openai-compatible` it falls back to `SKILL_EVAL_LLM_BASE_URL`. Ignored by `nv_build` and `aimlapi`, whose endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1` — use `openai-compatible` for a custom endpoint. |
+| `SKILL_EVAL_EMBEDDING_API_KEY` | falls back to `SKILL_EVAL_LLM_API_KEY` | API key for `openai-compatible` embeddings. `openai`, `nv_build` and `aimlapi` use their own provider keys. |
 
 ## Validation (Tier 1)
 

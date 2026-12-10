@@ -981,6 +981,106 @@ def test_a_manifest_restored_unchanged_while_a_later_skill_is_checked_is_checked
     assert console.lines[gone_at + 1 :].count("PASS  beta  schema") == 1
 
 
+def test_a_manifest_restored_unchanged_right_after_its_last_check_is_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Beta's manifest is missing for all three of its checks, then comes back
+    # unchanged right after its last check returns (before the post-check
+    # manifest test). The run prints a gone line, and the pre-check test
+    # records that the manifest was missing so beta still owes one full pass.
+    parent = tmp_path / "skills"
+    _write_skill(parent, "alpha")
+    beta = _write_skill(parent, "beta")
+    beta_root = beta.resolve()
+    manifest = beta / "SKILL.md"
+    away = tmp_path / "beta-SKILL.md"
+    calls: list[tuple[str, str]] = []
+    passing = _passing_check(calls)
+
+    def run_check(check: str, root: Path, **kwargs: object) -> list[ValidationResult]:
+        if root.name == "alpha" and manifest.exists() and not calls:
+            manifest.rename(away)
+        return passing(check, root, **kwargs)
+
+    real_run_precommit = watch_module.run_precommit
+
+    def restoring_run_precommit(check: str, paths, **kwargs):
+        result = real_run_precommit(check, paths, **kwargs)
+        if paths == [beta_root] and check == CHECKS[-1] and away.exists():
+            away.rename(manifest)
+        return result
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+    monkeypatch.setattr(watch_module, "run_precommit", restoring_run_precommit)
+
+    console = _Capture()
+    code = watch_loop([parent], interval=0.5, min_score=70, console=console, sleep=lambda _s: None, max_cycles=6)
+
+    assert code == 0
+    assert not away.exists()
+    assert console.lines.count(_gone(beta)) == 1
+    gone_at = console.lines.index(_gone(beta))
+    assert console.lines[gone_at + 1 :].count("PASS  beta  quality") == 1
+    assert console.lines[gone_at + 1 :].count("PASS  beta  schema") == 1
+    assert [check for check, name in calls if name == "beta"] == list(CHECKS)
+
+
+@pytest.mark.parametrize("during_rerun", [False, True], ids=["initial-run", "rerun"])
+def test_a_manifest_restored_between_checks_is_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_rerun: bool
+) -> None:
+    # Beta's manifest is missing for its first check (quality) and returns
+    # unchanged before its second check, so only schema and lint-scripts print.
+    # Beta stays checked, owes one full pass, and then settles without looping.
+    parent = tmp_path / "skills"
+    skills = [_write_skill(parent, name) for name in ("alpha", "beta")]
+    beta = skills[1]
+    beta_root = beta.resolve()
+    manifest = beta / "SKILL.md"
+    away = tmp_path / "beta-SKILL.md"
+    calls: list[tuple[str, str]] = []
+    passing = _passing_check(calls)
+    phase = {"n": 0, "moved": False}
+    target_phase = 2 if during_rerun else 0
+
+    def run_check(check: str, root: Path, **kwargs: object) -> list[ValidationResult]:
+        if phase["n"] == target_phase and root.name == "alpha" and not phase["moved"]:
+            manifest.rename(away)
+            phase["moved"] = True
+        return passing(check, root, **kwargs)
+
+    real_run_precommit = watch_module.run_precommit
+
+    def restoring_run_precommit(check: str, paths, **kwargs):
+        result = real_run_precommit(check, paths, **kwargs)
+        if paths == [beta_root] and check == CHECKS[0] and away.exists():
+            away.rename(manifest)
+        return result
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+    monkeypatch.setattr(watch_module, "run_precommit", restoring_run_precommit)
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        if during_rerun and phase["n"] == 1:
+            for skill in skills:
+                _append(skill / "SKILL.md")
+
+    console = _Capture()
+    code = watch_loop([parent], interval=0.5, min_score=70, console=console, sleep=fake_sleep, max_cycles=8)
+
+    assert code == 0
+    assert phase["moved"]
+    assert not away.exists()
+    assert _gone(beta) not in console.lines
+    expected_beta = ([*CHECKS] if during_rerun else []) + [*CHECKS[1:], *CHECKS]
+    assert [check for check, name in calls if name == "beta"] == expected_beta
+    schema_indices = [i for i, line in enumerate(console.lines) if line == "PASS  beta  schema"]
+    partial_schema_at = schema_indices[1 if during_rerun else 0]
+    assert console.lines[partial_schema_at + 1 :].count("PASS  beta  quality") == 1
+    assert console.lines[partial_schema_at + 1 :].count("PASS  beta  schema") == 1
+
+
 def test_an_idle_poll_does_no_membership_scan_over_the_skill_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

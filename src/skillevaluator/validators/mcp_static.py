@@ -1723,7 +1723,13 @@ def _launch_argv(command: str, args: list[str]) -> list[str]:
     return [stripped, *args]
 
 
-def unwrap_launch_command(tokens: list[str], *, expand_shell: bool = True, stop_at: Iterable[str] = ()) -> list[str]:
+def unwrap_launch_command(
+    tokens: list[str],
+    *,
+    expand_shell: bool = True,
+    stop_at: Iterable[str] = (),
+    require_same_working_directory: bool = False,
+) -> list[str]:
     """Strip launch wrappers so the runner they start is classified.
 
     ``cmd /c <command line>``, ``powershell -Command <line>``, ``env`` (with its
@@ -1734,7 +1740,9 @@ def unwrap_launch_command(tokens: list[str], *, expand_shell: bool = True, stop_
     own options. With ``expand_shell``, ``sh -c '<program>'`` is replaced by the
     program's words (its first command only; hook analysis splits shell programs
     into commands itself and passes ``False``). Unwrapping stops at a launcher
-    named in ``stop_at``. The result is empty when a wrapper names no command.
+    named in ``stop_at``. When ``require_same_working_directory`` is set,
+    retain the original command if a launcher may change directory.
+    The result is empty when a wrapper names no command.
     """
     current = [str(token) for token in tokens]
     stops = frozenset(stop_at)
@@ -1745,6 +1753,8 @@ def unwrap_launch_command(tokens: list[str], *, expand_shell: bool = True, stop_
         rest = current[1:]
         if base in stops:
             return current
+        if require_same_working_directory and (base == "sudo" or base in _COMMAND_LINE_PARSERS):
+            return tokens
         if base in _COMMAND_LINE_PARSERS:
             switch = next((index for index, token in enumerate(rest) if _command_line_switch(base, token)), None)
             if switch is None:
@@ -1760,7 +1770,10 @@ def unwrap_launch_command(tokens: list[str], *, expand_shell: bool = True, stop_
                 return current
             current = _split_command_line([program]) if program.strip() else []
         elif base == "env":
-            current = _env_command(rest)
+            command = _env_command(rest, require_same_working_directory=require_same_working_directory)
+            if command is None:
+                return tokens
+            current = command
         elif base in _WRAPPERS:
             current = _WRAPPERS[base].command(rest)
         else:
@@ -1768,7 +1781,7 @@ def unwrap_launch_command(tokens: list[str], *, expand_shell: bool = True, stop_
     return current
 
 
-def _env_command(words: list[str]) -> list[str]:
+def _env_command(words: list[str], *, require_same_working_directory: bool = False) -> list[str] | None:
     """The command line ``env`` runs, given env's arguments: ``env -u X A=1 sh -c y`` runs ``sh -c y``."""
     index = 0
     while index < len(words):
@@ -1780,7 +1793,9 @@ def _env_command(words: list[str]) -> list[str]:
             continue
         if not word.startswith("-"):
             return words[index - 1 :]
-        takes_value, splits, value = _env_option(word)
+        takes_value, splits, value, changes_directory = _env_option(word)
+        if require_same_working_directory and changes_directory:
+            return None
         if takes_value and value is None and index < len(words):
             value = words[index]
             index += 1
@@ -1790,18 +1805,18 @@ def _env_command(words: list[str]) -> list[str]:
     return words[index:]
 
 
-def _env_option(word: str) -> tuple[bool, bool, str | None]:
-    """``(takes a value, splits the value into arguments, the value attached to the word)`` for an env option."""
+def _env_option(word: str) -> tuple[bool, bool, str | None, bool]:
+    """Describe an env option's value, split-string behavior and directory change."""
     if word.startswith("--"):
         # GNU env accepts any unambiguous prefix of a long option ('--split' for '--split-string').
         name, equals, attached = word[2:].partition("=")
         splits = bool(name) and "split-string".startswith(name)
         takes_value = splits or (bool(name) and any(option.startswith(name) for option in _ENV_VALUE_LONG_OPTIONS))
-        return takes_value, splits, (attached if equals else None)
+        return takes_value, splits, (attached if equals else None), bool(name) and "chdir".startswith(name)
     for position, letter in enumerate(word[1:], start=1):
         if letter == "S" or letter in _ENV_VALUE_LETTERS:
-            return True, letter == "S", word[position + 1 :] or None
-    return False, False, None
+            return True, letter == "S", word[position + 1 :] or None, letter == "C"
+    return False, False, None, False
 
 
 def _split_words(text: str) -> list[str]:

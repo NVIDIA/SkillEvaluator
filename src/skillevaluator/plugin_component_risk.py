@@ -1851,25 +1851,34 @@ def _relative_run_paths(
                 continue
             if plugin_cwd:
                 continue
-            program = words[index]
+            original = words[index:]
+            command_words = original
+            if ignore_rooted_script_arguments and _plugin_root_path(original[0].strip("\"'"), refs)[0] is not None:
+                command_words = (
+                    unwrap_launch_command(original, expand_shell=False, require_same_working_directory=True) or original
+                )
+            program, *arguments = command_words
             program_path = program.strip("\"'")
             interpreter = _SCRIPT_INTERPRETER_RE.fullmatch(posixpath.basename(program_path))
+            if _relative_word(program, program=True):
+                found.setdefault(program)
+            # Only a direct operand or one following "--" establishes where
+            # interpreter script arguments begin without parsing its flags.
+            direct = arguments[1:] if arguments[:1] == ["--"] else arguments
+            if command_words != original:
+                if interpreter and direct and _relative_word(direct[0], program=False):
+                    found.setdefault(direct[0])
+                continue
             if (
                 ignore_rooted_script_arguments
                 and not interpreter
                 and _plugin_root_path(program_path, refs)[0] is not None
             ):
                 continue
-            if _relative_word(program, program=True):
-                found.setdefault(program)
-            arguments = words[index + 1 :]
             if interpreter:
                 operand = next((word for word in arguments if not word.startswith("-")), None)
                 if operand is not None and _relative_word(operand, program=False):
                     found.setdefault(operand)
-                # Without parsing each interpreter's flags, only a direct operand
-                # or one following "--" establishes where script arguments begin.
-                direct = arguments[1:] if arguments[:1] == ["--"] else arguments
                 if (
                     ignore_rooted_script_arguments
                     and direct

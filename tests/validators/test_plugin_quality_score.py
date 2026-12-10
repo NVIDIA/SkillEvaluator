@@ -123,6 +123,39 @@ def test_hook_still_detects_a_relative_interpreter_script(tmp_path, interpreter)
     assert "hook_without_plugin_root" in fired(score(root))
 
 
+@pytest.mark.parametrize(
+    ("launcher", "script", "deducts"),
+    [
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh', "./scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh', "scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/env" -i sh', "./scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" env -i sh', "./scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh', f'"{SCRIPT}"', False),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/env" -i sh', f'"{SCRIPT}"', False),
+    ],
+)
+def test_rooted_launcher_uses_the_script_operand_to_score_relative_paths(tmp_path, launcher, script, deducts):
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command=f"{launcher} {script} ./src")})
+
+    assert ("hook_without_plugin_root" in fired(score(root))) is deducts
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        '"${CLAUDE_PLUGIN_ROOT}/bin/busybox" cat ./src',
+        '"${CLAUDE_PLUGIN_ROOT}/bin/env" -i cat ./src',
+        '"${CLAUDE_PLUGIN_ROOT}/bin/env" -C "${CLAUDE_PLUGIN_ROOT}" sh ./scripts/fmt.sh',
+        '"${CLAUDE_PLUGIN_ROOT}/bin/env" --chdir="${CLAUDE_PLUGIN_ROOT}" sh ./scripts/fmt.sh',
+        '"${CLAUDE_PLUGIN_ROOT}/bin/busybox" env -iC"${CLAUDE_PLUGIN_ROOT}" sh ./scripts/fmt.sh',
+    ],
+)
+def test_rooted_launcher_does_not_deduct_for_data_or_a_changed_working_directory(tmp_path, command):
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command=command)})
+
+    assert "hook_without_plugin_root" not in fired(score(root))
+
+
 def test_bare_hook_file_counts_only_its_setup_error(tmp_path):
     bare_hooks = {
         **hooks(event="SessionStart", matcher="startup", command="echo " + "plugin guidance " * 20)["hooks"],

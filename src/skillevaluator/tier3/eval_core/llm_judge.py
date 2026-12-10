@@ -14,6 +14,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
@@ -61,6 +62,7 @@ _CREDENTIAL_ENV_VARS = (
     "OPENAI_API_KEY",
     "NVIDIA_API_KEY",
     "ANTHROPIC_API_KEY",
+    "AIMLAPI_API_KEY",
     "SKILL_EVAL_LLM_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -415,6 +417,35 @@ def _extract_json(text: str) -> dict[str, Any] | list[Any] | None:
     return documents[0] if documents else None
 
 
+def _parse_reply_json(text: str, accept: Callable[[list[dict[str, Any]]], bool]) -> Any:
+    """Parse a model reply that should hold a JSON list of case objects.
+
+    Takes the one fenced block, with any tag, that decodes to a non-empty list of
+    objects. Fences must open and close at the start of a line, so backticks inside
+    a JSON string do not end a block. When several blocks qualify, only those the
+    caller's ``accept`` check keeps count, and anything but exactly one is ambiguous
+    and returns None. With none, the whole reply is decoded, then
+    :func:`_extract_json` looks for exactly one value inside prose.
+    """
+    lists = []
+    for block in re.findall(r"^[ \t]*```[^\n]*\n(.*?)\n[ \t]*```", text, re.DOTALL | re.MULTILINE):
+        try:
+            value = json.loads(block)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+            lists.append(value)
+    if len(lists) > 1:
+        lists = [value for value in lists if accept(value)]
+        return lists[0] if len(lists) == 1 else None
+    if lists:
+        return lists[0]
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return _extract_json(text)
+
+
 def _is_json_string_prefix(text: str) -> bool:
     """Return whether an unfinished bounded string can be completed as JSON."""
     if not text.startswith('"'):
@@ -648,7 +679,7 @@ def _call_validated_json_judge(
     reply cut off by the output-token cap; it is tried only after both attempts.
     """
     call_kwargs.setdefault("max_tokens", STRUCTURED_JUDGE_MAX_TOKENS)
-    unparsed_replies: list[str] = []
+    unparsed_replies: list[tuple[str, dict[str, Any]]] = []
 
     def invoke(call_prompt: str) -> tuple[Any, str | None, dict[str, Any], str | None]:
         content, error, *metadata = call(call_prompt, **call_kwargs)
@@ -658,7 +689,7 @@ def _call_validated_json_judge(
         if not error:
             problem = "the reply was empty" if not content else validate(parsed)
             if content and parsed is None:
-                unparsed_replies.append(content)
+                unparsed_replies.append((content, provenance))
         return parsed, error, provenance, problem
 
     parsed, error, provenance, problem = invoke(prompt)
@@ -672,10 +703,10 @@ def _call_validated_json_judge(
         return parsed, None, provenance
     if salvage is not None:
         # Newest first: only text that never parsed can be a reply cut off mid-object.
-        for text in reversed(unparsed_replies):
+        for text, reply_provenance in reversed(unparsed_replies):
             candidate = salvage(text)
             if candidate is not None:
-                return candidate, None, provenance
+                return candidate, None, reply_provenance
     if error:
         return None, f"LLM judge retry error: {error}", provenance
     return None, f"Judge response was unparseable or invalid after retry: {problem}", provenance

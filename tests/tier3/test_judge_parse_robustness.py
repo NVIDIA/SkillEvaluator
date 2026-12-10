@@ -30,6 +30,7 @@ Fix contract under test:
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -57,6 +58,7 @@ eval_template = _load_template_module()
 class _JSONResponse:
     def __init__(self, payload):
         self.payload = payload
+        self._stream = io.BytesIO(json.dumps(payload).encode())
 
     def __enter__(self):
         return self
@@ -64,8 +66,8 @@ class _JSONResponse:
     def __exit__(self, *_args):
         return False
 
-    def read(self):
-        return json.dumps(self.payload).encode()
+    def read(self, size=-1):
+        return self._stream.read(size)
 
 
 # ---------------------------------------------------------------------------
@@ -471,15 +473,42 @@ def test_template_behavior_judge_max_tokens_matches_eval_core_constant():
     assert llm_judge.BEHAVIOR_JUDGE_MAX_TOKENS >= 4096
 
 
+# Providers without a last-resort judge row in the template. The judge still
+# runs against aimlapi (``tier3 validate-grader``, ``--backend nemo-gym``): the
+# runner always passes SKILL_EVAL_LLM_MODEL and the fixed endpoint through
+# ``_provider_environment``, so the template never falls back to a default.
+_NON_TIER3_JUDGE_PROVIDERS = frozenset({"aimlapi"})
+_TIER3_JUDGE_CHAT_DEFAULTS = {
+    provider: model
+    for provider, model in provider_config.CHAT_DEFAULT_MODELS.items()
+    if provider not in _NON_TIER3_JUDGE_PROVIDERS
+}
+
+
 def test_template_default_judge_models_match_provider_chat_defaults():
-    assert eval_template.DEFAULT_JUDGE_MODELS == provider_config.CHAT_DEFAULT_MODELS
+    assert eval_template.DEFAULT_JUDGE_MODELS == _TIER3_JUDGE_CHAT_DEFAULTS
 
 
-@pytest.mark.parametrize("provider", sorted(provider_config.CHAT_DEFAULT_MODELS))
+@pytest.mark.parametrize("provider", sorted(_TIER3_JUDGE_CHAT_DEFAULTS))
 def test_template_last_resort_judge_follows_the_selected_provider(judge_env, provider):
     judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
 
-    assert eval_template._selected_judge_model() == provider_config.CHAT_DEFAULT_MODELS[provider]
+    assert eval_template._selected_judge_model() == _TIER3_JUDGE_CHAT_DEFAULTS[provider]
+
+
+def test_template_aimlapi_authorization_is_only_for_the_initial_request(judge_env):
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    judge_env.setenv("SKILL_EVAL_LLM_MODEL", provider_config.CHAT_DEFAULT_AIMLAPI)
+    judge_env.setenv("SKILL_EVAL_LLM_BASE_URL", provider_config.AIMLAPI_BASE_URL)
+    judge_env.setenv("SKILL_EVAL_LLM_API_KEY", "aimlapi-test-key")
+    requests = _replay(judge_env, [{"choices": [{"message": {"content": "Done"}}]}])
+
+    assert eval_template.call_public_llm("prompt") == ("Done", None)
+
+    (request,) = requests
+    assert request.full_url == f"{provider_config.AIMLAPI_BASE_URL}/chat/completions"
+    assert request.get_header("Authorization") == "Bearer aimlapi-test-key"
+    assert "Authorization" not in request.headers
 
 
 @pytest.mark.parametrize(
@@ -573,15 +602,9 @@ def test_template_refusal_fallback_target_matches_package(monkeypatch, value):
 def test_template_anthropic_request_uses_model_compatible_temperature(monkeypatch, model, expected_temperature):
     captured = {}
 
-    class Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self):
-            return b'{"content":[{"type":"text","text":"Done"}]}'
+    class Response(io.BytesIO):
+        def __init__(self):
+            super().__init__(b'{"content":[{"type":"text","text":"Done"}]}')
 
     def fake_urlopen(request, timeout):
         assert timeout == 90
@@ -785,16 +808,10 @@ def test_template_canonical_azure_chat_url_is_classified_as_azure_openai():
     [
         pytest.param("https://my-resource.openai.azure.com/openai/v1/chat/completions?route=proxy", id="query"),
         pytest.param("https://my-resource.openai.azure.com/openai/v1/chat/completions#fragment", id="fragment"),
-        pytest.param(
-            "https://my-resource.openai.azure.com/openai/v1/chat/completions;transport=proxy", id="params"
-        ),
+        pytest.param("https://my-resource.openai.azure.com/openai/v1/chat/completions;transport=proxy", id="params"),
         pytest.param("https://my-resource.openai.azure.com/openai/v1/chat/completions/extra", id="other-path"),
-        pytest.param(
-            "https://my-resource.openai.azure.com.evil.test/openai/v1/chat/completions", id="suffix-host"
-        ),
-        pytest.param(
-            "https://user:pass@my-resource.openai.azure.com/openai/v1/chat/completions", id="userinfo"
-        ),
+        pytest.param("https://my-resource.openai.azure.com.evil.test/openai/v1/chat/completions", id="suffix-host"),
+        pytest.param("https://user:pass@my-resource.openai.azure.com/openai/v1/chat/completions", id="userinfo"),
         pytest.param("http://my-resource.openai.azure.com/openai/v1/chat/completions", id="http"),
         pytest.param("https://my-resource.openai.azure.com:444/openai/v1/chat/completions", id="other-port"),
         pytest.param("https://evil.test/openai/v1/chat/completions", id="non-azure-host"),
@@ -1045,6 +1062,69 @@ def test_template_required_judge_records_the_model_that_answered(judge_env, repl
     assert result["judge_model_used"] == "claude-opus-4-8"
     assert result["judge_reasoning_effort"] == "medium"
     assert result["judge_fallback_used"] is True
+
+
+@pytest.mark.parametrize(
+    ("first_fallback", "retry_fallback", "retry_reply", "expected_fallback"),
+    [
+        pytest.param(True, False, "No JSON.", True, id="salvage-older-fallback"),
+        pytest.param(False, True, "No JSON.", False, id="salvage-older-primary"),
+        pytest.param(False, True, TRUNCATED_RESULTS_RESPONSE, True, id="salvage-latest-fallback"),
+        pytest.param(True, False, VALID_BEHAVIOR_RESPONSE, False, id="valid-primary-retry"),
+    ],
+)
+def test_salvaged_judge_model_controls_lift_pairing(
+    judge_env, first_fallback, retry_fallback, retry_reply, expected_fallback
+):
+    from skillevaluator.tier3.harbor.collector import _compute_lift
+    from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
+
+    models = {False: "claude-opus-5-5", True: "claude-opus-4-8"}
+    judge_env.setenv("SKILL_EVAL_LLM_PROVIDER", "anthropic")
+    judge_env.setenv("ANTHROPIC_API_KEY", "test-key")
+    judge_env.setenv("LLM_JUDGE_MODEL", models[False])
+    requests = _replay(
+        judge_env,
+        [
+            _anthropic_body(TRUNCATED_RESULTS_RESPONSE, stop_reason="max_tokens", model=models[first_fallback]),
+            _anthropic_body(retry_reply, model=models[retry_fallback]),
+        ],
+    )
+    result = eval_template._call_required_judge(
+        "behavior_check", eval_template.judge_behavior_check, "Observed evidence.", ["One", "Two"]
+    )
+    scores = dict.fromkeys(DEFAULT_METRICS, 1.0)
+    treatment = {
+        **scores,
+        "entry_id": "case-1",
+        "behavior_check": result["score"],
+        "details": {"behavior_check": result},
+    }
+    control = {**scores, "entry_id": "case-1", "details": {"behavior_check": {"judge_model_used": models[False]}}}
+    lift = _compute_lift({}, {}, [treatment], [control], ["case-1"])
+
+    assert ("behavior_check" not in lift) is expected_fallback
+    assert lift.get("judge_mixed_cases", {}) == ({"behavior_check": 1} if expected_fallback else {})
+    assert result["judge_model_used"] == models[expected_fallback]
+    assert result["judge_fallback_used"] is True
+    assert result["score"] == (1.0 if retry_reply == VALID_BEHAVIOR_RESPONSE else 0.5)
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("module", [llm_judge, eval_template], ids=["shared", "standalone"])
+def test_salvage_keeps_its_reply_provenance(module):
+    source = {"provider": "anthropic", "model": "source-model"}
+    replies = iter([(TRUNCATED_RESULTS_RESPONSE, None, source), ("No JSON.", None, {"model": "retry-model"})])
+    extract = llm_judge._extract_json if module is llm_judge else eval_template.extract_json
+    parsed, error, provenance = module._call_validated_json_judge(
+        "prompt",
+        lambda payload: module._behavior_payload_error(payload, 3),
+        lambda *_args, **_kwargs: next(replies),
+        extract,
+        salvage=lambda text: {"results": rows} if (rows := module._salvage_behavior_results(text)) else None,
+    )
+    assert error is None and len(parsed["results"]) == 2
+    assert provenance == source
 
 
 def test_template_required_judge_records_the_reasoning_effort_sent_for_a_declared_deployment(judge_env):

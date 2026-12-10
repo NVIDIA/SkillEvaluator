@@ -47,9 +47,14 @@ def _load_script(module_name: str):
         ("café", "caf%C3%A9"),
         ("a/b?#c%", "a%2Fb%3F%23c%25"),
         ("a%2Fb", "a%252Fb"),
+        (True, "true"),
+        (False, "false"),
+        (1.5, "1.5"),
+        (["a", "b"], "a,b"),
+        ([1, True, "x/y z"], "1,true,x%2Fy%20z"),
     ],
 )
-def test_openapi_path_values_are_encoded_as_segments(value: str | int, encoded: str) -> None:
+def test_openapi_path_values_are_encoded_as_segments(value: object, encoded: str) -> None:
     caller = _load_script("call_api")
     spec = {"servers": [{"url": "https://example.invalid/v1"}]}
 
@@ -64,6 +69,24 @@ def test_openapi_path_dot_segments_are_rejected(value: str) -> None:
     spec = {"servers": [{"url": "https://example.invalid/v1"}]}
 
     with pytest.raises(ValueError, match=r"Path parameter 'id' must not be '\.' or '\.\.'"):
+        caller.build_url_from_spec(spec, "/items/{id}", {"id": value})
+
+
+@pytest.mark.parametrize("value", ["", [""]])
+def test_openapi_path_values_that_encode_to_nothing_are_rejected(value: object) -> None:
+    caller = _load_script("call_api")
+    spec = {"servers": [{"url": "https://example.invalid/v1"}]}
+
+    with pytest.raises(ValueError, match="Path parameter 'id' must not be empty"):
+        caller.build_url_from_spec(spec, "/items/{id}/x", {"id": value})
+
+
+@pytest.mark.parametrize("value", [None, [], [None], [["a"]], {"a": 1}])
+def test_openapi_path_values_without_a_segment_form_are_rejected(value: object) -> None:
+    caller = _load_script("call_api")
+    spec = {"servers": [{"url": "https://example.invalid/v1"}]}
+
+    with pytest.raises(ValueError, match="Path parameter 'id' must be a string, number, boolean or a non-empty list"):
         caller.build_url_from_spec(spec, "/items/{id}", {"id": value})
 
 
@@ -120,7 +143,8 @@ def test_openapi_parser_rejects_non_http_urls_without_opening_them() -> None:
     assert result == {"error": "Failed to fetch spec: Only absolute HTTP or HTTPS URLs are supported"}
 
 
-def test_inline_path_parameters_are_inherited_and_overridden() -> None:
+@pytest.mark.parametrize("extra_entries", [[], ["limit"]], ids=["all-inline", "non-object-operation-parameter"])
+def test_inline_path_parameters_are_inherited_and_overridden(extra_entries: list[str]) -> None:
     parser = _load_script("parse_openapi")
     spec = {
         "openapi": "3.0.3",
@@ -137,10 +161,12 @@ def test_inline_path_parameters_are_inherited_and_overridden() -> None:
                     },
                     {"name": "limit", "in": "query", "required": True, "schema": {"type": "integer"}},
                     {"name": "id", "in": "header", "schema": {"type": "string"}},
+                    {"name": "locale", "in": "query"},
                 ],
                 "get": {
                     "operationId": "getItem",
                     "parameters": [
+                        *extra_entries,
                         {
                             "name": "limit",
                             "in": "query",
@@ -164,6 +190,7 @@ def test_inline_path_parameters_are_inherited_and_overridden() -> None:
         ("id", "path"),
         ("limit", "query"),
         ("id", "header"),
+        ("locale", "query"),
         ("filter", "query"),
     ]
     assert get["parameters"][0] == {
@@ -184,6 +211,7 @@ def test_inline_path_parameters_are_inherited_and_overridden() -> None:
         ("id", "path"),
         ("limit", "query"),
         ("id", "header"),
+        ("locale", "query"),
     ]
     assert post["parameters"][1]["type"] == "integer"
     assert post["parameters"][1]["required"] is True
@@ -256,6 +284,101 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
 
 
 @pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"info": None}, {"api_name": "Unknown API", "version": "", "total_operations": 1}),
+        ({"info": "Items"}, {"api_name": "Unknown API", "version": "", "total_operations": 1}),
+        ({"paths": None}, {"api_name": "Items", "version": "1.0", "total_operations": 0}),
+        ({"paths": ["/items"]}, {"api_name": "Items", "version": "1.0", "total_operations": 0}),
+    ],
+    ids=["null-info", "non-dict-info", "null-paths", "non-dict-paths"],
+)
+def test_specs_with_null_info_or_paths_are_parsed(fields: dict, expected: dict) -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Items", "version": "1.0"},
+        "paths": {"/items": {"get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}}}},
+        **fields,
+    }
+
+    result = parser.parse_spec(spec)
+
+    assert {key: result[key] for key in expected} == expected
+
+
+@pytest.mark.parametrize(
+    "spec", [None, "openapi", 1, True, [{"paths": {}}]], ids=["null", "string", "number", "boolean", "list"]
+)
+def test_non_object_specs_report_json_errors(
+    spec: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parser = _load_script("parse_openapi")
+    monkeypatch.setattr(parser, "fetch_spec", lambda url: (spec, url))
+    monkeypatch.setattr(sys, "argv", ["parse_openapi.py", "https://example.invalid/openapi.json"])
+
+    with pytest.raises(SystemExit) as exc:
+        parser.main()
+
+    captured = capsys.readouterr()
+    assert exc.value.code == 1
+    assert captured.out == ""
+    assert json.loads(captured.err) == {"error": "Invalid input: OpenAPI spec must be a JSON object"}
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ({"parameters": None}, None),
+        ({"parameters": "filter"}, None),
+        ({"requestBody": "Item"}, None),
+        ({"requestBody": [{"content": {}}]}, None),
+        (
+            {"requestBody": {"content": {"application/json": {"schema": {"properties": "name"}}}}},
+            {"type": "object"},
+        ),
+        (
+            {"requestBody": {"content": {"application/json": {"schema": {"properties": ["name"]}}}}},
+            {"type": "object"},
+        ),
+        ({"parameters": ["limit", {"name": "filter", "in": "query", "schema": {"type": "string"}}]}, None),
+    ],
+    ids=[
+        "null-parameters",
+        "non-list-parameters",
+        "string-request-body",
+        "list-request-body",
+        "string-properties",
+        "list-properties",
+        "non-object-parameter-item",
+    ],
+)
+def test_operations_with_non_dict_parameters_body_or_properties_are_listed(
+    operation: dict, expected: dict | None
+) -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "parameters": [{"name": "filter", "in": "query", "schema": {"type": "string"}}],
+                "get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}},
+                "post": {"operationId": "createItem", **operation, "responses": {"200": {"description": "OK"}}},
+            },
+        },
+    }
+
+    operations = parser.parse_spec(spec)["operations"]
+
+    assert [op["operation_id"] for op in operations] == ["listItems", "createItem"]
+    for op in operations:
+        assert op["parameters"] == [
+            {"name": "filter", "in": "query", "required": False, "type": "string", "description": ""}
+        ]
+    assert operations[1].get("request_body") == expected
+
+
+@pytest.mark.parametrize(
     ("schema", "expected"),
     [
         (
@@ -277,6 +400,21 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
             },
         ),
         (
+            {
+                "properties": {
+                    "name": {"type": "string", "description": None},
+                    "note": {"type": "string", "description": "A note"},
+                },
+                "required": ["name"],
+            },
+            {
+                "fields": [
+                    {"name": "name", "type": "string", "required": True, "description": ""},
+                    {"name": "note", "type": "string", "required": False, "description": "A note"},
+                ],
+            },
+        ),
+        (
             {"properties": {"name": None}},
             {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
         ),
@@ -287,6 +425,7 @@ def test_inline_parameters_with_null_optional_fields_preserve_operations(
     ids=[
         "true-property-null-description",
         "false-property-non-string-description",
+        "mixed-property-descriptions",
         "null-property",
         "true-schema",
         "false-schema",
@@ -349,6 +488,68 @@ def test_non_inline_parameter_lists_keep_operation_output(
 
     assert parameters == parser.parse_parameters(operation_parameters)
     assert len(parameters) == len(operation_parameters)
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ({"summary": None}, {"summary": "", "request_body": None}),
+        ({"summary": 42}, {"summary": "", "request_body": None}),
+        ({"requestBody": {"content": None}}, {"summary": "", "request_body": {"type": "object"}}),
+        (
+            {"requestBody": {"content": {"application/json": None}}},
+            {"summary": "", "request_body": {"type": "object"}},
+        ),
+        (
+            {
+                "summary": "Create",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {"properties": {"name": {"type": "string"}}, "required": None},
+                        },
+                    },
+                },
+            },
+            {
+                "summary": "Create",
+                "request_body": {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
+            },
+        ),
+        (
+            {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {"properties": {"name": {"type": "string"}}, "required": True},
+                        },
+                    },
+                },
+            },
+            {
+                "summary": "",
+                "request_body": {"fields": [{"name": "name", "type": "string", "required": False, "description": ""}]},
+            },
+        ),
+    ],
+    ids=["null-summary", "non-string-summary", "null-content", "null-media-type", "null-required", "non-list-required"],
+)
+def test_operations_with_null_summary_content_or_required_are_listed(operation: dict, expected: dict) -> None:
+    parser = _load_script("parse_openapi")
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "get": {"operationId": "listItems", "responses": {"200": {"description": "OK"}}},
+                "post": {"operationId": "createItem", **operation, "responses": {"200": {"description": "OK"}}},
+            },
+        },
+    }
+
+    operations = parser.parse_spec(spec)["operations"]
+
+    assert [op["operation_id"] for op in operations] == ["listItems", "createItem"]
+    assert {key: operations[1].get(key) for key in expected} == expected
 
 
 @pytest.mark.parametrize("script", ["call_api", "parse_openapi"])

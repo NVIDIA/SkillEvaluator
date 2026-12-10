@@ -295,17 +295,51 @@ the case is judged and scored normally.
 - **Transient failures.** HTTP 408, 429, and every 5xx response except 501 and
   505 are retried, including 520–524 proxy errors and 529 overload responses.
   Connection errors, timeouts, and Bedrock throttling or service-unavailable
-  errors are also retried with jittered exponential backoff. TLS certificate
-  verification failures are terminal, including when an SDK wraps them as a
-  generic connection or service-unavailable error. A `Retry-After` header,
-  in seconds or as an HTTP date, sets the wait; a value
+  errors are also retried with jittered exponential backoff. On the HTTP
+  providers a status line that cannot be read is retried too. A service that
+  does not answer in HTTP, such as another program on a mistyped port, gives
+  exactly that, so such an endpoint is retried like a connection error before
+  the judge fails. TLS certificate verification failures are terminal, including
+  when an SDK wraps them as a generic connection or service-unavailable error.
+  A `Retry-After` header, in seconds or as an HTTP date, sets the wait; a value
   above the maximum retry delay fails immediately instead of stalling.
+- **Cut-off and oversized replies.** On the HTTP providers (`openai`,
+  `openai-compatible`, `nv_build`, and `anthropic`, including a Vertex AI
+  OpenAPI endpoint), a reply that is cut off is retried like a connection
+  error: the connection closes before the declared length or the chunked body
+  is complete, the status line cannot be read, or a reply that declares no
+  length ends while its JSON is still open. For a reply with no declared
+  length that means the text stops inside a string or a `\uXXXX` escape,
+  inside `true`, `false`, or `null`, after a `-`, a decimal point, or an
+  exponent mark, inside a multi-byte character, or anywhere else the JSON
+  needs more. A cut inside the non-standard `NaN` or `Infinity` is not
+  recognized. A complete reply with no declared length that ends in one of
+  those shapes cannot be told from a cut one, so it is retried too. Any other
+  malformed reply, including one that arrives in full with a JSON syntax
+  error, is not retried. These calls read at most 2 MiB (2,097,152 bytes) of a
+  reply and cut an error body at the same size; a longer reply fails the judge
+  without a retry. Bedrock (boto3), the RAGAS scorer, and the Vertex
+  credential lookup use their own clients, which have neither the cut-off
+  retry nor the size limit.
 - **Time budget.** Each judge has its own wall-time budget (180 seconds by
-  default) inside the generated task's 600-second verifier timeout, which
-  leaves time to write failure artifacts. Requests are cut off at the
-  deadline, and a retry whose wait would reach it is not attempted. If you
-  raise the per-judge budget, scale the verifier timeout with
-  `--timeout-multiplier` so the three judges still fit.
+  default), and the required judges run one after another, so three of them can
+  use 540 seconds. They share the generated task's verifier timeout, which is
+  600 seconds before `--timeout-multiplier` and leaves a minute to write failure
+  artifacts. Requests are cut off at the deadline, and a retry whose wait would
+  reach it is not attempted. Nothing ties the judge budget to the verifier
+  timeout, so keep three budgets and about a minute inside it. If you raise the
+  per-judge budget, scale the verifier timeout with `--timeout-multiplier` so the
+  three judges still fit. If the verifier timeout is under 600 seconds, because
+  you lowered the multiplier below 1 or a native task sets a shorter
+  `[verifier] timeout_sec`, and the timeout is longer than 60 seconds, set
+  `SKILL_EVAL_LLM_JUDGE_BUDGET_SEC` to at most the timeout minus 60, divided by
+  3: 80 at `--timeout-multiplier 0.5`. At 60 seconds or less, such as
+  `--timeout-multiplier 0.1`, that formula gives zero or less, which the
+  verifier does not accept: it ignores the value and uses its 180-second
+  default, longer than the whole verifier run. Raise the verifier timeout
+  instead, with a higher multiplier or a longer `[verifier] timeout_sec`, until
+  it leaves a positive budget. When Harbor ends the verifier first, the trial
+  fails with `VerifierTimeoutError` and has no reward.
 
 Retry counts, delays, and the per-judge budget come from the host environment
 and are forwarded to the verifier; see
@@ -331,8 +365,9 @@ agent environment or `custom_only` runs.
   the judge model, then the first two `LLM_JUDGE_FALLBACK_MODELS` entries. It
   sends at most two requests to each, and all of them share the judge's time
   budget.
-  - A request that fails with a retryable HTTP status, a connection error, or
-    Bedrock throttling is retried at most once, then the next model is tried.
+  - A request that fails with a retryable HTTP status, a connection error, an
+    unreadable HTTP status line, a reply identified as cut off, or Bedrock
+    throttling is retried at most once, then the next model is tried.
     A model the provider reports as not found, invalid, or not accessible to
     the key moves on without a retry. That covers the errors
     `LLM_JUDGE_FALLBACK_MODELS` already falls back on, OpenAI's

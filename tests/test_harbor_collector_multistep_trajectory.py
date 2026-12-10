@@ -1528,6 +1528,8 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
         ((None, None), False, None),  # No step counts cached tokens.
         ((None,), False, None),
         ((3000, "no prompt count"), False, None),
+        ((0, None), False, 0),
+        ((0, "cache used"), False, None),  # The step's own calls read 500 tokens from cache.
         ((3000, None), True, None),  # A resumed session keeps a running total, which cannot drop to 0.
     ],
 )
@@ -1547,6 +1549,8 @@ def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
             del metrics["total_cached_tokens"]
         if count == "no prompt count":
             del metrics["total_prompt_tokens"]
+        if count == "cache used":
+            trajectory["steps"][-1]["metrics"] = {"prompt_tokens": 4000, "cached_tokens": 500}
         for step in trajectory["steps"][:index] if resumed else ():
             step["is_copied_context"] = True
         steps.append((f"step-{index}", trajectory))

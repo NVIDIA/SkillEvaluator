@@ -3454,7 +3454,15 @@ def _sum_trajectory_metric_segments(
         source = final_metrics.get("extra") if from_extra and isinstance(final_metrics, dict) else final_metrics
         value = source.get(key) if isinstance(source, dict) else None
         if cache_counted and value is None and not continuation_flags[index] and isinstance(source, dict):
-            value = 0 if source.get("total_prompt_tokens") is not None else None
+            # A step whose own calls read from cache cannot have a cumulative count of zero.
+            cache_used = any(
+                isinstance(step, dict)
+                and isinstance(metrics := step.get("metrics"), dict)
+                and isinstance(cached := metrics.get("cached_tokens"), int | float)
+                and cached > 0
+                for step in trajectory.get("steps") or ()
+            )
+            value = 0 if source.get("total_prompt_tokens") is not None and not cache_used else None
         try:
             is_finite_number = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
         except OverflowError:

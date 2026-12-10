@@ -170,6 +170,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `validate --fail-fast` judges each check after the active policy's severity
+  overrides, such as those in a `--policy` file, as the verdict does. A finding
+  that the policy lowers no longer stops the run early with later checks, the
+  rest of a plugin's bundled skills and Tier 2 left unrun and a passing verdict.
+  The run goes on, and its verdict matches the run without `--fail-fast`. A
+  check that fails only because the policy raises a finding now stops the run.
+  With `--verbose`, each check's progress line now gives its result under the
+  policy, as the report does, whether or not `--fail-fast` is set.
 - A Tier 1 check of several skills in one run, such as `validate` on an
   installed-skill collection under `.claude/skills`, that stops at a CRITICAL
   finding without `--continue-on-failure` now names the skills it did not

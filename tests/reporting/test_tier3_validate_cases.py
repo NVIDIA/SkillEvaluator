@@ -8,8 +8,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rich.cells import cell_len
 
-from skillevaluator.reporting.console_ui import ViewProgressReporter, _fit_row, tier3_case_rows, tier3_fix_rows
+from skillevaluator.reporting.console_ui import (
+    TierRow,
+    ViewProgressReporter,
+    _fit_row,
+    tier3_case_rows,
+    tier3_fix_rows,
+)
 from skillevaluator.tier3.case_summary import live_case_marks
 
 
@@ -110,6 +117,16 @@ def test_fix_rows():
         assert all(len("".join(c for c, _ in line)) <= room for line in lines)
         assert "".join(c for c, _ in lines[0]) == "─" * room
     assert _text(rows).count("missing input") == 12
+    # Wide text wraps by cells, and continuation lines start under the text after the prefix.
+    (action,) = [
+        r for r in tier3_fix_rows([{**long, "action": "追加する " * 30}]) if r.segments[:1] and r.segments[0][0] == "→ "
+    ]
+    for row in (action, TierRow("", [("技 ", ""), action.segments[1]], fit="wrap")):
+        indent = " " * cell_len(row.segments[0][0])
+        for room in (40, 76):
+            lines = ["".join(c for c, _ in line) for line in _fit_row(row, room)]
+            assert len(lines) > 1 and all(cell_len(line) <= room for line in lines)
+            assert all(line.startswith(indent) and line[len(indent)] != " " for line in lines[1:])
 
 
 def test_fix_section_for_tier1_and_tier2():

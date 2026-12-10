@@ -338,7 +338,9 @@ def find_unbounded_retries(content: str, patterns: UnboundedRetryPatterns) -> li
     for paragraph, prose in enumerate(markdown_prose(content)):
         # Canonical forms compare equal, and both apostrophes spell the same contraction.
         text = normalize("NFC", prose.text)
-        text = _QUOTED_RE.sub(_blank, text).replace(_CURLY_APOSTROPHE, "'")
+        # Quote marks in separate table cells cannot enclose another cell's prose.
+        text = TABLE_CELL_BORDER.join(_QUOTED_RE.sub(_blank, cell) for cell in text.split(TABLE_CELL_BORDER))
+        text = text.replace(_CURLY_APOSTROPHE, "'")
         paragraphs.append((text, prose.line))
         sentences.extend(
             _Sentence(text[start:end], paragraph, start, prose.list_items, prose.section)

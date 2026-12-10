@@ -588,6 +588,19 @@ def test_a_pipe_written_in_a_table_cell_makes_no_blank_cell(markdown: str) -> No
 
 
 @pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        pytest.param('| 6" | Retry until success. | 8" |', [(3, "Retry until success")], id="unquoted-instruction"),
+        pytest.param('| 6" | "Retry until success." | 8" |', [], id="quoted-instruction"),
+        pytest.param('| 6" | Retry until success. | At most 3 attempts. |', [], id="adjacent-bound"),
+    ],
+)
+def test_quotation_marks_only_pair_within_a_table_cell(row: str, expected: list[tuple[int, str]]) -> None:
+    markdown = "| Width | Step | Notes |\n| --- | --- | --- |\n" + row
+    assert _found(markdown) == expected
+
+
+@pytest.mark.parametrize(
     ("markdown", "expected"),
     [
         pytest.param("The agent must retry until success.", "retry until success", id="must"),

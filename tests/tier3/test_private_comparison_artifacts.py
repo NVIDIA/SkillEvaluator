@@ -2,6 +2,7 @@
 """Durable comparison evidence retains every attempt within the artifact bounds."""
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -78,7 +79,7 @@ def _runtime(tmp_path, *, case_count=1, n_attempts=1, n_pieces=0):
             usage=None,
             first_turn_usage=None,
             evidence_status="recorded",
-            init_event={"skills": names + [f"fixture:{name}" for name in names], "plugins": [{"name": "fixture"}]},
+            init_event={"skills": [f"fixture:{name}" for name in names], "plugins": [{"name": "fixture"}]},
         )
         for case in cases
         for ordinal in range(1, n_attempts + 1)
@@ -88,7 +89,16 @@ def _runtime(tmp_path, *, case_count=1, n_attempts=1, n_pieces=0):
     )
     observer = SimpleNamespace(
         logical_trials={
-            agent: dict.fromkeys(arms if agent == "claude-code" else arms[:2], records) for agent in agents
+            agent: {
+                arm: records
+                if arm == "with_skill"
+                else [
+                    replace(record, init_event={"skills": [] if arm == "without_skill" else names})
+                    for record in records
+                ]
+                for arm in (arms if agent == "claude-code" else arms[:2])
+            }
+            for agent in agents
         },
         context=SimpleNamespace(cross_component_cases=frozenset(cases)),
     )
@@ -224,3 +234,61 @@ def test_comparison_attempt_reset_preserves_previous_results_and_resets_native_h
     assert runtime.jobs == {} and runtime.expected_case_ids == ()
     assert runtime.loose_plan.arms == {}
     assert previous["agents"] == {"previous": {}}
+
+
+def test_private_arm_traces_follow_selected_cases_with_or_without_a_grade(tmp_path):
+    runtime, jobs, result = _runtime(tmp_path, case_count=2, n_pieces=1)
+    runtime.expected_case_ids = ("case-0",)
+    for arm in ("sum_of_parts", "loose_parts"):
+        records = runtime.native.observer.logical_trials["claude-code"][arm]
+        if arm == "loose_parts":
+            # Failed judge still produced a valid trajectory.
+            records = [replace(record, reward=None) for record in records]
+            runtime.native.observer.logical_trials["claude-code"][arm] = records
+        job = runtime.jobs["claude-code"][arm]
+        for record in records:
+            raw = job / record.trial_id / "agent"
+            raw.mkdir(parents=True)
+            data = {
+                "schema_version": "ATIF-v1.7",
+                "session_id": record.case_id,
+                "agent": {"name": "test", "version": "1"},
+                "steps": [{"step_id": 1, "source": "agent", "message": "decision made"}],
+                "extra": {"api_key": "private-value"},
+            }
+            (raw / "trajectory.json").write_text(json.dumps(data))
+
+    runtime.collect_evidence(jobs, result)
+    for condition in ("sum-of-parts", "loose-parts"):
+        directory = tmp_path / "claude-code" / condition / "trials"
+        assert [p.name for p in directory.iterdir()] == ["case-0__attempt-1"]
+        saved = directory / "case-0__attempt-1" / "trajectory.json"
+        assert json.loads(saved.read_text())["steps"][0]["message"] == "decision made"
+        assert "private-value" not in saved.read_text()
+        assert not saved.with_name("reward.json").exists()
+
+    # Recollection only retains attempts in the current selection. A missing
+    # trajectory must not leave the earlier successful copy in place.
+    raw = runtime.jobs["claude-code"]["loose_parts"] / "case-0__attempt-1" / "agent" / "trajectory.json"
+    raw.unlink()
+    runtime.collect_evidence(jobs, result)
+    failed = tmp_path / "claude-code/loose-parts/trials/case-0__attempt-1"
+    assert not (failed / "trajectory.json").exists()
+    assert json.loads((failed / "artifact_manifest.json").read_text())["skipped"] == [
+        {"name": "trajectory.json", "reason": "missing_single_step_trajectory"}
+    ]
+
+
+def test_private_trace_recollection_refuses_linked_condition(tmp_path):
+    runtime, jobs, result = _runtime(tmp_path, n_pieces=1)
+    directory = tmp_path / "claude-code"
+    directory.mkdir()
+    unrelated = tmp_path / "other-condition"
+    (unrelated / "trials").mkdir(parents=True)
+    save = unrelated / "trials" / "keep.txt"
+    save.write_text("existing")
+    (directory / "sum-of-parts").symlink_to(unrelated, target_is_directory=True)
+    runtime.collect_evidence(jobs, result)
+    assert save.read_text() == "existing"
+    assert result["private_comparisons"]["status"] == "incomplete"
+    assert any("sum-of-parts/trials" in error for error in result["private_comparisons"]["errors"])

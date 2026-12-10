@@ -2288,3 +2288,80 @@ def test_merged_trajectories_keep_the_newest_source_schema(versions: tuple, expe
     from skillevaluator.tier3.harbor.collector import _merged_atif_schema_version
 
     assert _merged_atif_schema_version(*({"schema_version": version} for version in versions)) == expected
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_relay_report_copy_keeps_steps_and_only_drops_events_when_needed(tmp_path, monkeypatch, oversized):
+    from skillevaluator.tier3.harbor import collector
+
+    monkeypatch.setattr(collector, "GENERATED_JSON_MAX_BYTES", 2048)
+    trajectory = _trajectory(
+        "relay", ("original step",), prompt_tokens=10, completion_tokens=2, reasoning_tokens=1, cost_usd=0
+    )
+    metadata = {"nemo_relay": {"session_id": "relay"}, "unrelated": "keep"}
+    events = [{"message": "x" * (2048 if oversized else 8)}]
+    trajectory["extra"] = {**metadata, "observed_events": events}
+    trial = tmp_path / "trial"
+    agent = trial / "agent"
+    agent.mkdir(parents=True)
+    source = agent / "trajectory.json"
+    raw = json.dumps(trajectory).encode()
+    source.write_bytes(raw)
+
+    retained, reason = collector._materialized_trial_trajectory(trial, None)
+
+    assert reason is None
+    assert retained["steps"] == trajectory["steps"]
+    assert retained["extra"] == (metadata if oversized else trajectory["extra"])
+    assert source.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    ("relay", "oversized_steps", "multi_step"),
+    [(False, False, False), (True, True, False), (True, True, True)],
+)
+def test_unrecoverable_trajectory_byte_overflow_has_specific_reason(
+    tmp_path, monkeypatch, relay, oversized_steps, multi_step
+):
+    from skillevaluator.tier3.harbor import collector
+
+    monkeypatch.setattr(collector, "GENERATED_JSON_MAX_BYTES", 2048)
+    trajectory = _trajectory(
+        "limit",
+        ("x" * 2048 if oversized_steps else "short",),
+        prompt_tokens=1,
+        completion_tokens=1,
+        reasoning_tokens=0,
+        cost_usd=0,
+    )
+    trajectory["extra"] = {"observed_events": ["x" * 2048]}
+    if relay:
+        trajectory["extra"]["nemo_relay"] = {"session_id": "limit"}
+    if multi_step:
+        _write_multistep_trial(tmp_path, (("first", trajectory),), resume_trajectory=False)
+        assert collector._materialized_trial_trajectory(tmp_path, "first") == (None, "trajectory_encoded_size_exceeded")
+    else:
+        (tmp_path / "agent").mkdir()
+        (tmp_path / "agent/trajectory.json").write_text(json.dumps(trajectory))
+
+    assert collector._materialized_trial_trajectory(tmp_path, None) == (None, "trajectory_encoded_size_exceeded")
+
+
+def test_relay_compaction_respects_raw_input_and_unsafe_values(tmp_path, monkeypatch):
+    from skillevaluator.tier3.harbor import collector
+
+    monkeypatch.setattr(collector, "GENERATED_JSON_MAX_BYTES", 2048)
+    trajectory = _trajectory(
+        "unsafe", ("original",), prompt_tokens=1, completion_tokens=1, reasoning_tokens=0, cost_usd=0
+    )
+    trajectory["extra"] = {"nemo_relay": {}, "observed_events": ["x" * 2048, 2**60]}
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    path = agent / "trajectory.json"
+    path.write_text(json.dumps(trajectory))
+    assert collector._materialized_trial_trajectory(tmp_path, None) == (None, "invalid_single_step_trajectory")
+
+    trajectory["extra"]["observed_events"].pop()
+    path.write_text(json.dumps(trajectory))
+    monkeypatch.setattr(collector, "DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES", 2048)
+    assert collector._materialized_trial_trajectory(tmp_path, None) == (None, "invalid_single_step_trajectory")

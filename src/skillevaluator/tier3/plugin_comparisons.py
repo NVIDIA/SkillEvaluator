@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from skillevaluator.tier3.case_ids import validate_output_directory_path
 from skillevaluator.tier3.harbor import collector
 from skillevaluator.tier3.harbor.loose_parts_arm import (
     LOAD_EVIDENCE_FILENAME,
@@ -346,10 +347,40 @@ class ComparisonRuntime:
         try:
             if path.parent != output:
                 collector._assert_safe_generated_output_path(path.parent, output, follow_target=False)
-                path.parent.mkdir(exist_ok=True)
+                validate_output_directory_path(path.parent)
+                path.parent.mkdir(parents=True, exist_ok=True)
             collector._write_generated_root_json(path, output, payload())
         except Exception as exc:
             self._record_error(exc, artifact=path.relative_to(output).as_posix())
+
+    def _retain_comparison_trajectories(
+        self, output: Path, agent: str, arm: str, roots: Sequence[Path], records: Sequence[Any]
+    ) -> None:
+        """Keep only the canonical, redacted ATIF for selected comparison attempts."""
+        selected = {record.trial_id for record in records if record.case_id in self.expected_case_ids}
+        labels = collector._published_trial_labels_by_root([root.name for root in roots])
+        selected_roots = [root for root in roots if labels[root.name] in selected]
+        names = collector._persisted_trial_names([{"_trial_root_name": root.name} for root in selected_roots], None)
+        trials_dir = output / agent / arm.replace("_", "-") / "trials"
+        if trials_dir.exists() or trials_dir.is_symlink():
+            # Direct recollection may follow a failed publication or a different selection.
+            try:
+                validate_output_directory_path(trials_dir.parent)
+                collector._remove_generated_output_path(trials_dir, output)
+            except (OSError, ValueError) as exc:
+                self._record_error(exc, artifact=trials_dir.relative_to(output).as_posix())
+                return
+        for root, (output_name, _) in zip(selected_roots, names, strict=True):
+            trajectory, reason = collector._materialized_trial_trajectory(root, None)
+            safe = collector._redacted_trajectory_data(trajectory) if trajectory is not None else None
+            directory = trials_dir / output_name
+            if safe is None:
+                skip = {"name": "trajectory.json", "reason": reason or "trajectory_redaction_or_validation_failed"}
+                self._write_artifact(
+                    directory / "artifact_manifest.json", output, lambda skip=skip: {"copied": [], "skipped": [skip]}
+                )
+            else:
+                self._write_artifact(directory / "trajectory.json", output, lambda safe=safe: safe)
 
     def _collect_statistics(self, result: dict[str, Any], jobs_dir: Path) -> None:
         from skillevaluator.tier3.harbor.activation import summarize_skill_activation
@@ -401,6 +432,7 @@ class ComparisonRuntime:
                 )
                 if arm in {ARM_SUM_OF_PARTS, ARM_LOOSE_PARTS}:
                     roots, limited = _trial_roots(job) if job.is_dir() else ([], False)
+                    self._retain_comparison_trajectories(jobs_dir.parent, agent, arm, roots, records)
                     recovered_names = {row["trial"] for row in recovered}
                     failures = [
                         {"trial": collector._published_trial_label(root.name), "reason": reason}

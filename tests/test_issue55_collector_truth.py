@@ -3652,6 +3652,11 @@ def test_reused_results_remove_stale_generated_quality_but_preserve_unrelated_fi
     stale_trial = agent_dir / "with-skill" / "trials" / "case-stale__attempt"
     stale_trial.mkdir(parents=True)
     (stale_trial / "reward.json").write_text(json.dumps(_default_reward("case-stale", 1.0)), encoding="utf-8")
+    for arm in ("sum-of-parts", "loose-parts"):
+        previous = agent_dir / arm / "trials" / "prior-attempt"
+        previous.mkdir(parents=True)
+        (previous / "trajectory.json").write_text("{}")
+        (agent_dir / arm / "user-note.txt").write_text("keep")
     unrelated_agent_file = agent_dir / "user-note.txt"
     unrelated_condition_file = agent_dir / "with-skill" / "user-note.txt"
     unrelated_agent_file.write_text("keep", encoding="utf-8")
@@ -3680,6 +3685,9 @@ def test_reused_results_remove_stale_generated_quality_but_preserve_unrelated_fi
     ):
         assert not (agent_dir / artifact).exists()
     assert not stale_trial.exists()
+    for arm in ("sum-of-parts", "loose-parts"):
+        assert not (agent_dir / arm / "trials").exists()
+        assert (agent_dir / arm / "user-note.txt").read_text() == "keep"
     assert not (agent_dir / "without-skill" / "trials").exists()
     assert not (agent_dir / "without-skill" / "summary.json").exists()
     assert unrelated_agent_file.read_text(encoding="utf-8") == "keep"

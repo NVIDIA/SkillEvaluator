@@ -146,6 +146,7 @@ GENERATED_AGENT_ARTIFACTS = (
     "baseline_timeout_tolerance.json",
 )
 GENERATED_CONDITION_DIRS = ("with-skill", "without-skill")
+COMPARISON_TRAJECTORY_DIRS = ("sum-of-parts", "loose-parts")
 GENERATED_ROOT_ARTIFACTS = ("attempt_policy.json", "comparison.json")
 _MAX_FAILED_JUDGE_SIDECARS = 64
 _MAX_FAILED_JUDGE_STEP_PATHS_SCANNED = 256
@@ -287,6 +288,7 @@ def _agent_generated_output_paths(agent_dir: Path) -> list[Path]:
     for condition in GENERATED_CONDITION_DIRS:
         condition_dir = agent_dir / condition
         paths.extend((condition_dir / "summary.json", condition_dir / "trials"))
+    paths.extend(agent_dir / condition / "trials" for condition in COMPARISON_TRAJECTORY_DIRS)
     return paths
 
 
@@ -294,7 +296,7 @@ def _validate_agent_generated_outputs(agent_dir: Path, output_root: Path) -> Non
     _assert_safe_generated_output_path(agent_dir, output_root, follow_target=True)
     if agent_dir.is_symlink():
         raise ValueError(f"Refusing symlinked generated output directory: {agent_dir}")
-    for condition in GENERATED_CONDITION_DIRS:
+    for condition in (*GENERATED_CONDITION_DIRS, *COMPARISON_TRAJECTORY_DIRS):
         condition_dir = agent_dir / condition
         if condition_dir.is_symlink():
             raise ValueError(f"Refusing symlinked generated output directory: {condition_dir}")
@@ -1774,8 +1776,16 @@ def _copied_context_prefix_length(steps: list[dict[str, Any]]) -> int:
     return prefix_length
 
 
+class _GeneratedJsonSizeError(ValueError):
+    """The encoded JSON exceeds its byte budget after structural and numeric checks."""
+
+
 class _TrajectoryMergeError(ValueError):
     """A multi-file ATIF trajectory cannot be materialized without data loss."""
+
+
+class _TrajectorySizeError(_TrajectoryMergeError):
+    """A trajectory exceeds the generated artifact size limit."""
 
 
 @dataclass
@@ -1871,7 +1881,7 @@ def _validate_generated_json_value(
         allow_nan=False,
     ).encode("utf-8")
     if len(encoded) > max_bytes:
-        raise ValueError("encoded JSON exceeds limit")
+        raise _GeneratedJsonSizeError("encoded JSON exceeds limit")
 
 
 _ATIF_SCHEMA_VERSION_RE = re.compile(r"ATIF-v(?P<major>\d+)\.(?P<minor>\d+)")
@@ -1887,6 +1897,24 @@ def _merged_atif_schema_version(*trajectories: Mapping[str, Any]) -> str:
         if match:
             newest = max(newest, (int(match["major"]), int(match["minor"])))
     return f"ATIF-v{newest[0]}.{newest[1]}"
+
+
+def _validate_trajectory_json_bounds(data: Any) -> None:
+    """Keep Relay's optional raw event copy when it fits in a generated trajectory."""
+    limits = {"max_depth": ATIF_JSON_MAX_DEPTH, "max_nodes": ATIF_JSON_MAX_NODES, "max_bytes": GENERATED_JSON_MAX_BYTES}
+    try:
+        _validate_generated_json_value(data, **limits)
+    except _GeneratedJsonSizeError:
+        extra = data.get("extra") if isinstance(data, dict) else None
+        if not (
+            isinstance(extra, dict)
+            and isinstance(extra.get("nemo_relay"), dict)
+            and isinstance(extra.get("observed_events"), list)
+        ):
+            raise
+        # Both callers pass private copies. Steps and source files stay intact.
+        del extra["observed_events"]
+        _validate_generated_json_value(data, **limits)
 
 
 def _validated_trajectory_dict(data: Any) -> dict[str, Any]:
@@ -1981,22 +2009,14 @@ def _validated_trajectory_dict(data: Any) -> dict[str, Any]:
                                 or value > _MAX_JSON_SAFE_INTEGER
                             ):
                                 step_extra.pop(key, None)
-        _validate_generated_json_value(
-            candidate,
-            max_depth=ATIF_JSON_MAX_DEPTH,
-            max_nodes=ATIF_JSON_MAX_NODES,
-            max_bytes=GENERATED_JSON_MAX_BYTES,
-        )
+        _validate_trajectory_json_bounds(candidate)
         from harbor.models.trajectories import Trajectory
 
         validated = Trajectory.model_validate(candidate).to_json_dict()
-        _validate_generated_json_value(
-            validated,
-            max_depth=ATIF_JSON_MAX_DEPTH,
-            max_nodes=ATIF_JSON_MAX_NODES,
-            max_bytes=GENERATED_JSON_MAX_BYTES,
-        )
+        _validate_trajectory_json_bounds(validated)
         return validated
+    except _GeneratedJsonSizeError as exc:
+        raise _TrajectorySizeError("trajectory exceeds encoded JSON limit") from exc
     except (TypeError, ValueError, RecursionError, UnicodeError, MemoryError) as exc:
         raise _TrajectoryMergeError("invalid ATIF trajectory") from exc
 
@@ -2767,20 +2787,25 @@ def _expected_step_trajectory_names(trial_root: Path) -> list[str] | None:
 
 def _merged_step_trajectory(trial_root: Path) -> dict[str, Any] | None:
     """Merge a complete Harbor multi-step ATIF set or fail closed."""
+    trajectory, _reason = _merged_step_trajectory_with_reason(trial_root)
+    return trajectory
+
+
+def _merged_step_trajectory_with_reason(trial_root: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
         (trial_root / "agent" / "trajectory.json").lstat()
     except FileNotFoundError:
         pass
     except OSError:
-        return None
+        return None, "incomplete_or_invalid_multi_step_trajectory"
     else:
         # Root and native step trajectories are contradictory authorities.
-        return None
+        return None, "incomplete_or_invalid_multi_step_trajectory"
     expected_names = _expected_step_trajectory_names(trial_root)
     paths = _ordered_step_trajectory_paths(trial_root)
     discovered_names = [path.parent.parent.name for path in paths]
     if expected_names is None or discovered_names != expected_names:
-        return None
+        return None, "incomplete_or_invalid_multi_step_trajectory"
 
     try:
         trajectories: list[tuple[str, dict[str, Any]]] = []
@@ -2794,7 +2819,7 @@ def _merged_step_trajectory(trial_root: Path) -> dict[str, Any] | None:
             )
             trajectories.append((step_name, trajectory))
         if not trajectories:
-            return None
+            return None, "incomplete_or_invalid_multi_step_trajectory"
 
         agent_identity = _agent_identity(trajectories[0][1].get("agent"))
         if agent_identity is None or any(
@@ -2909,10 +2934,12 @@ def _merged_step_trajectory(trial_root: Path) -> dict[str, Any] | None:
         )
         if subagents:
             merged["subagent_trajectories"] = subagents
-        return _validated_trajectory_dict(merged)
+        return _validated_trajectory_dict(merged), None
+    except _TrajectorySizeError:
+        return None, "trajectory_encoded_size_exceeded"
     except (OSError, SecurePathError, _TrajectoryMergeError, RecursionError):
         logger.debug("Harbor multi-step trajectory could not be materialized", exc_info=True)
-        return None
+        return None, "incomplete_or_invalid_multi_step_trajectory"
 
 
 def _merge_trajectory_final_metrics(
@@ -6218,13 +6245,12 @@ def _materialized_trial_trajectory(
             selected = paths[authoritative_names.index(step_name)]
             try:
                 trajectory, _reference_key = _materialize_trajectory_file(selected.parent, selected.name)
+            except _TrajectorySizeError:
+                return None, "trajectory_encoded_size_exceeded"
             except (OSError, SecurePathError, _TrajectoryMergeError, RecursionError):
                 return None, "invalid_step_trajectory"
             return trajectory, None
-        merged = _merged_step_trajectory(trial_root)
-        if merged is None:
-            return None, "incomplete_or_invalid_multi_step_trajectory"
-        return merged, None
+        return _merged_step_trajectory_with_reason(trial_root)
 
     if step_name:
         return None, "unexpected_step_reward_for_single_step_trial"
@@ -6232,6 +6258,8 @@ def _materialized_trial_trajectory(
         return None, "missing_single_step_trajectory"
     try:
         trajectory, _reference_key = _materialize_trajectory_file(root_path.parent, root_path.name)
+    except _TrajectorySizeError:
+        return None, "trajectory_encoded_size_exceeded"
     except (OSError, SecurePathError, _TrajectoryMergeError, RecursionError):
         return None, "invalid_single_step_trajectory"
     return trajectory, None

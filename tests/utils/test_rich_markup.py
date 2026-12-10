@@ -142,9 +142,13 @@ def test_wrap_cells_wraps_like_textwrap_but_counts_wide_characters_as_two_cells(
     # textwrap keeps "一二 三四" on one 5-character line, which takes nine cells.
     assert wrap_cells("一二 三四", 5) == ["一二", "三四"]
     assert wrap_cells("一二三四五", 4) == ["一二", "三四", "五"]
-    # A long word is cut between graphemes, so an emoji keeps its variation selector or joined sequence.
+    # Rich with split_graphemes measures an emoji sequence as one grapheme, and the cut keeps it whole. Older Rich,
+    # down to the minimum this package allows, measures and cuts each character on its own.
     for emoji in ("\u2764\ufe0f", "\U0001f468\u200d\U0001f469\u200d\U0001f467"):
-        assert wrap_cells(emoji * 15, 20) == [emoji * 10, emoji * 5]
+        lines = wrap_cells(emoji * 15, 20)
+        assert "".join(lines) == emoji * 15 and all(cell_len(line) <= 20 for line in lines)
+        if hasattr(rich.cells, "split_graphemes"):
+            assert lines == [emoji * 10, emoji * 5]
     # cell_len skips the character after a leading zero-width joiner, which the cut must not overrun.
     assert all(cell_len(line) <= 20 for line in wrap_cells("\u200d" + "長" * 21, 20))
     text = ", ".join(["技能目录名称很长的例子"] * 4) + " see " + "長" * 45
@@ -158,5 +162,5 @@ def test_wrap_cells_wraps_like_textwrap_but_counts_wide_characters_as_two_cells(
         wrap_cells(word, 20)
     assert time.perf_counter() - started < 2.0
     # Without rich's grapheme splitter, each character is one unit.
-    monkeypatch.delattr(rich.cells, "split_graphemes")
+    monkeypatch.delattr(rich.cells, "split_graphemes", raising=False)
     assert wrap_cells("一二三四五", 4) == ["一二", "三四", "五"]

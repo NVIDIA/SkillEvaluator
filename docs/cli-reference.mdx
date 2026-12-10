@@ -30,6 +30,7 @@ commands referenced below.
 | [quality-check](#quality-check) | Score skill quality across four weighted categories | Nothing |
 | [rubric-eval](#rubric-eval) | LLM-as-judge rubric evaluation | LLM provider key |
 | [security-scan](#security-scan) | Scan for security vulnerabilities | Nothing (key only with `--llm`/`--llm-verify`) |
+| [draft-hook-waivers](#draft-hook-waivers) | Generate a YAML draft for command hook review | JSON security report for the exact packaged plugin |
 | [pii-scan](#pii-scan) | Scan for PII and local identifiers | Nothing (key only with `--llm-verify`) |
 | [lint-scripts](#lint-scripts) | Advisory lint checks on skill scripts | Nothing |
 | [harness-check](#harness-check) | Show whether each agent harness loads, degrades or drops a skill | Nothing |
@@ -50,6 +51,7 @@ commands referenced below.
 | [tier3 history](#tier3-history) | Inspect retained Skill Lift over skill revisions, grouped by compatible configuration | Retained Tier 3 summaries |
 | [tier3 feedback](#tier3-feedback) | Chat about one completed live-evaluation run and possible skill changes | A completed `tier3 evaluate` run, LLM provider key |
 | [dashboard](#dashboard) | Filter quantitative tables and paired usage differences | Saved JSON reports or retained runs; dashboard extra |
+| [report-diff](#report-diff) | Compare two JSON reports and list new and fixed findings | Two JSON reports written with `-r json` |
 | [harbor-view](#harbor-view) | Browse retained Harbor job artifacts | A run made with `--harbor-keep-jobs` |
 | [doctor](#doctor) | Live-evaluation readiness check, or Tier 1 scanners and Tier 2 providers with `--tier` | Nothing |
 | [health-check](#health-check) | Quick CLI + backend readiness check, or another tier with `--tier` | Nothing |
@@ -377,6 +379,8 @@ For a bundle, Tier 3 is off unless you ask for it with `--tiers 1,3`, `--tier3` 
 | `--n-concurrent INTEGER` | unset | Concurrent trials per agent (built-in default `4`); see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--case TEXT` | unset | Run only cases whose ids match this pattern. Repeatable. Shell-style globs such as `api-*` are matched case-sensitively against case ids, in dataset order. An unknown id stops the run and lists the known ids. Mutually exclusive with `--max-cases` and `--rerun-failed`. `harbor.cases` is the config form; this flag overrides it and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run of any kind that ran an agent, including a previous `--case` or `--rerun-failed` run). The baseline arm reruns too unless `--skip-baseline` is set. Errors when the run is missing, a selected agent is not in it, nothing failed, or the dataset changed since that run and dropped a failed case (`Unknown failed case id`). Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--n-attempts INTEGER` | unset | Attempts per eval case (pass@k). |
 | `--pass-threshold FLOAT` | unset | Score threshold (0.0–1.0) for a case to count as passed. |
 | `--max-agent-tokens INTEGER` | unset | Maximum measured agent-model tokens. |
@@ -465,6 +469,27 @@ skillevaluator security-scan ./my-skill
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
 
 Plus the standard report options. A folder of skills gets one merged report, laid out as for [`pii-scan`](#pii-scan).
+
+## draft-hook-waivers
+
+```bash title="Generate a hook waiver draft"
+skillevaluator draft-hook-waivers REPORT.json --output DRAFT.yaml
+```
+
+This command is available in source checkouts with this unreleased update. It
+reads a JSON security report from a whole-package scan of the exact plugin you
+plan to distribute. It copies the artifact, manifest, and payload SHA-256 pins
+into a draft and leaves `owner`, `reason`, `created`, and `expires` blank. The
+command rejects incomplete hook coverage or missing evidence for the hook under
+review. Its JSON reader uses limits sized for security reports.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--output FILE` | required | Write the YAML draft to a new file. An existing path causes the command to fail. |
+
+Review the package and complete the approval fields before using the draft with
+`--hook-waivers`.
+[Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers)
 
 ## pii-scan
 
@@ -713,6 +738,8 @@ Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing
 | `--n-concurrent INTEGER` | unset | Concurrent trials per agent (built-in default `4`); see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). |
 | `--max-agents INTEGER` | unset | Maximum agents to run in parallel. |
 | `--max-cases INTEGER RANGE` | unset | Run only the first N eval cases in staged order (minimum `1`); without a limit every case runs. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--case TEXT` | unset | Run only cases whose ids match this pattern. Repeatable. Shell-style globs such as `api-*` are matched case-sensitively against case ids, in dataset order. An unknown id stops the run and lists the known ids. Mutually exclusive with `--max-cases` and `--rerun-failed`. `harbor.cases` is the config form; this flag overrides it and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
+| `--rerun-failed RUN` | unset | Rerun the with-skill cases that the selected agents failed, errored on, or left unscored in `RUN` (a retained run id, a path to a run directory, or `latest`, the newest completed run of any kind that ran an agent, including a previous `--case` or `--rerun-failed` run). The baseline arm reruns too unless `--skip-baseline` is set. Errors when the run is missing, a selected agent is not in it, nothing failed, or the dataset changed since that run and dropped a failed case (`Unknown failed case id`). Mutually exclusive with `--case` and `--max-cases`. Overrides `harbor.cases` and `harbor.max_cases`. A run that skips cases is recorded in `run_config.json` and is never publication evidence. |
 | `--model TEXT` | unset | Global agent model override. |
 | `--agent-model TEXT` | unset | Per-agent model override, `AGENT=MODEL` (repeatable), e.g. `--agent-model codex=gpt-6.1-sol`. Accepts the `claude` alias for `claude-code`. |
 | `--custom-dockerfile-mode [preserve\|rebase]` | unset | How a custom `evals/environment/Dockerfile` is applied: `rebase` (built-in default) swaps its `FROM` line onto the eval base image; `preserve` keeps your `FROM` and appends the eval dependencies. |
@@ -906,8 +933,11 @@ through the `wrapper`, and the reason when `auto` fell back. See
 [How agents load the bundle](/skills/skillevaluator/bundle-evaluation#how-agents-load-the-bundle) for the per-agent
 matrix and the limits of the evidence.
 
-Before any agent starts, the run checks the cases it will run (the dataset the wrapper will stage, cut to the first
-`--max-cases` or `harbor.max_cases` cases) and prints the arms each agent will launch and,
+Bundle case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id.
+
+Before any agent starts, the run checks the cases it will run (the dataset the wrapper will stage, cut to `--case` or
+`harbor.cases`, to the failed cases from `--rerun-failed`, or to the first `--max-cases` or `harbor.max_cases` cases)
+and prints the arms each agent will launch and,
 when `--n-attempts` is given, the trials they multiply to (cases, attempts and arms). It then prints a loading mode
 other than `wrapper` and any setup retries, each with its source: `--plugin-load` or `--trial-retries`, else
 `evals/config.yml`, which applies even when no option is given. `integration` without a
@@ -1158,6 +1188,91 @@ skillevaluator dashboard --no-browser --port 8502
 The server listens on `127.0.0.1`; Ctrl+C stops it. See the
 [dashboard guide](/skills/skillevaluator/performance-dashboard) for measurements and
 comparison eligibility.
+
+## report-diff
+
+Compare two JSON reports from `-r json`. Findings match on stable `finding_id`
+and per-location `occurrence_id`, so a check that spreads to another file is
+listed as new at that location and unchanged where it already was. Locations
+left over pair by file within the same finding, in line order, so a finding
+whose line moved stays unchanged and an extra location in that file is new.
+The finding message contributes to its identity. A changed measurement in
+the message, such as a description length, appears as one fixed finding and
+one new finding.
+
+When two reports with absolute paths share no path, as when the same skill is
+scanned from two checkout directories, paths pair after the checkout prefix is
+removed using both reports' absolute `target_path` values, an unambiguous
+target location in the finding paths, or their `SKILL.md` finding paths.
+Standalone Tier 1 check commands
+(`quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
+`lint-scripts`) record the absolute scan root in `target_path`. When available,
+`target_kind` keeps directory-root findings attached to the directory across
+checkouts and preserves the filename for single-file scans. Windows report
+paths use Windows separators for matching, including relative finding paths.
+`validate`
+records a Git remote URL inside a clone with a remote, and `tier1` and `tier2`
+record the path as typed. A shared ending such as `skills/alpha` can still
+locate the target when the URLs name different branches or when one path is
+relative and the other absolute. When there is no unambiguous root, such as
+`tier1 .` from inside a skill with only script findings, paths are compared
+as written. For single-file scans, two files with the same name in different
+directories can match because the reports cannot distinguish that case from
+two checkouts of the same file.
+
+Quality lines show each skill scored in both reports, including each skill in
+a multi-skill catalog. A catalog report stores those scores on
+`results[].quality_all`; the `quality` object on that result stays the
+collection average and has no skill name. A catalog names each skill by its
+folder, and qualifies that name with its parent folder (`helper` becomes
+`team-a/helper`) once another member shares it. Each `quality_all` entry also
+records `collection_skill_path`, the member's folder relative to the scanned
+root. When every score record in both reports has that path, scores pair on it
+and show the new report's name, so a renamed label still compares. Otherwise,
+as with reports written before the field existed, scores pair by name, and
+when two nested skills share a name their scores are not compared and a
+warning says so.
+
+```bash
+skillevaluator report-diff before.json after.json
+skillevaluator report-diff before.json after.json --fail-on-new
+skillevaluator report-diff before.json after.json --fail-on-new --min-severity high --json diff.json
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--fail-on-new` | off | Exit 1 when a new finding is at or above `--min-severity`. |
+| `--min-severity [info\|low\|medium\|high\|critical]` | `low` | Lowest severity that fails `--fail-on-new`. The default `low` lets `info` findings pass. Using it without `--fail-on-new` is a usage error. |
+| `--json PATH` | none | Write `{"new", "fixed", "changed", "unchanged_count", "warnings", "skills"}`. `changed` holds unchanged locations whose severity rose (`base_severity`, `new_severity`). `warnings` includes version, quality configuration, skill name, and validator coverage warnings. `skills` entries have `name`, `base_score`, and `new_score` (`null` when that report has no score for the skill). |
+
+Exit 0 when no new finding meets the threshold. Severity increases at matched
+locations appear under `changed`. Use that JSON field to gate on escalations.
+Exit 2 when an input is unreadable or invalid, when a scan is incomplete, or
+when `--json` cannot be written. Incomplete evidence includes a validator or
+run with status `incomplete`, an entry in `incomplete_scans`, a failed rubric
+judging stage, a Tier 3 run that did not finish, a quality result with no score,
+or catalog members listed in `quality_unscored`.
+`security-scan` and `pii-scan` on a folder stop at the first member with a
+CRITICAL finding. When members remain unscanned, the report records
+`catalog traversal` in `incomplete_scans` and `report-diff` refuses it. While
+a CRITICAL finding remains, compare reports from each skill scanned on its
+own, or from `validate` on the folder, which writes one report per member.
+
+Findings from validator stages that ran in just one report are excluded from
+`new` and `fixed` with a coverage warning. SkillSpector LLM enrichment
+appears as `SECURITY+llm` in that warning. When reports identify which findings
+came from the static stage, those findings can still compare with a
+static-only scan. Older enriched reports without stage attribution may omit
+the combined security findings from a mixed-mode comparison. With
+`--fail-on-new`, the command exits 2 if the reports share no comparable
+validator coverage.
+
+A version or quality configuration digest mismatch warns and continues. The
+command also warns and continues when both reports list skill names but those
+lists share no name. Skill names can come from the folder name or the files
+with findings.
+
+[Compare two reports](/skills/skillevaluator/reports#compare-two-reports)
 
 ## harbor-view
 

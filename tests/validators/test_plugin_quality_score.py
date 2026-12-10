@@ -334,6 +334,44 @@ def test_hook_rules_skip_narrowed_handlers_inline_hooks_and_frontmatter_hooks(tm
     assert fired(score(root)) == {}
 
 
+def test_schema_check_still_reports_a_relative_argument_that_the_score_leaves_out(tmp_path):
+    """Only the score leaves out the arguments of a rooted script; the hook analysis reads every './' word."""
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command=f'bash "{SCRIPT}" ./src')})
+    results = run_public_plugin_validation(root, checks="schema,quality")
+    assert fired(results[0].metadata["plugin_quality"]) == {}
+    outside = [finding for finding in results[0].findings if finding.check_name == "plugin_hook_outside_root"]
+    assert len(outside) == 1 and "./src" in outside[0].message
+
+
+def test_unwrapped_hooks_file_named_by_the_manifest_is_left_out_and_inline_hooks_still_count(tmp_path):
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text("efficiency:\n  context_cost_high:\n    max_tokens: 5\n", encoding="utf-8")
+    handler = {"type": "command", "command": "echo Formatting guidance for source files", "timeout": 5}
+    events = {"PreToolUse": [{"hooks": [handler]}], "UserPromptSubmit": [{"hooks": [handler]}]}
+    minimal = {"commands/format.md": None, "agents/reviewer.md": None, "hooks/hooks.json": None}
+    declared = {CLAUDE: {**MANIFEST, "hooks": "./config/hooks.json"}, "config/hooks.json": events}
+    assert set(fired(score(plugin(tmp_path / "declared", **minimal, **declared), config))) == {"hooks_file_unwrapped"}
+    # Inline manifest hooks need no wrapper: Claude Code loads them, so they still count.
+    inline = plugin(tmp_path / "inline", **minimal, **{CLAUDE: {**MANIFEST, "hooks": events}})
+    assert set(fired(score(inline, config))) == {"hook_matcher_broad", "context_cost_high"}
+
+
+def test_whole_points_that_leave_exactly_the_minimum_meet_it(tmp_path):
+    """8 correctness and 48 efficiency points leave 90; summed as floats the total is 89.99999999999999."""
+    command_hooks = hooks("PreToolUse", command="scripts/fmt.sh", matcher="*")
+    root = plugin(tmp_path / "plugin", **{"hooks/hooks.json": command_hooks})
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text(
+        "correctness:\n  hook_without_plugin_root:\n    points: 8\n"
+        "efficiency:\n  hook_matcher_broad:\n    points: 48\n",
+        encoding="utf-8",
+    )
+    results = run_public_plugin_validation(root, checks="schema,quality", min_score=90, plugin_quality_config=config)
+    block = results[0].metadata["plugin_quality"]
+    assert (block["overall_score"], block["grade"], block["meets_min_score"]) == (90.0, "A", True)
+    assert results[0].passed and not results[0].gate_failures
+
+
 @pytest.mark.parametrize(
     "manifest", [".codex-plugin/plugin.json", ".cursor-plugin/plugin.json", "openclaw.plugin.json"]
 )

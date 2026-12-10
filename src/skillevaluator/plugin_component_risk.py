@@ -1822,6 +1822,35 @@ def _relative_word(word: str, *, program: bool) -> bool:
     return "/" in value or (not program and _SCRIPT_FILE_RE.fullmatch(value) is not None)
 
 
+def _launcher_script_operand(interpreter: str, arguments: list[str]) -> str | None:
+    """Locate the script after recognized shell or Python options."""
+    shell = re.fullmatch(r"(?:ba|z|da|k|a)?sh", interpreter) is not None
+    python = interpreter.startswith("python")
+    options = iter(arguments)
+    for word in options:
+        if word == "--":
+            return next(options, None)
+        if not word.startswith(("-", "+")):
+            return word
+        if shell:
+            if word in _VALUE_OPTIONS["shell"] or re.fullmatch(r"[-+][abefhkmnptuvxBCEHPT]+o", word):
+                next(options, None)
+            elif word not in {"--noprofile", "--norc", "--posix"} and not re.fullmatch(
+                r"[-+][abefhkmnptuvxBCEHPT]+", word
+            ):
+                return None
+        elif python:
+            value_flag = re.fullmatch(r"-[BbEIOPqRSsUuvx]*[WX](.*)", word)
+            if value_flag:
+                if not value_flag[1]:
+                    next(options, None)
+            elif not re.fullmatch(r"-[BbEIOPqRSsUuvx]+", word):
+                return None
+        else:
+            return None
+    return None
+
+
 def _relative_run_paths(
     text: str, refs: tuple[str, ...] = _PLUGIN_ROOT_REFS, *, ignore_rooted_script_arguments: bool = False
 ) -> list[str]:
@@ -1859,15 +1888,14 @@ def _relative_run_paths(
                 )
             program, *arguments = command_words
             program_path = program.strip("\"'")
-            interpreter = _SCRIPT_INTERPRETER_RE.fullmatch(posixpath.basename(program_path))
+            program_name = posixpath.basename(program_path)
+            interpreter = _SCRIPT_INTERPRETER_RE.fullmatch(program_name)
             if _relative_word(program, program=True):
                 found.setdefault(program)
-            # Only a direct operand or one following "--" establishes where
-            # interpreter script arguments begin without parsing its flags.
-            direct = arguments[1:] if arguments[:1] == ["--"] else arguments
             if command_words != original:
-                if interpreter and direct and _relative_word(direct[0], program=False):
-                    found.setdefault(direct[0])
+                operand = _launcher_script_operand(program_name, arguments) if interpreter else None
+                if operand is not None and _relative_word(operand, program=False):
+                    found.setdefault(operand)
                 continue
             if (
                 ignore_rooted_script_arguments
@@ -1879,6 +1907,7 @@ def _relative_run_paths(
                 operand = next((word for word in arguments if not word.startswith("-")), None)
                 if operand is not None and _relative_word(operand, program=False):
                     found.setdefault(operand)
+                direct = arguments[1:] if arguments[:1] == ["--"] else arguments
                 if (
                     ignore_rooted_script_arguments
                     and direct

@@ -1741,7 +1741,8 @@ def unwrap_launch_command(
     program's words (its first command only; hook analysis splits shell programs
     into commands itself and passes ``False``). Unwrapping stops at a launcher
     named in ``stop_at``. When ``require_same_working_directory`` is set,
-    retain the original command if a launcher may change directory.
+    retain the original command if a launcher may change directory or uses a
+    mode such as BusyBox installation that does not launch another command.
     The result is empty when a wrapper names no command.
     """
     current = [str(token) for token in tokens]
@@ -1754,6 +1755,8 @@ def unwrap_launch_command(
         if base in stops:
             return current
         if require_same_working_directory and (base == "sudo" or base in _COMMAND_LINE_PARSERS):
+            return tokens
+        if require_same_working_directory and base == "busybox" and rest and rest[0].startswith("-"):
             return tokens
         if base in _COMMAND_LINE_PARSERS:
             switch = next((index for index, token in enumerate(rest) if _command_line_switch(base, token)), None)

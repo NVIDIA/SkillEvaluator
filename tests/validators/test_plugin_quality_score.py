@@ -130,7 +130,12 @@ def test_hook_still_detects_a_relative_interpreter_script(tmp_path, interpreter)
         ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh', "scripts/fmt.sh", True),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/env" -i sh', "./scripts/fmt.sh", True),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" env -i sh', "./scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh -eu', "./scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh -o errexit --', "scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/env" python3 -W ignore', "./scripts/fmt.py", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/env" python3 -BWignore', "./scripts/fmt.py", True),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh', f'"{SCRIPT}"', False),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh -e', f'"{SCRIPT}"', False),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/env" -i sh', f'"{SCRIPT}"', False),
     ],
 )
@@ -144,6 +149,7 @@ def test_rooted_launcher_uses_the_script_operand_to_score_relative_paths(tmp_pat
     "command",
     [
         '"${CLAUDE_PLUGIN_ROOT}/bin/busybox" cat ./src',
+        '"${CLAUDE_PLUGIN_ROOT}/bin/busybox" --install -s ./bin',
         '"${CLAUDE_PLUGIN_ROOT}/bin/env" -i cat ./src',
         '"${CLAUDE_PLUGIN_ROOT}/bin/env" -C "${CLAUDE_PLUGIN_ROOT}" sh ./scripts/fmt.sh',
         '"${CLAUDE_PLUGIN_ROOT}/bin/env" --chdir="${CLAUDE_PLUGIN_ROOT}" sh ./scripts/fmt.sh',

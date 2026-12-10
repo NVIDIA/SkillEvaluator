@@ -509,15 +509,17 @@ class UnicodeSmuggleValidator(ValidatorBase):
     @staticmethod
     def _is_binary(file_path: Path) -> bool:
         """Check if a file is likely binary using MIME type and null-byte detection."""
-        mime_type, _ = mimetypes.guess_type(str(file_path))
-        if (
-            mime_type
-            and not mime_type.startswith("text/")
-            and mime_type not in _TEXTUAL_MIME_TYPES
-            and not mime_type.endswith("+json")
-            and not mime_type.endswith("+xml")
-        ):
-            return True
+        # Known text extensions (e.g. .ts -> video/mp2t) rely on null-byte detection.
+        if file_path.suffix.lower() not in UNICODE_SCAN_EXTENSIONS:
+            mime_type, _ = mimetypes.guess_type(str(file_path))
+            if (
+                mime_type
+                and not mime_type.startswith("text/")
+                and mime_type not in _TEXTUAL_MIME_TYPES
+                and not mime_type.endswith("+json")
+                and not mime_type.endswith("+xml")
+            ):
+                return True
 
         try:
             with file_path.open("rb") as f:

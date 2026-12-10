@@ -15,6 +15,8 @@ from unicodedata import category, normalize
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import paragraph
+from markdown_it.rules_block.state_block import StateBlock
 from markdown_it.rules_inline import backtick, html_inline, image, link
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
@@ -108,7 +110,19 @@ def _image_with_line_breaks(state: StateInline, silent: bool) -> bool:
     return matched
 
 
+def _paragraph_with_content_line(state: StateBlock, start_line: int, end_line: int, silent: bool) -> bool:
+    """Track leading lines that the paragraph parser trims from its inline content."""
+    matched = paragraph(state, start_line, end_line, silent)
+    if matched and not silent and state.env.get("_track_prose_content_lines"):
+        line = start_line
+        while line < state.line and not state.getLines(line, line + 1, state.blkIndent, False).strip():
+            line += 1
+        state.tokens[-2].meta["content_line"] = line
+    return matched
+
+
 for _parser in (_MARKDOWN_PARSER, _PROSE_PARSER):
+    _parser.block.ruler.at("paragraph", _paragraph_with_content_line)
     _parser.inline.ruler.at("html_inline", _guarded_html_inline)
     _parser.inline.ruler.at("backticks", _backtick_with_line_breaks)
     _parser.inline.ruler.at("link", _link_with_line_breaks)
@@ -468,17 +482,18 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
     row: list[str] = []
     row_line = 0
     # Without table structure a row is a line of its paragraph, as any other text.
+    env = {"_track_prose_content_lines": True}
     tokens = None
     if _table_cells_upper_bound(content) <= _MAX_PROSE_TABLE_CELLS:
         try:
             # The table rule reads past the end of a document that ends inside a block quote
             # without a line break, so give it one. Line numbers do not change.
-            tokens = _PROSE_PARSER.parse(content if content.endswith("\n") else f"{content}\n")
+            tokens = _PROSE_PARSER.parse(content if content.endswith("\n") else f"{content}\n", env)
         except Exception:
             # A fault of the table rule must not stop the check: read without table structure.
             tokens = None
     if tokens is None:
-        tokens = _MARKDOWN_PARSER.parse(content)
+        tokens = _MARKDOWN_PARSER.parse(content, env)
     for index, token in enumerate(tokens):
         if token.type in {"list_item_open", "blockquote_open"}:
             sections.append(sections[-1])
@@ -504,7 +519,8 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
             if row_line:
                 row.append(text)
             elif tokens[index - 1].type == "paragraph_open":
-                prose.append(MarkdownProse(text, first_line + token.map[0], tuple(list_items), sections[-1]))
+                content_line = token.meta.get("content_line", token.map[0])
+                prose.append(MarkdownProse(text, first_line + content_line, tuple(list_items), sections[-1]))
     return prose
 
 

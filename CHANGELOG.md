@@ -137,6 +137,8 @@ All notable changes to SkillEvaluator are documented in this file.
   its digest.
   [Tier 1 reference](docs/tier1-reference.mdx#the-checks)
 
+### Changed
+
 - The Markdown report's Finding Reconciliation table shows the source location
   (`file:line`) under a finding that the per-check tables leave out because of
   their ten-row limit.
@@ -149,7 +151,8 @@ All notable changes to SkillEvaluator are documented in this file.
   backticks in a message now show as backticks instead of code formatting and
   a name such as `__init__.py` is no longer shown in bold.
 
-### Changed
+- SARIF's formatted quality messages show excerpts and suggestions as plain
+  text. The plain-text message and source location fields keep their format.
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.

@@ -1400,7 +1400,12 @@ def test_every_report_format_shows_the_lines_of_the_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The lines are no longer in the finding's identity, and every report still shows them."""
-    _write_skill(tmp_path, "1. Retry until success.\n2. Count the words.\n3. Loop forever.")
+    _write_skill(
+        tmp_path,
+        "1. \u00a0\n"
+        r"   Retry \[the guide\]\(https://example.org/guide\) until success."
+        "\n2. Count the words.\n3. Loop forever.",
+    )
     (tmp_path / "quality.yaml").write_text(ENABLED, encoding="utf-8")
     private_state = tmp_path / "private-state"
     private_state.mkdir(mode=0o700)
@@ -1413,7 +1418,7 @@ def test_every_report_format_shows_the_lines_of_the_instructions(
     )
 
     assert result.exit_code == 0, result.output
-    first_line, all_lines = "SKILL.md:12", "2 occurrences (lines 12, 14)"
+    first_line, all_lines = "SKILL.md:13", "2 occurrences (lines 13, 15)"
     reports = {
         # The terminal wraps long lines, so compare without the whitespace.
         "terminal": "".join(result.output.split()),
@@ -1427,16 +1432,26 @@ def test_every_report_format_shows_the_lines_of_the_instructions(
     sarif = json.loads((tmp_path / "out" / "skillevaluator-quality.sarif.json").read_text(encoding="utf-8"))
     [reported] = [item for item in sarif["runs"][0]["results"] if item["message"]["text"].startswith(MESSAGE)]
     assert reported["message"]["text"].endswith(all_lines)
-    assert reported["locations"][0]["physicalLocation"]["region"]["startLine"] == 12
+    assert "[the guide](https://example.org/guide)" in reported["message"]["text"]
+    assert "&#91;the guide&#93;(https://example.org/guide)" in reported["message"]["markdown"]
+    assert reported["locations"][0]["physicalLocation"]["region"]["startLine"] == 13
     report = json.loads((tmp_path / "out" / "skillevaluator-quality.json").read_text(encoding="utf-8"))
     [finding] = [item for entry in report["results"] for item in entry["findings"] if MESSAGE in item["message"]]
-    assert finding["line_number"] == 12
-    assert [occurrence["line"] for occurrence in finding["metadata"]["occurrences"]] == [12, 14]
+    assert finding["line_number"] == 13
+    assert [occurrence["line"] for occurrence in finding["metadata"]["occurrences"]] == [13, 15]
 
 
 # ---------------------------------------------------------------------------
 # The Markdown prose reader
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u3000"])
+@pytest.mark.parametrize(("prefix", "continuation"), [("", ""), ("1. ", "   "), ("> ", "> ")])
+def test_markdown_prose_starts_at_first_line_kept_by_the_parser(space: str, prefix: str, continuation: str) -> None:
+    document = f"Intro\n\n{prefix}{space}\n{continuation}Retry until success.\n"
+
+    assert [(item.text, item.line) for item in markdown_prose(document)] == [("Intro", 1), ("Retry until success.", 4)]
 
 
 def test_markdown_prose_returns_paragraph_text_lines_and_list_items() -> None:

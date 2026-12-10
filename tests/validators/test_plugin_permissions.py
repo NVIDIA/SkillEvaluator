@@ -48,6 +48,16 @@ def test_config_walk_skips_prose_under_documentation_keys(prose: Any) -> None:
         ("PowerShell(cmd *)", "interpreter"),
         ("PowerShell(start-process *)", "interpreter"),
         ("PowerShell(npm.exe run *)", "interpreter"),
+        ("Bash(python3  *)", "interpreter"),
+        ("Bash(python3  -c *)", "interpreter"),
+        ("Bash(sh\t-c *)", "interpreter"),
+        ("Bash(npm  run:*)", "interpreter"),
+        ("Bash(npm\u00a0run)", None),
+        ("Bash(npm\nrun)", None),
+        ("Bash(python3  -m  pkg.mod *)", None),
+        ("PowerShell(pwsh  *)", "interpreter"),
+        ("PowerShell(pwsh.exe  -Command *)", "interpreter"),
+        ("PowerShell(npm.exe\trun *)", "interpreter"),
         ("PowerShell(Get-ChildItem *)", None),
         ("PowerShell(Start-Sleep *)", None),
         ("Bash(git status *)", None),
@@ -65,3 +75,9 @@ def test_allowed_tools_flag_flags_powershell_grant() -> None:
     [issue] = allowed_tools_flag_issues(["claude", "-p", "x", "--allowedTools", "PowerShell"])
     assert issue.severity == Severity.HIGH
     assert "PowerShell" in issue.message
+
+
+def test_allowed_tools_flag_flags_extra_whitespace_interpreter_grant() -> None:
+    [issue] = allowed_tools_flag_issues(["claude", "--allowedTools", "Bash(python3  -c *)"])
+    assert issue.severity == Severity.HIGH
+    assert issue.concept == "permission_allow_flag"

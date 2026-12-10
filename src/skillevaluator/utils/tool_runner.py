@@ -203,24 +203,24 @@ def _verified_windows_taskkill_path(system_directory: Path | None = None) -> Pat
 
 
 @contextmanager
-def _signals_raise_keyboard_interrupt() -> Any:
-    """Turn SIGTERM/SIGHUP into KeyboardInterrupt on main thread while a child runs."""
+def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False) -> Any:
+    """On main thread, turn default SIGTERM/SIGHUP into KeyboardInterrupt while a child runs."""
     names = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
     if threading.current_thread() is not threading.main_thread() or not names:
         yield
         return
-    raised = False
+    raised_signum: int | None = None
 
-    def _handler(_signum: int, _frame: object) -> None:
-        nonlocal raised
-        if not raised:
-            raised = True
+    def _handler(signum: int, _frame: object) -> None:
+        nonlocal raised_signum
+        if raised_signum is None:
+            raised_signum = signum
             raise KeyboardInterrupt
 
     previous: dict[int, Any] = {}
     for name in names:
         sig = getattr(signal, name)
-        if signal.getsignal(sig) is signal.SIG_IGN:
+        if signal.getsignal(sig) is not signal.SIG_DFL:
             continue
         previous[sig] = signal.signal(sig, _handler)
     try:
@@ -228,6 +228,8 @@ def _signals_raise_keyboard_interrupt() -> Any:
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+        if reraise_default and raised_signum is not None:
+            signal.raise_signal(raised_signum)
 
 
 def _close_stream_quietly(stream: Any) -> None:
@@ -266,11 +268,10 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
         except ProcessLookupError:
             pass
         except PermissionError:
-            if process.poll() is not None:
-                try:
-                    os.getpgid(process.pid)
-                except ProcessLookupError:
-                    return
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=0.1)
+            if process.returncode is not None:
+                return
             raise
         if process.poll() is None:
             process.kill()
@@ -330,7 +331,7 @@ def _run_subprocess(
         launch_kwargs["start_new_session"] = True
 
     with (
-        _signals_raise_keyboard_interrupt(),
+        _signals_raise_keyboard_interrupt(reraise_default=True),
         subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -345,7 +346,14 @@ def _run_subprocess(
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            _terminate_process_tree(process)
+            try:
+                _terminate_process_tree(process)
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "Failed to terminate timed-out scanner process tree for PID %s: %s",
+                    process.pid,
+                    cleanup_exc,
+                )
             drain_deadline = time.monotonic() + _PROCESS_REAP_TIMEOUT_SECONDS
             try:
                 drained_out, drained_err = process.communicate(timeout=max(0.0, drain_deadline - time.monotonic()))
@@ -365,7 +373,14 @@ def _run_subprocess(
                 exc.stderr = drained_err
             raise
         except BaseException:
-            _terminate_process_tree(process)
+            try:
+                _terminate_process_tree(process)
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "Failed to terminate interrupted scanner process tree for PID %s: %s",
+                    process.pid,
+                    cleanup_exc,
+                )
             if process.poll() is None:
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)

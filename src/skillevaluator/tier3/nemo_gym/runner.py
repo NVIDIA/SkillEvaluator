@@ -60,6 +60,7 @@ from skillevaluator.tier3.nemo_gym.results import (
     write_job_from_rollouts,
     write_task_case_ids,
 )
+from skillevaluator.utils.tool_runner import _signals_raise_keyboard_interrupt
 
 __all__ = ["MODEL_API_KEY_ENV", "MODEL_URL_ENV", "RUN_TIMEOUT_ENV"]
 
@@ -455,31 +456,6 @@ class GymCleanupError(RuntimeError):
 
 
 _GYM_EARLIER_RUN_NOT_STOPPED = "an earlier NeMo Gym run could not be confirmed stopped"
-
-
-@contextlib.contextmanager
-def _signals_raise_keyboard_interrupt() -> Any:
-    """While Gym runs, turn SIGTERM/SIGHUP into one KeyboardInterrupt so Gym's cleanup still runs."""
-    import threading
-
-    names = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
-    if threading.current_thread() is not threading.main_thread() or not names:
-        yield
-        return
-    raised = False
-
-    def _handler(_signum: int, _frame: object) -> None:
-        nonlocal raised
-        if not raised:
-            raised = True
-            raise KeyboardInterrupt
-
-    previous = {name: signal.signal(getattr(signal, name), _handler) for name in names}
-    try:
-        yield
-    finally:
-        for name, handler in previous.items():
-            signal.signal(getattr(signal, name), handler)
 
 
 @contextlib.contextmanager

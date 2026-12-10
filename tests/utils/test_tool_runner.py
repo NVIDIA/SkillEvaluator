@@ -478,6 +478,7 @@ class TestExternalTool:
             child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
             parent.send_signal(signal.SIGTERM)
             parent.wait(timeout=5)
+            assert parent.returncode == -signal.SIGTERM
             assert self._wait_until_dead(scanner_pid)
             assert self._wait_until_dead(child_pid)
         finally:
@@ -491,6 +492,159 @@ class TestExternalTool:
                         pid = int(pf.read_text(encoding="utf-8").strip())
                         if self._pid_is_alive(pid):
                             os.kill(pid, signal.SIGKILL)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM handling")
+    def test_sigterm_preserves_caller_installed_signal_handler(self, monkeypatch: pytest.MonkeyPatch):
+        """A caller-installed SIGTERM handler must still run while ExternalTool.run waits."""
+        import signal
+        import threading
+
+        monkeypatch.setenv("SKILLEVALUATOR_TEST_PYTHON", sys.executable)
+        received: list[int] = []
+        previous = signal.signal(signal.SIGTERM, lambda signum, _frame: received.append(signum))
+        timer = threading.Timer(0.15, lambda: os.kill(os.getpid(), signal.SIGTERM))
+        try:
+            timer.start()
+            tool = ExternalTool("Python", "python", override_env="SKILLEVALUATOR_TEST_PYTHON")
+            result = tool.run(["-I", "-c", "import time; time.sleep(0.5); print('done')"], log_command=False, timeout=5)
+            assert result.success is True
+            assert result.stdout.strip() == "done"
+            assert received == [signal.SIGTERM]
+        finally:
+            timer.cancel()
+            signal.signal(signal.SIGTERM, previous)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX os.killpg PermissionError recovery")
+    def test_killpg_permission_error_preserves_timeout_and_keyboard_interrupt(self, monkeypatch: pytest.MonkeyPatch):
+        """A cleanup PermissionError from os.killpg must not replace TimeoutExpired or KeyboardInterrupt."""
+        import signal
+        import threading
+
+        monkeypatch.setenv("SKILLEVALUATOR_TEST_PYTHON", sys.executable)
+        real_killpg = os.killpg
+        fail_next = True
+
+        def flaky_killpg(pgid: int, sig: int) -> None:
+            nonlocal fail_next
+            if fail_next:
+                fail_next = False
+                raise PermissionError(1, "Operation not permitted")
+            real_killpg(pgid, sig)
+
+        monkeypatch.setattr(tool_runner.os, "killpg", flaky_killpg)
+        tool = ExternalTool("Python", "python", override_env="SKILLEVALUATOR_TEST_PYTHON")
+        timed_out = tool.run(["-I", "-c", "import time; time.sleep(10)"], log_command=False, timeout=1)
+        assert timed_out.success is False
+        assert "timed out after 1 seconds" in (timed_out.error_message or "")
+
+        fail_next = True
+        timer = threading.Timer(0.15, lambda: os.kill(os.getpid(), signal.SIGINT))
+        timer.start()
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                tool_runner._run_subprocess(
+                    [sys.executable, "-I", "-c", "import time; time.sleep(10)"],
+                    timeout=10,
+                )
+        finally:
+            timer.cancel()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX catalog worker SIGTERM cleanup")
+    def test_catalog_workers_exit_on_sigterm_without_stray_scanners(self, tmp_path: Path):
+        """SIGTERM to a multi-worker catalog run must terminate all workers and active scanners."""
+        import os
+        import signal
+        import subprocess
+        import time
+        from contextlib import suppress
+
+        catalog = tmp_path / "catalog"
+        for i in range(4):
+            skill_dir = catalog / f"skill-{i}"
+            scripts_dir = skill_dir / "scripts"
+            scripts_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: skill-{i}\ndescription: Minimal skill {i} for worker signal test.\n---\n\n# Skill {i}\n",
+                encoding="utf-8",
+            )
+            (scripts_dir / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+        pids_dir = tmp_path / "bandit_pids"
+        pids_dir.mkdir()
+        fake_bandit = tmp_path / "fake_bandit"
+        fake_bandit.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, pathlib, sys, time\n"
+            "if '--version' in sys.argv:\n"
+            "    print('bandit 1.9.4')\n"
+            "    sys.exit(0)\n"
+            f"pids_dir = pathlib.Path({str(pids_dir)!r})\n"
+            "(pids_dir / f'{os.getpid()}.{os.getppid()}').write_text('started', encoding='utf-8')\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        fake_bandit.chmod(0o755)
+
+        out_dir = tmp_path / "reports"
+        env = {
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+            "SKILLEVALUATOR_BANDIT_PATH": str(fake_bandit),
+        }
+        parent = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "skillevaluator.cli",
+                "validate",
+                str(catalog),
+                "--workers",
+                "2",
+                "--tiers",
+                "1",
+                "--no-llm",
+                "--checks",
+                "code-risk",
+                "--output-dir",
+                str(out_dir),
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        recorded_pids: set[int] = set()
+        try:
+            deadline = time.monotonic() + 15.0
+            while len(list(pids_dir.iterdir())) < 2:
+                assert time.monotonic() < deadline, "catalog workers did not start slow bandit scanners in time"
+                assert parent.poll() is None, f"parent exited early with {parent.returncode}"
+                time.sleep(0.05)
+
+            for entry in pids_dir.iterdir():
+                pid_s, ppid_s = entry.name.split(".")
+                recorded_pids.add(int(pid_s))
+                recorded_pids.add(int(ppid_s))
+
+            os.killpg(parent.pid, signal.SIGTERM)
+            parent.wait(timeout=10)
+            assert parent.returncode == -signal.SIGTERM
+
+            time.sleep(0.3)
+            for entry in pids_dir.iterdir():
+                pid_s, ppid_s = entry.name.split(".")
+                recorded_pids.add(int(pid_s))
+                recorded_pids.add(int(ppid_s))
+            assert len(recorded_pids) <= 4, f"stray worker started additional scanner after SIGTERM: {recorded_pids}"
+            for pid in recorded_pids:
+                assert self._wait_until_dead(pid, timeout=3.0), f"process {pid} survived SIGTERM"
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(parent.pid, signal.SIGKILL)
+            for pid in recorded_pids:
+                with suppress(ProcessLookupError):
+                    if self._pid_is_alive(pid):
+                        os.kill(pid, signal.SIGKILL)
 
     @pytest.mark.skipif(os.name != "nt", reason="Windows pipe reader cleanup")
     def test_windows_timeout_pipe_cleanup_stays_bounded(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -810,14 +964,17 @@ class TestAutomaticSkillSpectorVersion:
         assert marker.exists()
 
     def test_fresh_module_import_does_not_launch_scanner(self, scanner_bin, monkeypatch):
-        self._scanner(scanner_bin, "SkillSpector v2.13.7")
+        scanner = self._scanner(scanner_bin, "SkillSpector v2.13.7")
+        marker = scanner_bin / "import_launched"
+        scanner.write_text(scanner.read_text().replace("#!/bin/sh\n", f"#!/bin/sh\n: > '{marker}'\n"))
         calls = []
+        real_popen = tool_runner.subprocess.Popen
 
-        def run(argv, **kwargs):
+        def popen(argv, *args, **kwargs):
             calls.append(argv)
-            return CompletedProcess(argv, 0, "SkillSpector v2.13.7", "")
+            return real_popen(argv, *args, **kwargs)
 
-        monkeypatch.setattr(tool_runner.subprocess, "run", run)
+        monkeypatch.setattr(tool_runner.subprocess, "Popen", popen)
         name = "skillevaluator.utils._tool_runner_import_test"
         spec = importlib.util.spec_from_file_location(name, tool_runner.__file__)
         module = importlib.util.module_from_spec(spec)
@@ -827,6 +984,7 @@ class TestAutomaticSkillSpectorVersion:
 
         assert module.Tools.skillspector.path == str(scanner_bin / "skillspector")
         assert calls == []
+        assert not marker.exists()
 
     def test_lazy_probe_uses_sanitized_environment_and_caller_timeout(self, scanner_bin, monkeypatch):
         self._scanner(scanner_bin, "SkillSpector v2.13.7")

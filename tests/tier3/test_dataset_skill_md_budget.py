@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import click
 import pytest
@@ -73,28 +72,7 @@ def _unset_budget(monkeypatch):
 
 @pytest.fixture
 def llm_prompts(monkeypatch) -> list[str]:
-    """Stub the provider and capture every generation prompt it is sent."""
-    prompts: list[str] = []
-
-    class FakeLLMClient:
-        def __init__(self, **_kwargs):
-            pass
-
-        def completions(self, _system_prompt: str, user_prompt: str, **_kwargs) -> str:
-            prompts.append(user_prompt)
-            return _reply(user_prompt)
-
-    monkeypatch.setattr(
-        "skillevaluator.provider_config.resolve_llm_provider",
-        lambda: SimpleNamespace(provider="test", model="test-model"),
-    )
-    monkeypatch.setattr("skillevaluator.inference.client.LLMClient", FakeLLMClient)
-    return prompts
-
-
-@pytest.fixture
-def autopilot_prompts(monkeypatch) -> list[str]:
-    """Configure a provider for autopilot and capture the prompts instead of sending them."""
+    """Configure a test provider and capture prompts at the completion boundary."""
     prompts: list[str] = []
 
     def completions(_self, _system_prompt: str, user_prompt: str, **_kwargs) -> str:
@@ -271,19 +249,16 @@ def test_notice_helper_leaves_an_unreadable_skill_md_to_generation(tmp_path):
 
 @pytest.mark.parametrize("mode", ["no-llm", "provider-not-configured"])
 def test_template_generation_has_no_notice_or_record(tmp_path, monkeypatch, capsys, mode):
-    from skillevaluator.provider_config import ProviderConfigurationError
-
-    def provider_unavailable():
-        raise ProviderConfigurationError("no provider")
-
-    monkeypatch.setattr("skillevaluator.provider_config.resolve_llm_provider", provider_unavailable)
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "nv_build")
+    monkeypatch.setenv("NVIDIA_API_KEY", "")
     skill, _content = _write_skill(tmp_path, 18_240)
     argv = [str(skill), "--grounding", "skill", "--dry-run"]
 
     result = generate_dataset.main([*argv, "--no-llm"] if mode == "no-llm" else argv)
 
     assert _notice_lines(capsys.readouterr().out) == []
-    assert result.dataset["generation"]["mode"] in {"template_requested", "template_fallback"}
+    expected_mode = "template_requested" if mode == "no-llm" else "template_fallback"
+    assert result.dataset["generation"]["mode"] == expected_mode
     assert "skill_md_truncated" not in result.dataset["generation"]
 
 
@@ -330,7 +305,7 @@ def test_one_case_generator_stays_quiet_and_records_the_cut(tmp_path, llm_prompt
     assert generation["skill_md_truncated"] == {"chars_used": 4000, "chars_total": 18_240}
 
 
-def test_autopilot_reports_the_cut_on_stderr(tmp_path, autopilot_prompts):
+def test_autopilot_reports_the_cut_on_stderr(tmp_path, llm_prompts):
     skill, content = _write_skill(tmp_path, 18_240)
 
     result = _run_autopilot(skill)
@@ -341,12 +316,12 @@ def test_autopilot_reports_the_cut_on_stderr(tmp_path, autopilot_prompts):
         "Autopilot: Generation uses the first 4,000 of 18,240 characters of SKILL.md; "
         f"set {BUDGET_ENV} to change the limit."
     ]
-    assert _skill_md_section(autopilot_prompts[-1]) == content[:4000]
+    assert _skill_md_section(llm_prompts[-1]) == content[:4000]
     generation = json.loads((skill / "evals" / "evals.json").read_text(encoding="utf-8"))["generation"]
     assert generation["skill_md_truncated"] == {"chars_used": 4000, "chars_total": 18_240}
 
 
-def test_quiet_autopilot_keeps_the_record_without_output(tmp_path, autopilot_prompts):
+def test_quiet_autopilot_keeps_the_record_without_output(tmp_path, llm_prompts):
     skill, _content = _write_skill(tmp_path, 18_240)
 
     result = _run_autopilot(skill, quiet=True)
@@ -358,7 +333,7 @@ def test_quiet_autopilot_keeps_the_record_without_output(tmp_path, autopilot_pro
 
 
 @pytest.mark.parametrize("provider_configured", [True, False], ids=["fits-llm-prompt", "template-without-provider"])
-def test_autopilot_has_no_notice_when_nothing_is_cut(tmp_path, monkeypatch, autopilot_prompts, provider_configured):
+def test_autopilot_has_no_notice_when_nothing_is_cut(tmp_path, monkeypatch, llm_prompts, provider_configured):
     monkeypatch.setenv(BUDGET_ENV, "20000")
     if not provider_configured:
         monkeypatch.delenv("SKILL_EVAL_LLM_PROVIDER")
@@ -374,13 +349,13 @@ def test_autopilot_has_no_notice_when_nothing_is_cut(tmp_path, monkeypatch, auto
     generation = json.loads((skill / "evals" / "evals.json").read_text(encoding="utf-8"))["generation"]
     assert "skill_md_truncated" not in generation
     if provider_configured:
-        assert _skill_md_section(autopilot_prompts[-1]) == content
+        assert _skill_md_section(llm_prompts[-1]) == content
     else:
-        assert autopilot_prompts == []
+        assert llm_prompts == []
         assert generation["mode"] == "template_fallback"
 
 
-def test_autopilot_rejects_an_unusable_budget_instead_of_falling_back(tmp_path, monkeypatch, autopilot_prompts):
+def test_autopilot_rejects_an_unusable_budget_instead_of_falling_back(tmp_path, monkeypatch, llm_prompts):
     skill, _content = _write_skill(tmp_path, 18_240)
     monkeypatch.setenv(BUDGET_ENV, "4k")
 
@@ -390,5 +365,5 @@ def test_autopilot_rejects_an_unusable_budget_instead_of_falling_back(tmp_path, 
     assert f"{BUDGET_ENV} must be a whole number of characters from 1 to 1000000" in result.stderr
     assert "generating one case" not in result.output
     assert "falling back" not in result.output.lower()
-    assert autopilot_prompts == []
+    assert llm_prompts == []
     assert not (skill / "evals").exists()

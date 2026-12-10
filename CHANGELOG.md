@@ -175,6 +175,19 @@ All notable changes to SkillEvaluator are documented in this file.
   required goal or security check fails. It previously named only the Overall
   threshold, so attempts above it that missed their goal looked miscounted.
 
+- A Tier 1 check of several skills in one run, such as `validate` on an
+  installed-skill collection under `.claude/skills`, that stops at a CRITICAL
+  finding without `--continue-on-failure` now names the skills it did not
+  check in an error, the first five and then a count. `validate` suggests
+  `--continue-on-failure`, and when that check fails, its default console
+  names those skills on an `unchecked` row of the Tier 1 box. The stop
+  records `catalog traversal` in `incomplete_scans`, as for `security-scan`
+  and `pii-scan`, so a `--policy` that lowers that finding no longer lets the
+  run pass with those skills unchecked.
+- The default `validate` console wraps the long rows of its tier boxes, such as
+  `what to fix` items and their actions, by terminal cells instead of by
+  characters, so text in wide characters, such as Chinese or Japanese, stays
+  in the value column instead of running under the row labels.
 - The skill schema check runs the checks that do not need the parsed
   frontmatter, such as the body heading and folder structure, when a `--policy`
   lowers its frontmatter findings to a severity that does not block. Before,

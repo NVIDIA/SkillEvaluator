@@ -170,6 +170,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Terminate the entire scanner process group or Windows process tree when
+  `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
+  `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
+  running or hanging Windows pipe cleanup past the drain timeout.
 - The skill schema check runs the checks that do not need the parsed
   frontmatter, such as the body heading and folder structure, when a `--policy`
   lowers its frontmatter findings to a severity that does not block. Before,

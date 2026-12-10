@@ -216,6 +216,10 @@ from skillevaluator.tier3_environments import (
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.redaction import is_sensitive_key, redact_sensitive_text
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+from skillevaluator.utils.tool_runner import (
+    _verified_windows_taskkill_path as _resolve_verified_windows_taskkill_path,
+)
+from skillevaluator.utils.tool_runner import _windows_system_directory
 
 logger = logging.getLogger(__name__)
 _MAX_REPO_CONTEXT_METADATA_BYTES = 16 * 1024 * 1024
@@ -3965,61 +3969,9 @@ def _signal_harbor_process_group(process: subprocess.Popen[bytes], value: signal
         raise
 
 
-def _windows_system_directory() -> Path:
-    """Return the Windows system directory without consulting ambient environment."""
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    get_system_directory = kernel32.GetSystemDirectoryW
-    get_system_directory.argtypes = [wintypes.LPWSTR, wintypes.UINT]
-    get_system_directory.restype = wintypes.UINT
-    buffer = ctypes.create_unicode_buffer(32768)
-    length = get_system_directory(buffer, len(buffer))
-    if length == 0:
-        raise ctypes.WinError(ctypes.get_last_error())
-    if length >= len(buffer):
-        raise OSError("Windows system directory path exceeded the supported length")
-    system_directory = Path(buffer.value)
-    if not system_directory.is_absolute():
-        raise OSError("Windows system directory was not absolute")
-    return system_directory
-
-
 def _verified_windows_taskkill_path() -> Path:
     """Resolve a regular, non-reparse taskkill executable inside System32."""
-    system_directory = _windows_system_directory()
-    if not system_directory.is_absolute():
-        raise OSError("Windows system directory was not absolute")
-    candidate = system_directory / "taskkill.exe"
-    try:
-        system_metadata = system_directory.lstat()
-        candidate_metadata = candidate.lstat()
-        resolved_system_directory = system_directory.resolve(strict=True)
-        resolved_candidate = candidate.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise OSError("Windows taskkill executable could not be verified") from exc
-
-    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-
-    def is_reparse_point(metadata: os.stat_result) -> bool:
-        return bool(getattr(metadata, "st_file_attributes", 0) & reparse_attribute)
-
-    if (
-        not stat.S_ISDIR(system_metadata.st_mode)
-        or stat.S_ISLNK(system_metadata.st_mode)
-        or is_reparse_point(system_metadata)
-    ):
-        raise OSError("Windows system directory could not be verified")
-    if (
-        not stat.S_ISREG(candidate_metadata.st_mode)
-        or stat.S_ISLNK(candidate_metadata.st_mode)
-        or is_reparse_point(candidate_metadata)
-    ):
-        raise OSError("Windows taskkill executable could not be verified")
-    if resolved_candidate.parent != resolved_system_directory:
-        raise OSError("Windows taskkill executable escaped the system directory")
-    return resolved_candidate
+    return _resolve_verified_windows_taskkill_path(system_directory=_windows_system_directory())
 
 
 def _wait_for_harbor_leader(

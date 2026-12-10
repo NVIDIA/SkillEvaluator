@@ -18,9 +18,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -138,9 +139,9 @@ def _captured_text(value: str | bytes | None) -> str:
     return value
 
 
-_STDLIB_SUBPROCESS_RUN = subprocess.run
 _PROCESS_TREE_KILL_TIMEOUT_SECONDS = 10
 _PROCESS_REAP_TIMEOUT_SECONDS = 5
+_PIPE_CLOSE_GRACE_SECONDS = 0.25
 
 
 def _windows_system_directory() -> Path:
@@ -164,9 +165,12 @@ def _windows_system_directory() -> Path:
     return system_directory
 
 
-def _verified_windows_taskkill_path() -> Path:
+def _verified_windows_taskkill_path(system_directory: Path | None = None) -> Path:
     """Resolve a regular, non-reparse taskkill executable inside System32."""
-    system_directory = _windows_system_directory()
+    if system_directory is None:
+        system_directory = _windows_system_directory()
+    if not system_directory.is_absolute():
+        raise OSError("Windows system directory was not absolute")
     candidate = system_directory / "taskkill.exe"
     try:
         system_metadata = system_directory.lstat()
@@ -198,11 +202,65 @@ def _verified_windows_taskkill_path() -> Path:
     return resolved_candidate
 
 
+@contextmanager
+def _signals_raise_keyboard_interrupt() -> Any:
+    """Turn SIGTERM/SIGHUP into KeyboardInterrupt on main thread while a child runs."""
+    names = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    if threading.current_thread() is not threading.main_thread() or not names:
+        yield
+        return
+    raised = False
+
+    def _handler(_signum: int, _frame: object) -> None:
+        nonlocal raised
+        if not raised:
+            raised = True
+            raise KeyboardInterrupt
+
+    previous: dict[int, Any] = {}
+    for name in names:
+        sig = getattr(signal, name)
+        if signal.getsignal(sig) is signal.SIG_IGN:
+            continue
+        previous[sig] = signal.signal(sig, _handler)
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _close_stream_quietly(stream: Any) -> None:
+    with suppress(OSError, ValueError):
+        stream.close()
+
+
+def _close_process_pipes_bounded(process: subprocess.Popen[str], *, timeout: float) -> None:
+    """Detach and close active pipes without waiting past the timeout on Windows readers."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    for attr in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, attr, None)
+        if stream is None:
+            continue
+        setattr(process, attr, None)
+        if os.name != "nt":
+            _close_stream_quietly(stream)
+            continue
+        closer = threading.Thread(target=_close_stream_quietly, args=(stream,), daemon=True)
+        closer.start()
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            closer.join(timeout=remaining)
+
+
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
-    """Stop the child process and any descendants it spawned."""
+    """Stop the child process and any descendants it spawned while un-reaped."""
+    if process.returncode is not None:
+        return
+
     if os.name == "posix":
-        # Wait/kill the entire process group led by the child, including cases
-        # where the direct child exited while grandchildren remain alive.
+        # Signal the entire process group led by the child while its PID is still
+        # un-reaped, covering cases where the direct child exited but grandchildren remain.
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -229,7 +287,18 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
                 stderr=subprocess.DEVNULL,
             )
             taskkill.wait(timeout=_PROCESS_TREE_KILL_TIMEOUT_SECONDS)
-        except (OSError, subprocess.SubprocessError):
+            if taskkill.returncode != 0:
+                logger.warning(
+                    "Windows taskkill exited with status %s for PID %s; falling back to direct child termination",
+                    taskkill.returncode,
+                    process.pid,
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning(
+                "Windows taskkill failed for PID %s (%s); falling back to direct child termination",
+                process.pid,
+                exc,
+            )
             if taskkill is not None and taskkill.poll() is None:
                 taskkill.kill()
                 with suppress(OSError, subprocess.SubprocessError):
@@ -246,45 +315,49 @@ def _run_subprocess(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``cmd`` in its own process group/tree so timeouts terminate descendants."""
-    if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
-        return subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-            cwd=cwd,
-            env=env,
-            check=False,
-        )
+    """Run ``cmd`` and clean up its process tree on timeouts or termination signals.
 
+    On POSIX, runs the child in its own session (``start_new_session=True``)
+    and converts ``SIGTERM``/``SIGHUP`` on the main thread into
+    ``KeyboardInterrupt`` so the scanner process group is cleaned up. ``SIGQUIT``
+    (Ctrl-\\) and descendants that leave the process group (``setsid``,
+    ``setpgid``, double-fork) or detached/orphaned descendants on Windows are
+    not stopped; if any surviving process keeps ``stdout``/``stderr`` open,
+    cleanup stops waiting after ``_PROCESS_REAP_TIMEOUT_SECONDS``.
+    """
     launch_kwargs: dict[str, Any] = {}
     if os.name == "posix":
         launch_kwargs["start_new_session"] = True
-    elif os.name == "nt":
-        launch_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
-    with subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
-        cwd=cwd,
-        env=env,
-        **launch_kwargs,
-    ) as process:
+    with (
+        _signals_raise_keyboard_interrupt(),
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            cwd=cwd,
+            env=env,
+            **launch_kwargs,
+        ) as process,
+    ):
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_tree(process)
+            drain_deadline = time.monotonic() + _PROCESS_REAP_TIMEOUT_SECONDS
             try:
-                drained_out, drained_err = process.communicate(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+                drained_out, drained_err = process.communicate(timeout=max(0.0, drain_deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                _terminate_process_tree(process)
-                with suppress(subprocess.TimeoutExpired):
-                    process.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+                if process.poll() is None:
+                    process.kill()
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(timeout=max(0.05, drain_deadline - time.monotonic()))
+                _close_process_pipes_bounded(
+                    process,
+                    timeout=min(_PIPE_CLOSE_GRACE_SECONDS, max(0.05, drain_deadline - time.monotonic())),
+                )
                 drained_out, drained_err = None, None
             if drained_out is not None:
                 exc.stdout = drained_out
@@ -293,6 +366,10 @@ def _run_subprocess(
             raise
         except BaseException:
             _terminate_process_tree(process)
+            if process.poll() is None:
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+            _close_process_pipes_bounded(process, timeout=_PIPE_CLOSE_GRACE_SECONDS)
             raise
 
     return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)

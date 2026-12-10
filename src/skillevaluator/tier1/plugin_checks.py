@@ -31,6 +31,7 @@ from skillevaluator.validators.claude_plugin_validate import (
     skillevaluator_manifest_verdict,
 )
 from skillevaluator.validators.endpoint_resolution import EndpointChecker
+from skillevaluator.validators.policy import ValidationPolicy, fails_under_policy
 from skillevaluator.validators.private_plugin_schema import VALIDATOR_NAME, validate_inventory_schema
 
 TREE_CHECKS = frozenset({"security", "pii", "secrets", "code-integrity", "hygiene", "unicode", "license"})
@@ -271,11 +272,16 @@ def run_plugin_validation(
     skill_checks_factory: Callable | None = None,
     whole_tree_checks: frozenset[str] = frozenset(),
     fail_fast: bool = False,
+    policy: ValidationPolicy | None = None,
     on_check: Callable[[str], None] | None = None,
     on_check_plan: Callable[[int], None] | None = None,
     on_check_complete: Callable[[str, ValidationResult], None] | None = None,
 ) -> list[ValidationResult]:
-    """Assemble a plugin run with optional whole-tree scanners supplied by the caller."""
+    """Assemble a plugin run with optional whole-tree scanners supplied by the caller.
+
+    With *fail_fast*, the run stops after the first result that still fails once
+    *policy* sets its final severities.
+    """
     options = options or PrivatePluginChecks()
     unknown = options.checks - (TREE_CHECKS | SKILL_CHECKS)
     if unknown:
@@ -328,7 +334,10 @@ def run_plugin_validation(
         schema.metadata["plugin"]["component_inventory"] = inventory.component_inventory()
         return results
 
-    if fail_fast and not schema.passed:
+    def stops(result: ValidationResult) -> bool:
+        return fail_fast and fails_under_policy(result, policy)
+
+    if stops(schema):
         return finish()
     source_files = inventory.source_files
     source_complete = inventory.tree_complete
@@ -366,7 +375,7 @@ def run_plugin_validation(
                             results.append(result)
                             if on_check_complete is not None:
                                 on_check_complete(key, result)
-                            if fail_fast and not result.passed:
+                            if stops(result):
                                 return finish()
                             continue
                         if runner is None:
@@ -389,7 +398,7 @@ def run_plugin_validation(
                             results.append(result)
                             if on_check_complete is not None:
                                 on_check_complete(key, result)
-                            if fail_fast and not result.passed:
+                            if stops(result):
                                 return finish()
                     # Every audited client skill receives its own quality/lint/
                     # version/schema checks; root-owned files are scanned once above.
@@ -421,7 +430,7 @@ def run_plugin_validation(
                             results.append(result)
                             if on_check_complete is not None:
                                 on_check_complete(key, result)
-                            if fail_fast and not result.passed:
+                            if stops(result):
                                 return finish()
                     snapshot_result.metadata.update(
                         source_files=len(source_files),
@@ -449,7 +458,7 @@ def run_plugin_validation(
                 )
                 snapshot_result.mark_scan_incomplete("plugin-source-tree")
                 results.append(snapshot_result)
-        if fail_fast and not snapshot_result.passed:
+        if stops(snapshot_result):
             return finish()
     declarations = inventory.all_mcp_declarations()
     if options.audit_dependencies:
@@ -475,7 +484,7 @@ def run_plugin_validation(
         results.append(audit)
         if on_check_complete is not None:
             on_check_complete("dependency", audit)
-        if fail_fast and not audit.passed:
+        if stops(audit):
             return finish()
     if options.resolve_endpoints:
         if on_check is not None:
@@ -496,7 +505,7 @@ def run_plugin_validation(
         results.append(result)
         if on_check_complete is not None:
             on_check_complete("endpoint-resolution", result)
-        if fail_fast and not result.passed:
+        if stops(result):
             return finish()
     if options.claude_validate:
         if on_check is not None:

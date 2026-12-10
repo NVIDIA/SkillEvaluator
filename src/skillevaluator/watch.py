@@ -26,7 +26,9 @@ DEFAULT_INTERVAL_SECONDS = 0.5
 # overflowing time.sleep() after the first scan.
 MAX_INTERVAL_SECONDS = 3600.0
 
-FileStamp = tuple[int, int]
+# A regular file is stamped with its mtime and size. A link is stamped with
+# its target text, read without following it.
+FileStamp = tuple[int, int] | str
 # The watch loop keys file stamps by path string: hashing a ``Path`` per file
 # on every poll costs more than listing the folders.
 Stamps = dict[str, FileStamp]
@@ -234,8 +236,9 @@ def resolve_watch_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | 
                 return [], f"not inside a skill: {path}"
             path = skill_dir
         elif path.is_dir() and is_link_or_reparse(path):
-            # The scan skips links it finds inside the tree, but a folder the
-            # user named is followed once here, like a file argument.
+            # The scan stamps links it finds inside the tree without following
+            # them, but a folder the user named is followed once here, like a
+            # file argument.
             path = path.resolve()
         if path not in coerced:
             coerced.append(path)
@@ -299,10 +302,14 @@ def _scan_directory(
     once it owns a regular file, the same file-driven discovery
     ``collect_skill_roots`` performs. Every entered folder of a reported
     root is stamped with ``FOLDER_STAMP``, so creating or removing an empty
-    folder is a change.
+    folder is a change. Every link entry of a reported root (a file or
+    folder symlink, a junction, a reparse point) is stamped with its target
+    text and never followed: the checks do follow it, so adding, removing,
+    or retargeting a link is a change, while edits behind it are not seen.
     """
     stack: list[tuple[Path, Path | None]] = [(watch.resolve(), None)]
     visited: list[tuple[Path, Path]] = []
+    links: list[tuple[Path, str]] = []
     while stack:
         folder, inherited = stack.pop()
         try:
@@ -315,16 +322,24 @@ def _scan_directory(
         subfolders: list[str] = []
         for entry in entries:
             try:
-                if entry.is_dir(follow_symlinks=False):
-                    if entry.name not in SCAN_EXCLUDED_DIRS and not _entry_is_link(entry):
+                if entry.is_dir(follow_symlinks=False) and not _entry_is_link(entry):
+                    if entry.name not in SCAN_EXCLUDED_DIRS:
                         subfolders.append(entry.name)
                     continue
-                if root is None or entry.is_symlink():
+                if root is None:
+                    continue
+                if entry.is_symlink() or entry.is_junction():
+                    if entry.name not in SCAN_EXCLUDED_DIRS:
+                        links.append((root, entry.path))
                     continue
                 metadata = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
-            if not stat.S_ISREG(metadata.st_mode) or _is_reparse(metadata):
+            if _is_reparse(metadata):
+                if entry.name not in SCAN_EXCLUDED_DIRS:
+                    links.append((root, entry.path))
+                continue
+            if not stat.S_ISREG(metadata.st_mode):
                 continue
             if root not in seen:
                 seen.add(root)
@@ -340,6 +355,19 @@ def _scan_directory(
     for root, folder in visited:
         if root in seen:
             groups[root][str(folder)] = FOLDER_STAMP
+    for root, link in links:
+        if root in seen:
+            groups[root][link] = _link_stamp(link)
+
+
+def _link_stamp(link: str) -> str:
+    """Return the target text of *link* without following it."""
+    try:
+        return "link:" + str(Path(link).readlink())
+    except (OSError, ValueError):
+        # A reparse point that is not a link has no readable target; its
+        # presence still counts.
+        return "link:"
 
 
 def _entry_is_file(entry: os.DirEntry[str]) -> bool:

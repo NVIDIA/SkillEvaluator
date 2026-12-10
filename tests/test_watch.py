@@ -237,6 +237,76 @@ def test_creating_or_removing_an_empty_folder_reruns_the_skill(tmp_path: Path, m
     assert rerun == [(2, "alpha")] * len(CHECKS) + [(4, "alpha")] * len(CHECKS)
 
 
+def test_adding_retargeting_or_removing_a_link_reruns_the_skill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The quality check follows a linked ``scripts/`` folder, so a link that
+    # appears, points elsewhere, or goes away can change its verdict. Edits
+    # behind the link are not watched, since the link is never followed.
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    _write_skill(parent, "beta")
+    shared = tmp_path / "shared"
+    first = shared / "scripts"
+    second = shared / "other"
+    for target in (first, second):
+        target.mkdir(parents=True)
+        (target / "run.py").write_text("print('hi')\n", encoding="utf-8")
+    link = alpha / "scripts"
+    try:
+        (tmp_path / "probe").symlink_to(first, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    runs: list[tuple[int, str]] = []
+    phase = {"n": 0}
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        runs.append((phase["n"], root.name))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        # Churn behind the link on every poll must not start or delay a run.
+        _append(first / "run.py", "\n# changed\n")
+        if phase["n"] == 1:
+            link.symlink_to(first, target_is_directory=True)
+        elif phase["n"] == 3:
+            link.unlink()
+            link.symlink_to(second, target_is_directory=True)
+        elif phase["n"] == 5:
+            link.unlink()
+
+    code = watch_loop([parent], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=7)
+
+    assert code == 0
+    rerun = runs[len(CHECKS) * 2 :]
+    assert rerun == [(2, "alpha")] * len(CHECKS) + [(4, "alpha")] * len(CHECKS) + [(6, "alpha")] * len(CHECKS)
+
+
+def test_a_link_inside_a_skill_is_stamped_with_its_target_without_following_it(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path / "skills", "alpha")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "run.py").write_text("print('hi')\n", encoding="utf-8")
+    try:
+        (skill / "scripts").symlink_to(shared, target_is_directory=True)
+        (skill / "notes.md").symlink_to(shared / "run.py")
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    roots, groups = watch_module._scan([tmp_path / "skills"])
+
+    root = skill.resolve()
+    assert roots == [root]
+    assert groups[root][str(root / "scripts")] == "link:" + str(shared)
+    assert groups[root][str(root / "notes.md")] == "link:" + str(shared / "run.py")
+    assert str(root / "scripts" / "run.py") not in groups[root]
+
+
 def test_folder_visited_before_the_first_file_of_its_skill_is_stamped(tmp_path: Path) -> None:
     # With a linked manifest the skill folder holds no regular file, so the
     # root is first reported from ``scripts/run.py``; ``assets/`` sorts before

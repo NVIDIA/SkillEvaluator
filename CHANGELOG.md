@@ -8,9 +8,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
   script-lint checks when skill files change. It polls mtimes and sizes (no
-  extra dependency), skips the same excluded directories, symlinks, and
-  reparse points as the pre-commit hook, and checks only the skill folders
-  that changed. `--interval` (default 0.5 seconds, up to 3600) debounces a burst of saves
+  extra dependency), skips the same excluded directories as the pre-commit
+  hook, and checks only the skill folders that changed. It does not follow a
+  symlink, junction, or reparse point inside a skill, but adding, removing, or
+  retargeting one reruns that skill. `--interval` (default 0.5 seconds, up to 3600) debounces a burst of saves
   into one run, separately for each skill, so a skill that keeps changing does
   not hold back a settled edit in another. A skill that loses its `SKILL.md`
   or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.

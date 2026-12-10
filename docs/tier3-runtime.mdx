@@ -200,7 +200,10 @@ using Harbor 0.27:
   `tier3 evaluate` fail the prerequisite check until you reinstall the extra.
 - Codex runs GPT-5 and GPT-6 models with `reasoning_effort=high`, the effort
   Harbor 0.22 used by default, so results stay comparable across Harbor
-  upgrades. Other models can reject `high`, so they run at Codex's default.
+  upgrades. The choice is made from the model name, or from
+  `SKILL_EVAL_LLM_REASONING_MODEL` for the deployment in `SKILL_EVAL_LLM_MODEL`.
+  Every other model runs at Codex's default effort, so its Codex results are
+  not comparable with earlier releases.
 - Harbor installs Codex 0.161.0, Claude Code 2.1.292 and OpenCode 1.19.5
   rather than the latest release, so a new CLI release does not change
   results. Claude Code runs Claude 5.5 and later models with

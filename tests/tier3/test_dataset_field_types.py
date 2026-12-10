@@ -119,6 +119,21 @@ def test_validate_reports_both_behavior_fields_as_authored(tmp_path: Path) -> No
     ]
 
 
+@SHAPES
+@pytest.mark.parametrize("prompt", ["Summarize notes.md", "", 5, None])
+def test_validate_rejects_a_prompt_that_differs_from_question(tmp_path: Path, shape: str, prompt: object) -> None:
+    errors = _errors(_write_skill(tmp_path, shape, prompt=prompt, question="Summarize notes.txt"))
+
+    assert "conflicting prompt and question; choose one authored value. The run uses question." in errors
+
+
+@SHAPES
+def test_validate_accepts_prompt_and_question_with_the_same_text(tmp_path: Path, shape: str) -> None:
+    skill = _write_skill(tmp_path, shape, prompt="Summarize notes.txt", question="Summarize notes.txt")
+
+    assert _errors(skill) == []
+
+
 def test_validate_error_names_the_entry_and_never_echoes_the_value(tmp_path: Path) -> None:
     skill = _write_skill(tmp_path, "agentskills", assertions=_LEAKED, expected_skill={"name": _LEAKED})
 

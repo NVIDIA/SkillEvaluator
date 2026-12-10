@@ -197,6 +197,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 validate` reports an error for a case that sets both `prompt` and
+  `question` to different values. The run uses `question` and ignores
+  `prompt`, so the case passed while the agent never saw the task written in
+  `prompt`; `migrate-dataset` and `init-harbor-task` already refused it. The
+  Tier 3 step of `validate PATH`, the CI dataset preflight and
+  `tier3 accept-traces` use the same check and stop on such a case too.
 - Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
   allow rules before checking dangerous interpreter and wrapper prefixes, so
   rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no

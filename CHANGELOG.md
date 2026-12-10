@@ -6,6 +6,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `draft-hook-waivers REPORT.json --output DRAFT.yaml` creates an unapproved
+  waiver draft from the packaged plugin's JSON security report. It preserves
+  the artifact, manifest, and payload hashes, leaves review fields blank,
+  and rejects incomplete hook coverage or an existing output file. The command
+  reads larger reports within limits specific to report parsing.
+  [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
+
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.

@@ -26,11 +26,13 @@ import hashlib
 import os
 import secrets
 import stat
-import sys
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+
+from skillevaluator.utils.atomic_publish import ATOMIC_RENAME as _ATOMIC_RENAME
+from skillevaluator.utils.atomic_publish import ATOMIC_RENAME_FLAG as _ATOMIC_RENAME_FLAG
 
 IgnoreCallback = Callable[[str, list[str]], Iterable[str]]
 
@@ -73,8 +75,6 @@ _DESCRIPTOR_BACKEND = (
     and os.rename in os.supports_dir_fd
     and os.scandir in os.supports_fd
 )
-_RENAME_NOREPLACE = 0x1
-_RENAME_EXCL = 0x4
 
 
 class UnsafeStagingError(ValueError):
@@ -131,30 +131,6 @@ class _StagedNode:
     @property
     def identity(self) -> tuple[int, int]:
         return self.device, self.inode
-
-
-def _load_atomic_rename_backend():
-    if sys.platform == "darwin":
-        symbol = "renameatx_np"
-        flag = _RENAME_EXCL
-    elif sys.platform.startswith("linux"):
-        symbol = "renameat2"
-        flag = _RENAME_NOREPLACE
-    else:
-        return None, 0
-    try:
-        library = ctypes.CDLL(None, use_errno=True)
-    except OSError:
-        return None, flag
-    function = getattr(library, symbol, None)
-    if function is None:
-        return None, flag
-    function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    function.restype = ctypes.c_int
-    return function, flag
-
-
-_ATOMIC_RENAME, _ATOMIC_RENAME_FLAG = _load_atomic_rename_backend()
 
 
 def _canonicalize_platform_root_alias(path: Path) -> Path:

@@ -204,7 +204,7 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
     else:
         _workspace_skills(params["skill_path"].resolve(), include_values)
 
-    agents = resolve_agents(params["agents"], provider=provider.provider)
+    agents = resolve_agents(params["agents"], provider=provider.provider, harbor_runtime=harbor_runtime)
     if not agents:
         raise ValueError("Select at least one agent with --agents.")
     # The cloned expert callback receives an explicit, canonical selection so

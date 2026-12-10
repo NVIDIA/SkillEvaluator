@@ -206,13 +206,18 @@ class PluginQualityScoreResult(_DimensionScores):
     # Rules that were not evaluated for this plugin, such as hook rules for a manifest of another client.
     not_applicable: list[str] = field(default_factory=list)
 
+    @property
+    def overall_score(self) -> float:
+        """Use the same one-decimal score for display, grade and the advisory minimum."""
+        return round(super().overall_score, 1)
+
     def to_dict(self) -> dict:
         return {
             "scope": "plugin",
             "plugin_name": self.plugin_name,
             "manifest": self.manifest,
             "manifest_type": self.manifest_type,
-            "overall_score": round(self.overall_score, 1),
+            "overall_score": self.overall_score,
             "grade": self.grade,
             "error_rules": sorted(
                 {issue.rule for issue in self.all_issues if issue.severity == "error" and issue.rule}

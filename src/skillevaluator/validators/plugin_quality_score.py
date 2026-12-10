@@ -119,22 +119,21 @@ class PluginQualityScorer:
             self._readme_rules(result, inventory)
         else:
             result.not_applicable.extend(README_RULES)
-        if claude:
-            self._hook_rules(result, inventory)
-        else:
+        excluded_hooks = self._hook_rules(result, inventory) if claude else set()
+        if not claude:
             result.not_applicable.extend(HOOK_RULES)
         budget = self.config["efficiency"]["context_cost_high"]
         # Keep the package-wide estimate intact. This score excludes bundled skills and their own hooks.
-        skill_hooks = {
+        excluded_hooks.update(
             f"{PurePosixPath(member.path, filename)}#hooks"
             for member in inventory.selected_skills
             if member.path is not None
             for filename in SKILL_MANIFEST_VARIANTS
-        }
+        )
         tokens = sum(
             row["always_on_tokens"]
             for row in inventory.context_cost()["by_component"]
-            if row["type"] != "skill" and not (row["type"] == "hook" and row["name"] in skill_hooks)
+            if row["type"] != "skill" and not (row["type"] == "hook" and row["name"] in excluded_hooks)
         )
         if tokens > budget["max_tokens"]:
             self._deduct(result, "context_cost_high", f"~{tokens} estimated tokens, maximum {budget['max_tokens']}")
@@ -243,10 +242,12 @@ class PluginQualityScorer:
         if not _contains_canonical_heading(text, self.config["reliability"]["readme_limitations_missing"]["headings"]):
             self._deduct(result, "readme_limitations_missing", report_text(markdown.name, 60))
 
-    def _hook_rules(self, result: PluginQualityScoreResult, inventory: PluginInventory) -> None:
+    def _hook_rules(self, result: PluginQualityScoreResult, inventory: PluginInventory) -> set[str]:
+        """Score loadable hooks and return the sources rejected by the manifest format."""
         manifest = inventory.selected_manifest.manifest_filename
         broad_events = set(self.config["efficiency"]["hook_matcher_broad"]["events"])
         unwrapped: set[str] = set()
+        rejected_sources: set[str] = set()
         relative: set[str] = set()
         no_timeout: set[str] = set()
         broad: set[str] = set()
@@ -259,12 +260,14 @@ class PluginQualityScorer:
             bare_event_map = "hooks" not in member.config and any(isinstance(v, list) for v in member.config.values())
             if member.path != manifest and bare_event_map:
                 unwrapped.add(report_text(member.path, 120))
+                rejected_sources.add(member.name)
+                continue
             for event, group, matcher, index, handler in iter_hook_handlers(member.config):
                 if not isinstance(handler, dict):
                     continue
                 where = report_text(f"{member.name}#{event}[{group}].hooks[{index}]", 120)
                 if handler.get("type") == "command":
-                    if _relative_run_paths(_command_text(handler)):
+                    if _relative_run_paths(_command_text(handler), ignore_rooted_script_arguments=True):
                         relative.add(where)
                     timeout = handler.get("timeout")
                     if isinstance(timeout, bool) or not isinstance(timeout, int | float):
@@ -280,3 +283,4 @@ class PluginQualityScorer:
         ):
             if places:
                 self._deduct(result, rule_id, _listed(places))
+        return rejected_sources

@@ -1822,14 +1822,16 @@ def _relative_word(word: str, *, program: bool) -> bool:
     return "/" in value or (not program and _SCRIPT_FILE_RE.fullmatch(value) is not None)
 
 
-def _relative_run_paths(text: str, refs: tuple[str, ...] = _PLUGIN_ROOT_REFS) -> list[str]:
+def _relative_run_paths(
+    text: str, refs: tuple[str, ...] = _PLUGIN_ROOT_REFS, *, ignore_rooted_script_arguments: bool = False
+) -> list[str]:
     """Relative paths a hook command runs, other than after ``cd <plugin root>``.
 
     Claude Code and Codex run a hook command in the session's working directory
     (the user's project), so ``./scripts/x.sh`` or ``python3 hooks/check.py``
     runs the project's file, not the one the plugin ships. Each shell command is
-    read for its program and, for an interpreter, its script operand; any
-    ``./`` word counts too.
+    read for its program and, for an interpreter, its script operand. Other
+    ``./`` words count too, with an opt-out after a directly rooted executable or script.
     """
     found: dict[str, None] = {}
     plugin_cwd = False
@@ -1850,13 +1852,31 @@ def _relative_run_paths(text: str, refs: tuple[str, ...] = _PLUGIN_ROOT_REFS) ->
             if plugin_cwd:
                 continue
             program = words[index]
+            program_path = program.strip("\"'")
+            interpreter = _SCRIPT_INTERPRETER_RE.fullmatch(posixpath.basename(program_path))
+            if (
+                ignore_rooted_script_arguments
+                and not interpreter
+                and _plugin_root_path(program_path, refs)[0] is not None
+            ):
+                continue
             if _relative_word(program, program=True):
                 found.setdefault(program)
-            if _SCRIPT_INTERPRETER_RE.fullmatch(posixpath.basename(program.strip("\"'"))):
-                operand = next((word for word in words[index + 1 :] if not word.startswith("-")), None)
+            arguments = words[index + 1 :]
+            if interpreter:
+                operand = next((word for word in arguments if not word.startswith("-")), None)
                 if operand is not None and _relative_word(operand, program=False):
                     found.setdefault(operand)
-            for word in words[index + 1 :]:
+                # Without parsing each interpreter's flags, only a direct operand
+                # or one following "--" establishes where script arguments begin.
+                direct = arguments[1:] if arguments[:1] == ["--"] else arguments
+                if (
+                    ignore_rooted_script_arguments
+                    and direct
+                    and _plugin_root_path(direct[0].strip("\"'"), refs)[0] is not None
+                ):
+                    continue
+            for word in arguments:
                 if word.strip("\"'").startswith("./"):
                     found.setdefault(word)
     return list(found)

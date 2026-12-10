@@ -109,6 +109,56 @@ def test_clean_plugin_scores_100_with_the_skill_weights(tmp_path):
     assert block["config"]["source"] == "packaged" and block["config"]["digest"].startswith("sha256:")
 
 
+@pytest.mark.parametrize("prefix", ["", "bash ", "bash -- "])
+def test_rooted_hook_accepts_a_project_relative_data_argument(tmp_path, prefix):
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command=f'{prefix}"{SCRIPT}" ./src')})
+
+    assert "hook_without_plugin_root" not in fired(score(root))
+
+
+@pytest.mark.parametrize("interpreter", ["python3 -W ignore", '"${CLAUDE_PLUGIN_ROOT}/bin/python3"'])
+def test_hook_still_detects_a_relative_interpreter_script(tmp_path, interpreter):
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command=f"{interpreter} ./scripts/fmt.py")})
+
+    assert "hook_without_plugin_root" in fired(score(root))
+
+
+def test_bare_hook_file_counts_only_its_setup_error(tmp_path):
+    bare_hooks = {
+        **hooks(event="SessionStart", matcher="startup", command="echo " + "plugin guidance " * 20)["hooks"],
+        "PostToolUse": [{"hooks": [{"type": "command", "command": "./scripts/fmt.sh"}]}],
+    }
+    root = plugin(tmp_path / "plugin", **{"hooks/hooks.json": bare_hooks})
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text("efficiency:\n  context_cost_high:\n    max_tokens: 20\n", encoding="utf-8")
+
+    inventory = plugin_inventory_for_root(root)
+    assert inventory is not None
+    assert any(
+        row["type"] == "hook" and row["always_on_tokens"] > 20 for row in inventory.context_cost()["by_component"]
+    )
+    assert set(fired(score(root, config))) == {"hooks_file_unwrapped"}
+
+    config.write_text(
+        config.read_text(encoding="utf-8") + "correctness:\n  hooks_file_unwrapped:\n    points: 0\n", encoding="utf-8"
+    )
+    assert fired(score(root, config)) == {}
+
+
+@pytest.mark.parametrize(("points", "expected"), [(28.6, (90.0, "A", True)), (28.8, (89.9, "B", False))])
+def test_plugin_score_grade_and_threshold_use_the_displayed_precision(tmp_path, points, expected):
+    root = plugin(tmp_path / "plugin", **{CLAUDE: without("author")})
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text(f"correctness:\n  author_missing:\n    points: {points}\n", encoding="utf-8")
+    inventory = plugin_inventory_for_root(root)
+    assert inventory is not None
+    findings = validate_inventory_schema(inventory).findings
+
+    block = PluginQualityScorer(min_score=90, config_path=config).score(inventory, findings)
+
+    assert (block["overall_score"], block["grade"], block["meets_min_score"]) == expected
+
+
 @pytest.mark.parametrize("with_hook", [False, True])
 def test_plugin_context_budget_excludes_bundled_skill(tmp_path, with_hook):
     config = tmp_path / "plugin-quality.yaml"

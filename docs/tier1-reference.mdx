@@ -990,7 +990,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
   <Accordion title="plugin quality — the plugin's own score (report-only)">
     When the `quality` check runs on a plugin, `validate` also scores the plugin's own parts: the manifest and its marketplace entry, the descriptions of its commands and agents, its Claude Code hook wiring, and its README. The scale is the one the skill score uses: the same four categories and weights (35 / 25 / 25 / 15), each category starts at 100 and loses fixed points per rule, and the grade cut-offs are the same. The score is static: no LLM, no network access, and no API key. Security is not scored; it stays with the security, secrets and code-integrity checks.
 
-    **Report-only.** The score adds no finding and never changes whether the plugin passes or the exit code. `--min-score` is recorded with it as `min_score` and `meets_min_score`, and the rules for something a client refuses or does not load are listed under `error_rules`, but neither fails the run. Bundled skills are not part of this score. Each keeps its own skill quality score and its `--min-score` gate, as before.
+    **Report-only.** The score adds no finding and never changes whether the plugin passes or the exit code. The plugin grade and `meets_min_score` both use the displayed one-decimal score. `--min-score` is recorded as `min_score`, and the rules for something a client refuses or does not load are listed under `error_rules`, but neither fails the run. Bundled skills are not part of this score. Each keeps its own skill quality score and its `--min-score` gate, as before.
 
     | Category | Rule | Points | Deducted when |
     | --- | --- | --- | --- |
@@ -1002,7 +1002,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | Correctness | `author_missing` | 5 | Neither the manifest nor the plugin's Claude Code marketplace entry names an author |
     | Correctness | `version_missing` | 5 | Neither the manifest nor the marketplace entry sets a version |
     | Correctness | `hooks_file_unwrapped` (error) | 15 | A hooks file holds the event map without the top-level `"hooks"` key, so Claude Code does not load it |
-    | Correctness | `hook_without_plugin_root` | 10 | A command hook runs a file by a relative path instead of a `${CLAUDE_PLUGIN_ROOT}` path |
+    | Correctness | `hook_without_plugin_root` | 10 | A hook command appears to look for code in the project directory. A directly rooted executable or interpreter script may take project-relative data arguments. |
     | Discoverability | `description_short` | 20 | The plugin description is missing or shorter than 20 characters |
     | Discoverability | `description_long` | 5 | The plugin description is longer than 200 characters |
     | Discoverability | `description_vague` | 15 | The plugin description contains a vague word such as `various` or `things` |

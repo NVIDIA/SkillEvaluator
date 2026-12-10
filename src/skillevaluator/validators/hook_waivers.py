@@ -193,10 +193,14 @@ def render_hook_waiver_draft(report_path: Path) -> str:
     """Copy verified package pins from a saved report into an unapproved draft."""
     raw = _read_review_file(report_path, label="JSON report", max_bytes=_MAX_REPORT_BYTES)
     try:
-        # Reports include every scan unit's findings and coverage ledger. Keep
-        # the larger token and node budgets local to this report reader.
+        # One validator's findings can exceed the default collection limit.
+        # Bound report collections by the same budget as the full document.
         report = load_bounded_json(
-            raw.decode("utf-8"), max_tokens=_MAX_REPORT_ITEMS, max_nodes=_MAX_REPORT_ITEMS, unique_keys=True
+            raw.decode("utf-8"),
+            max_tokens=_MAX_REPORT_ITEMS,
+            max_collection_items=_MAX_REPORT_ITEMS,
+            max_nodes=_MAX_REPORT_ITEMS,
+            unique_keys=True,
         )
     except UnicodeDecodeError as exc:
         raise ValueError("JSON report must be valid UTF-8") from exc

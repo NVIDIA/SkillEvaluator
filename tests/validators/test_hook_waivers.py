@@ -258,13 +258,20 @@ cli()
     assert entry["payload"] == _entry()["payload"]
 
 
-def test_drafts_pinned_evidence_from_a_large_report(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("result_count", "findings_per_result"),
+    [(30, 95), (1, 1024)],
+    ids=["large-total", "large-single-result"],
+)
+def test_drafts_pinned_evidence_from_a_large_report(
+    tmp_path: Path, result_count: int, findings_per_result: int
+) -> None:
     from skillevaluator.cli import cli
     from skillevaluator.utils.structured_data import StructuredDataLimitError, load_bounded_json
 
     unrelated = {"check_name": "lint", "file_path": "README.md", "message": "An unrelated finding", "metadata": {}}
-    results = [{"findings": [unrelated] * 95} for _ in range(30)]
-    results.append({"findings": [_hook_finding()]})
+    results = [{"findings": [unrelated] * findings_per_result} for _ in range(result_count)]
+    results[0]["findings"].append(_hook_finding())
     raw = json.dumps({"results": results})
     with pytest.raises(StructuredDataLimitError):
         load_bounded_json(raw)

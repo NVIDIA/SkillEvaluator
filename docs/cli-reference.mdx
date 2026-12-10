@@ -241,7 +241,10 @@ Promote only explicitly reviewed candidates into `evals/evals.json`. Requires
 `SKILL_PATH` and `REVIEW_DIR`. `accept` requires a reviewer-written expectation;
 `accept_observed` is allowed only for successful sessions with non-empty output.
 Pending and rejected candidates are skipped. All decision/redaction errors abort
-before writing; dataset validation errors after writing return a non-zero status.
+before writing. The dataset with the new cases is validated before anything is
+written, `--dry-run` included; on an error no files are written and the command
+exits non-zero. When every accepted case is already present, the existing
+dataset is validated instead, so a retry still reports a case that fails.
 
 ```bash
 skillevaluator tier3 accept-traces ./my-skill ./review --dry-run

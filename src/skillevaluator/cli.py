@@ -417,7 +417,7 @@ def tier3_accept_traces(skill_path: Path, review_dir: Path, dry_run: bool, allow
     for check in result["validation"]:
         click.echo(str(check))
     if any(check.status == "error" for check in result["validation"]):
-        raise click.ClickException("Dataset validation failed after writing")
+        raise click.ClickException("Dataset validation failed; no files were written")
 
 
 def _target_argument(func):

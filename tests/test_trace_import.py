@@ -405,6 +405,52 @@ def test_append_fixtures_validation_adapter_and_idempotency(workspace):
         accept_traces(skill, review)
 
 
+@pytest.mark.parametrize("invalid", ["blank prompt", "invalid existing case"])
+def test_accept_writes_nothing_when_validation_fails(workspace, invalid):
+    skill, _, review = workspace
+    doc = reviewed(workspace, files=[{"path": "input.txt", "content": "Safe fixture"}])
+    target = skill / "evals/evals.json"
+    if invalid == "blank prompt":
+        doc["candidates"][0]["prompt"] = " "
+        save_review(review, doc)
+    else:
+        target.parent.mkdir()
+        target.write_text(
+            json.dumps({"skill_name": "sample", "evals": [{"id": "a", "prompt": "Q", "assertions": "x"}]})
+        )
+    before = target.read_bytes() if target.exists() else None
+    for args in ([], [], ["--dry-run"]):  # an identical retry fails the same way
+        result = CliRunner().invoke(cli, ["tier3", "accept-traces", str(skill), str(review), *args])
+        assert result.exit_code == 1, result.output
+        assert "no files were written" in result.output
+    assert not (skill / "evals/trace-files").exists()
+    assert (target.read_bytes() if target.exists() else None) == before
+
+
+def test_accept_retry_reports_an_accepted_case_that_fails_validation(workspace):
+    skill, _, review = workspace
+    doc = reviewed(workspace)
+    (skill / "scripts").mkdir()
+    (skill / "scripts/check_manifest.py").write_text("")
+    doc["candidates"][0]["review"]["assertions"] = ["The agent ran check_manifest.py"]
+    save_review(review, doc)
+    accept = ["tier3", "accept-traces", str(skill), str(review)]
+    result = CliRunner().invoke(cli, accept)
+    assert result.exit_code == 0, result.output
+    assert "ran check_manifest.py" in result.output  # validated against the skill's scripts/, not the staging folder
+    target = skill / "evals/evals.json"
+    dataset = json.loads(target.read_text())
+    dataset["evals"][0]["prompt"] = " "
+    target.write_text(json.dumps(dataset))
+    result = CliRunner().invoke(cli, accept)
+    assert result.exit_code == 1, result.output
+    assert "already present: 1" in result.output
+    assert "prompt must be a non-empty string." in result.output
+    doc["candidates"][0]["review"]["decision"] = "reject"
+    save_review(review, doc)
+    assert CliRunner().invoke(cli, accept).exit_code == 0  # a run that only skips stays quiet
+
+
 @pytest.mark.parametrize("extension", ["json", "yaml"])
 def test_legacy_dataset_refused(workspace, extension):
     skill, _, review = workspace

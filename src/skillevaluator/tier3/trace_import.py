@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tempfile
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -556,13 +557,20 @@ def accept_traces(skill: Path, review_dir: Path, *, dry_run: bool = False, allow
         updated_dataset = {**dataset, "evals": [*dataset["evals"], *additions]}
         copy_bytes = [(dest, content.encode("utf-8")) for dest, content in copies]
         dataset_bytes = (json.dumps(updated_dataset, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        with tempfile.TemporaryDirectory() as staging:  # validate before writing, so a refused run leaves no files
+            staged = Path(staging) / "evals.json"
+            staged.write_bytes(dataset_bytes)
+            _validate_dataset_contents(staged, validation, skill_path=skill)
+    elif present:  # a retry still reports accepted rows that fail validation
+        _validate_dataset_contents(target, validation)
+    if any(check.status == "error" for check in validation):
+        additions = []
     if not dry_run and additions:
         for dest, content in copy_bytes:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(dataset_bytes)
-        _validate_dataset_contents(target, validation)
     return {
         "added": [e["id"] for e in additions],
         "already present": present,

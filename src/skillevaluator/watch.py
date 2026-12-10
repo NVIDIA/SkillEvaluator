@@ -37,6 +37,13 @@ Groups = dict[Path | None, Stamps]
 # validator picks resource-based checks when ``assets/`` exists, even empty),
 # and folder mtimes move with every file save, so the stamp is constant.
 FOLDER_STAMP: FileStamp = (0, -1)
+# Extra folder names pruned only by watch, on top of ``SCAN_EXCLUDED_DIRS``
+# (shared with Tier 1 and other scanners, which stay unchanged).
+_WATCH_EXTRA_EXCLUDED_DIRS: frozenset[str] = frozenset({"site-packages"})
+_WATCH_EXCLUDED_DIRS: frozenset[str] = SCAN_EXCLUDED_DIRS | _WATCH_EXTRA_EXCLUDED_DIRS
+# PEP 405 virtualenv marker file. Any folder below the watch root whose listing
+# contains a regular file with this name is pruned from the watch walk.
+_PYVENV_MARKER = "pyvenv.cfg"
 
 
 class SupportsPrint(Protocol):
@@ -279,7 +286,7 @@ def _scan(paths: Sequence[Path]) -> tuple[list[Path], Groups]:
         # folder links to their targets); a link left here is not followed.
         if is_link_or_reparse(path):
             continue
-        if path.is_dir() and path.name not in SCAN_EXCLUDED_DIRS:
+        if path.is_dir() and path.name not in _WATCH_EXCLUDED_DIRS:
             _scan_directory(path, roots, seen, groups)
     if len(paths) > 1:
         # Overlapping watch paths can each claim a file; the deepest root wins.
@@ -298,17 +305,21 @@ def _scan_directory(
     A file belongs to the nearest ancestor folder with a skill manifest, the
     same mapping ``skill_root_for`` applies to hook paths, and the search
     stops at *watch*, so a manifest above it is not a watched skill. Pruned
-    folders (``SCAN_EXCLUDED_DIRS``, links, reparse points) are never
-    entered, so no manifest inside them becomes a root. A root is reported
-    once it owns a regular file, the same file-driven discovery
-    ``collect_skill_roots`` performs. Every entered folder of a reported
-    root is stamped with ``FOLDER_STAMP``, so creating or removing an empty
-    folder is a change. Every link entry of a reported root (a file or
-    folder symlink, a junction, a reparse point) is stamped with its target
-    text and never followed: the checks do follow it, so adding, removing,
-    or retargeting a link is a change, while edits behind it are not seen.
+    folders (``SCAN_EXCLUDED_DIRS``, ``site-packages``, links, reparse
+    points) are never entered, and any folder below *watch* whose listing
+    contains a regular ``pyvenv.cfg`` file (a virtualenv) is pruned before
+    manifest detection, stamping, or descent, so no manifest inside any of
+    them becomes a root. A root is reported once it owns a regular file, the
+    same file-driven discovery ``collect_skill_roots`` performs. Every
+    entered folder of a reported root is stamped with ``FOLDER_STAMP``, so
+    creating or removing an empty folder is a change. Every link entry of a
+    reported root (a file or folder symlink, a junction, a reparse point) is
+    stamped with its target text and never followed: the checks do follow
+    it, so adding, removing, or retargeting a link is a change, while edits
+    behind it are not seen.
     """
-    stack: list[tuple[Path, Path | None]] = [(watch.resolve(), None)]
+    watch_root = watch.resolve()
+    stack: list[tuple[Path, Path | None]] = [(watch_root, None)]
     visited: list[tuple[Path, Path]] = []
     links: list[tuple[Path, str]] = []
     while stack:
@@ -318,26 +329,30 @@ def _scan_directory(
                 entries = list(listing)
         except OSError:
             continue
+        if folder != watch_root and any(
+            entry.name == _PYVENV_MARKER and _entry_is_regular_file(entry) for entry in entries
+        ):
+            continue
         has_manifest = any(entry.name in SKILL_MANIFEST_VARIANTS and _entry_is_file(entry) for entry in entries)
         root = folder if has_manifest else inherited
         subfolders: list[str] = []
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False) and not _entry_is_link(entry):
-                    if entry.name not in SCAN_EXCLUDED_DIRS:
+                    if entry.name not in _WATCH_EXCLUDED_DIRS:
                         subfolders.append(entry.name)
                     continue
                 if root is None:
                     continue
                 if entry.is_symlink() or entry.is_junction():
-                    if entry.name not in SCAN_EXCLUDED_DIRS:
+                    if entry.name not in _WATCH_EXCLUDED_DIRS:
                         links.append((root, entry.path))
                     continue
                 metadata = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
             if _is_reparse(metadata):
-                if entry.name not in SCAN_EXCLUDED_DIRS:
+                if entry.name not in _WATCH_EXCLUDED_DIRS:
                     links.append((root, entry.path))
                 continue
             if not stat.S_ISREG(metadata.st_mode):
@@ -374,6 +389,13 @@ def _link_stamp(link: str) -> str:
 def _entry_is_file(entry: os.DirEntry[str]) -> bool:
     try:
         return entry.is_file()
+    except OSError:
+        return False
+
+
+def _entry_is_regular_file(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_file(follow_symlinks=False) and not _entry_is_link(entry)
     except OSError:
         return False
 

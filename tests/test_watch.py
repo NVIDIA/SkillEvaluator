@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 from pathlib import Path
 
@@ -174,6 +175,91 @@ def test_watch_ignores_excluded_dirs_symlinks_and_files_outside_skills(
     # The initial run plus exactly one rerun for the SKILL.md edit: the
     # churn in the ignored places neither triggers nor delays a run.
     assert [name for _check, name in calls] == ["alpha"] * len(CHECKS) * 2
+
+
+def test_watch_ignores_virtualenvs_and_site_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = tmp_path / "skills"
+    skill = _write_skill(parent, "alpha")
+    venv = parent / "venv"
+    bundled = _write_skill(venv / "lib" / "python3.12" / "site-packages", "pkg")
+    venv_cfg = venv / "pyvenv.cfg"
+    venv_cfg.write_text("home = /usr/bin\n", encoding="utf-8")
+    venv_skill = _write_skill(venv, "direct")
+    site_pkg = _write_skill(parent / "site-packages", "other")
+    runs: list[tuple[int, str]] = []
+    phase = {"n": 0}
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        runs.append((phase["n"], root.name))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+
+    def fake_sleep(_seconds: float) -> None:
+        phase["n"] += 1
+        # Keep editing inside the pruned folders on every poll. Polls 1-2
+        # touch only those folders (must trigger no rerun); poll 3 edits the
+        # real skill while pruned folders keep churning (must still settle).
+        _append(venv_cfg, "\nchanged\n")
+        _append(bundled / "SKILL.md")
+        _append(venv_skill / "SKILL.md")
+        _append(site_pkg / "SKILL.md")
+        if phase["n"] == 3:
+            _append(skill / "SKILL.md")
+
+    code = watch_loop([parent], interval=0.5, min_score=70, console=_Capture(), sleep=fake_sleep, max_cycles=5)
+
+    assert code == 0
+    assert runs == [(0, "alpha")] * len(CHECKS) + [(4, "alpha")] * len(CHECKS)
+
+
+def test_scan_prunes_pyvenv_folders_and_explicit_site_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    parent = tmp_path / "skills"
+    alpha = _write_skill(parent, "alpha")
+    # Virtualenv nested inside a real skill: no stamps, subfolders, or links recorded.
+    inner_venv = alpha / "env"
+    inner_venv_sub = _write_skill(inner_venv, "nested")
+    (inner_venv / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (inner_venv / "SKILL.md").write_text(_SKILL_MD.format(name="env"), encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x\n", encoding="utf-8")
+    with contextlib.suppress(OSError):
+        (inner_venv / "link.txt").symlink_to(outside)
+    # A directory named pyvenv.cfg is not a regular file, so the folder is not pruned.
+    not_a_venv = _write_skill(parent, "beta")
+    (not_a_venv / "pyvenv.cfg").mkdir()
+    # Top-level site-packages folder without pyvenv.cfg.
+    site_packages = parent / "site-packages"
+    _write_skill(site_packages, "other")
+
+    scanned: list[str] = []
+    real_scandir = os.scandir
+
+    def recording_scandir(path="."):
+        scanned.append(os.fsdecode(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", recording_scandir)
+    roots, groups = watch_module._scan([parent])
+
+    assert roots == [alpha.resolve(), not_a_venv.resolve()]
+    alpha_stamps = groups[alpha.resolve()]
+    assert not any(path.startswith(str(inner_venv.resolve())) for path in alpha_stamps)
+    assert str(inner_venv_sub.resolve()) not in scanned
+    assert str(site_packages.resolve()) not in scanned
+
+    # An explicitly named site-packages path is skipped, matching SCAN_EXCLUDED_DIRS.
+    assert watch_module._scan([site_packages]) == ([], {})
+
+    # A watch root that itself holds pyvenv.cfg is not pruned (only folders below it).
+    root_with_cfg = _write_skill(tmp_path, "root-with-cfg")
+    (root_with_cfg / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    root_roots, _groups = watch_module._scan([root_with_cfg])
+    assert root_roots == [root_with_cfg.resolve()]
 
 
 def test_edit_during_a_run_is_checked_on_the_next_quiet_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

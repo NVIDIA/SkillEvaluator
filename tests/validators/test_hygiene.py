@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.models.result import Severity
 from skillevaluator.reporting import SARIFReporter
 from skillevaluator.validators import hygiene
 from skillevaluator.validators.hygiene import HygieneValidator
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 
 def _pkg(requirement: str) -> str:
@@ -191,6 +193,41 @@ class TestHygieneValidator:
         ]
         assert uris == [sarif_uri]
 
+    @pytest.mark.parametrize("severity", [Severity.INFO, Severity.HIGH])
+    @pytest.mark.parametrize("folder", [False, True])
+    def test_policy_on_a_symlink_note_keeps_dead_link_and_banned_package_errors(
+        self, tmp_path: Path, folder: bool, severity: Severity
+    ):
+        """Rebuilding the result for a changed symlink finding keeps the blockers no finding records."""
+        root = tmp_path / "skills"
+        linked, blocked = (root / "a-skill", root / "b-skill") if folder else (root, root)
+        for skill in {linked, blocked}:
+            skill.mkdir(parents=True)
+        (blocked / "SKILL.md").write_text("See [the guide](missing.md).\n", encoding="utf-8")
+        (blocked / "references").mkdir()
+        (blocked / "references" / "README.md").write_text("See [the guide](missing.md).\n", encoding="utf-8")
+        (blocked / "requirements.txt").write_text("pycrypto==2.6.1\n", encoding="utf-8")
+        if folder:
+            (linked / "SKILL.md").write_text("# Linked\n", encoding="utf-8")
+        (tmp_path / "outside.md").write_text("outside\n", encoding="utf-8")
+        try:
+            (linked / "shared.md").symlink_to(tmp_path / "outside.md")
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+        policy = ValidationPolicy(severity_overrides={"HYGIENE.symlink_outside_skill": severity})
+
+        (result,) = apply_policy([HygieneValidator().validate(root)], policy)
+
+        prefix = "[b-skill] " if folder else ""
+        gates = [
+            f"{prefix}Dead link in SKILL.md: missing.md",
+            f"{prefix}Dead link in references/README.md: missing.md",
+            f"{prefix}requirements.txt:1 - Banned package: pycrypto",
+        ]
+        assert result.gate_failures == gates
+        assert [error for error in result.errors if "Symlink" not in error] == gates
+        assert not result.passed
+
     def test_no_symlinks_records_boundary_success(self, tmp_path: Path):
         skill = tmp_path / "skill"
         skill.mkdir()
@@ -363,6 +400,8 @@ Check the [config file](./config/settings.yaml) for settings.
         result = HygieneValidator()._check_dead_links(skill_dir)
 
         assert result.errors == ["Dead link in SKILL.md: missing.md"]
+        # A single document given as the target keeps its file name in the message.
+        assert HygieneValidator()._check_dead_links(skill_dir / "SKILL.md").errors == result.errors
 
     def test_valid_relative_links_pass(self, tmp_path: Path):
         """Test that valid relative links pass."""

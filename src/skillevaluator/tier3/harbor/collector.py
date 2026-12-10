@@ -3435,6 +3435,12 @@ def _sum_trajectory_metric_segments(
     total: int | float = 0
     segment_value: int | float | None = None
     segment_known = False
+    # One agent runs every step. Once a step counts cached tokens, a step with a prompt count but no
+    # cache count read nothing from cache: Harbor's OpenCode and OpenHands leave out a count of zero.
+    cache_counted = key == "total_cached_tokens" and any(
+        isinstance(metrics := trajectory.get("final_metrics"), dict) and metrics.get(key) is not None
+        for trajectory in trajectories
+    )
     for index, trajectory in enumerate(trajectories):
         if index == 0 or not continuation_flags[index]:
             if index > 0:
@@ -3447,8 +3453,8 @@ def _sum_trajectory_metric_segments(
         final_metrics = trajectory.get("final_metrics")
         source = final_metrics.get("extra") if from_extra and isinstance(final_metrics, dict) else final_metrics
         value = source.get(key) if isinstance(source, dict) else None
-        if key == "total_cached_tokens" and isinstance(source, dict) and source.get("total_prompt_tokens") is not None:
-            value = source.get(key, 0)  # Harbor agents leave out a cache count of zero.
+        if cache_counted and value is None and not continuation_flags[index] and isinstance(source, dict):
+            value = 0 if source.get("total_prompt_tokens") is not None else None
         try:
             is_finite_number = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
         except OverflowError:

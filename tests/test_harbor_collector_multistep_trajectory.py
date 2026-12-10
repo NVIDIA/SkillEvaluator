@@ -1519,18 +1519,43 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
     assert merged["final_metrics"]["extra"] == {"harbor_multi_step": True}
 
 
-@pytest.mark.parametrize("omitted", ["one", "two"])
-def test_merge_reads_an_omitted_cache_count_beside_prompt_tokens_as_zero(tmp_path: Path, omitted: str) -> None:
-    metrics = {"prompt_tokens": 4000, "completion_tokens": 2, "reasoning_tokens": 1, "cost_usd": 0.1}
-    steps = {name: _trajectory(name, (name,), **metrics) for name in ("one", "two")}
-    steps["two" if omitted == "one" else "one"]["final_metrics"]["total_cached_tokens"] = 3000
-    del steps[omitted]["final_metrics"]["total_cached_tokens"]
-    _write_multistep_trial(tmp_path, tuple(steps.items()), resume_trajectory=False)
+@pytest.mark.parametrize(
+    ("cached", "resumed", "expected"),
+    [
+        ((None, 3000), False, 3000),
+        ((3000, None), False, 3000),
+        ((3000, None, 500), False, 3500),
+        ((None, None), False, None),  # No step counts cached tokens.
+        ((None,), False, None),
+        ((3000, "no prompt count"), False, None),
+        ((3000, None), True, None),  # A resumed session keeps a running total, which cannot drop to 0.
+    ],
+)
+def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
+    tmp_path: Path, cached: tuple, resumed: bool, expected: int | None
+) -> None:
+    steps = []
+    for index, count in enumerate(cached):
+        labels = ("one", "two", "three")[: index + 1] if resumed else (f"step-{index}",)
+        session = "session-1" if resumed else f"session-{index}"
+        trajectory = _trajectory(
+            session, labels, prompt_tokens=4000 * (index + 1), completion_tokens=2, reasoning_tokens=1, cost_usd=0.1
+        )
+        metrics = trajectory["final_metrics"]
+        metrics["total_cached_tokens"] = count
+        if not isinstance(count, int):
+            del metrics["total_cached_tokens"]
+        if count == "no prompt count":
+            del metrics["total_prompt_tokens"]
+        for step in trajectory["steps"][:index] if resumed else ():
+            step["is_copied_context"] = True
+        steps.append((f"step-{index}", trajectory))
+    _write_multistep_trial(tmp_path, tuple(steps), resume_trajectory=resumed)
 
     merged = _merged_step_trajectory(tmp_path)
 
     assert merged is not None
-    assert merged["final_metrics"]["total_cached_tokens"] == 3000
+    assert merged["final_metrics"].get("total_cached_tokens") == expected
 
 
 def test_merge_omits_metric_when_terminal_cumulative_fragment_is_unknown(tmp_path: Path) -> None:

@@ -635,7 +635,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - A multi-step Tier 3 trial keeps its cached tokens when one step read nothing
   from cache. Harbor leaves the cache count out for such a step, and the
   merged trial lost its cached total, so token usage counted every cached
-  token as uncached and overstated the efficiency tokens of the trial.
+  token as uncached and overstated the efficiency tokens of the trial. A
+  left-out count reads as 0 only when another step of the trial counts cached
+  tokens; a trial where no step does, or a resumed step, still has an unknown
+  total. The fix applies when a run is collected, so re-run a baseline stored
+  by an earlier release to compare its tokens like for like.
 - A policy overlay that lowers one Bandit finding, such as
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that

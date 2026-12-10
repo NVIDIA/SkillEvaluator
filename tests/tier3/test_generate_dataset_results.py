@@ -465,7 +465,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         ("## Questions\nWhat changed?\nHow many words?\n", {"questions": ["What changed?", "How many words?"]}),
         ("## Questions\n- What changed?\n\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
         ("## Questions\n- What changed?\n  - How many words?\n", {"questions": ["What changed?", "How many words?"]}),
-        ("## Questions\n- What changed?\n  ### Tips\n  How many?\n", {"questions": ["What changed?", "How many?"]}),
+        ("## Questions\n- What is\n  #1?\n  ### Tips\n  How many?\n", {"questions": ["What is #1?", "How many?"]}),
         ("## Questions\n- What?\n## Behaviors\n  Counts.\n", {"questions": ["What?"], "behaviors": ["Counts."]}),
         ("## Questions\n<!-- One prompt per bullet. -->\n- What changed?\n", {"questions": ["What changed?"]}),
         ("<!--\n## Questions\n- An example?\n-->\n## Questions\n- What? <!-- tip -->\n", {"questions": ["What?"]}),
@@ -502,6 +502,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
             "## Questions\n```\n<!-- start\n```\n## Behaviors\n- Closed with `-->` here.\n- Ends -->\n",
             {"questions": ["```", "<!-- start", "```"], "behaviors": ["Closed with `-->` here.", "Ends -->"]},
         ),
+        ("## Questions\n- <!-- a\n- Q\n## Notes\n- B -->\n", {"questions": ["<!-- a", "Q"], "notes": ["B -->"]}),
     ],
     ids=[
         "wrapped",
@@ -509,7 +510,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         "unindented",
         "blank-line",
         "nested",
-        "deeper-heading",
+        "deeper-heading-and-hash",
         "after-heading",
         "comment",
         "multi-line-comment",
@@ -525,6 +526,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         "wrapped-number",
         "comment-only-sub-item",
         "comment-marker-in-fence-then-arrow",
+        "item-starting-with-comment-marker",
     ],
 )
 def test_eval_hints_join_wrapped_items_and_skip_comments(text, expected):

@@ -463,7 +463,11 @@ _SECTION_CUES = (
     r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
     r"off.skill|counterexamples?)\b"
 )
-_EVAL_COMMENT = re.compile(r"(?m)^[ \t]*(?:[-*+]|\d+[.)])?(?:[ \t]*<!--(?s:(?!<!--|-->).)*-->)+[ \t]*$|<!--.*?-->")
+# A comment spans lines only when `<!--` starts its line and its `-->` ends one; comment-only lines are removed.
+_EVAL_COMMENT = re.compile(
+    r"(?m)^[ \t]*+<!--(?s:(?!<!--|-->).)*-->[ \t]*$"
+    r"|^[ \t]*+(?:[-*+]|\d+[.)])?(?:[ \t]*+<!--(?:(?!<!--|-->).)*-->)+[ \t]*$|<!--(?:(?!<!--|-->).)*-->"
+)
 _NOTES_HEADING = re.compile(
     rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
     rf"(?!\s*(?:[-\u2013\u2014:;&/,+]|and\b)\s*{_SECTION_CUES})"
@@ -471,18 +475,14 @@ _NOTES_HEADING = re.compile(
 
 
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
-    """Sort developer eval guidance into hint lists for template-based generation.
-
-    Lines join the heading above; deeper-indented lines continue a hint; comments span lines only from start to end.
-    """
+    """Sort EVAL.md lines into hints by heading; a line indented deeper than a hint's start continues that hint."""
     hints: dict[str, list[str]] = {"questions": [], "behaviors": [], "notes": [], "negatives": []}
-    text = _EVAL_COMMENT.sub("", eval_prompt)
-    current_section, hint_indent = "notes", None
-    for line in text.split("\n"):
+    current_section, hint_col = "notes", None
+    for line in _EVAL_COMMENT.sub("", eval_prompt).split("\n"):
         stripped, indent = line.strip(), len(line.expandtabs()) - len(line.expandtabs().lstrip())
         if stripped.startswith(("## ", "# ")):
             heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", stripped.lower().lstrip("# ")).strip()
-            current_section, hint_indent = "notes", None
+            current_section, hint_col = "notes", None
             if not _NOTES_HEADING.search(heading):
                 if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
                     current_section = "negatives"
@@ -493,12 +493,12 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
             continue
         if stripped.startswith(("- ", "* ")):
             hints[current_section].append(stripped.lstrip("-* ").strip())
-        elif hint_indent is not None and indent > hint_indent and not re.match(r"$|#|[-*+](\s|$)|\d+[.)]\s", stripped):
+        elif hint_col is not None and indent > hint_col and not re.match(r"$|(#{1,6}|[-*+])(\s|$)|\d+[.)]\s", stripped):
             hints[current_section][-1] += f" {stripped}"
             continue
         elif stripped[:1] not in ("", "#"):
             hints[current_section].append(stripped)
-        hint_indent = indent if stripped[:1] not in ("", "#") else None
+        hint_col = indent if stripped[:1] not in ("", "#") else None
 
     return hints
 

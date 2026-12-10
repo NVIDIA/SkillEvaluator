@@ -1584,6 +1584,8 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
     from skillevaluator.validators.security import (
         _CLI_BINARY_IN_SCANNED_TREE,
         _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV,
+        _SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED,
+        _SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN,
         _skillspector_cli_provider_status,
     )
 
@@ -1597,9 +1599,14 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
                 "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key"
             ]
         # Only the scan knows its directories, so its own refusal names a CLI found inside them.
-        refused = [str(error) for result in results for error in result.errors if selected in str(error)]
+        errors = [str(error) for result in results for error in result.errors]
         issue = cli.binary_issue or next(
-            (_CLI_BINARY_IN_SCANNED_TREE for error in refused if _CLI_BINARY_IN_SCANNED_TREE in error), None
+            (
+                _CLI_BINARY_IN_SCANNED_TREE
+                for error in errors
+                if selected in error and _CLI_BINARY_IN_SCANNED_TREE in error
+            ),
+            None,
         )
         if issue is not None:
             return f"the {cli.binary} on PATH for {selected} {issue} and is not used", [
@@ -1609,9 +1616,18 @@ def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, lis
             return f"the {cli.binary} CLI for {selected} is not on PATH", [
                 f"install {cli.binary}, then log in with: {cli.login_command}"
             ]
-        return f"SkillSpector's {cli.provider} provider call failed", [
-            f"check the {cli.binary} login ({cli.login_command}) and SKILLSPECTOR_MODEL for {selected}"
-        ]
+        if any(error.startswith(_SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN) for error in errors):
+            return "the SkillSpector LLM working directory is inside the scanned tree", [
+                "point TMPDIR at a directory outside the target"
+            ]
+        if any(error.startswith(_SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED) for error in errors):
+            return "the SkillSpector LLM working directory could not be created", [
+                "point TMPDIR at a writable directory outside the target"
+            ]
+        actions = [f"check the {cli.binary} login ({cli.login_command}) and SKILLSPECTOR_MODEL for {selected}"]
+        if cli.provider == "opencode_cli":
+            actions.append("check that the installed OpenCode release is supported by SkillSpector")
+        return f"SkillSpector's {cli.provider} provider call failed", actions
     if adapter not in _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV:
         return None
     key = next(

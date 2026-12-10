@@ -7751,6 +7751,7 @@ class TestSkillspectorCliProviders:
             "SKILLSPECTOR_REASONING_EFFORT",
             "CLAUDE_CONFIG_DIR",
             "XDG_DATA_HOME",
+            "NODE_EXTRA_CA_CERTS",
         ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("USER", "skill-author")
@@ -7853,6 +7854,19 @@ class TestSkillspectorCliProviders:
 
         assert {name for name in login_env if name in child_env} == forwarded
         assert all(child_env[name] == login_env[name] for name in forwarded)
+
+    @pytest.mark.parametrize("provider,forwarded", [("claude_cli", True), ("opencode_cli", True), ("openai", False)])
+    def test_extra_node_ca_path_is_scoped_to_local_cli_providers(self, monkeypatch, tmp_path, provider, forwarded):
+        from skillevaluator.validators.security import _skillspector_absolute_path_env
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+        monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "trust/company-ca.pem")
+
+        child_env = _skillspector_absolute_path_env(_skillspector_child_env())
+
+        expected = str(Path.cwd() / "trust/company-ca.pem") if forwarded else None
+        assert child_env.get("NODE_EXTRA_CA_CERTS") == expected
 
     @pytest.mark.parametrize("value", ["xdg", str(Path("..", "xdg")), "~/xdg"])
     def test_relative_xdg_data_home_is_not_forwarded(self, monkeypatch, value: str) -> None:

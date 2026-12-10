@@ -317,6 +317,7 @@ _SKILLSPECTOR_PATH_ENV_NAMES = frozenset(
         "AWS_WEB_IDENTITY_TOKEN_FILE",
         "CLAUDE_CONFIG_DIR",
         "HOME",
+        "NODE_EXTRA_CA_CERTS",
         "REQUESTS_CA_BUNDLE",
         "SKILLSPECTOR_MODEL_REGISTRY",
         "SSL_CERT_DIR",
@@ -351,6 +352,11 @@ _SKILLSPECTOR_CLI_PROVIDERS = {
     "claude_cli": _SkillSpectorCliProvider("claude", frozenset({"CLAUDE_CONFIG_DIR", "USER"}), "claude auth login"),
     "opencode_cli": _SkillSpectorCliProvider("opencode", frozenset({"XDG_DATA_HOME"}), "opencode auth login"),
 }
+_SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES = frozenset({"NODE_EXTRA_CA_CERTS"})
+_SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED = "skillspector-llm did not run: its working directory could not be created"
+_SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN = (
+    "skillspector-llm did not run: the temporary directory is inside the directory being scanned"
+)
 # Set by CI systems on their runners. A local CLI provider is refused there:
 # the analysis would run on a personal login instead of an API key.
 _CI_ENV_NAMES = (
@@ -986,10 +992,15 @@ def _with_cli_provider_hint(message: str, status: _SkillSpectorCliProviderStatus
     """
     if status is None:
         return message
+    release_hint = (
+        ". Check that the installed OpenCode release is supported by SkillSpector"
+        if status.provider == "opencode_cli"
+        else ""
+    )
     return (
         f"{message}. SKILLSPECTOR_PROVIDER={status.provider} runs on your local {status.binary} login: "
         f"check that {status.binary} is logged in (`{status.login_command}`) and that SKILLSPECTOR_MODEL, "
-        "when set, names a model that login can use"
+        f"when set, names a model that login can use{release_hint}"
     )
 
 
@@ -1024,6 +1035,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
             if xdg_data_home is not None and not Path(xdg_data_home).is_absolute():
                 del login_env["XDG_DATA_HOME"]
             child_env.update(login_env)
+            child_env.update(_copy_selected_environment(source, _SKILLSPECTOR_CLI_RUNTIME_ENV_NAMES))
             return child_env, skillspector_provider
         if cli_provider is not None:
             # Refused in CI. The stage is not started; should it be, this
@@ -4241,9 +4253,7 @@ class SecurityValidator(ValidatorBase):
             try:
                 workdir = tempfile.TemporaryDirectory(prefix="skillspector-llm-", ignore_cleanup_errors=True)
             except OSError as exc:
-                result.add_error(
-                    f"skillspector-llm did not run: its working directory could not be created ({type(exc).__name__})"
-                )
+                result.add_error(f"{_SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED} ({type(exc).__name__})")
                 result.mark_scan_incomplete(stage_name)
                 return result
             with workdir:
@@ -4252,8 +4262,8 @@ class SecurityValidator(ValidatorBase):
                     workdir.name, self._scanned_roots(scan_root, original_root), include_self=True
                 ):
                     result.add_error(
-                        "skillspector-llm did not run: the temporary directory is inside the directory being "
-                        "scanned. Point TMPDIR at a directory outside it, or rerun without --llm."
+                        f"{_SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN}. "
+                        "Point TMPDIR at a directory outside it, or rerun without --llm."
                     )
                     result.mark_scan_incomplete(stage_name)
                     return result

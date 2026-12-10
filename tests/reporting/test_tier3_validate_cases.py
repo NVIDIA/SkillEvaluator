@@ -560,6 +560,40 @@ def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypa
     ]
 
 
+@pytest.mark.parametrize(
+    ("error", "action"),
+    [
+        (
+            "skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        (
+            "skillspector-llm did not run: the temporary directory is inside the directory being scanned.",
+            "point TMPDIR at a directory outside the target",
+        ),
+        ("", "check that the installed OpenCode release is supported by SkillSpector"),
+    ],
+)
+def test_llm_fix_guides_opencode_working_directory_and_release(monkeypatch, error, action):
+    from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.validators import security as security_validator
+
+    for name in security_validator._CI_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
+    installed = str(Path("/agent-clis/opencode").absolute())
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: installed)
+    result = _security_without_llm()
+    result.metadata["incomplete_scans"] = ["skillspector-llm"]
+    if error:
+        result.add_error(error)
+
+    item = _llm_fix([result])
+
+    assert action in item.actions
+    assert any("auth login" in text for text in item.actions) is (not error)
+
+
 def test_llm_fix_for_bedrock_set_through_skillspector_gives_no_public_provider_advice(monkeypatch):
     from skillevaluator.reporting.console_ui import _llm_fix
 

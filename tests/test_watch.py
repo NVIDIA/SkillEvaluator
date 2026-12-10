@@ -358,6 +358,18 @@ def test_ctrl_c_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert watch_loop([tmp_path], interval=0.5, min_score=70, console=_Capture(), sleep=interrupt, max_cycles=5) == 0
 
 
+def test_ctrl_c_during_path_resolution_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    console = _Capture()
+
+    def interrupt(_paths: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch_module, "resolve_watch_paths", interrupt)
+
+    assert watch_loop([tmp_path], interval=0.5, min_score=70, console=console, sleep=lambda _s: None, max_cycles=1) == 0
+    assert console.lines == []
+
+
 def test_missing_path_is_a_startup_error(tmp_path: Path) -> None:
     console = _Capture()
     missing = tmp_path / "missing"

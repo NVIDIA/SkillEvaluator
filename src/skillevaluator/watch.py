@@ -64,12 +64,12 @@ def watch_loop(
     rerun of a nested skill also reruns the skills that enclose it, whose
     checks read the nested files. With
     no *paths*, the current directory is watched. ``KeyboardInterrupt``
-    (Ctrl-C) returns 0. A missing path, or a file outside every skill,
-    returns 1 before any check runs. A symlinked folder argument is watched
-    at its target. A failing check is printed and does not change the exit
-    code. *min_score* and *quality_config* are passed to the quality check
-    as ``precommit-run`` passes them, so watch scores a skill the way the
-    pre-commit hook does.
+    (Ctrl-C) returns 0, also while startup resolves the paths. A missing
+    path, or a file outside every skill, returns 1 before any check runs.
+    A symlinked folder argument is watched at its target. A failing check is
+    printed and does not change the exit code. *min_score* and
+    *quality_config* are passed to the quality check as ``precommit-run``
+    passes them, so watch scores a skill the way the pre-commit hook does.
 
     Each poll observes the watched tree once: a single ``os.scandir`` pass
     per folder discovers the skill roots, applies the link and exclusion
@@ -78,12 +78,13 @@ def watch_loop(
     *sleep* and *max_cycles* let tests advance the loop without waiting.
     ``max_cycles`` counts polls after the initial run; ``None`` polls until interrupted.
     """
-    watch_paths, error = resolve_watch_paths(paths)
-    if error is not None:
-        _print(console, f"watch: {error}")
-        return 1
-
     try:
+        # Path resolution stats files and lists ancestor folders, so it sits
+        # inside the handler: Ctrl-C during startup still returns 0.
+        watch_paths, error = resolve_watch_paths(paths)
+        if error is not None:
+            _print(console, f"watch: {error}")
+            return 1
         roots, baseline = _scan(watch_paths)
         checked, lost = _run_checks(roots, min_score=min_score, quality_config=quality_config, console=console)
         # Skills whose last printed result is still on screen. One that is no

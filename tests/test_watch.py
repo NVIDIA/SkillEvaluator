@@ -333,13 +333,44 @@ def test_watch_help_is_grouped_with_offline_checks() -> None:
     assert "0.5" in command_help.output
 
 
+def test_watch_loop_passes_the_quality_config_to_every_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    config = tmp_path / "quality.yaml"
+    config.write_text("expected_headers: []\n", encoding="utf-8")
+    seen: list[tuple[str, int, Path | None]] = []
+
+    def run_check(
+        check: str, root: Path, *, min_score: int, quality_config: Path | None = None
+    ) -> list[ValidationResult]:
+        seen.append((check, min_score, quality_config))
+        return [ValidationResult(validator_name=check, passed=True)]
+
+    monkeypatch.setattr("skillevaluator.precommit.run_check", run_check)
+    polls = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        polls["n"] += 1
+        if polls["n"] == 1:
+            _append(alpha / "SKILL.md")
+
+    code = watch_loop(
+        [alpha], interval=0.5, min_score=80, quality_config=config, console=_Capture(), sleep=fake_sleep, max_cycles=3
+    )
+
+    assert code == 0
+    # The initial pass and at least one rerun both see the config, as the pre-commit hook does.
+    assert len(seen) == len(CHECKS) * 2
+    assert {(min_score, quality_config) for _check, min_score, quality_config in seen} == {(80, config)}
+
+
 def test_watch_command_forwards_options_and_rejects_a_bad_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
-    def fake_loop(paths, *, interval, min_score, console, sleep=None, max_cycles=None):
+    def fake_loop(paths, *, interval, min_score, quality_config=None, console, sleep=None, max_cycles=None):
         captured["paths"] = tuple(paths)
         captured["interval"] = interval
         captured["min_score"] = min_score
+        captured["quality_config"] = quality_config
         captured["max_cycles"] = max_cycles
         return 0
 
@@ -347,7 +378,22 @@ def test_watch_command_forwards_options_and_rejects_a_bad_path(tmp_path: Path, m
     result = CliRunner().invoke(cli, ["watch", str(tmp_path), "--interval", "1.25", "--min-score", "80"])
 
     assert result.exit_code == 0, result.output
-    assert captured == {"paths": (tmp_path,), "interval": 1.25, "min_score": 80, "max_cycles": None}
+    assert captured == {
+        "paths": (tmp_path,),
+        "interval": 1.25,
+        "min_score": 80,
+        "quality_config": None,
+        "max_cycles": None,
+    }
+
+    config = tmp_path / "quality.yaml"
+    config.write_text("expected_headers: []\n", encoding="utf-8")
+    with_config = CliRunner().invoke(cli, ["watch", str(tmp_path), "--quality-config", str(config)])
+    assert with_config.exit_code == 0, with_config.output
+    assert captured["quality_config"] == config
+    bad_config = tmp_path / "bad.yaml"
+    bad_config.write_text("expected_headers: [\n", encoding="utf-8")
+    assert CliRunner().invoke(cli, ["watch", str(tmp_path), "--quality-config", str(bad_config)]).exit_code == 2
 
     missing = CliRunner().invoke(cli, ["watch", str(tmp_path / "missing")])
     assert missing.exit_code == 2

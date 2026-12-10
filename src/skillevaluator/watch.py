@@ -48,6 +48,7 @@ def watch_loop(
     *,
     interval: float = DEFAULT_INTERVAL_SECONDS,
     min_score: int = QUALITY_DEFAULT_MIN_SCORE,
+    quality_config: Path | None = None,
     console: SupportsPrint,
     sleep: Callable[[float], None] = time.sleep,
     max_cycles: int | None = None,
@@ -64,7 +65,9 @@ def watch_loop(
     (Ctrl-C) returns 0. A missing path, or a file outside every skill,
     returns 1 before any check runs. A symlinked folder argument is watched
     at its target. A failing check is printed and does not change the exit
-    code.
+    code. *min_score* and *quality_config* are passed to the quality check
+    as ``precommit-run`` passes them, so watch scores a skill the way the
+    pre-commit hook does.
 
     Each poll observes the watched tree once: a single ``os.scandir`` pass
     per folder discovers the skill roots, applies the link and exclusion
@@ -80,7 +83,7 @@ def watch_loop(
 
     try:
         roots, baseline = _scan(watch_paths)
-        checked, lost = _run_checks(roots, min_score=min_score, console=console)
+        checked, lost = _run_checks(roots, min_score=min_score, quality_config=quality_config, console=console)
         # Skills whose last printed result is still on screen. One that is no
         # longer discovered gets a single ``gone`` line instead of silence.
         known = list(checked)
@@ -131,7 +134,9 @@ def watch_loop(
                 baseline[root] = current_groups.get(root, {})
                 pending.pop(root, None)
                 stale.discard(root)
-            checked, lost = _run_checks(ready, gone=gone, min_score=min_score, console=console)
+            checked, lost = _run_checks(
+                ready, gone=gone, min_score=min_score, quality_config=quality_config, console=console
+            )
             known = [root for root in known if root not in ready] + checked
             # A manifest missing during a skill's checks can return with its
             # old stamps mid-pass (leaving a gone line or only part of
@@ -378,6 +383,7 @@ def _run_checks(
     *,
     gone: Sequence[Path] = (),
     min_score: int,
+    quality_config: Path | None = None,
     console: SupportsPrint,
 ) -> tuple[list[Path], set[Path]]:
     """Print one dated pass over *roots* by delegating to ``run_precommit``.
@@ -414,7 +420,7 @@ def _run_checks(
         had_manifest = _has_skill_manifest(root)
         printed_checks = 0
         for check in CHECKS:
-            _code, lines = run_precommit(check, [root], cwd=root, min_score=min_score)
+            _code, lines = run_precommit(check, [root], cwd=root, min_score=min_score, quality_config=quality_config)
             if lines:
                 printed_checks += 1
                 for line in lines:

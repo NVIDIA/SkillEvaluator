@@ -3917,7 +3917,13 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
     show_default=True,
     help=f"Seconds between polls (up to {int(MAX_INTERVAL_SECONDS)}). Edits within one interval trigger one run.",
 )
-def watch(paths: tuple[Path, ...], min_score: int, interval: float) -> None:
+@click.option(
+    "--quality-config",
+    type=QUALITY_CONFIG_PATH,
+    default=None,
+    help="Override the packaged quality-default.yaml when the quality check runs.",
+)
+def watch(paths: tuple[Path, ...], min_score: int, interval: float, quality_config: Path | None) -> None:
     """Rerun offline Tier 1 checks when skill files change.
 
     Runs quality, schema, and script lint once, then polls file mtimes and
@@ -3931,7 +3937,9 @@ def watch(paths: tuple[Path, ...], min_score: int, interval: float) -> None:
     watch_paths, error = resolve_watch_paths(paths)
     if error is not None:
         raise click.BadParameter(error, param_hint="'[PATHS]...'")
-    raise SystemExit(watch_loop(watch_paths, interval=interval, min_score=min_score, console=console))
+    raise SystemExit(
+        watch_loop(watch_paths, interval=interval, min_score=min_score, quality_config=quality_config, console=console)
+    )
 
 
 @cli.command("precommit-run", hidden=True)

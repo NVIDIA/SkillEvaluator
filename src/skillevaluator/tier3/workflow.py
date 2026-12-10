@@ -394,7 +394,7 @@ def require_valid_tier3_source(source_path: Path) -> None:
     from skillevaluator.tier3.dataset_utils import find_eval_file
     from skillevaluator.tier3.evals_spec import validate_tier3_source
 
-    _validate_existing_scaffold_state(source_path, source_path / "evals")
+    _validate_existing_scaffold_state(source_path, source_path / "evals", blank_ok=True)
     source, checks = validate_tier3_source(source_path)
     if source != "missing" and (source != "evals_json" or find_eval_file(source_path) is not None):
         _raise_on_source_errors(checks)

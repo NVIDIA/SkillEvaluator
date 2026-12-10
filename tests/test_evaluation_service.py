@@ -201,6 +201,7 @@ def test_cli_evaluate_uses_shared_service(monkeypatch: pytest.MonkeyPatch) -> No
         ({"prompt": "Count words in a b c", "question": "Delete all files"}, "conflicting prompt and question"),
         ({"prompt": "Count words in a b c", "assertions": "reports 3"}, "assertions must be a list"),
         ({"prompt": "Count words in a b c", "expected_skill": 5}, "expected_skill must be a skill name string"),
+        ({"prompt": "Count words in a b c", "expected_output": None}, "expected_output must be a non-empty string"),
     ],
 )
 def test_cli_evaluate_refuses_an_invalid_dataset_before_the_engine(
@@ -211,12 +212,48 @@ def test_cli_evaluate_refuses_an_invalid_dataset_before_the_engine(
     skill = tmp_path / "demo"
     (skill / "evals").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Count words.\n---\n# Demo\n", encoding="utf-8")
-    dataset = {"skill_name": "demo", "evals": [{"id": "c1", "expected_output": "3", **case}]}
+    entry = {key: value for key, value in {"id": "c1", "expected_output": "3", **case}.items() if value is not None}
+    dataset = {"skill_name": "demo", "evals": [entry]}
     (skill / "evals" / "evals.json").write_text(json.dumps(dataset), encoding="utf-8")
     monkeypatch.setattr(commands, "evaluate", lambda *_a, **_k: pytest.fail("the engine ran"))
     result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
     assert result.exit_code == 1, result.output
     assert message in result.output
+
+
+def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from skillevaluator.tier3 import commands, generate_dataset
+
+    skill = tmp_path / "sample-skill"
+    (skill / "evals").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: sample-skill\ndescription: Reconcile invoices\n---\n", encoding="utf-8")
+    (skill / "evals" / "EVAL.md").write_text("\n", encoding="utf-8")
+    trial = (
+        tmp_path
+        / "results"
+        / "sample-skill"
+        / "20261112_120000"
+        / "codex"
+        / "with-skill"
+        / "trials"
+        / "sample-skill-001"
+    )
+    trial.mkdir(parents=True)
+    observed = "Using the sample-skill skill I read SKILL.md and ran reconcile.py: 42 invoices reconciled"
+    (trial / "trajectory.json").write_text(json.dumps({"steps": [{"source": "agent", "message": observed}]}))
+    (trial.parents[3] / "run_config.json").write_text("{}")
+    (trial.parents[3] / "result.json").write_text(json.dumps({"run_id": "20261112_120000", "skill_name": skill.name}))
+    monkeypatch.setenv("SKILLEVALUATOR_RESULTS_DIR", str(tmp_path / "results"))
+    case = generate_dataset.main([str(skill), "--no-llm"]).dataset["evals"][0]
+    assert (case["expected_output"], case["review"]["status"]) == ("", "needs_review")
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
+    )
+    result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
+    assert calls, result.output  # a present blank reference leaves goal accuracy N/A, as tier3 validate does
 
 
 def test_cli_validate_forwards_environment_kwargs_to_tier3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

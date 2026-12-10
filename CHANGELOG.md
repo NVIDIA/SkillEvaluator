@@ -205,8 +205,10 @@ All notable changes to SkillEvaluator are documented in this file.
   any task, as `skillevaluator tier3 PATH` does, and stops with the error
   instead of running it. A case with a blank `prompt`, different `prompt` and
   `question` text, or `assertions` that are not a list was run before. So was
-  a case with a missing or blank `expected_output`, which `tier3 PATH` also
-  refuses; `tier3 validate` accepts a blank one.
+  a case with no `expected_output`, which `tier3 PATH` and `tier3 validate`
+  also refuse. A blank `expected_output`, as trace-grounded generation leaves
+  for review, still runs with goal accuracy unavailable, as `tier3 validate`
+  allows.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding

@@ -405,7 +405,7 @@ def test_append_fixtures_validation_adapter_and_idempotency(workspace):
         accept_traces(skill, review)
 
 
-@pytest.mark.parametrize("invalid", ["blank prompt", "invalid existing case"])
+@pytest.mark.parametrize("invalid", ["blank prompt", "invalid existing case", "unparsable existing case"])
 def test_accept_writes_nothing_when_validation_fails(workspace, invalid):
     skill, _, review = workspace
     doc = reviewed(workspace, files=[{"path": "input.txt", "content": "Safe fixture"}])
@@ -415,14 +415,15 @@ def test_accept_writes_nothing_when_validation_fails(workspace, invalid):
         save_review(review, doc)
     else:
         target.parent.mkdir()
-        target.write_text(
-            json.dumps({"skill_name": "sample", "evals": [{"id": "a", "prompt": "Q", "assertions": "x"}]})
-        )
+        case = {"assertions": "x"} if invalid == "invalid existing case" else {"expected_script": 5}
+        target.write_text(json.dumps({"skill_name": "sample", "evals": [{"id": "a", "prompt": "Q", **case}]}))
     before = target.read_bytes() if target.exists() else None
     for args in ([], [], ["--dry-run"]):  # an identical retry fails the same way
         result = CliRunner().invoke(cli, ["tier3", "accept-traces", str(skill), str(review), *args])
         assert result.exit_code == 1, result.output
         assert "no files were written" in result.output
+        if invalid == "unparsable existing case":  # the parse error names the user's file, not the staging copy
+            assert f"path='{target}', status='error', message='Cannot parse dataset" in result.output
     assert not (skill / "evals/trace-files").exists()
     assert (target.read_bytes() if target.exists() else None) == before
 

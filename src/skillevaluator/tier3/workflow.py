@@ -374,11 +374,30 @@ def _prepare_dataset(skill_path: Path, *, source_path: Path, progress: str = "au
         with _source_snapshot(skill_path) as generated_source:
             _validate_existing_scaffold_state(generated_source, generated_source / "evals")
             source, checks = validate_tier3_source(generated_source)
+    _raise_on_source_errors(checks)
+    if not generated:
+        click.echo("Tier 3: reusing the existing evaluation source unchanged.", err=True)
+
+
+def _raise_on_source_errors(checks: list[Any]) -> None:
     errors = [f"{check.path}: {check.message}" for check in checks if check.status in {"error", "missing"}]
     if errors:
         raise ValueError("Invalid Tier 3 evaluation source: " + "; ".join(errors))
-    if not generated:
-        click.echo("Tier 3: reusing the existing evaluation source unchanged.", err=True)
+
+
+def require_valid_tier3_source(source_path: Path) -> None:
+    """Apply the dataset checks of this workflow to an existing source, before any task is generated.
+
+    A source the checks cannot read is left to the engine, which also reads ``evals/dataset.json``.
+    """
+    from skillevaluator.tier3.commands import _validate_existing_scaffold_state
+    from skillevaluator.tier3.dataset_utils import find_eval_file
+    from skillevaluator.tier3.evals_spec import validate_tier3_source
+
+    _validate_existing_scaffold_state(source_path, source_path / "evals")
+    source, checks = validate_tier3_source(source_path)
+    if source != "missing" and (source != "evals_json" or find_eval_file(source_path) is not None):
+        _raise_on_source_errors(checks)
 
 
 def build_tier3_workflow(evaluate_command: click.Command) -> click.Command:

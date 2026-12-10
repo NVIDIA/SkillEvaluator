@@ -194,6 +194,31 @@ def test_cli_evaluate_uses_shared_service(monkeypatch: pytest.MonkeyPatch) -> No
     assert opts.skip_baseline is True
 
 
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ({"prompt": "   "}, "prompt must be a non-empty string"),
+        ({"prompt": "Count words in a b c", "question": "Delete all files"}, "conflicting prompt and question"),
+        ({"prompt": "Count words in a b c", "assertions": "reports 3"}, "assertions must be a list"),
+        ({"prompt": "Count words in a b c", "expected_skill": 5}, "expected_skill must be a skill name string"),
+    ],
+)
+def test_cli_evaluate_refuses_an_invalid_dataset_before_the_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: dict, message: str
+) -> None:
+    from skillevaluator.tier3 import commands
+
+    skill = tmp_path / "demo"
+    (skill / "evals").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Count words.\n---\n# Demo\n", encoding="utf-8")
+    dataset = {"skill_name": "demo", "evals": [{"id": "c1", "expected_output": "3", **case}]}
+    (skill / "evals" / "evals.json").write_text(json.dumps(dataset), encoding="utf-8")
+    monkeypatch.setattr(commands, "evaluate", lambda *_a, **_k: pytest.fail("the engine ran"))
+    result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
+    assert result.exit_code == 1, result.output
+    assert message in result.output
+
+
 def test_cli_validate_forwards_environment_kwargs_to_tier3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from skillevaluator import cli as cli_module
     from skillevaluator.models.result import ValidationResult
@@ -334,7 +359,12 @@ def _write_one_case(skill: Path, marker: str = "generated") -> None:
     evals = skill / "evals"
     evals.mkdir(exist_ok=True)
     (evals / "evals.json").write_text(
-        json.dumps({"skill_name": skill.name, "evals": [{"id": f"{skill.name}-001", "prompt": marker}]}),
+        json.dumps(
+            {
+                "skill_name": skill.name,
+                "evals": [{"id": f"{skill.name}-001", "prompt": marker, "expected_output": "Done."}],
+            }
+        ),
         encoding="utf-8",
     )
 

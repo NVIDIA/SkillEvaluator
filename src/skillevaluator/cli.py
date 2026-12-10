@@ -4627,8 +4627,6 @@ def evaluate(
             prepare_environment=prepare_local_runtime if backend == "harbor" and env_mode == "local" else None,
         )
 
-    parsed_environment_kwargs = _parse_environment_kwargs_cli(environment_kwarg, env_mode=env_mode)
-
     options = EvaluationOptions(
         skill_path=skill_path,
         agents=agents,
@@ -4668,9 +4666,11 @@ def evaluate(
         override_memory_mb=override_memory_mb,
         override_storage_mb=override_storage_mb,
         evaluated_source=evaluated_source,
-        environment_kwargs=parsed_environment_kwargs,
+        environment_kwargs=_parse_environment_kwargs_cli(environment_kwarg, env_mode=env_mode),
     )
     try:
+        if plugin_options is None:  # a prepared runtime package builds its own cases
+            require_valid_tier3_source(skill_path)
         if backend == "harbor" and env_mode == "local":
             if not local_runtime_offered:
                 prepare_local_runtime()
@@ -5392,7 +5392,7 @@ from skillevaluator.tier3.interaction_commands import interact_command
 
 tier3.add_command(interact_command, "interact")
 
-from skillevaluator.tier3.workflow import build_tier3_workflow
+from skillevaluator.tier3.workflow import build_tier3_workflow, require_valid_tier3_source
 
 tier3.workflow = build_tier3_workflow(evaluate)
 cli.add_command(harbor_view, "harbor-view")

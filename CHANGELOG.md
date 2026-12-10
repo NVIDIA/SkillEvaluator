@@ -186,6 +186,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
+  allow rules before checking dangerous interpreter and wrapper prefixes, so
+  rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
+  longer bypass broad-permission risk detection.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

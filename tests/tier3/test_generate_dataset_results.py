@@ -492,7 +492,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
             "## Questions\n- <!-- add\n  one -->\n- What? <!-- a\n  b -->\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n- Counts.\n",
             {"questions": ["What?"], "behaviors": ["Counts."]},
         ),
-        ("## Questions\n- A\n  <!--t--> b\n<!--n--> C\n  - D\n  <!--u--> E\n", {"questions": ["A b", "C", "D", "E"]}),
+        ("## Questions\n- A\n  <!--t--> b\n<!--n-->\xa0C\n  - D\n  <!--u--> E", {"questions": ["A b", "C", "D", "E"]}),
         (
             "## Questions\n- Between version 2 and version\n  3.\n## Behaviors\n- At least\n  10.\n42.\n",
             {"questions": ["Between version 2 and version 3."], "behaviors": ["At least 10.", "42."]},

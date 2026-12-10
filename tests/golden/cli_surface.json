@@ -179,6 +179,12 @@
         {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"}
       ]
     },
+    "draft-hook-waivers": {
+      "params": [
+        {"name": "report", "opts": ["report"], "param_type": "argument", "required": true, "type": "file"},
+        {"name": "output", "opts": ["--output"], "param_type": "option", "required": true, "type": "file"}
+      ]
+    },
     "evaluate": {
       "params": [
         {"name": "skill_path", "opts": ["skill_path"], "param_type": "argument", "required": true, "type": "path"},
@@ -236,6 +242,8 @@
         {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
         {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
         {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+        {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+        {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
         {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
         {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
         {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -407,6 +415,15 @@
           "param_type": "option"
         },
         {"default": "reports", "name": "output_dir", "opts": ["--output-dir", "-o"], "param_type": "option", "type": "directory"}
+      ]
+    },
+    "report-diff": {
+      "params": [
+        {"name": "base", "opts": ["base"], "param_type": "argument", "required": true, "type": "path"},
+        {"name": "new", "opts": ["new"], "param_type": "argument", "required": true, "type": "path"},
+        {"default": "False", "is_flag": true, "name": "fail_on_new", "opts": ["--fail-on-new"], "param_type": "option", "type": "boolean"},
+        {"choices": ["info", "low", "medium", "high", "critical"], "name": "min_severity", "opts": ["--min-severity"], "param_type": "option"},
+        {"name": "json_path", "opts": ["--json"], "param_type": "option", "type": "file"}
       ]
     },
     "rubric-eval": {
@@ -834,6 +851,8 @@
             {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
             {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
             {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+            {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+            {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
             {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
             {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
             {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -916,6 +935,8 @@
             {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
             {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
             {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+            {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+            {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
             {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
             {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
             {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -1180,6 +1201,8 @@
           {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
           {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
           {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+          {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+          {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
           {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
           {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
           {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -1284,6 +1307,8 @@
         {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
         {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
         {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+        {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+        {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
         {"name": "n_attempts", "opts": ["--n-attempts"], "param_type": "option", "type": "integer"},
         {"name": "max_agent_tokens", "opts": ["--max-agent-tokens"], "param_type": "option", "type": "integer range"},
         {"name": "max_judge_calls", "opts": ["--max-judge-calls"], "param_type": "option", "type": "integer range"},

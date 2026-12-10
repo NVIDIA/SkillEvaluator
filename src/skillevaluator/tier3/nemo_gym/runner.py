@@ -923,6 +923,7 @@ def run_nemo_gym_eval(
     workspace_config = config.get("skill_workspace") or {}
     attempts = n_attempts if n_attempts is not None else harbor_config.get("n_attempts", 1)
     concurrency = n_concurrent if n_concurrent is not None else harbor_config.get("n_concurrent", 4)
+    cli_max_cases = max_cases
     max_cases = max_cases if max_cases is not None else harbor_config.get("max_cases")
     effective_grading = grading_mode or grading_config.get("mode", "default")
     workspace_mode = skill_workspace_mode or workspace_config.get("mode", "isolated")
@@ -945,6 +946,9 @@ def run_nemo_gym_eval(
     config_options = dict(harbor_config)
     if tolerate_baseline_timeouts is not None:
         config_options.pop("tolerate_baseline_timeouts", None)
+    if cli_max_cases is not None:
+        # --max-cases overrides harbor.cases, as the preflight does.
+        config_options.pop("cases", None)
     errors += nemo_gym_harbor_only_option_errors(config_options, from_config=True)
     errors += nemo_gym_harbor_only_option_errors({"tolerate_baseline_timeouts": tolerate_baseline_timeouts})
     # Gym runs agents one at a time, so the cap always holds; it is still validated as on Harbor.

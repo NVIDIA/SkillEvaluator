@@ -101,7 +101,7 @@ from skillevaluator.validators.base import (
     script_suffix,
 )
 from skillevaluator.validators.hook_review_artifact import HookReviewArtifact, capture_hook_review_artifact
-from skillevaluator.validators.hook_waivers import HookWaiver, load_hook_waivers
+from skillevaluator.validators.hook_waivers import SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, HookWaiver, load_hook_waivers
 from skillevaluator.validators.pii_ownership import ownership_email_spans
 from skillevaluator.validators.pii_waivers import PIIWaiverSet, configured_pii_categories, pii_evidence_sha256
 from skillevaluator.validators.skillspector_scope import (
@@ -254,6 +254,7 @@ _SKILLSPECTOR_PROVIDER_MAP = {
     "nv_build": "nv_build",
     "openai": "openai",
     "openai-compatible": "openai",
+    "aimlapi": "openai",
 }
 _SKILLSPECTOR_OPENAI_REGISTRY = Path(__file__).resolve().parents[1] / "config" / "skillspector-openai-model-registry.yaml"
 _SKILLSPECTOR_PROCESS_ENV_NAMES = frozenset(
@@ -764,7 +765,7 @@ def _skillspector_provider_env() -> tuple[dict[str, str], str | None]:
         provider.model if "SKILL_EVAL_LLM_MODEL" in resolution_env else SKILLSPECTOR_DEFAULT_MODELS[provider.provider]
     )
 
-    if provider.provider in {"nv_build", "openai-compatible"}:
+    if provider.provider in {"nv_build", "openai-compatible", "aimlapi"}:
         # Only SkillSpector's openai_compatible adapter sends custom headers; it needs an API key.
         prefix = "SKILLSPECTOR_COMPAT" if provider.extra_headers and provider.api_key else "OPENAI"
         if provider.extra_headers and not provider.api_key:
@@ -3044,7 +3045,6 @@ def _skillspector_reference_caveat_error(ledger_exceptions: list[dict]) -> str:
 # gate failure instead of an incomplete scan.
 _SKILLSPECTOR_HOOK_ANALYZER = "bundled_execution_surface"
 _SKILLSPECTOR_HOOK_LIMITATION = f"Analyzer {_SKILLSPECTOR_HOOK_ANALYZER} status: degraded."
-_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK = "skillspector_hook_payload_unverified"
 _SKILLSPECTOR_HOOK_WAIVER_CHECK = "skillspector_hook_waiver_applied"
 _REVIEWABLE_HOOK_COMMAND = re.compile(
     r'(?P<interpreter>sh|bash|python|python3)[ \t]+"'
@@ -3059,7 +3059,7 @@ _SKILLSPECTOR_COVERAGE_CHECKS = frozenset(
     {_SKILLSPECTOR_PASSIVE_PNG_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK, "skillspector_reference_caveats"}
 )
 # The hook gate and coverage notes record scanner evidence outside LLM review.
-_LLM_VERIFY_EXEMPT_CHECKS = _SKILLSPECTOR_COVERAGE_CHECKS | {_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK}
+_LLM_VERIFY_EXEMPT_CHECKS = _SKILLSPECTOR_COVERAGE_CHECKS | {SKILLSPECTOR_HOOK_UNVERIFIED_CHECK}
 _SKILLSPECTOR_HOOK_COUNT_FIELDS = (
     "total_components",
     "partially_inspected_files",
@@ -3381,7 +3381,7 @@ class SecurityValidator(ValidatorBase):
     """
 
     # A skill's unmodeled hooks say nothing about the next skill in a folder.
-    _FAIL_FAST_EXEMPT_CHECKS = frozenset({_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK})
+    _FAIL_FAST_EXEMPT_CHECKS = frozenset({SKILLSPECTOR_HOOK_UNVERIFIED_CHECK})
 
     def __init__(
         self,
@@ -3677,6 +3677,7 @@ class SecurityValidator(ValidatorBase):
         """
         blocks: list[dict] = []
         reference_summaries: list[object] = []
+        stage_coverage: dict[str, bool] = {}
 
         def validate_one(path: Path) -> ValidationResult:
             child = single_skill_validator(path)
@@ -3685,6 +3686,9 @@ class SecurityValidator(ValidatorBase):
                 blocks.append(block)
             if REFERENCE_SUMMARY_KEY in child.metadata:
                 reference_summaries.append(child.metadata[REFERENCE_SUMMARY_KEY])
+            for key in ("skillspector_llm_stage", "skillspector_finding_stages"):
+                if child.metadata.get(key) is True:
+                    stage_coverage[key] = True
             return child
 
         target_root = self.target_root or skill_path.resolve()
@@ -3701,6 +3705,7 @@ class SecurityValidator(ValidatorBase):
             result.metadata["skillspector_applicability"] = _combine_skillspector_applicability(blocks)
         if (references := combine_reference_summaries(reference_summaries)) is not None:
             result.metadata[REFERENCE_SUMMARY_KEY] = references
+        result.metadata.update(stage_coverage)
         return result
 
     def _validate_single_skill(self, skill_path: Path) -> ValidationResult:
@@ -3810,6 +3815,12 @@ class SecurityValidator(ValidatorBase):
             llm_suppressed = None
             if self.use_llm and not result.is_incomplete:
                 enrichment = self._run_skillspector_once(scan_root, use_llm=True, **scan_options)
+                # Keep stage attribution on each finding through report aggregation.
+                # Deduplication retains the first (static) copy of findings both stages report.
+                for finding in result.findings:
+                    finding.metadata["skillspector_stage"] = "static"
+                for finding in enrichment.findings:
+                    finding.metadata["skillspector_stage"] = "llm"
                 if not enrichment.is_incomplete:
                     llm_suppressed = enrichment.metadata.get("skillspector_suppressed_count")
                 # Both stages run the same static analyzers, so a note such as
@@ -3830,6 +3841,7 @@ class SecurityValidator(ValidatorBase):
                 llm_applicability = enrichment.metadata.pop("skillspector_applicability", None)
                 self._drop_repeated_hook_reports(result, enrichment)
                 result.merge(enrichment)
+                result.metadata["skillspector_finding_stages"] = True
                 if static_applicability is not None:
                     result.metadata["skillspector_applicability"] = static_applicability
                 if llm_applicability is not None:
@@ -3900,6 +3912,7 @@ class SecurityValidator(ValidatorBase):
         except (RecursionError, ValueError):
             data = None
         if use_llm:
+            result.metadata["skillspector_llm_stage"] = True
             # Recorded before the completeness checks below, so a failed or
             # unconfirmed LLM stage still names the provider and models it
             # attempted. Only a record that passes the strict provenance
@@ -4071,7 +4084,7 @@ class SecurityValidator(ValidatorBase):
         reported = {
             (finding.check_name, finding.file_path, finding.message)
             for finding in result.findings
-            if finding.check_name in {_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK}
+            if finding.check_name in {SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK}
         }
         kept: list[Finding] = []
         for finding in enrichment.findings:
@@ -4080,7 +4093,7 @@ class SecurityValidator(ValidatorBase):
                 continue
             legacy = finding.to_legacy_string()
             if (
-                finding.check_name == _SKILLSPECTOR_HOOK_UNVERIFIED_CHECK
+                finding.check_name == SKILLSPECTOR_HOOK_UNVERIFIED_CHECK
                 and finding.severity == Severity.CRITICAL
                 and legacy in enrichment.errors
             ):
@@ -5954,7 +5967,7 @@ class SecurityValidator(ValidatorBase):
                 Finding(
                     category="SECURITY",
                     severity=Severity.CRITICAL,
-                    check_name=_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK,
+                    check_name=SKILLSPECTOR_HOOK_UNVERIFIED_CHECK,
                     message=(
                         f"SkillSpector could not fully model the hooks in {manifest} (analyzer "
                         f"{_SKILLSPECTOR_HOOK_ANALYZER} could not verify what they do with hook input)."

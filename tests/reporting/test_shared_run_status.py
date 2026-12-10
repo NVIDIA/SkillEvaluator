@@ -210,7 +210,7 @@ def test_markdown_marks_a_retained_tier3_message_by_its_status(verdict, heading,
 
 
 @pytest.mark.parametrize("blocking", [False, True])
-def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_load(blocking):
+def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_load(blocking, monkeypatch):
     from skillevaluator.evaluation.tier3_report import _validation_result_from_payload, build_agent_eval_payload
     from skillevaluator.reporting.cli import CLIReporter
     from skillevaluator.reporting.json_reporter import JSONReporter
@@ -242,6 +242,8 @@ def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_loa
     result.metadata["gating"] = {"tier": 3, "blocking": blocking}
     assert (payload["execution_status"], payload["verdict"], result.passed) == ("succeeded", "incomplete", True)
     assert resolve_run_status([result]).of(result) == Status.INCOMPLETE
+    # Wide enough that Rich keeps the budget reason on one line in any terminal.
+    monkeypatch.setenv("COLUMNS", "200")
     cli = re.sub(r"\x1b\[[0-9;]*m", "", CLIReporter().render_all([result]))
     assert "planned attempts not run" in " ".join(cli.split())
 

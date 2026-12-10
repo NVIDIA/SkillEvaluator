@@ -289,8 +289,11 @@ def dataset_preflight(skill: Path) -> dict[str, str]:
     if source in {"invalid", "missing"} or any(f.status in {"error", "warning", "missing"} for f in findings):
         raise ConfigurationError("A committed Tier 3 dataset/task source failed strict validation.")
     configuration, _ = load_evals_config(skill)
-    if (configuration.get("harbor") or {}).get("max_cases") is not None:
-        raise ConfigurationError("CI requires the complete Tier 3 dataset; remove harbor.max_cases.")
+    harbor = configuration.get("harbor") or {}
+    if harbor.get("max_cases") is not None or harbor.get("cases") is not None:
+        raise ConfigurationError(
+            "CI requires the complete Tier 3 dataset; remove harbor.max_cases and harbor.cases."
+        )
     authored = skill / "evals"
     digests = {}
     total = 0

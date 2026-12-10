@@ -1363,6 +1363,14 @@
         {"name": "skill_path", "opts": ["skill_path"], "param_type": "argument", "required": true, "type": "path"},
         {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"}
       ]
+    },
+    "watch": {
+      "params": [
+        {"name": "paths", "opts": ["paths"], "param_type": "argument", "type": "path"},
+        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
+        {"default": "0.5", "name": "interval", "opts": ["--interval"], "param_type": "option", "type": "float range"},
+        {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"}
+      ]
     }
   },
   "params": [

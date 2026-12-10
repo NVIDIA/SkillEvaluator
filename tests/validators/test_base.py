@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.reporting import HTMLReporter
-from skillevaluator.reporting.console_ui import summarize_tier1
+from skillevaluator.reporting.console_ui import _fit_row, summarize_tier1
 from skillevaluator.validators.base import (
     Finding,
     Severity,
@@ -23,6 +23,9 @@ from skillevaluator.validators.base import (
     path_resolves_inside,
 )
 from skillevaluator.validators.policy import ValidationPolicy, apply_policy
+
+# A folder name long enough that five of them overflow the 300-character "unchecked" row.
+_LONG = "-".join(["long-skill-folder-name"] * 3)
 
 
 class TestValidationResult:
@@ -430,6 +433,13 @@ class TestValidatorBase:
                 "1 more skill(s) not checked: two/skill.",
                 id="same-folder-name",
             ),
+            pytest.param(
+                [f"{letter}-{_LONG}" for letter in "abcdefg"],
+                f"a-{_LONG}",
+                f"Catalog traversal stopped at a finding the check raised as CRITICAL in a-{_LONG}; 6 more skill(s) "
+                f"not checked: {', '.join(f'{letter}-{_LONG}' for letter in 'bcdef')} and 1 more.",
+                id="long-names",
+            ),
         ],
     )
     def test_validate_folder_or_skill_names_the_skills_a_stop_leaves_unchecked(self, tmp_path, members, critical, stop):
@@ -465,8 +475,13 @@ class TestValidatorBase:
         result.validator_name = "Unicode Smuggling Detection"
         result.add_error("Another error")
         rows = summarize_tier1([busy, result])[1]
-        unchecked = ["".join(text for text, _ in row.segments) for row in rows if row.label == "unchecked"]
-        assert unchecked == (["unicode stopped in " + stop.split(" in ", 1)[1]] if stop else [])
+        unchecked = [row for row in rows if row.label == "unchecked"]
+        named = "unicode stopped in " + stop.split(" in ", 1)[1] if stop else ""
+        # The row is cut at 300 characters and wraps inside the box, never under its label column.
+        cut = named if len(named) <= 300 else named[:299] + "…"
+        assert ["".join(text for text, _ in row.segments) for row in unchecked] == ([cut] if stop else [])
+        for room in (40, 60):  # 60: the value column of an 80-column box
+            assert all(len("".join(c for c, _ in line)) <= room for row in unchecked for line in _fit_row(row, room))
         labels = [row.label for row in rows]
         assert not stop or labels.index("unchecked") < labels.index("what to fix")
 

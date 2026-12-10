@@ -379,6 +379,47 @@ def test_symlinked_folder_argument_is_watched_at_its_target(tmp_path: Path, monk
     assert rerun == ["alpha"] * len(CHECKS)
 
 
+def test_symlinked_file_argument_watches_the_skill_that_holds_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    shared = tmp_path / "shared" / "notes.md"
+    shared.parent.mkdir()
+    shared.write_text("notes\n", encoding="utf-8")
+    link = alpha / "notes.md"
+    try:
+        link.symlink_to(shared)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    initial, rerun = _rerun_after(link, lambda: _append(alpha / "SKILL.md"), monkeypatch)
+
+    assert initial == ["alpha"] * len(CHECKS)
+    assert rerun == ["alpha"] * len(CHECKS)
+
+
+def test_watch_command_rejects_a_symlinked_file_outside_every_skill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = _write_skill(tmp_path, "alpha")
+    link = tmp_path / "outside" / "manifest.md"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(alpha / "SKILL.md")
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+    def fake_loop(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("the loop must not start")
+
+    monkeypatch.setattr("skillevaluator.watch.watch_loop", fake_loop)
+    result = CliRunner().invoke(cli, ["watch", str(link)])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert f"not inside a skill: {link}" in result.stderr
+
+
 def test_file_outside_every_skill_is_a_startup_error(tmp_path: Path) -> None:
     console = _Capture()
     notes = tmp_path / "notes.txt"

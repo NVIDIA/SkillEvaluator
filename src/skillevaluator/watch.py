@@ -211,8 +211,9 @@ def _advance(
 def resolve_watch_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:
     """Map watch arguments to the folders to watch, or return an error message.
 
-    A file maps to the skill folder that holds it and a symlinked folder to its
-    target. With no *paths*, the current directory is watched.
+    A file maps to the skill folder that holds it (for a symlinked file, the
+    folder that holds the link) and a symlinked folder to its target. With no
+    *paths*, the current directory is watched.
     """
     raw_paths: Sequence[str | Path] = list(paths) if paths else [Path.cwd()]
     coerced: list[Path] = []
@@ -222,7 +223,7 @@ def resolve_watch_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | 
             path = Path.cwd() / path
         if not path.exists():
             return [], f"path not found: {path}"
-        if path.is_file() and not is_link_or_reparse(path):
+        if path.is_file():
             skill_dir = _skill_dir_for_file(path)
             if skill_dir is None:
                 return [], f"not inside a skill: {path}"
@@ -243,12 +244,14 @@ def _skill_dir_for_file(path: Path) -> Path | None:
     watched. Scan exclusions apply only inside the outermost enclosing skill:
     an eval fixture manifest is skipped for its parent skill, while an
     excluded folder above every skill (a checkout under ``results/``) is not.
+    A symlinked file belongs to the skill that holds the link, not its target,
+    the same rule ``skill_root_for`` applies to links.
     """
-    ancestors = path.resolve().parents
-    outermost = next((a for a in reversed(ancestors) if _has_skill_manifest(a)), None)
+    anchor = path.parent.resolve() / path.name
+    outermost = next((a for a in reversed(anchor.parents) if _has_skill_manifest(a)), None)
     if outermost is None:
         return None
-    return skill_root_for(path, cwd=outermost)
+    return skill_root_for(anchor, cwd=outermost)
 
 
 def _scan(paths: Sequence[Path]) -> tuple[list[Path], Groups]:
@@ -263,8 +266,8 @@ def _scan(paths: Sequence[Path]) -> tuple[list[Path], Groups]:
     seen: set[Path] = set()
     groups: Groups = {}
     for path in paths:
-        # File arguments were resolved to their skill folders at startup;
-        # a file left here is a link and is not watched.
+        # Arguments were resolved at startup (files to their skill folders,
+        # folder links to their targets); a link left here is not followed.
         if is_link_or_reparse(path):
             continue
         if path.is_dir() and path.name not in SCAN_EXCLUDED_DIRS:

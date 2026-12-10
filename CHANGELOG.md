@@ -174,7 +174,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `BENCHMARK.md` Results at a Glance now read baseline → with skill (difference),
   like the Overall row and the column heading. They printed the with-skill count
   first, so the two arms read backwards under the "Baseline → Skill Uplift"
-  heading.
+  heading. A zero difference is written `±0` (or `±0.0 pp`), as the Overall row
+  writes an exact zero, instead of `+0`.
 
 - The skill schema check runs the checks that do not need the parsed
   frontmatter, such as the body heading and folder structure, when a `--policy`

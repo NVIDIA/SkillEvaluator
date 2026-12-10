@@ -483,6 +483,33 @@ def test_benchmark_count_rows_without_a_baseline_count() -> None:
     assert "| Security clean | N/A |" in report
 
 
+def test_benchmark_count_rows_for_two_agents() -> None:
+    def counts(with_skill, without_skill, difference, unit=None):
+        rows = {"with_skill": with_skill, "without_skill": without_skill, "difference": difference}
+        return rows | ({"difference_unit": unit} if unit else {})
+
+    lines: list[str] = []
+    agents = {
+        "codex": {
+            "required_checks": counts({"passed": 1, "scored": 2}, {"passed": 2, "scored": 2}, -1),
+            "correct_answers": counts({"correct": 1, "scored": 2}, {"correct": 1, "scored": 2}, 0),
+        },
+        "opencode": {
+            "required_checks": counts(
+                {"passed": 1, "scored": 2}, {"passed": 3, "scored": 4}, -25.0, "percentage_points"
+            ),
+            "correct_answers": counts(
+                {"correct": 2, "scored": 4}, {"correct": 1, "scored": 2}, 0.0, "percentage_points"
+            ),
+        },
+    }
+    BenchmarkReporter._render_results_at_a_glance(lines, {"agents": agents}, ())
+
+    report = "\n".join(lines)
+    assert "| Required checks passed | 2/2 → 1/2 (-1) | 3/4 → 1/2 (-25.0 pp) |" in report
+    assert "| Goals met | 1/2 → 1/2 (±0) | 1/2 → 2/4 (±0.0 pp) |" in report
+
+
 def test_tier3_benchmark_callout_includes_required_failure_reason(monkeypatch) -> None:
     monkeypatch.setattr(
         "skillevaluator.reporting.benchmark.completed_agent_result",

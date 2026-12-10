@@ -683,13 +683,13 @@ class BenchmarkReporter(ReporterBase):
                 if valid_with and valid_without:
                     if comparison.get("difference_unit") == "percentage_points":
                         delta = (
-                            f"{difference:+.1f} pp"
+                            re.sub(r"^[+-]0\.0 ", "±0.0 ", f"{difference:+.1f} pp")  # a zero has no direction
                             if isinstance(difference, int | float) and not isinstance(difference, bool)
                             else "N/A"
                         )
                     else:
                         delta = (
-                            f"{difference:+d}"
+                            f"{difference:+d}".replace("+0", "±0")
                             if isinstance(difference, int) and not isinstance(difference, bool)
                             else "N/A"
                         )

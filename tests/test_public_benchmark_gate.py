@@ -1323,7 +1323,7 @@ def test_no_ground_truth_run_with_low_efficiency_publishes_fail(tmp_path: Path) 
 
     assert "**Overall verdict: FAIL" in rendered
     assert "| Tier 3 | Live agent evaluation | **FAIL** |" in rendered
-    assert "| Required checks passed | 1/1 → 1/1 (+0) |" in rendered
+    assert "| Required checks passed | 1/1 → 1/1 (±0) |" in rendered
     assert "| Correctness | Not applicable" in rendered
     assert report["publication_status"] == "fail"
     assert report["tier3"]["verdict"] == "fail"

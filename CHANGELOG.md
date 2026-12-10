@@ -82,6 +82,15 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- `create-eval-dataset` and the autopilot starter case say when LLM generation
+  cuts `SKILL.md`: one line names the characters used and the total, and the
+  dataset's `generation` record keeps both as `skill_md_truncated`. The prompt
+  still carries the first 4,000 characters by default.
+  `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` sets another limit, and a value that is
+  not a whole number from 1 to 1000000 stops LLM generation with an error.
+  Template generation is unchanged.
+  See [SKILL.md prompt budget](docs/eval-datasets.mdx#skillmd-prompt-budget).
+
 - `report-diff BASE NEW` compares two JSON reports and lists findings a change
   introduced, findings it fixed, unchanged findings whose severity rose
   (`changed` in `--json` and `Severity raised` in text), and per-skill quality

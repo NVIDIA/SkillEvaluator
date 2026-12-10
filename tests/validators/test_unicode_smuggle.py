@@ -219,10 +219,18 @@ class TestBinarySkip:
         assert Severity.CRITICAL in severities
         assert Severity.HIGH in severities
 
-    def test_binary_ts_with_null_bytes_still_skipped(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param(b"\x47\x40\x00\x10" + "bad\u202e".encode("utf-8"), id="nul-bytes"),
+            pytest.param((b"\x47\x1f\xff\x10" + b"\xff" * 184) * 50, id="mpeg-ts-null-packets"),
+        ],
+    )
+    def test_binary_ts_with_null_bytes_still_skipped(self, tmp_path: Path, payload: bytes) -> None:
         skill_dir = _make_skill(tmp_path, "clean.md", "# Clean\n")
         mpeg_ts = skill_dir / "clip.ts"
-        mpeg_ts.write_bytes(b"\x47\x40\x00\x10" + "bad\u202e".encode("utf-8"))
+        mpeg_ts.write_bytes(payload)
+        assert UnicodeSmuggleValidator._is_binary(mpeg_ts)
         result = UnicodeSmuggleValidator().validate(skill_dir)
         assert result.passed
         assert not result.findings

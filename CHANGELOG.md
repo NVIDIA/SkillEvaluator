@@ -170,6 +170,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Scan TypeScript (`.ts`) files during Tier 1 invisible-Unicode detection even
+  when the host MIME database maps `.ts` to `video/mp2t` or
+  `video/vnd.dlna.mpeg-tts`, while still skipping binary files containing NUL
+  bytes and 188-byte MPEG-TS transport streams.
 - The code-integrity check keeps failing on a dead or invalid local link or a
   banned package when a `--policy` changes the severity of another finding in
   the same check, such as `HYGIENE.symlink_outside_skill`, including a finding

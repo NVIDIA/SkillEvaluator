@@ -33,6 +33,7 @@ def test_top_level_help_lists_primary_commands() -> None:
     assert result.exit_code == 0
     assert tier3_result.exit_code == 0
     assert "validate" in result.output
+    assert "report-diff" in result.output
     assert "create-eval-dataset" in result.output
     # `evaluate` is intentionally hidden at top level: `tier3 evaluate` is the
     # advertised spelling (the top-level alias keeps working for scripts).
@@ -151,6 +152,7 @@ def test_top_level_help_groups_commands_by_workflow() -> None:
         "Tier 1 · Static and security:",
         "Tier 2 · Deduplication:",
         "Tier 3 · Live evaluation:",
+        "Reports:",
     )
     positions = [result.output.index(heading) for heading in headings]
     assert positions == sorted(positions)
@@ -934,6 +936,49 @@ def test_tier3_doctor_stays_live_evaluation_only(doctor_calls) -> None:
     assert result.exit_code == 0, result.output
     assert [call["tier"] for call in doctor_calls] == ["3"]
     assert doctor_calls[0]["verify_models"] is True
+
+
+@pytest.mark.parametrize("command", ["run", "evaluate", "doctor"])
+@pytest.mark.parametrize("agent_args", [[], ["--agents", "codex"], ["--agents", "opencode"]])
+def test_tier3_harbor_aimlapi_points_to_gateway_settings(tmp_path, monkeypatch, command, agent_args) -> None:
+    from skillevaluator.tier3 import commands, workflow
+    from skillevaluator.tier3.harbor import runner
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    monkeypatch.setenv("AIMLAPI_API_KEY", "aimlapi-test-key")
+    monkeypatch.setattr(commands, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        runner, "_check_prerequisites", lambda **_kwargs: pytest.fail("Harbor must reject aimlapi before preflight")
+    )
+    monkeypatch.setattr(
+        workflow, "_preflight_environment", lambda *_args, **_kwargs: pytest.fail("Harbor must reject aimlapi first")
+    )
+    (tmp_path / "SKILL.md").write_text("---\nname: sample\ndescription: Add numbers.\n---\n# Add\n", encoding="utf-8")
+    evals_dir = tmp_path / "evals"
+    evals_dir.mkdir()
+    (evals_dir / "evals.json").write_text(
+        json.dumps(
+            {"skill_name": "sample", "evals": [{"id": "sum", "prompt": "Add 2 and 3.", "expected_output": "5"}]}
+        ),
+        encoding="utf-8",
+    )
+    commands_by_name = {
+        "run": ["tier3", str(tmp_path), "--progress", "off"],
+        "evaluate": ["tier3", "evaluate", str(tmp_path), "--progress", "off"],
+        "doctor": ["doctor", "--tier", "3"],
+    }
+
+    result = CliRunner().invoke(cli, [*commands_by_name[command], *agent_args], terminal_width=500)
+
+    assert result.exit_code == 1, result.output
+    output = " ".join(result.output.replace("│", " ").split())
+    assert "aimlapi does not support live agents" in output
+    assert "SKILL_EVAL_LLM_PROVIDER=openai-compatible" in output
+    assert "SKILL_EVAL_LLM_BASE_URL set to https://api.aimlapi.com/v1" in output
+    assert "SKILL_EVAL_LLM_API_KEY" in output
+    assert "SKILL_EVAL_LLM_MODEL=openai/gpt-6.1-sol" in output
+    assert "--agents codex --agent-model codex=openai/gpt-6.1-sol" in output
+    assert "aimlapi-test-key" not in output
 
 
 @pytest.fixture
@@ -1793,3 +1838,80 @@ def test_validate_junit_reports_scanner_crash_as_error(tmp_path: Path, monkeypat
     assert errors["incomplete/bandit"].attrib["type"] == "incomplete"
     assert int(root.attrib["errors"]) == 2
     assert int(root.attrib["failures"]) == 0
+
+
+def _report_diff_document(extra: str | None, score: float) -> str:
+    kept = ValidationResult(validator_name="Schema")
+    kept.add_finding(
+        Finding(
+            category="schema",
+            severity=Severity.HIGH,
+            check_name="name_consistency",
+            message="Kept finding",
+            file_path="skills/my-skill/SKILL.md",
+            line_number=2,
+        )
+    )
+    quality = ValidationResult(validator_name="QUALITY")
+    if extra is not None:
+        quality.add_finding(
+            Finding(
+                category="license",
+                severity=Severity.LOW,
+                check_name="license_missing",
+                message=extra,
+                file_path="skills/my-skill/LICENSE",
+                line_number=1,
+            )
+        )
+    quality.metadata["quality_scores"] = {
+        "overall_score": score,
+        "grade": "C",
+        "skill_name": "my-skill",
+        "skill_type": "instruction",
+        "dimensions": {},
+    }
+    from skillevaluator.reporting import JSONReporter
+
+    return JSONReporter(include_timestamp=False).render_all([kept, quality])
+
+
+def test_report_diff_prints_text_and_writes_json(tmp_path: Path) -> None:
+    base = tmp_path / "before.json"
+    new = tmp_path / "after.json"
+    destination = tmp_path / "diff.json"
+    base.write_text(_report_diff_document(None, 78), encoding="utf-8")
+    new.write_text(_report_diff_document("Added finding", 84), encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["report-diff", str(base), str(new), "--json", str(destination)])
+
+    assert result.exit_code == 0, result.output
+    assert "Findings: 1 new, 0 fixed, 1 unchanged" in result.output
+    assert "Quality: my-skill 78 -> 84 (+6)" in result.output
+    assert "\x1b[" not in result.output
+    payload = json.loads(destination.read_text(encoding="utf-8"))
+    assert payload["unchanged_count"] == 1
+    assert payload["fixed"] == []
+    assert payload["new"][0]["message"] == "Added finding"
+    assert payload["new"][0]["severity"] == "low"
+    assert payload["skills"] == [{"name": "my-skill", "base_score": 78.0, "new_score": 84.0}]
+
+
+@pytest.mark.parametrize("command", ["pii-scan", "lint-scripts"])
+def test_clean_single_skill_check_lists_the_skill_in_json_summary(tmp_path: Path, command: str) -> None:
+    skill = tmp_path / "my-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: my-skill\ndescription: Does a thing for testing purposes.\n---\n\n# My skill\n\nHello.\n",
+        encoding="utf-8",
+    )
+    reports = tmp_path / "reports"
+
+    result = CliRunner().invoke(cli, [command, str(skill), "-r", "json", "-o", str(reports)])
+
+    assert result.exit_code == 0, result.output
+    (report,) = reports.glob("*.json")
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["target_path"] == str(skill.resolve())
+    assert payload["skills"] == [{"name": "my-skill", "passed": True, "issue_count": 0}]
+    assert [item["name"] for contributor in payload["contributors"] for item in contributor["items"]] == ["my-skill"]

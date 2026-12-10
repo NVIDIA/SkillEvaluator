@@ -31,6 +31,9 @@ _PROSE_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False}).enabl
 # header over many short rows costs far more time and memory than its text. A document whose
 # tables would hold more cells than this is read without table structure.
 _MAX_PROSE_TABLE_CELLS = 20_000
+# What stands between two cells of a table row in the text of ``markdown_prose``: the unit
+# separator, which prose does not hold. A pipe would not tell a border from a pipe in a cell.
+TABLE_CELL_BORDER = "\x1f"
 _TABLE_DELIMITER_CHARS = frozenset("|-: \t")
 _INLINE_CODE_TAG_RE = re.compile(r"<(/?)code(?=[\s/>])", re.IGNORECASE | re.ASCII)
 _TEXT_ONLY_HTML_TAGS = frozenset(
@@ -492,16 +495,16 @@ def markdown_prose(content: str) -> list[MarkdownProse]:
             row_line = first_line + token.map[0]
         elif token.type == "tr_close":
             # End the scope of a table's conditions at each physical row.
-            prose.append(MarkdownProse(" | ".join(row), row_line, (), sections[-1]))
+            prose.append(MarkdownProse(f" {TABLE_CELL_BORDER} ".join(row), row_line, (), sections[-1]))
             row.clear()
             row_line = 0
         elif token.type == "inline" and token.map:
+            # A unit separator in the document itself is no cell border.
+            text = _prose_text(token).replace(TABLE_CELL_BORDER, " ")
             if row_line:
-                row.append(_prose_text(token))
+                row.append(text)
             elif tokens[index - 1].type == "paragraph_open":
-                prose.append(
-                    MarkdownProse(_prose_text(token), first_line + token.map[0], tuple(list_items), sections[-1])
-                )
+                prose.append(MarkdownProse(text, first_line + token.map[0], tuple(list_items), sections[-1]))
     return prose
 
 

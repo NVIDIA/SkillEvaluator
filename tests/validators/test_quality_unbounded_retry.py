@@ -562,6 +562,32 @@ def test_a_bound_past_a_blank_table_cell_does_not_bound_the_instruction(markdown
 
 
 @pytest.mark.parametrize(
+    "markdown",
+    [
+        pytest.param(
+            "| Step | Limit |\n| --- | --- |\n| Retry until success. | `max_attempts=3` \\| At most 3 attempts. |",
+            id="code-then-a-pipe-before-the-bound",
+        ),
+        pytest.param(
+            "| Step | Limit |\n| --- | --- |\n| Retry until success. | \\| At most 3 attempts. |",
+            id="cell-that-starts-with-a-pipe",
+        ),
+        pytest.param(
+            "Step | Limit\n--- | ---\nRetry until success | \\| \\| At most 3 attempts.",
+            id="two-pipes-before-the-bound",
+        ),
+        pytest.param(
+            "Retry until success. \x1f \x1f At most 3 times.",
+            id="unit-separators-in-a-paragraph-are-no-cells",
+        ),
+    ],
+)
+def test_a_pipe_written_in_a_table_cell_makes_no_blank_cell(markdown: str) -> None:
+    """The bound is in the cell right after the instruction, behind a pipe that is text."""
+    assert _found(markdown) == []
+
+
+@pytest.mark.parametrize(
     ("markdown", "expected"),
     [
         pytest.param("The agent must retry until success.", "retry until success", id="must"),

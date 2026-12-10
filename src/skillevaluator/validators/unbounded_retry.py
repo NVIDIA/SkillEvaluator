@@ -20,7 +20,7 @@ from typing import NamedTuple
 from unicodedata import normalize
 
 from skillevaluator.utils.redaction import redact_printable_text
-from skillevaluator.validators.markdown import markdown_prose
+from skillevaluator.validators.markdown import TABLE_CELL_BORDER, markdown_prose
 
 # Quoted text is an example or something to say, not an instruction. The pairs are straight
 # double quotes, curly double quotes (U+201C, U+201D, with U+201E as a low opening quote),
@@ -44,12 +44,13 @@ _NOT_LINE_BREAK_RE = re.compile(r"[^\n]")
 _NOT_SPACE_RE = re.compile(r"\S")
 _WORD_CHAR_RE = re.compile(r"\w")
 # Where a sentence may end: Latin punctuation before whitespace, the CJK full stop, exclamation
-# mark or question mark (U+3002, U+FF01, U+FF1F), or a table cell border. Closing quotes and
+# mark or question mark (U+3002, U+FF01, U+FF1F), a table cell border, or a pipe, which
+# separates cells in a table that was read without its structure. Closing quotes and
 # brackets after the punctuation stay with the sentence. A run of Latin punctuation is tried
 # from its first character only: starting again inside a run that is not followed by
 # whitespace cannot match either, and would read the rest of the run once per character.
 _SENTENCE_END_RE = re.compile(
-    r"(?<![.!?])[.!?]+[\"'\u201d\u2019)\]]*(?=\s)|[\u3002\uff01\uff1f]+[\u300d\u300f\u201d\u2019\uff09]*|\|"
+    r"(?<![.!?])[.!?]+[\"'\u201d\u2019)\]]*(?=\s)|[\u3002\uff01\uff1f]+[\u300d\u300f\u201d\u2019\uff09]*|[|\x1f]"
 )
 # A full stop after one of these does not end a sentence. The longest is three characters.
 _ABBREVIATION_RE = re.compile(r"(?<![^\W\d_])(?:e\.g|i\.e|eg|ie|vs|cf)$", re.IGNORECASE)
@@ -129,7 +130,8 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
     letter follows or an abbreviation such as ``e.g.`` precedes it. A line break alone
     never ends a sentence, so wrapped text stays whole. A table cell with no text keeps a
     span of its own, so the cell after it is not read as the one that follows the cell
-    before it.
+    before it. Only a border from the table itself makes such a cell: a pipe written in a
+    cell separates text, and nothing before it is no cell.
     """
     spans: list[tuple[int, int]] = []
     start = 0
@@ -145,11 +147,12 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
             if _ABBREVIATION_RE.search(text, max(start, match.start() - _MAX_ABBREVIATION_CHARS), match.start()):
                 continue
         # A table separator delimits a cell without becoming prose in either cell.
-        span_end = match.start() if marker == "|" else end
-        if _NOT_SPACE_RE.search(text, start, span_end) or (marker == "|" and whole_cell):
+        border = marker == TABLE_CELL_BORDER
+        span_end = match.start() if border or marker == "|" else end
+        if _NOT_SPACE_RE.search(text, start, span_end) or (border and whole_cell):
             spans.append((start, span_end))
         start = end
-        whole_cell = marker == "|"
+        whole_cell = border
     if _NOT_SPACE_RE.search(text, start):
         spans.append((start, len(text)))
     return spans

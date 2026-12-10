@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from dataclasses import FrozenInstanceError
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 import yaml
+from click.testing import CliRunner
 
 from skillevaluator.validators.hook_waivers import HookWaiver, load_hook_waivers
 
@@ -214,3 +216,118 @@ def test_loads_approval_through_regular_parent_path(tmp_path: Path) -> None:
     child.mkdir()
 
     assert load_hook_waivers(child / ".." / approval.name) == load_hook_waivers(approval)
+
+
+def _hook_finding() -> dict:
+    entry = _entry()
+    return {
+        "check_name": "skillspector_hook_payload_unverified",
+        "file_path": entry["manifest"],
+        "metadata": {key: entry[key] for key in ("manifest_sha256", "artifact_sha256", "payload")},
+    }
+
+
+def test_drafts_pinned_evidence_from_a_large_report(tmp_path: Path) -> None:
+    from skillevaluator.cli import cli
+    from skillevaluator.utils.structured_data import StructuredDataLimitError, load_bounded_json
+
+    unrelated = {"check_name": "lint", "file_path": "README.md", "message": "An unrelated finding", "metadata": {}}
+    results = [{"findings": [unrelated] * 95} for _ in range(30)]
+    results.append({"findings": [_hook_finding()]})
+    raw = json.dumps({"results": results})
+    with pytest.raises(StructuredDataLimitError):
+        load_bounded_json(raw)
+
+    report = tmp_path.resolve() / "security.json"
+    report.write_text(raw, encoding="utf-8")
+    output = report.with_name("draft.yaml")
+    args = ["draft-hook-waivers", str(report), "--output", str(output)]
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
+    written = output.read_text(encoding="utf-8")
+    expected = _entry(id="hook-review-1", owner="", reason="", created="", expires="")
+    assert yaml.safe_load(written) == {"version": 1, "waivers": [expected]}
+    with pytest.raises(ValueError, match="created"):
+        load_hook_waivers(output)
+
+    repeated = CliRunner().invoke(cli, args)
+    assert repeated.exit_code != 0
+    assert "already exists" in repeated.output
+    assert output.read_text(encoding="utf-8") == written
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("coverage", "coverage problems"),
+        ("malformed-coverage", "coverage problems"),
+        ("missing-artifact", "artifact_sha256"),
+        ("duplicate-manifest", "unambiguous"),
+        ("catalog-path", "unambiguous"),
+        ("unsafe-path", "canonical relative POSIX path"),
+        ("duplicate-key", "Duplicate JSON object member"),
+        ("deep", "JSON nesting depth"),
+        ("symlink", "symlink or reparse point"),
+    ],
+)
+def test_rejects_ineligible_draft_input(tmp_path: Path, case: str, error: str) -> None:
+    from skillevaluator.cli import cli
+
+    finding = _hook_finding()
+    findings = [finding]
+    match case:
+        case "coverage":
+            finding["metadata"]["coverage_problems"] = ["Incomplete hook coverage"]
+        case "malformed-coverage":
+            finding["metadata"]["coverage_problems"] = None
+        case "missing-artifact":
+            del finding["metadata"]["artifact_sha256"]
+        case "duplicate-manifest":
+            findings.append(finding)
+        case "catalog-path":
+            finding["file_path"] = "[member] hooks/hooks.json"
+        case "unsafe-path":
+            finding["file_path"] = "../hooks/hooks.json"
+    raw = json.dumps({"results": [{"findings": findings}]})
+    if case == "duplicate-key":
+        raw = '{"results": [],' + raw[1:]
+    elif case == "deep":
+        raw = "[" * 101 + raw + "]" * 101
+
+    report = tmp_path.resolve() / "security.json"
+    report.write_text(raw, encoding="utf-8")
+    if case == "symlink":
+        link = report.with_name("link.json")
+        try:
+            link.symlink_to(report)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        report = link
+    output = report.with_name("draft.yaml")
+
+    result = CliRunner().invoke(cli, ["draft-hook-waivers", str(report), "--output", str(output)])
+
+    assert result.exit_code != 0
+    assert error in result.output
+    assert not output.exists()
+
+
+def test_rejects_draft_exceeding_approval_yaml_limits(tmp_path: Path) -> None:
+    from skillevaluator.cli import cli
+
+    findings = []
+    for index in range(9):
+        finding = _hook_finding()
+        finding["file_path"] = f"manifest-{index}.json"
+        finding["metadata"]["payload"] = [{"path": f"script-{pin}.sh", "sha256": "c" * 64} for pin in range(512)]
+        findings.append(finding)
+    report = tmp_path.resolve() / "security.json"
+    report.write_text(json.dumps({"results": [{"findings": findings}]}), encoding="utf-8")
+    output = report.with_name("draft.yaml")
+
+    result = CliRunner().invoke(cli, ["draft-hook-waivers", str(report), "--output", str(output)])
+
+    assert result.exit_code != 0
+    assert "exceeds the hook waiver file limits" in result.output
+    assert not output.exists()

@@ -296,7 +296,15 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
     ("Repository CI", ("ci",)),
     (
         "Tier 1 · Static and security",
-        ("quality-check", "rubric-eval", "security-scan", "pii-scan", "lint-scripts", "harness-check"),
+        (
+            "quality-check",
+            "rubric-eval",
+            "security-scan",
+            "draft-hook-waivers",
+            "pii-scan",
+            "lint-scripts",
+            "harness-check",
+        ),
     ),
     (
         "Tier 2 · Deduplication",
@@ -3821,6 +3829,26 @@ def security_scan(
         **_report_roots(target_path),
     ):
         raise click.ClickException("security scan failed")
+
+
+@cli.command("draft-hook-waivers")
+@click.argument("report", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path))
+@click.option("--output", required=True, type=click.Path(dir_okay=False, path_type=Path), help="Write a new YAML file.")
+def draft_hook_waiver_file(report: Path, output: Path) -> None:
+    """Draft hook review waivers from the JSON report of a packaged artifact."""
+    from skillevaluator.validators.hook_waivers import render_hook_waiver_draft
+
+    try:
+        draft = render_hook_waiver_draft(report)
+        with output.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(draft)
+    except FileExistsError as exc:
+        raise click.ClickException(f"The output already exists: {strip_terminal_controls(str(output))}") from exc
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(strip_terminal_controls(str(exc))) from exc
+    click.echo(
+        f"Wrote {strip_terminal_controls(str(output))}. Review the packaged files and fill in owner, reason, and dates."
+    )
 
 
 @cli.command("pii-scan")

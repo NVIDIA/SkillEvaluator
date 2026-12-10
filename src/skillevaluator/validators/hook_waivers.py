@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Load explicit, content-pinned hook review waivers."""
+"""Load and draft content-pinned hook review waivers."""
 
 from __future__ import annotations
 
@@ -14,11 +14,16 @@ from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
+import yaml
+
 from skillevaluator.utils.path_security import canonicalize_trusted_root_alias
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot, lstat_walk, stat_is_link_or_reparse
-from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_yaml
+from skillevaluator.utils.structured_data import StructuredDataError, load_bounded_json, load_bounded_yaml
 
+SKILLSPECTOR_HOOK_UNVERIFIED_CHECK = "skillspector_hook_payload_unverified"
 _MAX_WAIVER_BYTES = 1024 * 1024
+_MAX_REPORT_BYTES = 32 * 1024 * 1024
+_MAX_REPORT_ITEMS = 200_000
 _MAX_WAIVERS = 32
 _MAX_PAYLOAD_FILES = 512
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -125,12 +130,7 @@ def _parse_waiver(entry: object, index: int, today: date) -> HookWaiver:
     )
 
 
-def load_hook_waivers(path: Path) -> tuple[HookWaiver, ...]:
-    """Read one explicitly supplied approval file or raise ValueError.
-
-    Expired waivers still load for reporting. A consumer may apply a matching
-    waiver through its expiry date in UTC.
-    """
+def _read_review_file(path: Path, *, label: str, max_bytes: int) -> bytes:
     try:
         absolute = canonicalize_trusted_root_alias(path.absolute())
         normalized = Path(os.path.normpath(absolute))
@@ -148,13 +148,25 @@ def load_hook_waivers(path: Path) -> tuple[HookWaiver, ...]:
                 linked_component = relative.parts[walk.failing_index]
         if linked_component is not None:
             raise ValueError(
-                f"cannot securely read the hook waiver file because path component {linked_component!r} "
+                f"cannot securely read the {label} because path component {linked_component!r} "
                 "is a symlink or reparse point. Use a direct path."
             )
         with SecureRoot(anchor) as root:
-            data, _ = root.read_bytes(relative, _MAX_WAIVER_BYTES)
+            data, _ = root.read_bytes(relative, max_bytes)
     except (OSError, SecurePathError) as exc:
-        raise ValueError("cannot securely read the hook waiver file as a regular file of at most 1 MiB") from exc
+        raise ValueError(
+            f"cannot securely read the {label} as a regular file of at most {max_bytes // 2**20} MiB"
+        ) from exc
+    return data
+
+
+def load_hook_waivers(path: Path) -> tuple[HookWaiver, ...]:
+    """Read one explicitly supplied approval file or raise ValueError.
+
+    Expired waivers still load for reporting. A consumer may apply a matching
+    waiver through its expiry date in UTC.
+    """
+    data = _read_review_file(path, label="hook waiver file", max_bytes=_MAX_WAIVER_BYTES)
     try:
         document = load_bounded_yaml(data.decode("utf-8"))
     except UnicodeDecodeError as exc:
@@ -175,3 +187,66 @@ def load_hook_waivers(path: Path) -> tuple[HookWaiver, ...]:
     if len({waiver.id for waiver in waivers}) != len(waivers):
         raise ValueError("waivers contain a duplicate id")
     return waivers
+
+
+def render_hook_waiver_draft(report_path: Path) -> str:
+    """Copy verified package pins from a saved report into an unapproved draft."""
+    raw = _read_review_file(report_path, label="JSON report", max_bytes=_MAX_REPORT_BYTES)
+    try:
+        # Reports include every scan unit's findings and coverage ledger. Keep
+        # the larger token and node budgets local to this report reader.
+        report = load_bounded_json(
+            raw.decode("utf-8"), max_tokens=_MAX_REPORT_ITEMS, max_nodes=_MAX_REPORT_ITEMS, unique_keys=True
+        )
+    except UnicodeDecodeError as exc:
+        raise ValueError("JSON report must be valid UTF-8") from exc
+    if not isinstance(report, dict) or not isinstance(results := report.get("results"), list):
+        raise ValueError("Expected a SkillEvaluator JSON report with a results list.")
+
+    drafts: list[dict] = []
+    manifests: set[str] = set()
+    for result in results:
+        if not isinstance(result, dict) or not isinstance(findings := result.get("findings"), list):
+            raise ValueError("Expected a findings list on each report result.")
+        for finding in findings:
+            if not isinstance(finding, dict):
+                raise ValueError("Expected a mapping for each report finding.")
+            if finding.get("check_name") != SKILLSPECTOR_HOOK_UNVERIFIED_CHECK:
+                continue
+            if len(drafts) >= _MAX_WAIVERS:
+                raise ValueError(f"A waiver file supports at most {_MAX_WAIVERS} manifests.")
+            waiver_id = f"hook-review-{len(drafts) + 1}"
+            manifest = _path_field(finding.get("file_path"), f"{waiver_id}.manifest")
+            if manifest in manifests or re.match(r"^\[[^\]]+\] ", manifest):
+                raise ValueError("Use a JSON report with one unambiguous packaged-root finding per hook manifest.")
+            metadata = finding.get("metadata")
+            if not isinstance(metadata, dict) or metadata.get("coverage_problems", []) != []:
+                raise ValueError(f"Fix the coverage problems for {manifest!r} before drafting a waiver.")
+            payload = _payload_field(metadata.get("payload"), manifest, f"{waiver_id}.payload")
+            manifests.add(manifest)
+            drafts.append(
+                {
+                    "id": waiver_id,
+                    "manifest": manifest,
+                    "manifest_sha256": _sha256_field(metadata.get("manifest_sha256"), f"{waiver_id}.manifest_sha256"),
+                    "artifact_sha256": _sha256_field(metadata.get("artifact_sha256"), f"{waiver_id}.artifact_sha256"),
+                    "payload": [{"path": path, "sha256": digest} for path, digest in payload.items()],
+                    "reason": "",
+                    "owner": "",
+                    "created": "",
+                    "expires": "",
+                }
+            )
+    if not drafts:
+        raise ValueError("The report contains no hook review findings.")
+
+    draft = yaml.safe_dump({"version": 1, "waivers": drafts}, sort_keys=False)
+    # Keep the generated document within the approval reader's original limits.
+    limit_message = "The draft exceeds the hook waiver file limits"
+    if len(draft.encode("utf-8")) > _MAX_WAIVER_BYTES:
+        raise ValueError(f"{limit_message}: output is larger than 1 MiB.")
+    try:
+        load_bounded_yaml(draft)
+    except StructuredDataError as exc:
+        raise ValueError(f"{limit_message}: {exc}") from exc
+    return draft

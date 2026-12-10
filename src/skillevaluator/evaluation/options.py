@@ -74,6 +74,9 @@ class EvaluationOptions:
     tolerate_baseline_timeouts: bool | None = None
     # Tier 3 execution backend ("harbor" or "nemo-gym"); appended to keep positional order stable.
     backend: str = "harbor"
+    # Appended so legacy positional construction keeps its field order.
+    case_ids: list[str] | None = None
+    rerun_failed: str | None = None
 
     def engine_kwargs(self) -> dict[str, Any]:
         """Return keyword arguments (excluding ``skill_path``) for the engine."""

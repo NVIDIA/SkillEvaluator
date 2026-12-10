@@ -231,11 +231,20 @@ For multi-attempt runs, `--stop-on-pass` can avoid remaining attempts after a
 pass; it is rejected with `--n-attempts 1`. To try a large dataset before
 paying for every case, `--max-cases N` (or `harbor.max_cases`) runs only the
 first N cases in staged order: eval dataset order, or task-directory name
-order for native Harbor tasks. The run records the selection in
-`run_config.json`, its dataset snapshot covers only the cases that ran, and
-reports mark it publication-incomplete when cases were skipped. By contrast,
+order for native Harbor tasks. `--case ID` (repeatable; shell-style globs such
+as `api-*`, or `harbor.cases` in config) runs only the matching case ids, and
+`--rerun-failed RUN` reruns the with-skill cases that the selected agents failed,
+errored on, or left unscored in a retained run id, path, or `latest`. The three flags are
+mutually exclusive, and any of them overrides both `harbor.cases` and `harbor.max_cases`. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. The run records the selection in `run_config.json` (`policy`
+`first_n`, `by_id`, or `rerun_failed`, plus `selected_ids` and `source_run`
+when a prior run was used), its dataset snapshot covers only the cases that
+ran, and reports mark it publication-incomplete when cases were skipped. By contrast,
 `--n-concurrent` and `--max-agents` control parallelism and elapsed time; they
 do not reduce the total planned trials or model work.
+
+When `--rerun-failed` needs to reconstruct missing case outcomes from a
+retained run, it stops if a selected agent's with-skill trial directory has
+more than 4,096 entries. It needs the complete trial groups to recover verdicts.
 
 With `--stop-on-pass`, an attempt that hits Harbor's agent execution timeout
 does not end the case: the next attempt runs, and when a later attempt of the
@@ -445,6 +454,8 @@ The high-signal flags, with defaults:
 | `--n-concurrent` | `4` | Concurrent trials per agent; see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency) |
 | `--max-agents` | selected-agent count | Maximum agents run in parallel |
 | `--max-cases` | every case | Run only the first N eval cases; a run that skips cases is not publication evidence |
+| `--case` | every case | Run only matching case ids (repeatable; globs such as `api-*`). Unknown ids stop the run. Mutually exclusive with `--max-cases` and `--rerun-failed`. A partial run is not publication evidence |
+| `--rerun-failed` | off | Rerun with-skill cases the selected agents failed, errored on, or left unscored in `RUN` (run id, path, or `latest`). Mutually exclusive with `--case` and `--max-cases`. A partial run is not publication evidence |
 | `--skip-baseline` | off | Skip the without-skill arm; faster, but no Skill Lift |
 | `--reuse-baseline RUN` | off | Reuse a compatible fresh baseline from a retained run id, or `latest` |
 | `--skip-with-skill` | off | Run only the without-skill arm, for example to calibrate a task set; the report shows baseline scores with no Skill Lift or skill verdict |

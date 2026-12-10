@@ -323,6 +323,56 @@ You do not have to turn on the strictest gate on day one. A path that works well
 Keep provider and agent keys as masked CI secrets in the job environment — never in the repo or in `evals/config.yml`. SkillEvaluator enforces this: a `harbor.runtime_env` entry that names or `${VAR}`-references an operator-owned credential (such as `OPENAI_API_KEY` or `NVIDIA_API_KEY`) fails the Tier 3 run with a hard error.
 </Note>
 
+## Gate on new findings
+
+A catalog can turn on Tier 1 before every historical finding is fixed. Keep the last JSON report as an artifact from the default branch, or restore it with `actions/cache`, and fail the job only when a pull request introduces findings.
+
+The first run has no `previous.json`. `report-diff` exits 2 for a missing file, which fails the job. On that run, store the report this command just wrote as the baseline and skip the diff. A cache or artifact restore that leaves `previous.json` absent is the same first run: write the baseline from this report, upload or cache that file from the default branch, and let the next run compare against it.
+
+```bash title="Fail when the new report adds findings"
+report=reports/skillevaluator-quality.json
+rm -f "$report"
+scan=0
+skillevaluator quality-check ./my-skill -r json -o reports || scan=$?
+if [ "$scan" -gt 1 ]; then
+  exit "$scan"
+fi
+if [ ! -f "$report" ]; then
+  echo "quality-check did not write ${report}."
+  exit 1
+fi
+if [ ! -f previous.json ]; then
+  skillevaluator report-diff "$report" "$report" > /dev/null || exit $?
+  cp "$report" previous.json
+  echo "First run: stored ${report} as previous.json and skipped report-diff."
+else
+  skillevaluator report-diff previous.json "$report" --fail-on-new
+  status=$?
+  if [ "$status" -eq 0 ]; then
+    cp "$report" previous.json
+  fi
+  exit "$status"
+fi
+```
+
+`quality-check` can write a report and exit 1 when the score is below its
+minimum. The recipe captures that exit and stops on higher codes. Removing the
+previous output ensures the comparison uses a fresh report. Comparing the first
+report with itself verifies that it can be used as a baseline.
+When frontmatter is too large to score, the result has status `failed` and no score.
+An incomplete scan, a quality result without a score, or a catalog result
+listing unscored members in `results[].quality_unscored` exits 2.
+
+`--fail-on-new` exits 1 for a new finding at `low` or above. Use
+`--min-severity high` to gate on high and critical findings. Changes to a
+measurement embedded in a finding message appear as one new and one fixed
+finding. Severity increases at matched locations appear under `changed` in
+`--json diff.json`, so you can gate on them separately. When validator coverage
+differs, the first comparison after adding a check can baseline that check's
+findings. Review those findings in the new scan's report.
+
+[Report comparison options and path matching](/skills/skillevaluator/cli-reference#report-diff)
+
 ## Require that a tier ran
 
 Deduplication and advisory live evaluation that cannot start are skipped, not
@@ -470,7 +520,8 @@ When the exit code is not enough — dashboards, custom thresholds, badge genera
 | Field | Type | Contents |
 | --- | --- | --- |
 | `version` | string | SkillEvaluator version that wrote the report |
-| `target_path` | string or null | The validated target. `validate` records its absolute path, or its browsable URL when it is in a Git checkout with an `origin` remote. `tier1` and `tier2` record the path as given on the command line; in a report that CI retains, the path is the skill's path relative to the repository root, never the runner's absolute path. The single-check commands such as `security-scan` give `null` |
+| `target_path` | string or null | The validated target. `validate` records its absolute path, or its browsable URL when it is in a Git checkout with an `origin` remote. Standalone Tier 1 check commands (`quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and `lint-scripts`) record the resolved absolute scan root. `tier1` and `tier2` record the path as given on the command line; in a report that CI retains, the path is the skill's path relative to the repository root, never the runner's absolute path. Standalone Tier 2 commands (`similarity-check`, `context-optimization-check`, and `dedup-scan`) give `null` |
+| `target_kind` | string, optional | `file` or `directory` when the report records the kind of local scan target. `report-diff` uses this field to match checkout-relative paths. |
 | `overall_passed` | boolean | `true` when every check passed |
 | `overall_status` | string | `passed`, `failed`, or `incomplete` (a required scanner produced no evidence) |
 | `publication_status` | string | `pass`, `neutral`, `fail`, or `incomplete`; use this field for publication eligibility |
@@ -478,6 +529,7 @@ When the exit code is not enough — dashboards, custom thresholds, badge genera
 | `benchmark_policy` | object | Persisted `tier2_required` and `tier3_required` evidence policy used for the publication decision |
 | `results[].publication_target` | object | Exact NFC filesystem-entry name, versioned source-tree digest, and digest algorithm used to bind split-tier evidence |
 | `results[].publication_evidence` | object | Validated built-in Tier 1 or Tier 2 producer contract: schema version, producer, tier, and canonical check ID |
+| `results[].quality_unscored` | array | Catalog `quality-check` results only: folder paths, under the scanned root, of members that could not be scored, such as frontmatter over the YAML limits or an unreadable manifest. The result's status stays `failed`, and `report-diff` exits 2 on the report. Absent when every member was scored |
 | `results[].skillspector_baseline` | object | Single-skill targets with `--skillspector-baseline`, when SkillSpector is installed: `status`, baseline file name and `sha256:` digest (no local path), scanner versions, suppressed (per stage) and active finding counts, and a message. Absent from merged `security-scan` folder reports; `validate` on a folder records it in each skill's report. See [Audited SkillSpector baselines](/skills/skillevaluator/tier1-reference#audited-skillspector-baselines) |
 | `tier3.run_id` | string | Run-owned Tier 3 identity; duplicated in the Tier 3 summary for consistency checks |
 | `severity_counts` | object | Totals for `critical`, `high`, `medium`, `low` |
@@ -490,7 +542,7 @@ When the exit code is not enough — dashboards, custom thresholds, badge genera
 | `finding_groups` | array | One entry per unique finding: `finding_id`, highest `severity`, `message`, `validators`, and every location in `occurrences[]` with its `occurrence_id`, including each location a finding lists in `metadata.occurrences` when its check folds repeats of one value into it (the PII scan does) |
 | `message_counts` | object | `independent_errors` and `independent_warnings`: error and warning strings with no finding behind them, such as `gate_failures` and scanner or execution errors (strings that mirror a finding, and the `Workflow scope:` note for a stage that configuration skips, are not counted); `informational`: informational messages, not counting the `[OK]` line recorded for each passed check |
 | `results[].findings[].finding_id`, `results[].findings[].occurrence_id` | string | Stable finding and location identities (see below) |
-| `skills` | array | Per-skill `{ name, passed, issue_count }`; `passed` is false for a skill that failed or has a blocking finding, and an advisory finding alone leaves it true; `issue_count` counts raw finding records. `validate`, `tier1` and `tier2` on one skill folder list that skill once, under its folder name, also when a narrowed run such as `--checks schema` reports no finding |
+| `skills` | array | Per-skill `{ name, passed, issue_count }`; `passed` is false for a skill that failed or has a blocking finding, and an advisory finding alone leaves it true; `issue_count` counts raw finding records. `validate`, `tier1` and `tier2` on one skill folder list that skill once, under its folder name, also when a narrowed run such as `--checks schema` reports no finding. `quality-check`, `rubric-eval`, `security-scan`, `pii-scan` and `lint-scripts` on one skill folder do the same, also when the scan reports no finding |
 | `top_issues` | array | Top issues across every tier in the report, most severe first: `message` (a security finding is grouped under the text before its first `: `), highest `severity`, `total_count` of raw finding records (the unit of `skills[].issue_count`, so a PII finding that folds repeats of one value counts once although `finding_groups` lists each of its locations), `skills_affected`, `category` and `suggestion`. The HTML report data carries the same rows; the HTML summary panel lists the Tier 1 rows only |
 | `gating.tiers` | object | `validate`, `tier1` and `tier2` runs: one entry per tier that ran or was skipped (`"1"`, `"2"`, `"3"`); a skipped tier keeps its entry, so a key shows that a tier was requested, not that it ran. `blocking` is `true` when any of the tier's checks gates the exit code, `validators` lists the checks, and `validator_policies` gives each check's own `{ validator, blocking }` |
 | `quality_summary` | array | Quality details with `overall_score` (0–100) and `grade` (A–F); a folder target reports the collection average plus a `skill_count` |

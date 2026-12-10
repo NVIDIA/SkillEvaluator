@@ -310,3 +310,8 @@ def test_fixture_covers_every_llm_analyzer() -> None:
     analyzers = [item["analyzer_id"] for item in _provenance()["analyzers"]]
 
     assert analyzers == list(SKILLSPECTOR_LLM_ANALYZERS)
+
+
+@pytest.mark.parametrize("marker", [False, 1, "true"])
+def test_non_true_stage_marker_is_omitted(marker: object) -> None:
+    assert sanitize_skillspector_provenance_metadata({"skillspector_llm_stage": marker}) == {}

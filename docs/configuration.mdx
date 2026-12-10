@@ -89,7 +89,7 @@ agent runtime preflight fails. The extra execution is disabled by default.
 
 ## Choose an LLM provider
 
-Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `bedrock`, or `openai-compatible`. The selected provider determines which credential SkillEvaluator reads. Each ships a default evaluator model that `SKILL_EVAL_LLM_MODEL` overrides.
+Set `SKILL_EVAL_LLM_PROVIDER` to one of `openai`, `anthropic`, `nv_build`, `aimlapi`, `bedrock`, or `openai-compatible`. The selected provider determines which credential SkillEvaluator reads. Each ships a default evaluator model that `SKILL_EVAL_LLM_MODEL` overrides.
 
 For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `SKILL_EVAL_LLM_REASONING_MODEL` to the underlying GPT-5 or GPT-6 model (for example `gpt-5-mini`). SkillEvaluator sends the deployment name from `SKILL_EVAL_LLM_MODEL` (for example `judge-prod`) and uses the underlying model to determine which reasoning options apply. Azure OpenAI v1 reasoning requests use `max_completion_tokens` and omit custom `temperature`. Judge and fallback requests to a different deployment keep their own model identity.
 
@@ -130,6 +130,18 @@ For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `S
     [select the active embedding model](#embeddings).
     </Tip>
   </Tab>
+  <Tab title="AI/ML API (aimlapi)" language="aimlapi">
+    ```bash title="AI/ML API setup"
+    export SKILL_EVAL_LLM_PROVIDER=aimlapi
+    export AIMLAPI_API_KEY='your-api-key'
+    ```
+
+    Default model: `openai/gpt-6.1-sol`; Tier 2 embeddings default to `text-embedding-3-small`, the same IDs as the [AI/ML API recipe](#provider-recipes). The endpoint is fixed to `https://api.aimlapi.com/v1`: `SKILL_EVAL_LLM_BASE_URL` and `SKILL_EVAL_EMBEDDING_BASE_URL` do not override it, and `AIMLAPI_API_KEY` is sent only to that endpoint. `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` are not sent to it. `AIMLAPI_API_KEY` alone does not select this provider; set `SKILL_EVAL_LLM_PROVIDER=aimlapi`.
+
+    When overriding `SKILL_EVAL_LLM_MODEL`, choose a model that supports Chat Completions and structured output. `skillevaluator models` lists Chat Completions models from the provider catalog. SkillEvaluator has verified the default chat model. For the default IDs, see the [chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol) and [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small).
+
+    `tier3 validate-grader` and `--backend nemo-gym` use this provider for judging at the fixed endpoint. With NeMo Gym, select an agent explicitly with `--agents`. With `SKILL_EVAL_NEMO_GYM_MODEL_URL` and `SKILL_EVAL_NEMO_GYM_MODEL_API_KEY` unset, the agent's policy model requests also use the fixed AI/ML API endpoint and `AIMLAPI_API_KEY`. See the [policy model setup](/skills/skillevaluator/nemo-gym#connect-your-model) for agent and endpoint requirements. For Tier 3 Harbor agents, use the [AI/ML API recipe](#provider-recipes) through `openai-compatible`.
+  </Tab>
   <Tab title="Bedrock" language="bedrock">
     ```bash title="Amazon Bedrock setup"
     export SKILL_EVAL_LLM_PROVIDER=bedrock
@@ -163,7 +175,7 @@ For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `S
 
     The agent model comes from `--agent-model` or `--model`, then `harbor.agents.AGENT.model`, then the harness default. The run report records the model source. OpenCode uses the `openai/` prefix to select its adapter and strips the prefix before sending the catalog ID.
 
-    For Tier 3 in Docker, OpenCode requires Chat Completions, Codex requires Responses, and Claude Code requires Anthropic Messages, each with tool-call support. Selecting a shared URL does not add those APIs to a server. See the [Claude gateway requirements](https://code.claude.com/docs/en/llm-gateway).
+    For Tier 3 in Docker, OpenCode requires Chat Completions, Codex requires Responses, and Claude Code requires Anthropic Messages, each with tool-call support. Selecting a shared URL does not add those APIs to a server. With no `-a/--agents`, this provider runs Codex, so a gateway that serves Chat Completions but not Responses needs `-a opencode`. For Tier 3 on this route, `doctor --verify-models` reads only the model catalog (`GET /v1/models`) on an ordinary gateway, and on a recognized Vertex AI OpenAPI endpoint sends one Chat Completions request with `max_tokens: 1` to the selected model instead; neither shows whether the gateway serves Responses. `--agent-runtime-preflight` runs one agent task to try the route before the measured matrix. See the [Claude gateway requirements](https://code.claude.com/docs/en/llm-gateway).
 
     Claude Code inherits the shared key and URL, stripping a terminal `/v1` from its API root while retaining any path prefix. An explicit `ANTHROPIC_BASE_URL` overrides that root. With the shared key, Claude Code runs with `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`, so it does not send pre-release request fields that a gateway forwarding to another provider rejects. An explicit `ANTHROPIC_API_KEY` selects an independent Claude route: without `ANTHROPIC_BASE_URL`, it keeps the native Anthropic endpoint and defaults to `claude-opus-5-5`. CLI and skill-config model overrides still take precedence. Existing native-provider routes are unchanged.
   </Tab>
@@ -177,6 +189,8 @@ When `SKILL_EVAL_LLM_PROVIDER` is unset and exactly one of these credentials is 
 - `OPENAI_API_KEY` → `openai`
 - `ANTHROPIC_API_KEY` → `anthropic`
 
+To select AI/ML API, set `SKILL_EVAL_LLM_PROVIDER=aimlapi` for chat and judging or `SKILL_EVAL_EMBEDDING_PROVIDER=aimlapi` for embeddings only. `AIMLAPI_API_KEY` by itself leaves provider selection unchanged.
+
 If none of those variables is set, LLM-backed commands fail with a configuration error. If more than one is exported, resolution also fails — `SKILL_EVAL_LLM_PROVIDER` is required when multiple public provider credentials are configured; there is no silent preference order.
 
 ## Embeddings
@@ -187,9 +201,10 @@ Tier 2 uses an OpenAI-compatible embeddings API. `SKILL_EVAL_EMBEDDING_PROVIDER`
 | --- | --- | --- |
 | `openai` | `OPENAI_API_KEY` | `text-embedding-3-small` |
 | `nv_build` | `NVIDIA_API_KEY` | `nvidia/nemotron-3.5-embed-1b` on GitHub main |
+| `aimlapi` | `AIMLAPI_API_KEY` | `text-embedding-3-small` |
 | `openai-compatible` | `SKILL_EVAL_EMBEDDING_API_KEY` (falls back to `SKILL_EVAL_LLM_API_KEY`) | `nvidia/nvidia/nemotron-3-embed-1b` |
 
-Use `SKILL_EVAL_EMBEDDING_MODEL` and `SKILL_EVAL_EMBEDDING_BASE_URL` to override defaults; for `openai-compatible`, the base URL falls back to `SKILL_EVAL_LLM_BASE_URL`. The `nv_build` endpoint is fixed to `https://integrate.api.nvidia.com/v1` — only its model can be overridden.
+Use `SKILL_EVAL_EMBEDDING_MODEL` and `SKILL_EVAL_EMBEDDING_BASE_URL` to override defaults; for `openai-compatible`, the base URL falls back to `SKILL_EVAL_LLM_BASE_URL`. The `nv_build` and `aimlapi` endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1`; `SKILL_EVAL_EMBEDDING_BASE_URL` is ignored for them, and only their model can be overridden.
 
 On PyPI 1.2.1, set `SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`.
 NVIDIA Build retired the hosted endpoints for `nvidia/nemotron-3-embed-1b` and
@@ -225,9 +240,10 @@ Use the `openai-compatible` provider for a gateway that supports OpenAI Chat Com
     export SKILL_EVAL_LLM_API_KEY='your-aimlapi-key'
     export SKILL_EVAL_LLM_MODEL=openai/gpt-6.1-sol
     export SKILL_EVAL_EMBEDDING_MODEL=text-embedding-3-small
+    skillevaluator tier3 ./my-skill --agent-model codex=openai/gpt-6.1-sol
     ```
 
-    Use the exact IDs from the [AI/ML API chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol) and the [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small). Check the vendor's Chat Completions support before choosing another chat model.
+    Tier 3 agents keep their own defaults, which are not in the AI/ML API catalog, so name the Codex model with `--agent-model`. Use the exact IDs from the [AI/ML API chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol) and the [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small). Check the vendor's Chat Completions support before choosing another chat model.
   </Tab>
   <Tab title="Self-hosted or other gateway" language="gateway">
     ```bash title="Generic OpenAI-compatible gateway"
@@ -326,10 +342,11 @@ Both roles resolve from the operator's environment; a skill's `evals/config.yml`
 - **NVIDIA Build, one key** (`--env-mode docker`, `kata`, or `local`): a single `NVIDIA_API_KEY` powers the evaluator and all three supported agents — `opencode` calls NVIDIA Build directly, while `claude-code` and `codex` route through SkillEvaluator's compatibility bridge (in-container in Docker and Kata modes; an authenticated in-process host bridge in `local` mode). Agent models must be full NVIDIA Build catalog IDs in `publisher/model` form.
 - **NVIDIA Build on Harbor cloud modes** (`daytona`, `e2b`, ...): the bridge is not available. `claude-code` needs its own native `ANTHROPIC_API_KEY`, `codex` needs a full OpenAI Responses API credential (`OPENAI_API_KEY` plus `OPENAI_BASE_URL`), and each needs an explicit model via `--agent-model` or `harbor.agents.<agent>.model`.
 - **Matching native provider**: when the evaluator provider is the agent's own (for example `anthropic` with `claude-code`, or `openai` with `codex`), the same key serves both roles automatically.
-- **OpenAI-compatible gateway**: Codex, OpenCode, and Claude Code inherit the shared URL and key. The gateway must support the selected harness's API and model. Explicit Claude credentials and endpoint settings take precedence as described above.
+- **OpenAI-compatible gateway**: Codex, OpenCode, and Claude Code inherit the shared URL and key. The gateway must support the selected harness's API and model. Explicit Claude credentials and endpoint settings take precedence as described above. Codex and OpenCode have no separate endpoint on this route: a host `OPENAI_API_KEY` or `OPENAI_BASE_URL` is ignored.
 
 When `--agents` is omitted, SkillEvaluator chooses that native route:
-NVIDIA Build uses OpenCode, OpenAI uses Codex, and Anthropic uses Claude Code.
+NVIDIA Build uses OpenCode, OpenAI and OpenAI-compatible gateways use Codex, and
+Anthropic and Bedrock use Claude Code.
 Passing `--agents` always replaces the automatic selection.
 
 ### Judge failures are not zero scores
@@ -426,6 +443,8 @@ When `openai-compatible` is configured with extra headers and an API key, the br
 The subprocess environment is isolated. Only the selected provider settings and basic process environment variables (`PATH`, `HOME`, TLS bundles, temp dirs) pass through — other ambient credentials in your shell are never forwarded. Your SkillSpector model settings (`SKILLSPECTOR_MODEL_<SLOT>`, `SKILLSPECTOR_MODEL_REGISTRY`, `SKILLSPECTOR_REASONING_EFFORT`) pass through too; `SKILLSPECTOR_TEMPERATURE` does not.
 
 SkillSpector sends its own structured-output requests, so it has its own default model per provider instead of following the chat default. On Anthropic and Bedrock the default is Claude Opus 5.5, the same as the chat default; SkillSpector 2.13.4 returns structured output for Claude 5.5 models. An explicit `SKILL_EVAL_LLM_MODEL` still reaches SkillSpector, and `SKILLSPECTOR_MODEL` overrides both. See [SkillSpector bridge](/skills/skillevaluator/environment-variables#skillspector-bridge) for the defaults.
+
+With its built-in OpenAI model registry, SkillSpector 2.13.7 uses a fallback budget of 96,000 input tokens and 32,000 output tokens for the qualified AI/ML API request ID `openai/gpt-6.1-sol`.
 
 Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping) or a local CLI provider; anything else fails closed and the subprocess receives no credential.
 

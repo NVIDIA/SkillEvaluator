@@ -238,13 +238,14 @@ def test_tier1_rejected_download_names_no_manual_install(scanners, monkeypatch, 
     assert readiness.doctor(tier="1", checks="security,code") == 1
 
 
-def test_rejected_download_reasons_are_the_installer_messages(monkeypatch) -> None:
+def test_installer_distinguishes_rejected_and_truncated_responses(monkeypatch) -> None:
     """The readiness row recognizes a rejected download by the installer's own wording."""
     from skillevaluator.utils import scanner_install
 
     class Response:
-        def __init__(self, payload: bytes) -> None:
+        def __init__(self, payload: bytes, length: int | None = None) -> None:
             self.payload = payload
+            self.length = length
 
         def __enter__(self):
             return self
@@ -255,16 +256,25 @@ def test_rejected_download_reasons_are_the_installer_messages(monkeypatch) -> No
         def read(self, limit: int) -> bytes:
             return self.payload[:limit]
 
-    payloads = iter([b"not the pinned release", b"x" * (scanner_install._MAX_DOWNLOAD_BYTES + 1)])
-    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", lambda *_args, **_kwargs: Response(next(payloads)))
+    responses = iter(
+        [
+            Response(b"not the pinned release"),
+            Response(b"x" * (scanner_install._MAX_DOWNLOAD_BYTES + 1)),
+            Response(b"partial", 64),
+        ]
+    )
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", lambda *_args, **_kwargs: next(responses))
 
     messages = []
-    for _ in range(2):
+    for _ in range(3):
         with pytest.raises(scanner_install._InstallError) as raised:
             scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
         messages.append(str(raised.value))
 
-    assert messages == [f"Scanner 1.0 {reason}" for reason in scanner_install.REJECTED_DOWNLOAD_REASONS]
+    assert messages == [
+        *(f"Scanner 1.0 {reason}" for reason in scanner_install.REJECTED_DOWNLOAD_REASONS),
+        "couldn't download Scanner 1.0 (truncated HTTP response)",
+    ]
 
 
 @pytest.mark.parametrize(

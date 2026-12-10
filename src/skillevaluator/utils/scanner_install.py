@@ -75,6 +75,7 @@ def _runtime_path(*parts: str) -> Path | None:
 def _download_verified(url: str, sha256: str, name: str) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            declared_length = getattr(response, "length", None)
             payload = response.read(_MAX_DOWNLOAD_BYTES + 1)
     except (OSError, http.client.HTTPException) as exc:
         # A reply cut short or one that is not HTTP raises HTTPException, which is not an OSError.
@@ -84,6 +85,9 @@ def _download_verified(url: str, sha256: str, name: str) -> bytes:
     checksum_failed, too_large = REJECTED_DOWNLOAD_REASONS
     if len(payload) > _MAX_DOWNLOAD_BYTES:
         raise _InstallError(f"{name} {too_large}")
+    # A bounded HTTPResponse.read can return a short body without raising.
+    if declared_length is not None and len(payload) < declared_length:
+        raise _InstallError(f"couldn't download {name} (truncated HTTP response)")
     if hashlib.sha256(payload).hexdigest() != sha256:
         raise _InstallError(f"{name} {checksum_failed}")
     return payload

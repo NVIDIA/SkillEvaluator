@@ -10,13 +10,16 @@ it completes, on the progress (stderr) console.
 """
 
 import io
+import re
 from pathlib import Path
 
 import pytest
 from rich.console import Console
 
 from skillevaluator.constants import CONTENT_TYPE_PLUGIN
+from skillevaluator.models.result import Severity
 from skillevaluator.tier1 import commands
+from skillevaluator.validators.policy import ValidationPolicy
 
 
 @pytest.fixture
@@ -56,12 +59,24 @@ class TestPerCheckProgress:
         assert "[2/2] license ..." in output
         assert output.count("done in") == 2
 
-    def test_completion_line_reports_outcome(self, tiny_skill, progress_capture):
-        commands.run_validation(tiny_skill, checks="license")
+    @pytest.mark.parametrize(
+        ("name", "overrides", "outcome"),
+        [
+            ("renamed", {}, "1 error(s)"),
+            ("renamed", {"SCHEMA.name_consistency": Severity.LOW}, "ok"),
+            ("sample", {}, "ok"),
+            ("sample", {"SCHEMA.folder_hierarchy": Severity.HIGH}, "1 error(s)"),
+        ],
+    )
+    def test_completion_line_reports_outcome(self, tmp_path, progress_capture, name, overrides, outcome):
+        """The outcome is the check's verdict under the policy, which --fail-fast stops on."""
+        skill = tmp_path / "sample"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test skill\n---\n# Sample\n\nBody.\n")
 
-        output = progress_capture.getvalue()
-        assert "[1/1] license done in" in output
-        assert "s (" in output  # duration followed by outcome summary
+        commands.run_validation(skill, checks="schema", policy=ValidationPolicy(severity_overrides=overrides))
+
+        assert re.search(rf"\[1/1\] schema done in [\d.]+s \({re.escape(outcome)}[,)]", progress_capture.getvalue())
 
     def test_step_count_reflects_enabled_checks_only(self, tiny_skill, progress_capture):
         commands.run_validation(tiny_skill, checks="schema")
@@ -92,7 +107,18 @@ skills:
         assert "quality" not in output
         assert "lint" not in output
 
-    def test_plugin_progress_covers_bundled_checks_and_duration(self, tmp_path, progress_capture):
+    @pytest.mark.parametrize(
+        ("heading", "override", "passed"),
+        [
+            ("", None, False),
+            ("", {"SCHEMA.body_heading": Severity.LOW}, True),
+            ("# A\n\n", None, True),
+            ("# A\n\n", {"SCHEMA.body_recommended_section": Severity.HIGH}, False),
+        ],
+    )
+    def test_plugin_progress_covers_bundled_checks_and_duration(
+        self, tmp_path, progress_capture, heading, override, passed
+    ):
         from skillevaluator.tier1.plugin_public import run_public_plugin_validation
 
         manifest = tmp_path / ".claude-plugin/plugin.json"
@@ -100,12 +126,15 @@ skills:
         manifest.write_text('{"name":"demo"}', encoding="utf-8")
         member = tmp_path / "skills/a/SKILL.md"
         member.parent.mkdir(parents=True)
-        member.write_text("---\nname: a\ndescription: Follow the workflow.\n---\nBody.\n", encoding="utf-8")
+        member.write_text(f"---\nname: a\ndescription: Follow the workflow.\n---\n{heading}Body.\n", encoding="utf-8")
 
-        run_public_plugin_validation(tmp_path, checks="schema,quality", min_score=0)
+        policy = ValidationPolicy(severity_overrides=override) if override else None
+        run_public_plugin_validation(tmp_path, checks="schema,quality", min_score=0, policy=policy)
 
         output = progress_capture.getvalue()
         assert "[1/3] schema ..." in output
         assert "[2/3] schema ..." in output
         assert "[3/3] quality ..." in output
         assert output.count("done in") == 3
+        # The member's schema verdict under the policy: a lowered finding passes, a raised advisory fails.
+        assert bool(re.search(r"\[2/3\] schema done in [\d.]+s \(ok", output)) is passed

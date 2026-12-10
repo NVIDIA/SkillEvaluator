@@ -59,8 +59,10 @@ __all__ = [
 # When enabled (via ``run_validation`` honoring ``--continue-on-failure``),
 # batch folder validation records every skill instead of stopping at the first
 # CRITICAL finding. Defaults to SkillEvaluator's historical stop-on-critical behavior.
-_CONTINUE_ON_FAILURE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "skillevaluator_continue_on_failure", default=False
+# ``None`` means no scope was entered: the command, such as ``pii-scan``, offers no
+# ``--continue-on-failure``, so a stop does not suggest it.
+_CONTINUE_ON_FAILURE: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "skillevaluator_continue_on_failure", default=None
 )
 
 
@@ -567,9 +569,10 @@ class ValidatorBase(ABC):
         )
 
         labels = self._member_labels(skill_path, skill_dirs)
-        for skill_dir in skill_dirs:
+        for index, skill_dir in enumerate(skill_dirs):
             skill_result = single_skill_validator(skill_dir)
             skill_name = labels[skill_dir]
+            skill_rel = skill_dir.relative_to(skill_path).as_posix()
 
             if skill_result.passed:
                 result.summary.files_scanned += skill_result.summary.files_scanned
@@ -607,10 +610,9 @@ class ValidatorBase(ABC):
                 # Advisories of a passing skill stay in the folder report,
                 # named after the skill and located by its path under the
                 # folder. Its successes are summarized above.
-                skill_rel = skill_dir.relative_to(skill_path).as_posix()
                 result.merge_advisories_with_prefix(skill_result, skill_name, skill_rel)
             else:
-                result.merge_with_prefix(skill_result, skill_name)
+                result.merge_with_prefix(skill_result, skill_name, skill_path=skill_rel)
 
             # Fail fast on CRITICAL findings (e.g., missing API keys). These are
             # typically configuration errors that affect all skills, so by
@@ -621,8 +623,21 @@ class ValidatorBase(ABC):
                 for f in skill_result.findings
                 if f.severity == Severity.CRITICAL and f.check_name not in self._FAIL_FAST_EXEMPT_CHECKS
             ]
-            if critical_findings and not _CONTINUE_ON_FAILURE.get():
-                # Return early with just this critical finding
+            if critical_findings and index + 1 < len(skill_dirs) and not _CONTINUE_ON_FAILURE.get():
+                # The stop reads severities before a policy or LLM verification
+                # changes them. The skills it leaves unchecked make the scan
+                # incomplete, which still fails the result when that finding is
+                # later lowered, and the error that names them is kept. It starts
+                # with the scan's name, which reporters match to attach it.
+                result.mark_scan_incomplete("catalog traversal")
+                unchecked = [labels[later] for later in skill_dirs[index + 1 :]]
+                shown = ", ".join(unchecked[:5]) + (f" and {len(unchecked) - 5} more" if len(unchecked) > 5 else "")
+                offers_flag = _CONTINUE_ON_FAILURE.get() is False
+                hint = " Use --continue-on-failure to check every skill." if offers_flag else ""
+                result.add_error(
+                    f"Catalog traversal stopped at a finding the check raised as CRITICAL in {skill_name}; "
+                    f"{len(unchecked)} more skill(s) not checked: {shown}.{hint}"
+                )
                 return result
 
         return result

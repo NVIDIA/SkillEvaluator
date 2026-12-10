@@ -116,9 +116,17 @@ def test_rooted_hook_accepts_a_project_relative_data_argument(tmp_path, prefix):
     assert "hook_without_plugin_root" not in fired(score(root))
 
 
-@pytest.mark.parametrize("interpreter", ["python3 -W ignore", '"${CLAUDE_PLUGIN_ROOT}/bin/python3"'])
-def test_hook_still_detects_a_relative_interpreter_script(tmp_path, interpreter):
-    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command=f"{interpreter} ./scripts/fmt.py")})
+@pytest.mark.parametrize(
+    ("interpreter", "script"),
+    [
+        ("python3 -W ignore", "./scripts/fmt.py"),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/python3"', "./scripts/fmt.py"),
+        ("python3", "+hooks/fmt.py"),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/python3" --', "+formatter.py"),
+    ],
+)
+def test_hook_still_detects_a_relative_interpreter_script(tmp_path, interpreter, script):
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command=f"{interpreter} {script}")})
 
     assert "hook_without_plugin_root" in fired(score(root))
 
@@ -134,6 +142,10 @@ def test_hook_still_detects_a_relative_interpreter_script(tmp_path, interpreter)
         ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh -o errexit --', "scripts/fmt.sh", True),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/env" python3 -W ignore', "./scripts/fmt.py", True),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/env" python3 -BWignore', "./scripts/fmt.py", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/env" python3', "+hooks/fmt.py", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/env" python3 --', "+formatter.py", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh +e', "./scripts/fmt.sh", True),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh --', "+formatter.sh", True),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh', f'"{SCRIPT}"', False),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/busybox" sh -e', f'"{SCRIPT}"', False),
         ('"${CLAUDE_PLUGIN_ROOT}/bin/env" -i sh', f'"{SCRIPT}"', False),

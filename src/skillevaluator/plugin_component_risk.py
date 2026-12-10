@@ -1830,7 +1830,7 @@ def _launcher_script_operand(interpreter: str, arguments: list[str]) -> str | No
     for word in options:
         if word == "--":
             return next(options, None)
-        if not word.startswith(("-", "+")):
+        if not (word.startswith("-") or (shell and word.startswith("+"))):
             return word
         if shell:
             if word in _VALUE_OPTIONS["shell"] or re.fullmatch(r"[-+][abefhkmnptuvxBCEHPT]+o", word):
@@ -1892,10 +1892,15 @@ def _relative_run_paths(
             interpreter = _SCRIPT_INTERPRETER_RE.fullmatch(program_name)
             if _relative_word(program, program=True):
                 found.setdefault(program)
-            if command_words != original:
-                operand = _launcher_script_operand(program_name, arguments) if interpreter else None
-                if operand is not None and _relative_word(operand, program=False):
+            unwrapped = command_words != original
+            if interpreter and ignore_rooted_script_arguments:
+                operand = _launcher_script_operand(program_name, arguments)
+                # A recognized script operand starting with "+" is also relative to the current directory.
+                if operand is not None and (
+                    operand.startswith("+") or (unwrapped and _relative_word(operand, program=False))
+                ):
                     found.setdefault(operand)
+            if unwrapped:
                 continue
             if (
                 ignore_rooted_script_arguments

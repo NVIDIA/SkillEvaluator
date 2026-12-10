@@ -395,6 +395,29 @@ def test_file_outside_every_skill_is_a_startup_error(tmp_path: Path) -> None:
     assert console.lines == [f"watch: not inside a skill: {notes}"]
 
 
+def test_watch_command_rejects_a_file_outside_every_skill_as_a_usage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notes = tmp_path / "notes.txt"
+    notes.write_text("notes\n", encoding="utf-8")
+
+    def fake_loop(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("the loop must not start")
+
+    monkeypatch.setattr("skillevaluator.watch.watch_loop", fake_loop)
+    result = CliRunner().invoke(cli, ["watch", str(notes)])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "Invalid value for '[PATHS]...'" in result.stderr
+    assert f"not inside a skill: {notes}" in result.stderr
+
+    missing = CliRunner().invoke(cli, ["watch", str(tmp_path / "missing")])
+    assert missing.exit_code == 2
+    assert missing.stdout == ""
+    assert "'[PATHS]...'" in missing.stderr
+
+
 def _rerun_after(watch: Path, edit, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:
     """Watch *watch*, run *edit* on the first poll, and split check calls into initial and rerun names."""
     calls: list[tuple[str, str]] = []

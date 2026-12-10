@@ -3924,9 +3924,14 @@ def watch(paths: tuple[Path, ...], min_score: int, interval: float) -> None:
     sizes and reruns those checks for each skill folder that changed.
     Ctrl-C exits 0.
     """
-    from skillevaluator.watch import watch_loop
+    from skillevaluator.watch import resolve_watch_paths, watch_loop
 
-    raise SystemExit(watch_loop(paths, interval=interval, min_score=min_score, console=console))
+    # A file outside every skill is a bad PATHS argument like a missing path:
+    # report it on stderr with exit 2 before any check runs.
+    watch_paths, error = resolve_watch_paths(paths)
+    if error is not None:
+        raise click.BadParameter(error, param_hint="'[PATHS]...'")
+    raise SystemExit(watch_loop(watch_paths, interval=interval, min_score=min_score, console=console))
 
 
 @cli.command("precommit-run", hidden=True)

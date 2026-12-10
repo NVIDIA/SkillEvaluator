@@ -73,9 +73,9 @@ def watch_loop(
     *sleep* and *max_cycles* let tests advance the loop without waiting.
     ``max_cycles`` counts polls after the initial run; ``None`` polls until interrupted.
     """
-    watch_paths, error = _coerce_paths(paths)
+    watch_paths, error = resolve_watch_paths(paths)
     if error is not None:
-        _print(console, error)
+        _print(console, f"watch: {error}")
         return 1
 
     try:
@@ -208,7 +208,12 @@ def _advance(
             pending[root] = files
 
 
-def _coerce_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:
+def resolve_watch_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:
+    """Map watch arguments to the folders to watch, or return an error message.
+
+    A file maps to the skill folder that holds it and a symlinked folder to its
+    target. With no *paths*, the current directory is watched.
+    """
     raw_paths: Sequence[str | Path] = list(paths) if paths else [Path.cwd()]
     coerced: list[Path] = []
     for raw in raw_paths:
@@ -216,11 +221,11 @@ def _coerce_paths(paths: Sequence[str | Path]) -> tuple[list[Path], str | None]:
         if not path.is_absolute():
             path = Path.cwd() / path
         if not path.exists():
-            return [], f"watch: path not found: {path}"
+            return [], f"path not found: {path}"
         if path.is_file() and not is_link_or_reparse(path):
             skill_dir = _skill_dir_for_file(path)
             if skill_dir is None:
-                return [], f"watch: not inside a skill: {path}"
+                return [], f"not inside a skill: {path}"
             path = skill_dir
         elif path.is_dir() and is_link_or_reparse(path):
             # The scan skips links it finds inside the tree, but a folder the

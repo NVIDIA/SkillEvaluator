@@ -170,6 +170,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The skill schema check runs the checks that do not need the parsed
+  frontmatter, such as the body heading and folder structure, when a `--policy`
+  lowers its frontmatter findings to a severity that does not block. Before,
+  any frontmatter finding stopped them, so the skill passed without those
+  checks. The checks that need the parsed frontmatter, such as the name against
+  the folder name, still do not run while the frontmatter does not validate,
+  and a LOW `SCHEMA.frontmatter_checks_skipped` finding now says so. When a
+  policy lowers `SCHEMA.file_readable`, the body check reports a LOW finding
+  that it could not read `SKILL.md`, as the line-count check already did.
 - The code-integrity check keeps failing on a dead or invalid local link or a
   banned package when a `--policy` changes the severity of another finding in
   the same check, such as `HYGIENE.symlink_outside_skill`, including a finding

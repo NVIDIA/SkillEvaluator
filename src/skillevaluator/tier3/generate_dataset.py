@@ -1437,21 +1437,24 @@ Return ONLY the refined JSON array. No other text."""
             ):
                 return False
             ignored_behaviors = {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
+            case_id = case["id"]
+            is_authored = authored_case_ids is None or case_id in authored_case_ids
+            authored = input_by_id[case_id] if is_authored else {}
+            authored_outcome = authored.get("ground_truth")
+            original_behaviors = normalize_expected_behaviors(authored.get("expected_behavior"))
+            if isinstance(original_behaviors, list):
+                ignored_behaviors.update(step for step in original_behaviors if isinstance(step, str))
             outcome = case.get("ground_truth")
             if outcome is not None and not isinstance(outcome, str):
-                case_id = case["id"]
-                if authored_case_ids is not None and case_id not in authored_case_ids:
+                if not is_authored:
                     return False
-                authored = input_by_id[case_id]
-                # A structured outcome can be echoed as-is; it does not count as new content.
-                if json.dumps(outcome, sort_keys=True) != json.dumps(authored.get("ground_truth"), sort_keys=True):
+                if json.dumps(outcome, sort_keys=True) != json.dumps(authored_outcome, sort_keys=True):
                     return False
-                original_behaviors = authored.get("expected_behavior")
-                if isinstance(original_behaviors, list):
-                    ignored_behaviors.update(step for step in original_behaviors if isinstance(step, str))
-            return (isinstance(outcome, str) and bool(outcome.strip())) or any(
-                step not in ignored_behaviors for step in normalize_expected_behaviors(behaviors)
+            # The saved case keeps an authored outcome, so a proposed replacement cannot qualify on its own.
+            new_outcome = (
+                isinstance(outcome, str) and bool(outcome.strip()) and not _has_authored_ground_truth(authored_outcome)
             )
+            return new_outcome or any(step not in ignored_behaviors for step in normalize_expected_behaviors(behaviors))
 
         def is_usable_refinement(value: list[dict[str, Any]]) -> bool:
             if not require_llm:

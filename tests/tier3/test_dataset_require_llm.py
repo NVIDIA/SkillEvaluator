@@ -307,6 +307,39 @@ def test_require_llm_accepts_an_echoed_structured_outcome_with_a_new_assertion(
         assert "should_trigger" not in case
 
 
+@pytest.mark.parametrize(
+    ("proposed", "behaviors", "exit_code"),
+    [
+        ("Reconciled.", [], 1),
+        (" Reconciled. ", [" Report the total. ", "N/A"], 1),
+        ("No reconciliation needed.", [], 1),
+        ("Reconciled.", ["Report the account number."], 0),
+        ("No reconciliation needed.", ["Report the account number."], 0),
+    ],
+)
+def test_require_llm_does_not_count_an_authored_text_outcome_as_refinement(
+    tmp_path, monkeypatch, proposed, behaviors, exit_code
+):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1)
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    dataset["evals"][0].update(expected_output="Reconciled.", assertions=["Report the total."])
+    output.write_text(json.dumps(dataset), encoding="utf-8")
+    before = _paths(skill)
+    _llm(monkeypatch, json.dumps([{**_CASE, "ground_truth": proposed, "expected_behavior": behaviors}]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == exit_code, result.output
+    if exit_code:
+        assert _ERROR.format("refinement", _INVALID) in result.output
+        assert _paths(skill) == before
+    else:
+        row = json.loads(output.read_text(encoding="utf-8"))["evals"][0]
+        assert row["expected_output"] == "Reconciled."
+        assert "Report the account number." in row["assertions"]
+        assert "Report the total." in row["assertions"]
+
+
 def test_require_llm_saves_refined_assertions_as_a_later_load_reads_them(tmp_path, monkeypatch):
     skill, output = _skill(tmp_path, monkeypatch, authored=1)
     refined = _CASE["expected_behavior"][0]

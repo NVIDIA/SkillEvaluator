@@ -112,6 +112,7 @@ from skillevaluator.validators.pii_waivers import (
     load_pii_waivers,
     today_utc,
 )
+from skillevaluator.watch import DEFAULT_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -304,6 +305,7 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
             "pii-scan",
             "lint-scripts",
             "harness-check",
+            "watch",
         ),
     ),
     (
@@ -3897,6 +3899,47 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
         **_report_roots(target_path),
     ):
         raise click.ClickException("script lint failed")
+
+
+@cli.command("watch", context_settings=CONTEXT_SETTINGS)
+@click.argument("paths", nargs=-1, type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--min-score",
+    type=click.IntRange(0, 100),
+    default=QUALITY_DEFAULT_MIN_SCORE,
+    show_default=True,
+    help="Minimum quality score (0-100).",
+)
+@click.option(
+    "--interval",
+    type=_FiniteFloatRange(min=0, max=MAX_INTERVAL_SECONDS, min_open=True),
+    default=DEFAULT_INTERVAL_SECONDS,
+    show_default=True,
+    help=f"Seconds between polls (up to {int(MAX_INTERVAL_SECONDS)}). Edits within one interval trigger one run.",
+)
+@click.option(
+    "--quality-config",
+    type=QUALITY_CONFIG_PATH,
+    default=None,
+    help="Override the packaged quality-default.yaml when the quality check runs.",
+)
+def watch(paths: tuple[Path, ...], min_score: int, interval: float, quality_config: Path | None) -> None:
+    """Rerun offline Tier 1 checks when skill files change.
+
+    Runs quality, schema, and script lint once, then polls file mtimes and
+    sizes and reruns those checks for each skill folder that changed.
+    Ctrl-C exits 0.
+    """
+    from skillevaluator.watch import resolve_watch_paths, watch_loop
+
+    # A file outside every skill is a bad PATHS argument like a missing path:
+    # report it on stderr with exit 2 before any check runs.
+    watch_paths, error = resolve_watch_paths(paths)
+    if error is not None:
+        raise click.BadParameter(error, param_hint="'[PATHS]...'")
+    raise SystemExit(
+        watch_loop(watch_paths, interval=interval, min_score=min_score, quality_config=quality_config, console=console)
+    )
 
 
 @cli.command("precommit-run", hidden=True)

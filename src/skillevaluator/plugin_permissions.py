@@ -230,7 +230,7 @@ def bash_rule_risk(entry: str) -> str | None:
 
 def _dangerous_bash_prefix(content: str) -> bool:
     """Claude Code's ``dangerous_prefix`` test for Bash rule content."""
-    rule = content.strip().lower()
+    rule = re.sub(r"[ \t]+", " ", content.strip()).lower()
     if rule == "*":
         return True
     for prefix in _DANGEROUS_BASH_PREFIXES:
@@ -246,7 +246,7 @@ def _dangerous_bash_prefix(content: str) -> bool:
 
 def _dangerous_powershell_prefix(content: str) -> bool:
     """Claude Code's dangerous-prefix test for PowerShell rule content: each prefix also as ``<word>.exe``."""
-    rule = content.strip().lower()
+    rule = re.sub(r"[ \t]+", " ", content.strip()).lower()
     if rule == "*":
         return True
     for prefix in _DANGEROUS_POWERSHELL_PREFIXES:

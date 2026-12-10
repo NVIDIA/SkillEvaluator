@@ -289,6 +289,49 @@ def test_one_unit_scanner_failure_is_incomplete_and_keeps_later_coverage(tmp_pat
     assert "private diagnostic" not in str(results)
 
 
+@pytest.mark.parametrize(
+    ("lowered", "scanned", "failing"),
+    [((), ["a"], ["skills/a"]), (("a",), ["a", "b"], ["skills/b"]), (("a", "b"), ["a", "b"], [])],
+)
+def test_fail_fast_stops_on_the_first_unit_that_still_fails_under_the_policy(
+    tmp_path, monkeypatch, lowered, scanned, failing
+):
+    from types import SimpleNamespace
+
+    from skillevaluator.models.result import Finding, Severity, ValidationResult
+    from skillevaluator.validators.policy import ValidationPolicy, apply_policy
+
+    root = bundle(tmp_path)
+    seen = []
+
+    def scan(path):
+        result = ValidationResult()
+        if path.name in {"a", "b"}:
+            seen.append(path.name)
+            result.add_finding(
+                Finding(
+                    category="SECURITY",
+                    severity=Severity.CRITICAL,
+                    check_name=f"flow-{path.name}",
+                    message="Tainted flow",
+                    file_path="scripts/helper.py",
+                )
+            )
+        return result
+
+    monkeypatch.setattr(
+        "skillevaluator.tier1.plugin_checks._tree_checks",
+        lambda: {"security": (SimpleNamespace(name="Security", description="policy-aware stop"), scan)},
+    )
+    policy = ValidationPolicy(severity_overrides={f"SECURITY.flow-{name}": Severity.LOW for name in lowered})
+    options = PrivatePluginChecks(checks=frozenset({"security"}))
+    results = run_plugin_validation(root, options=options, fail_fast=True, policy=policy if lowered else None)
+    assert seen == scanned
+    assert [r.metadata["plugin_member"] for r in apply_policy(results, policy) if not r.passed] == failing
+    # Only a run that never stops records the staged tree's coverage.
+    assert any(r.validator_name == "Private Tree Coverage" for r in results) is (failing == [])
+
+
 def test_banned_dependency_remains_confirmed_when_another_unit_is_incomplete(tmp_path, monkeypatch):
     from skillevaluator.constants import BANNED_PACKAGES
     from skillevaluator.validators.hygiene import HygieneValidator

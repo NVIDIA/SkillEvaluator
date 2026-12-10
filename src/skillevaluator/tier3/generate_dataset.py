@@ -476,7 +476,7 @@ _NOTES_HEADING = re.compile(
 
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
     """Sort EVAL.md lines into hints by heading; a line indented deeper than a hint's start continues that hint."""
-    hints: dict[str, list[str]] = {"questions": [], "behaviors": [], "notes": [], "negatives": []}
+    hints: dict[str, list[list[str]]] = {"questions": [], "behaviors": [], "notes": [], "negatives": []}
     current_section, hint_col = "notes", None
     for line in _EVAL_COMMENT.sub("", eval_prompt).split("\n"):
         stripped, indent = line.strip(), len(line.expandtabs()) - len(line.expandtabs().lstrip())
@@ -492,15 +492,15 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
                     current_section = "behaviors"
             continue
         if stripped.startswith(("- ", "* ")):
-            hints[current_section].append(stripped.lstrip("-* ").strip())
+            hints[current_section].append([stripped.lstrip("-* ").strip()])
         elif hint_col is not None and indent > hint_col and not re.match(r"$|(#{1,6}|[-*+])(\s|$)|\d+[.)]\s", stripped):
-            hints[current_section][-1] += f" {stripped}"
+            hints[current_section][-1].append(stripped)
             continue
         elif stripped[:1] not in ("", "#"):
-            hints[current_section].append(stripped)
+            hints[current_section].append([stripped])
         hint_col = indent if stripped[:1] not in ("", "#") else None
-
-    return hints
+    texts = {key: [_EVAL_COMMENT.sub("", " ".join(parts)).strip() for parts in items] for key, items in hints.items()}
+    return {key: [text for text in items if text] for key, items in texts.items()}
 
 
 def _description_lower(skill: dict[str, Any]) -> str:

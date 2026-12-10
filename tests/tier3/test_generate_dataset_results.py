@@ -489,8 +489,8 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         ("## Questions\n  What changed?\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
         ("## Questions\n    - Two\n\twords?\n", {"questions": ["Two words?"]}),
         (
-            "## Questions\n- <!-- add one -->\n- What changed?\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n- Counts.\n",
-            {"questions": ["What changed?"], "behaviors": ["Counts."]},
+            "## Questions\n- <!-- add\n  one -->\n- What? <!-- a\n  b -->\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n- Counts.\n",
+            {"questions": ["What?"], "behaviors": ["Counts."]},
         ),
         ("## Questions\n  - What changed\n  <!-- tip --> and why?\n", {"questions": ["What changed and why?"]}),
         (
@@ -521,7 +521,7 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         "comment-marker-in-fence",
         "uniform-indent",
         "tab-after-spaces",
-        "comment-only-items",
+        "comment-only-and-wrapped-comments",
         "comment-keeps-indent",
         "wrapped-number",
         "comment-only-sub-item",

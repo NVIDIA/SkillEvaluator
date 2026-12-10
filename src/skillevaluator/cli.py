@@ -3836,12 +3836,12 @@ def security_scan(
 @click.option("--output", required=True, type=click.Path(dir_okay=False, path_type=Path), help="Write a new YAML file.")
 def draft_hook_waiver_file(report: Path, output: Path) -> None:
     """Draft hook review waivers from the JSON report of a packaged artifact."""
+    from skillevaluator.utils.atomic_publish import write_new_text_file
     from skillevaluator.validators.hook_waivers import render_hook_waiver_draft
 
     try:
         draft = render_hook_waiver_draft(report)
-        with output.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(draft)
+        write_new_text_file(output, draft)
     except FileExistsError as exc:
         raise click.ClickException(f"The output already exists: {strip_terminal_controls(str(output))}") from exc
     except (OSError, ValueError) as exc:

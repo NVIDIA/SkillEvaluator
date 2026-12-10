@@ -223,6 +223,8 @@ def render_hook_waiver_draft(report_path: Path) -> str:
             if not isinstance(metadata, dict) or metadata.get("coverage_problems", []) != []:
                 raise ValueError(f"Fix the coverage problems for {manifest!r} before drafting a waiver.")
             payload = _payload_field(metadata.get("payload"), manifest, f"{waiver_id}.payload")
+            if not payload:
+                raise ValueError(f"Drafting a waiver for {manifest!r} requires at least one pinned hook script.")
             manifests.add(manifest)
             drafts.append(
                 {

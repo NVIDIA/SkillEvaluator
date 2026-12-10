@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import subprocess
+import sys
 from dataclasses import FrozenInstanceError
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -227,6 +229,35 @@ def _hook_finding() -> dict:
     }
 
 
+def test_failed_draft_write_allows_retry(tmp_path: Path) -> None:
+    from skillevaluator.cli import cli
+
+    pytest.importorskip("resource", reason="requires a POSIX file size limit")
+    report = tmp_path.resolve() / "report.json"
+    report.write_text(json.dumps({"results": [{"findings": [_hook_finding()]}]}), encoding="utf-8")
+    output = report.with_name("draft.yaml")
+    args = ["draft-hook-waivers", str(report), "--output", str(output)]
+    limited_cli = """
+import resource
+import signal
+from skillevaluator.cli import cli
+
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+_, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+cli()
+"""
+    failed = subprocess.run([sys.executable, "-c", limited_cli, *args], capture_output=True, timeout=60)
+    assert failed.returncode == 1
+    assert b"Error:" in failed.stderr
+    assert set(report.parent.iterdir()) == {report}
+
+    retry = CliRunner().invoke(cli, args)
+    assert retry.exit_code == 0, retry.output
+    [entry] = yaml.safe_load(output.read_text(encoding="utf-8"))["waivers"]
+    assert entry["payload"] == _entry()["payload"]
+
+
 def test_drafts_pinned_evidence_from_a_large_report(tmp_path: Path) -> None:
     from skillevaluator.cli import cli
     from skillevaluator.utils.structured_data import StructuredDataLimitError, load_bounded_json
@@ -251,10 +282,12 @@ def test_drafts_pinned_evidence_from_a_large_report(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="created"):
         load_hook_waivers(output)
 
+    edited = "# Reviewer notes\n" + written
+    output.write_text(edited, encoding="utf-8")
     repeated = CliRunner().invoke(cli, args)
     assert repeated.exit_code != 0
     assert "already exists" in repeated.output
-    assert output.read_text(encoding="utf-8") == written
+    assert output.read_text(encoding="utf-8") == edited
 
 
 @pytest.mark.parametrize(
@@ -263,6 +296,7 @@ def test_drafts_pinned_evidence_from_a_large_report(tmp_path: Path) -> None:
         ("coverage", "coverage problems"),
         ("malformed-coverage", "coverage problems"),
         ("missing-artifact", "artifact_sha256"),
+        ("empty-payload", "at least one pinned hook script"),
         ("duplicate-manifest", "unambiguous"),
         ("catalog-path", "unambiguous"),
         ("unsafe-path", "canonical relative POSIX path"),
@@ -283,6 +317,8 @@ def test_rejects_ineligible_draft_input(tmp_path: Path, case: str, error: str) -
             finding["metadata"]["coverage_problems"] = None
         case "missing-artifact":
             del finding["metadata"]["artifact_sha256"]
+        case "empty-payload":
+            finding["metadata"]["payload"] = []
         case "duplicate-manifest":
             findings.append(finding)
         case "catalog-path":

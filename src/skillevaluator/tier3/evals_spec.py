@@ -1056,7 +1056,8 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     gives the agent no task. Messages name types, never values.
     """
     errors: list[str] = [
-        f"{name} must be a non-empty string."
+        f"{name} must be a non-empty string"
+        + ("." if isinstance(entry[name], str) else f", got {type(entry[name]).__name__}.")
         for name in ("prompt", "question")
         if name in entry and not (isinstance(entry[name], str) and entry[name].strip())
     ]

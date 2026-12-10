@@ -173,8 +173,14 @@ All notable changes to SkillEvaluator are documented in this file.
 - `tier3 validate` reports an error for a case whose `prompt` (legacy: `question`)
   is empty, whitespace only, or not a string. It only checked that the key was
   present, so a case with no task passed with "all checks passed", while
-  `migrate-dataset` and `init-harbor-task` already rejected it.
-
+  `migrate-dataset` and `init-harbor-task` already rejected it. A value that is
+  not a string is named by type, as in `prompt must be a non-empty string, got
+  bool.` The same check runs in the Tier 3 step of `validate PATH`, in CI's
+  strict dataset preflight and in `tier3 accept-traces` after it writes the
+  dataset, so these now stop on such a case too: `validate PATH` no longer
+  starts the Tier 3 run, the CI Tier 3 row becomes `incomplete`, and
+  `accept-traces` exits 1. A repository with such a case committed sees this
+  after upgrading.
 - The skill schema check runs the checks that do not need the parsed
   frontmatter, such as the body heading and folder structure, when a `--policy`
   lowers its frontmatter findings to a severity that does not block. Before,

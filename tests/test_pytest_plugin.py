@@ -641,9 +641,12 @@ def test_linked_manifest_warning_depends_on_its_owning_skill_being_collected(pyt
     except OSError as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
 
+    link = owner / "SKILL.md"
+    message = f"{link}: linked skill not followed in a directory scan; pass the link path to check it"
+    assert skipped_skills([owner], cwd=pytester.path) == [message]
     nested = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/owner", "-v")
     nested.assert_outcomes(passed=1, warnings=1)
-    nested.stdout.fnmatch_lines(["*owner: linked skill not followed*"])
+    nested.stdout.fnmatch_lines([f"*{message}*"])
 
     explicit = _run(pytester, "--skillevaluator=skills", "--skillevaluator=skills/owner/SKILL.md", "-W", "error", "-v")
     explicit.assert_outcomes(passed=1, failed=1)

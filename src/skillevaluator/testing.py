@@ -36,14 +36,20 @@ __all__ = ["assert_skill"]
 
 
 class SkippedSkill(NamedTuple):
-    """Path and reason for skipping one skill or a folder holding skills."""
+    """Path and reason for skipping one skill or a folder holding skills.
+
+    *path* is the folder that must be collected to clear the skip. For a
+    linked manifest, *link* is the manifest itself, which the message names
+    because passing that folder can still scan past the link.
+    """
 
     path: Path
     reason: str
     requires_directory_scan: bool = False
+    link: Path | None = None
 
     def __str__(self) -> str:
-        return f"{self.path}: {self.reason}"
+        return f"{self.link or self.path}: {self.reason}"
 
 
 def _scan_manifests(directory: Path) -> tuple[list[Path], list[SkippedSkill]]:
@@ -100,11 +106,16 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[SkippedSkill]]:
     skipped: list[SkippedSkill] = []
     scanned = {_resolved(manifest.parent) for manifest in found}
     for link in sorted(links, key=lambda path: path.as_posix()):
-        target = link.parent if link.name in SKILL_MANIFEST_VARIANTS else link
-        if link.name not in SKILL_MANIFEST_VARIANTS and _resolved(target) in scanned:
+        is_manifest = link.name in SKILL_MANIFEST_VARIANTS
+        target = link.parent if is_manifest else link
+        if not is_manifest and _resolved(target) in scanned:
             continue  # the linked skill is checked through its real path
         skipped.append(
-            SkippedSkill(target, "linked skill not followed in a directory scan; pass the link path to check it")
+            SkippedSkill(
+                target,
+                "linked skill not followed in a directory scan; pass the link path to check it",
+                link=link if is_manifest else None,
+            )
         )
     for folder in sorted(linked_folders, key=lambda path: path.as_posix()):
         skipped.append(

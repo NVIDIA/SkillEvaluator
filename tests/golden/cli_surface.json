@@ -179,6 +179,12 @@
         {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"}
       ]
     },
+    "draft-hook-waivers": {
+      "params": [
+        {"name": "report", "opts": ["report"], "param_type": "argument", "required": true, "type": "file"},
+        {"name": "output", "opts": ["--output"], "param_type": "option", "required": true, "type": "file"}
+      ]
+    },
     "evaluate": {
       "params": [
         {"name": "skill_path", "opts": ["skill_path"], "param_type": "argument", "required": true, "type": "path"},

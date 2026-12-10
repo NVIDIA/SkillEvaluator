@@ -30,6 +30,7 @@ commands referenced below.
 | [quality-check](#quality-check) | Score skill quality across four weighted categories | Nothing |
 | [rubric-eval](#rubric-eval) | LLM-as-judge rubric evaluation | LLM provider key |
 | [security-scan](#security-scan) | Scan for security vulnerabilities | Nothing (key only with `--llm`/`--llm-verify`) |
+| [draft-hook-waivers](#draft-hook-waivers) | Generate a YAML draft for command hook review | JSON security report for the exact packaged plugin |
 | [pii-scan](#pii-scan) | Scan for PII and local identifiers | Nothing (key only with `--llm-verify`) |
 | [lint-scripts](#lint-scripts) | Advisory lint checks on skill scripts | Nothing |
 | [watch](#watch) | Rerun offline quality, schema, and script lint checks when skill files change | Nothing |
@@ -469,6 +470,27 @@ skillevaluator security-scan ./my-skill
 | `--hook-waivers FILE` | none | Reviewed command hook waivers for eligible hooks in a packaged bundle. See [Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers). |
 
 Plus the standard report options. A folder of skills gets one merged report, laid out as for [`pii-scan`](#pii-scan).
+
+## draft-hook-waivers
+
+```bash title="Generate a hook waiver draft"
+skillevaluator draft-hook-waivers REPORT.json --output DRAFT.yaml
+```
+
+This command is available in source checkouts with this unreleased update. It
+reads a JSON security report from a whole-package scan of the exact plugin you
+plan to distribute. It copies the artifact, manifest, and payload SHA-256 pins
+into a draft and leaves `owner`, `reason`, `created`, and `expires` blank. The
+command rejects incomplete hook coverage or missing evidence for the hook under
+review. Its JSON reader uses limits sized for security reports.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--output FILE` | required | Write the YAML draft to a new file. An existing path causes the command to fail. |
+
+Review the package and complete the approval fields before using the draft with
+`--hook-waivers`.
+[Reviewed command hook waivers](/skills/skillevaluator/tier1-reference#reviewed-command-hook-waivers)
 
 ## pii-scan
 

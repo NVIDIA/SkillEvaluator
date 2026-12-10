@@ -18,8 +18,9 @@ from skillevaluator.evaluation import EvaluationService
 
 
 @pytest.mark.parametrize("command", [["evaluate", "--autopilot"], ["tier3"]])
+@pytest.mark.parametrize(("provider", "key_env"), [("openai", "OPENAI_API_KEY"), ("aimlapi", "AIMLAPI_API_KEY")])
 def test_keyed_gym_generates_with_its_endpoint_and_one_compatibility_probe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], provider: str, key_env: str
 ) -> None:
     """Harbor credential or Docker checks must not block a compatible Gym worker."""
     from skillevaluator.tier3.harbor import runner
@@ -27,8 +28,8 @@ def test_keyed_gym_generates_with_its_endpoint_and_one_compatibility_probe(
     for name in os.environ:
         if name.startswith("SKILL_EVAL_") or name in {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LLM_JUDGE_MODEL"}:
             monkeypatch.delenv(name)
-    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-generation-key")
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
+    monkeypatch.setenv(key_env, "test-generation-key")
     monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_MODEL_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_MODEL_API_KEY", "EMPTY")
     skill = tmp_path / "sample"

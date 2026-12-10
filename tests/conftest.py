@@ -22,6 +22,9 @@ from typing import Any
 
 import pytest
 
+# The pytest plugin tests drive a nested pytest session through the pytester fixture.
+pytest_plugins = ["pytester"]
+
 
 @pytest.fixture
 def loopback_tls(tmp_path: Path) -> tuple[ssl.SSLContext, Path]:

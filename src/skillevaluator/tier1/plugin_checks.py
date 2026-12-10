@@ -260,6 +260,8 @@ def _run_hygiene(validator, snapshot: Path, views: dict[str, Path], skills: list
         if unit != ".":
             local.errors = [f"[{unit}] {error}" for error in local.errors]
             local.warnings = [f"[{unit}] {warning}" for warning in local.warnings]
+            if gate_failures := local.gate_failures:
+                local.metadata["gate_failures"] = [f"[{unit}] {failure}" for failure in gate_failures]
         for detail in local.success_details:
             detail.metadata["plugin_member"] = unit
         result.merge(local)

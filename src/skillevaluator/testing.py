@@ -64,12 +64,15 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[SkippedSkill]]:
     Only ``SCAN_ARTIFACT_DIRS`` folders are reported, since those are where a
     user keeps skills; dependency, cache and VCS folders (``.venv``,
     ``node_modules``, ``.git``, ``__pycache__``) are skipped without a walk.
+    Each resolved link target is searched for skills once per scan, so many
+    links to one shared folder cost one walk of it.
     """
     found: list[Path] = []
     links: list[Path] = []
     linked_folders: list[Path] = []
     resolved_directory = _resolved(directory)
     excluded: list[Path] = []
+    target_holds_skills: dict[Path, bool] = {}
     pending = [(directory, _has_skill_manifest(directory))]
     while pending:
         current, inside_skill = pending.pop()
@@ -84,12 +87,13 @@ def _scan_manifests(directory: Path) -> tuple[list[Path], list[SkippedSkill]]:
                 if is_link_or_reparse(entry):
                     if entry.name in SKILL_MANIFEST_VARIANTS or (entry.is_dir() and _has_skill_manifest(entry)):
                         links.append(entry)
-                    elif (
-                        entry.is_dir()
-                        and not _resolve_within(_resolved(entry), resolved_directory)
-                        and _contains_manifest(entry)
-                    ):
-                        linked_folders.append(entry)
+                    elif entry.is_dir():
+                        resolved_target = _resolved(entry)
+                        if not _resolve_within(resolved_target, resolved_directory):
+                            if resolved_target not in target_holds_skills:
+                                target_holds_skills[resolved_target] = _contains_manifest(entry)
+                            if target_holds_skills[resolved_target]:
+                                linked_folders.append(entry)
                     continue
                 if entry.is_dir():
                     if entry.name in SCAN_EXCLUDED_DIRS:

@@ -662,6 +662,37 @@ def test_linked_skill_selected_in_the_same_run_is_not_reported(pytester: pytest.
     result.stdout.no_fnmatch_line("*linked skill not followed*")
 
 
+@pytest.mark.parametrize("shared_holds_skill", [False, True])
+def test_directory_scan_walks_each_linked_target_once(tmp_path: Path, monkeypatch, shared_holds_skill: bool) -> None:
+    from skillevaluator import testing
+
+    skills = tmp_path / "skills"
+    shared = tmp_path / "shared"
+    (shared / "data").mkdir(parents=True)
+    if shared_holds_skill:
+        _write_skill(shared, "vendored")
+    links = []
+    for name in ("alpha", "beta", "gamma"):
+        link = _write_skill(skills, name) / "shared"
+        link.symlink_to(shared, target_is_directory=True)
+        links.append(link)
+    walks = []
+    contains_manifest = testing._contains_manifest
+
+    def count_walk(directory):
+        walks.append(directory)
+        return contains_manifest(directory)
+
+    monkeypatch.setattr(testing, "_contains_manifest", count_walk)
+    expected = [
+        f"{link}: linked folder holding skills not followed in a directory scan; pass the link path to check it"
+        for link in links
+    ]
+
+    assert skipped_skills([skills], cwd=tmp_path) == (expected if shared_holds_skill else [])
+    assert len(walks) == 1
+
+
 def test_skipped_skills_ignores_empty_and_in_tree_linked_folders(tmp_path: Path) -> None:
     skills = tmp_path / "skills"
     _write_skill(skills / "vendor", "good-skill")

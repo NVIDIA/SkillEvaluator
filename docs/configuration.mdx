@@ -140,7 +140,7 @@ For an Azure OpenAI v1 deployment configured through `openai-compatible`, set `S
 
     When overriding `SKILL_EVAL_LLM_MODEL`, choose a model that supports Chat Completions and structured output. `skillevaluator models` lists Chat Completions models from the provider catalog. SkillEvaluator has verified the default chat model. For the default IDs, see the [chat model card](https://aimlapi.com/models/openai-gpt-6-1-sol) and [embeddings API reference](https://docs.aimlapi.com/api-references/embedding-models/openai/text-embedding-3-small).
 
-    `tier3 validate-grader` and `--backend nemo-gym` use this provider for judging at the fixed endpoint. With NeMo Gym, select an agent explicitly with `--agents` and follow the [policy model setup](/skills/skillevaluator/nemo-gym#connect-your-model). For Tier 3 Harbor agents, use the [AI/ML API recipe](#provider-recipes) through `openai-compatible`.
+    `tier3 validate-grader` and `--backend nemo-gym` use this provider for judging at the fixed endpoint. With NeMo Gym, select an agent explicitly with `--agents`. With `SKILL_EVAL_NEMO_GYM_MODEL_URL` and `SKILL_EVAL_NEMO_GYM_MODEL_API_KEY` unset, the agent's policy model requests also use the fixed AI/ML API endpoint and `AIMLAPI_API_KEY`. See the [policy model setup](/skills/skillevaluator/nemo-gym#connect-your-model) for agent and endpoint requirements. For Tier 3 Harbor agents, use the [AI/ML API recipe](#provider-recipes) through `openai-compatible`.
   </Tab>
   <Tab title="Bedrock" language="bedrock">
     ```bash title="Amazon Bedrock setup"
@@ -443,6 +443,8 @@ When `openai-compatible` is configured with extra headers and an API key, the br
 The subprocess environment is isolated. Only the selected provider settings and basic process environment variables (`PATH`, `HOME`, TLS bundles, temp dirs) pass through — other ambient credentials in your shell are never forwarded. Your SkillSpector model settings (`SKILLSPECTOR_MODEL_<SLOT>`, `SKILLSPECTOR_MODEL_REGISTRY`, `SKILLSPECTOR_REASONING_EFFORT`) pass through too; `SKILLSPECTOR_TEMPERATURE` does not.
 
 SkillSpector sends its own structured-output requests, so it has its own default model per provider instead of following the chat default. On Anthropic and Bedrock the default is Claude Opus 5.5, the same as the chat default; SkillSpector 2.13.4 returns structured output for Claude 5.5 models. An explicit `SKILL_EVAL_LLM_MODEL` still reaches SkillSpector, and `SKILLSPECTOR_MODEL` overrides both. See [SkillSpector bridge](/skills/skillevaluator/environment-variables#skillspector-bridge) for the defaults.
+
+With its built-in OpenAI model registry, SkillSpector 2.13.7 uses a fallback budget of 96,000 input tokens and 32,000 output tokens for the qualified AI/ML API request ID `openai/gpt-6.1-sol`.
 
 Setting `SKILLSPECTOR_PROVIDER` yourself overrides the bridge, but it must name a supported public provider (`openai`, `anthropic`, or `bedrock` — or `nv_build` to force the Build mapping); anything else fails closed and the subprocess receives no credential.
 

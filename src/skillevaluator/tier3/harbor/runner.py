@@ -43,6 +43,8 @@ from skillevaluator import __version__
 from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
 from skillevaluator.provider_config import (
     ADC_DISCOVERY_ENV_VARS,
+    AIMLAPI_BASE_URL,
+    CHAT_DEFAULT_AIMLAPI,
     CHAT_DEFAULT_ANTHROPIC,
     CHAT_DEFAULT_NVIDIA,
     CHAT_DEFAULT_OPENAI,
@@ -373,6 +375,13 @@ _FINAL_RESULT_CONTRACT_ERROR = (
 _MISSING_EVALS_DATASET_ERROR = (
     "No evals/evals.json found. Add task guidance in evals/EVAL.md or pass --prompt to "
     "create-eval-dataset; add --grounding skill for an explicit skill-only starter, or author a dataset."
+)
+AIMLAPI_HARBOR_AGENT_ERROR = (
+    "aimlapi does not support live agents. For Tier 3 use "
+    "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
+    f"{AIMLAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your AI/ML API key, and "
+    f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_AIMLAPI}. Pass --agents codex "
+    f"--agent-model codex={CHAT_DEFAULT_AIMLAPI}."
 )
 
 
@@ -5889,6 +5898,8 @@ def _run_harbor_eval_impl(
 
     try:
         provider = resolve_llm_provider()
+        if provider.provider == "aimlapi":
+            raise ProviderConfigurationError(AIMLAPI_HARBOR_AGENT_ERROR)
         config, config_path = load_evals_config(evaluator_skill_path)
     except (ProviderConfigurationError, EvalsConfigError) as exc:
         reporter.emit(ProgressEvent(stage="configuration", state="failed", detail=str(exc)))

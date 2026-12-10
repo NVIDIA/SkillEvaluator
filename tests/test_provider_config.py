@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -721,6 +722,20 @@ def test_explicit_chat_model_is_trimmed() -> None:
 
     assert config.model == "openai/gpt-oss-120b"
     assert config.litellm_model == "openai/openai/gpt-oss-120b"
+
+
+@pytest.mark.parametrize(
+    ("resolve_provider", "variable"),
+    [
+        (resolve_llm_provider, "SKILL_EVAL_LLM_PROVIDER"),
+        (resolve_embedding_provider, "SKILL_EVAL_EMBEDDING_PROVIDER"),
+    ],
+)
+def test_aimlapi_key_prompts_for_explicit_selection(
+    resolve_provider: Callable[[dict[str, str]], ProviderConfig], variable: str
+) -> None:
+    with pytest.raises(ProviderConfigurationError, match=f"export {variable}=aimlapi"):
+        resolve_provider({"AIMLAPI_API_KEY": "aimlapi-test-key"})
 
 
 def test_no_credential_llm_error_leads_with_copyable_setup() -> None:

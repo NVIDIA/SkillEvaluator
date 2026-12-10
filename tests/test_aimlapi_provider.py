@@ -185,7 +185,7 @@ def test_aimlapi_requests_ignore_ambient_openai_headers(monkeypatch, copy_client
     monkeypatch.setenv("AIMLAPI_API_KEY", _KEY)
     monkeypatch.setenv("OPENAI_ORG_ID", "org-openai")
     monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-openai")
-    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Legacy-Route: openai-default")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Legacy-Route: openai-default\nAuthorization: Bearer openai-test-key")
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
         llm = LLMClient(http_client=http_client, max_retries=0)

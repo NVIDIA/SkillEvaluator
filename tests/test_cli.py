@@ -936,6 +936,49 @@ def test_tier3_doctor_stays_live_evaluation_only(doctor_calls) -> None:
     assert doctor_calls[0]["verify_models"] is True
 
 
+@pytest.mark.parametrize("command", ["run", "evaluate", "doctor"])
+@pytest.mark.parametrize("agent_args", [[], ["--agents", "codex"], ["--agents", "opencode"]])
+def test_tier3_harbor_aimlapi_points_to_gateway_settings(tmp_path, monkeypatch, command, agent_args) -> None:
+    from skillevaluator.tier3 import commands, workflow
+    from skillevaluator.tier3.harbor import runner
+
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "aimlapi")
+    monkeypatch.setenv("AIMLAPI_API_KEY", "aimlapi-test-key")
+    monkeypatch.setattr(commands, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        runner, "_check_prerequisites", lambda **_kwargs: pytest.fail("Harbor must reject aimlapi before preflight")
+    )
+    monkeypatch.setattr(
+        workflow, "_preflight_environment", lambda *_args, **_kwargs: pytest.fail("Harbor must reject aimlapi first")
+    )
+    (tmp_path / "SKILL.md").write_text("---\nname: sample\ndescription: Add numbers.\n---\n# Add\n", encoding="utf-8")
+    evals_dir = tmp_path / "evals"
+    evals_dir.mkdir()
+    (evals_dir / "evals.json").write_text(
+        json.dumps(
+            {"skill_name": "sample", "evals": [{"id": "sum", "prompt": "Add 2 and 3.", "expected_output": "5"}]}
+        ),
+        encoding="utf-8",
+    )
+    commands_by_name = {
+        "run": ["tier3", str(tmp_path), "--progress", "off"],
+        "evaluate": ["tier3", "evaluate", str(tmp_path), "--progress", "off"],
+        "doctor": ["doctor", "--tier", "3"],
+    }
+
+    result = CliRunner().invoke(cli, [*commands_by_name[command], *agent_args], terminal_width=500)
+
+    assert result.exit_code == 1, result.output
+    output = " ".join(result.output.replace("│", " ").split())
+    assert "aimlapi does not support live agents" in output
+    assert "SKILL_EVAL_LLM_PROVIDER=openai-compatible" in output
+    assert "SKILL_EVAL_LLM_BASE_URL set to https://api.aimlapi.com/v1" in output
+    assert "SKILL_EVAL_LLM_API_KEY" in output
+    assert "SKILL_EVAL_LLM_MODEL=openai/gpt-6.1-sol" in output
+    assert "--agents codex --agent-model codex=openai/gpt-6.1-sol" in output
+    assert "aimlapi-test-key" not in output
+
+
 @pytest.fixture
 def doctor_json_rows(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, str, str]]]:
     """Known rows for JSON rollup tests; no scanners, providers, or backends."""

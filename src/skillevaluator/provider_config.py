@@ -1037,6 +1037,10 @@ def _selected_provider(environ: Mapping[str, str], variable: str) -> str:
         )
     if available:
         return available[0]
+    if environ.get("AIMLAPI_API_KEY", "").strip():
+        raise ProviderConfigurationError(
+            f"AIMLAPI_API_KEY is set. Select AI/ML API explicitly:\n  export {variable}=aimlapi"
+        )
     alternatives = "  openai     -> OPENAI_API_KEY\n"
     # Anthropic/Bedrock have no embedding models; do not suggest them here.
     if "EMBEDDING" not in variable:

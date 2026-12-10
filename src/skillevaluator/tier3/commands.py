@@ -29,12 +29,7 @@ from rich.text import Text
 from skillevaluator import __version__
 from skillevaluator.evaluation.results import DatasetGenerationError, DatasetGenerationResult
 from skillevaluator.evaluation.tier3_report import render_agent_eval_html_report
-from skillevaluator.provider_config import (
-    AIMLAPI_BASE_URL,
-    CHAT_DEFAULT_AIMLAPI,
-    ProviderConfigurationError,
-    resolve_llm_provider,
-)
+from skillevaluator.provider_config import ProviderConfigurationError, resolve_llm_provider
 from skillevaluator.tier3.case_ids import safe_child, validate_case_id, validate_case_ids
 from skillevaluator.tier3.dataset_coverage import dataset_coverage_result
 from skillevaluator.tier3.dataset_utils import DATASET_EXTENSIONS, load_dataset_entries_with_format
@@ -68,6 +63,7 @@ from skillevaluator.tier3.harbor.progress import (
     secret_values_from_environment,
 )
 from skillevaluator.tier3.harbor.runner import (
+    AIMLAPI_HARBOR_AGENT_ERROR,
     _check_prerequisites,
     _harbor_bin,
     _harbor_launch_cwd,
@@ -381,10 +377,14 @@ def parse_agents(raw_agents: str | None) -> list[str]:
     return deduped
 
 
-def resolve_agents(raw_agents: str | None, *, provider: str) -> list[str]:
+def resolve_agents(raw_agents: str | None, *, provider: str, harbor_runtime: bool = True) -> list[str]:
     """Resolve an explicit agent list or choose the provider's native default."""
+    if provider == "aimlapi" and harbor_runtime:
+        raise ValueError(AIMLAPI_HARBOR_AGENT_ERROR)
     if raw_agents is not None:
         return parse_agents(raw_agents)
+    if provider == "aimlapi":
+        raise ValueError("No automatic NeMo Gym agent is configured for provider 'aimlapi'. Select one with --agents.")
     try:
         return [_DEFAULT_AGENT_BY_PROVIDER[provider]]
     except KeyError as exc:
@@ -723,7 +723,9 @@ def evaluate(
             provider = resolve_llm_provider()
         except ProviderConfigurationError as exc:
             raise ValueError(f"A public LLM provider is required for live evaluation: {exc}") from exc
-        agent_list = resolve_agents(None, provider=provider.provider)
+        agent_list = resolve_agents(
+            None, provider=provider.provider, harbor_runtime=execution_backend != NEMO_GYM_BACKEND
+        )
     else:
         agent_list = parse_agents(agents)
         if not agent_list:
@@ -933,24 +935,10 @@ def readiness_rows(
         rows.append(("Public LLM provider", "fail", str(exc)))
     else:
         try:
-            agent_list = resolve_agents(agents, provider=provider.provider)
+            agent_list = resolve_agents(agents, provider=provider.provider, harbor_runtime=not gym_backend)
         except ValueError as exc:
             agent_list = []
             agent_selection_error = str(exc)
-            if provider.provider == "aimlapi" and gym_backend:
-                agent_selection_error = (
-                    f"No automatic NeMo Gym agent is configured for provider '{provider.provider}'. "
-                    "Select one with --agents."
-                )
-            elif provider.provider == "aimlapi":
-                agent_selection_error = (
-                    "aimlapi does not support live agents. For Tier 3 use "
-                    "SKILL_EVAL_LLM_PROVIDER=openai-compatible with SKILL_EVAL_LLM_BASE_URL set to "
-                    f"{AIMLAPI_BASE_URL}, SKILL_EVAL_LLM_API_KEY set to your AI/ML API key, and "
-                    f"SKILL_EVAL_LLM_MODEL={CHAT_DEFAULT_AIMLAPI}; pass --agent-model "
-                    f"codex={CHAT_DEFAULT_AIMLAPI} because the openai-compatible defaults are not "
-                    "in the AI/ML API catalog."
-                )
         rows.append(("Public LLM provider", "pass", f"{provider.provider} / {provider.model}"))
         try:
             overrides = parse_agent_model_overrides(agent_model)

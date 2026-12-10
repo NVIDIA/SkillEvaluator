@@ -6,6 +6,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
+  `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `AIMLAPI_API_KEY` does not take part in auto-selection or turn on
+  Tier 1 LLM checks by default.
+
 - Add opt-in case/attempt interleaving for structured skill-interaction suites,
   with a reproducible rotated configuration schedule, retained step evidence,
   and cross-block checks of the actual retained outcome scorer. Stage only the

@@ -202,20 +202,63 @@ def _verified_windows_taskkill_path(system_directory: Path | None = None) -> Pat
     return resolved_candidate
 
 
+class _SignalInterruptScope:
+    """Coordinate signal deferral during process creation with immediate cleanup once started."""
+
+    def __init__(self, on_arm: Any = None) -> None:
+        self._defer = False
+        self.pending = False
+        self._on_arm = on_arm
+
+    def arm(self) -> None:
+        self._defer = False
+        if self._on_arm is not None:
+            on_arm = self._on_arm
+            self._on_arm = None
+            on_arm()
+        if self.pending:
+            self.pending = False
+            raise KeyboardInterrupt
+
+
 @contextmanager
-def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False) -> Any:
+def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_creation: bool = False) -> Any:
     """On main thread, turn default SIGTERM/SIGHUP into KeyboardInterrupt while a child runs."""
     names = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
     if threading.current_thread() is not threading.main_thread() or not names:
-        yield
+        yield _SignalInterruptScope()
         return
     raised_signum: int | None = None
+    raised_immediate = False
+    sigint = getattr(signal, "SIGINT", None)
+    previous_sigint: Any = None
+
+    def _restore_sigint() -> None:
+        nonlocal previous_sigint
+        if sigint is not None and previous_sigint is not None:
+            signal.signal(sigint, previous_sigint)
+            previous_sigint = None
+
+    scope = _SignalInterruptScope(on_arm=_restore_sigint)
+    scope._defer = defer_creation
 
     def _handler(signum: int, _frame: object) -> None:
-        nonlocal raised_signum
+        nonlocal raised_signum, raised_immediate
         if raised_signum is None:
             raised_signum = signum
+        if scope._defer:
+            scope.pending = True
+            return
+        if not raised_immediate:
+            raised_immediate = True
             raise KeyboardInterrupt
+
+    def _sigint_creation_handler(_signum: int, _frame: object) -> None:
+        if scope._defer:
+            scope.pending = True
+            return
+        _restore_sigint()
+        raise KeyboardInterrupt
 
     previous: dict[int, Any] = {}
     for name in names:
@@ -223,9 +266,13 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False) -> Any:
         if signal.getsignal(sig) is not signal.SIG_DFL:
             continue
         previous[sig] = signal.signal(sig, _handler)
+    if defer_creation and sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
+        previous_sigint = signal.signal(sigint, _sigint_creation_handler)
     try:
-        yield
+        yield scope
     finally:
+        scope._defer = False
+        _restore_sigint()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         if reraise_default and raised_signum is not None:
@@ -331,7 +378,7 @@ def _run_subprocess(
         launch_kwargs["start_new_session"] = True
 
     with (
-        _signals_raise_keyboard_interrupt(reraise_default=True),
+        _signals_raise_keyboard_interrupt(reraise_default=True, defer_creation=True) as signal_scope,
         subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -344,6 +391,7 @@ def _run_subprocess(
         ) as process,
     ):
         try:
+            signal_scope.arm()
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             try:

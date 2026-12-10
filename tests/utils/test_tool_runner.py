@@ -494,6 +494,62 @@ class TestExternalTool:
                             os.kill(pid, signal.SIGKILL)
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM handling")
+    def test_sigterm_during_process_creation_stops_scanner(self, tmp_path: Path):
+        """A signal arriving during Popen construction still cleans up the spawned scanner tree."""
+        import signal
+        import subprocess
+        from contextlib import suppress
+
+        scanner_pid_file = tmp_path / "scanner.pid"
+        child_pid_file = tmp_path / "child.pid"
+        scanner_code = (
+            "import os, pathlib, subprocess, sys, time;"
+            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
+            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            "time.sleep(60)"
+        )
+        parent_code = (
+            "import os, pathlib, signal, subprocess, sys, time;"
+            "from skillevaluator.utils.tool_runner import ExternalTool;"
+            "orig_exec = subprocess.Popen._execute_child;"
+            f"s_pf = pathlib.Path({str(scanner_pid_file)!r});"
+            f"c_pf = pathlib.Path({str(child_pid_file)!r});"
+            "def signalled_exec(self, *args, **kwargs):"
+            "    orig_exec(self, *args, **kwargs);"
+            "    deadline = time.monotonic() + 5.0;"
+            "    while not (s_pf.exists() and c_pf.exists()) and time.monotonic() < deadline:"
+            "        time.sleep(0.01);"
+            "    os.kill(os.getpid(), signal.SIGTERM);"
+            "subprocess.Popen._execute_child = signalled_exec;"
+            "os.environ['SKILLEVALUATOR_TEST_PYTHON'] = sys.executable;"
+            "tool = ExternalTool('Python', 'python', override_env='SKILLEVALUATOR_TEST_PYTHON');"
+            f"tool.run(['-I', '-c', {scanner_code!r}], log_command=False, timeout=60)"
+        )
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+        parent = subprocess.Popen([sys.executable, "-c", parent_code], env=env)
+        try:
+            parent.wait(timeout=10)
+            assert parent.returncode == -signal.SIGTERM
+            assert scanner_pid_file.exists(), "scanner did not start during process creation"
+            assert child_pid_file.exists(), "child did not start during process creation"
+            scanner_pid = int(scanner_pid_file.read_text(encoding="utf-8").strip())
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            assert self._wait_until_dead(scanner_pid)
+            assert self._wait_until_dead(child_pid)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    parent.wait(timeout=2)
+            for pf in (child_pid_file, scanner_pid_file):
+                if pf.exists():
+                    with suppress(ValueError, ProcessLookupError):
+                        pid = int(pf.read_text(encoding="utf-8").strip())
+                        if self._pid_is_alive(pid):
+                            os.kill(pid, signal.SIGKILL)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM handling")
     def test_sigterm_preserves_caller_installed_signal_handler(self, monkeypatch: pytest.MonkeyPatch):
         """A caller-installed SIGTERM handler must still run while ExternalTool.run waits."""
         import signal

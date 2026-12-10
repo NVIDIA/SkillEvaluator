@@ -746,6 +746,7 @@ _CREDENTIAL_ENV_VARS = (
     "OPENAI_API_KEY",
     "NVIDIA_API_KEY",
     "ANTHROPIC_API_KEY",
+    "AIMLAPI_API_KEY",
     "SKILL_EVAL_LLM_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -2428,11 +2429,18 @@ def _call_openai_compatible(
             response_schema=response_schema if include_schema else None,
             schema_name=schema_name,
         )
-        return urllib.request.Request(
+        request = urllib.request.Request(
             request_url,
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {_key}"},
+            headers={"Content-Type": "application/json"},
         )
+        authorization = f"Bearer {_key}"
+        if provider == "aimlapi":
+            # Keep this credential on the first request to the fixed endpoint.
+            request.add_unredirected_header("Authorization", authorization)
+        else:
+            request.add_header("Authorization", authorization)
+        return request
 
     # request_url was validated by _resolve_url() before this request.
     try:

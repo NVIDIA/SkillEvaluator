@@ -307,6 +307,7 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
         "Tier 3 · Live evaluation",
         ("create-eval-dataset", "init-custom-grader", "init-harbor-task", "compare", "view", "harbor-view"),
     ),
+    ("Reports", ("report-diff",)),
 )
 
 
@@ -1078,6 +1079,29 @@ def _offer_scanner_install(checks: str | None = None, skip: str | None = None) -
             console.print(f"[dim]✓ {label} installed (checksum-verified)[/dim]", highlight=False)
 
 
+def _reject_conflicting_case_selection(
+    case_ids: tuple[str, ...] | list[str] | None,
+    rerun_failed: str | None,
+    max_cases: int | None,
+) -> None:
+    """Reject more than one of --case, --rerun-failed, and --max-cases before a run starts.
+
+    Any of them overrides ``harbor.cases`` and ``harbor.max_cases``, so config is not consulted.
+    """
+    from skillevaluator.tier3.case_selection import active_case_selection
+
+    try:
+        _patterns, _rerun, _limit, conflict = active_case_selection(
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
+            max_cases=max_cases,
+        )
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    if conflict:
+        raise click.UsageError(conflict)
+
+
 def _run_agent_eval_or_skip(
     target_path: Path,
     *,
@@ -1088,6 +1112,8 @@ def _run_agent_eval_or_skip(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None = None,
+    case_ids: tuple[str, ...] | list[str] | None = None,
+    rerun_failed: str | None = None,
     n_attempts: int | None = None,
     max_agent_tokens: int | None = None,
     max_judge_calls: int | None = None,
@@ -1155,6 +1181,8 @@ def _run_agent_eval_or_skip(
         n_concurrent=n_concurrent,
         max_agents=max_agents,
         max_cases=max_cases,
+        case_ids=list(case_ids) if case_ids else None,
+        rerun_failed=rerun_failed,
         n_attempts=n_attempts,
         max_agent_tokens=max_agent_tokens,
         max_judge_calls=max_judge_calls,
@@ -1587,6 +1615,10 @@ def _catalog_child_argv_from_ctx(
         argv.extend(["--max-agents", str(params["max_agents"])])
     if params.get("max_cases") is not None:
         argv.extend(["--max-cases", str(params["max_cases"])])
+    for case_id in params.get("case_ids") or ():
+        argv.extend(["--case", str(case_id)])
+    if params.get("rerun_failed"):
+        argv.extend(["--rerun-failed", str(params["rerun_failed"])])
     if params.get("n_attempts") is not None:
         argv.extend(["--n-attempts", str(params["n_attempts"])])
     if params.get("max_agent_tokens") is not None:
@@ -2689,6 +2721,32 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
 )
 @click.option(
+    "--case",
+    "case_ids",
+    multiple=True,
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help=(
+        "Run only cases whose ids match this pattern (repeatable; shell-style globs such as 'api-*'). "
+        "Unknown ids are listed and the run stops. Mutually exclusive with --max-cases and --rerun-failed. "
+        "A partial run is not publication evidence."
+    ),
+)
+@click.option(
+    "--rerun-failed",
+    metavar="RUN",
+    default=None,
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help=(
+        "Rerun with-skill cases that failed, errored, or were unscored in RUN (a retained run id, a path, "
+        "or latest, the newest completed run of any kind including a previous --case or --rerun-failed run). "
+        "The baseline arm reruns too unless --skip-baseline is set. Fails with an 'Unknown failed case id' "
+        "error if the dataset changed and dropped a prior failed case. Mutually exclusive with --case and "
+        "--max-cases. A partial run is not publication evidence."
+    ),
+)
+@click.option(
     "--n-attempts",
     type=int,
     default=None,
@@ -2895,6 +2953,8 @@ def validate(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None,
+    case_ids: tuple[str, ...],
+    rerun_failed: str | None,
     n_attempts: int | None,
     max_agent_tokens: int | None,
     max_judge_calls: int | None,
@@ -2946,6 +3006,7 @@ def validate(
 
     Supported plugin manifests select component and bundled-skill checks.
     """
+    _reject_conflicting_case_selection(case_ids, rerun_failed, max_cases)
     _record_validate_json_report(None)
     require_probe_for_grants(click.get_current_context(), bundle_run)
     requested_path = target_path
@@ -3362,6 +3423,8 @@ def validate(
             n_concurrent=n_concurrent,
             max_agents=max_agents,
             max_cases=max_cases,
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
             n_attempts=n_attempts,
             max_agent_tokens=max_agent_tokens,
             max_judge_calls=max_judge_calls,
@@ -3697,6 +3760,7 @@ def quality_check(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("quality"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("quality check failed")
@@ -3714,6 +3778,7 @@ def rubric_eval(target_path: Path, min_score: int, report_formats: tuple[str, ..
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("rubric"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("rubric evaluation failed")
@@ -3753,6 +3818,7 @@ def security_scan(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("security"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("security scan failed")
@@ -3777,6 +3843,7 @@ def pii_scan(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("pii"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("PII scan failed")
@@ -3793,6 +3860,7 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("script-lint"),
+        json_target_path=str(target_path),
         **_report_roots(target_path),
     ):
         raise click.ClickException("script lint failed")
@@ -4367,6 +4435,28 @@ def _tier2_workflow(
     default=None,
     help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
 )
+@click.option(
+    "--case",
+    "case_ids",
+    multiple=True,
+    help=(
+        "Run only cases whose ids match this pattern (repeatable; shell-style globs such as 'api-*'). "
+        "Unknown ids are listed and the run stops. Mutually exclusive with --max-cases and --rerun-failed. "
+        "A partial run is not publication evidence."
+    ),
+)
+@click.option(
+    "--rerun-failed",
+    metavar="RUN",
+    default=None,
+    help=(
+        "Rerun with-skill cases that failed, errored, or were unscored in RUN (a retained run id, a path, "
+        "or latest, the newest completed run of any kind including a previous --case or --rerun-failed run). "
+        "The baseline arm reruns too unless --skip-baseline is set. Fails with an 'Unknown failed case id' "
+        "error if the dataset changed and dropped a prior failed case. Mutually exclusive with --case and "
+        "--max-cases. A partial run is not publication evidence."
+    ),
+)
 @click.option("--model", default=None, help="Global agent model override.")
 @click.option("--agent-model", multiple=True, help="Per-agent model override, AGENT=MODEL.")
 @click.option("--custom-dockerfile-mode", type=click.Choice(["preserve", "rebase"]), default=None)
@@ -4452,6 +4542,8 @@ def evaluate(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None,
+    case_ids: tuple[str, ...],
+    rerun_failed: str | None,
     model: str | None,
     agent_model: tuple[str, ...],
     custom_dockerfile_mode: str | None,
@@ -4483,6 +4575,7 @@ def evaluate(
     from skillevaluator.evaluation import EvaluationOptions, EvaluationService
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
 
+    _reject_conflicting_case_selection(case_ids, rerun_failed, max_cases)
     if skip_baseline and skip_with_skill:
         # Reject before --autopilot can spend a generation call on a run that cannot start.
         raise click.UsageError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
@@ -4552,6 +4645,8 @@ def evaluate(
         n_concurrent=n_concurrent,
         max_agents=max_agents,
         max_cases=max_cases,
+        case_ids=list(case_ids) if case_ids else None,
+        rerun_failed=rerun_failed,
         model=model,
         agent_model=agent_model,
         custom_dockerfile_mode=custom_dockerfile_mode,
@@ -5277,6 +5372,10 @@ tier3.add_command(
         context_settings=CONTEXT_SETTINGS,
     )
 )
+
+from skillevaluator.cli_report_diff import build_report_diff_command
+
+cli.add_command(build_report_diff_command(cli.command_class, CONTEXT_SETTINGS))
 
 from skillevaluator.tier3.decoy_commands import select_decoys_command
 from skillevaluator.tier3.grader_validation import validate_grader

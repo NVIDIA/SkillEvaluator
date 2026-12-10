@@ -15,6 +15,14 @@ All notable changes to SkillEvaluator are documented in this file.
   not hold back a settled edit in another. A skill that loses its `SKILL.md`
   or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.
   A missing path is a startup error.
+- `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
+  `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
+  and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
+  `tier3 validate-grader` and `--backend nemo-gym` use it for the judge at the
+  same endpoint; Tier 3 Harbor agents do not accept it, so use the
+  `openai-compatible` recipe for them. The provider is used only when selected
+  explicitly: `AIMLAPI_API_KEY` does not take part in auto-selection or turn on
+  Tier 1 LLM checks by default.
 
 - Add opt-in case/attempt interleaving for structured skill-interaction suites,
   with a reproducible rotated configuration schedule, retained step evidence,
@@ -30,6 +38,8 @@ All notable changes to SkillEvaluator are documented in this file.
   packaged message and suggestion are the same. The packaged `quality_config`
   digest changes once. A custom file keeps its digest.
 
+- Tier 3 can run chosen eval cases with repeatable `--case` patterns (shell-style globs such as `api-*`) or `harbor.cases`, and can rerun the with-skill cases the selected agents failed, errored on, or left unscored in a retained run with `--rerun-failed RUN` (a run id, a path, or `latest`). The run records `case_selection.policy` as `by_id` or `rerun_failed`, with `selected_ids` and, for a rerun, a traceable `source_run` (`run_id`, `run_dir`, and recorded `dataset_digest`). Partial runs are labeled in the Tier 3 CLI summary, `tier3-benchmark.md`, Markdown, and HTML reports, stay publication-incomplete the same way `--max-cases` does, and `harbor.cases` is rejected by CI preflight alongside `harbor.max_cases`. `--case`, `--rerun-failed`, and `--max-cases` are mutually exclusive, and any of them overrides `harbor.cases` and `harbor.max_cases`.
+
 - Tier 1 plugin validation runs HarnessCheck with the selected harness profiles.
   Standalone and Tier 1 checks share bounded, manifest-aware component discovery,
   retain child skills' parent-plugin loading prerequisites, and expose assessed,
@@ -40,6 +50,31 @@ All notable changes to SkillEvaluator are documented in this file.
   consistent relative paths across checks and retained reports.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+
+- Repositories that already run pytest can check skills as test items. Pass
+  `pytest --skillevaluator=skills/` or set `skillevaluator_paths` in pytest
+  configuration. Each skill is one item, `skill::<name>`, and runs the same
+  offline schema, quality, and script-lint checks as the pre-commit hooks.
+  `skillevaluator.testing.assert_skill` checks one skill from an explicit test
+  and fails on a path that does not exist instead of checking its enclosing skill.
+  Skill lookup is bounded by the project root (the pytest rootdir/working
+  directory, or the nearest `.git` ancestor outside it) so unrelated ancestor
+  manifests are ignored. A directory scan does not follow symlinks or enter
+  folders the hooks skip, and warns about each linked skill and each skill
+  under an `evals`, `results` or `versions` folder that it leaves out.
+  Dependency and VCS folders such as `.venv` and `node_modules` are skipped
+  without a warning.
+  An empty or missing path, or a path that yields no skills, is a usage error (exit 4).
+  `skillevaluator_paths` adds skill items only to a run that names no test
+  paths or node ids; a targeted run or CI shard needs `--skillevaluator`.
+  Pass skill paths as `--skillevaluator=PATH` to preserve pytest's rootdir and
+  configuration, including when a skill path has its own pytest configuration.
+  The plugin makes no network or model call, and it collects nothing until
+  enabled. Pytest is not a SkillEvaluator dependency. The checks need pytest
+  7.2 or newer; on an older pytest, ordinary runs are unchanged and enabling
+  the checks is a usage error.
+  Discovery scans each selected directory once and stops searching an artifact folder at its first skill.
+  See [Pytest](docs/repository-integration.mdx#pytest).
 
 - The Stable CI channel offers an opt-in GitHub workflow and GitLab include
   that pin verified Docker images for all three tiers.
@@ -56,6 +91,32 @@ All notable changes to SkillEvaluator are documented in this file.
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
 
+- `report-diff BASE NEW` compares two JSON reports and lists findings a change
+  introduced, findings it fixed, unchanged findings whose severity rose
+  (`changed` in `--json` and `Severity raised` in text), and per-skill quality
+  score movement. `--fail-on-new` exits 1 only for new findings at or above
+  `--min-severity` (default `low`); raised severities stay out of `new` and do
+  not fail `--fail-on-new`, so CI can gate on `changed` in the JSON.
+  `--json PATH` writes the diff. Unreadable,
+  non-report, or incomplete input (an unfinished scan, a failed rubric run, a
+  live Tier 3 run that did not finish, a result rated incomplete, or quality
+  without a score) exits 2. With `--fail-on-new` it also exits 2 when no
+  validator ran in both reports, since no finding could be compared.
+  Findings from validator stages that only one report ran are excluded from
+  `new` and `fixed` with a warning. That includes SkillSpector LLM enrichment
+  (`SECURITY+llm`) when comparing an enriched scan with a static-only scan.
+  A version or quality configuration digest mismatch, or disjoint skill name
+  lists, warns and continues. A finding whose line moved stays unchanged.
+  Changing a measurement in its message counts as one fixed and one new
+  finding. Findings pair across checkouts when the reports identify the same
+  location relative to their scanned targets. Single-file scans can pair files
+  with the same basename from different directories.
+  [Command reference](docs/cli-reference.mdx#report-diff)
+- Catalog `quality-check` JSON records each member's folder relative to the
+  scanned root as `results[].quality_all[].collection_skill_path`.
+  `report-diff` pairs catalog quality scores on that path when both reports
+  record it, so a member whose label gains a parent folder still compares, and
+  falls back to pairing by skill name for older reports.
 - Add a shields.io badge report with `-r badge`. The run writes
   `<basename>.badge.json` with the quality score and grade, or `passed` /
   `failed` / `incomplete` when the run has no score, or `not run` when every
@@ -79,6 +140,38 @@ All notable changes to SkillEvaluator are documented in this file.
   jobs use the project's clone depth and dotenv behavior again; set
   `GIT_DEPTH: 0` on any job that needs full history.
 
+- Catalog `quality-check` JSON lists members that could not be scored (for
+  example, frontmatter over the YAML limits or an unreadable manifest) in
+  `results[].quality_unscored`, by folder path under the scanned root. Their
+  status stays `failed`. `report-diff` refuses such a report with exit 2
+  instead of listing that member's earlier quality findings as fixed, as it
+  already does for a single-skill report whose quality result has no score.
+- `quality-check`, `rubric-eval`, `security-scan`, `pii-scan`, and
+  `lint-scripts` on one skill folder list that skill once in the JSON `skills`
+  and `contributors` arrays, under its folder name, also when the run reports
+  no finding. A clean single-skill run used to write `[]` for `pii-scan`, one
+  entry named `skillspector` for `security-scan`, and one entry named `lint`
+  for `lint-scripts` on a skill without scripts. Their JSON `target_path` is
+  now the resolved absolute scan root instead of `null`, so `report-diff` pairs
+  their reports across checkout directories.
+- `security-scan` and `pii-scan` on a folder still stop at the first member
+  with a CRITICAL finding, but when members remain unscanned the report now
+  records `catalog traversal` in `incomplete_scans` and its JSON
+  `publication_status` is `incomplete` instead of `fail`. `report-diff`
+  refuses such a report with exit 2 instead of comparing only the members
+  scanned before the stop. A stop at the last member leaves the report
+  complete. While a CRITICAL finding remains, compare reports from each skill
+  scanned on its own, or from `validate` on the folder, which writes one
+  report per member.
+- In a folder report, a finding of a member that fails now records the
+  member's folder as `metadata.collection_skill_path`, as a passing member's
+  advisory finding already did, and `occurrence_id` includes that path when a
+  finding records it. The `occurrence_id` of every folder-report finding that
+  records the path, from a failing or a passing member, therefore changes once
+  from earlier reports; `finding_id` does not. `report-diff` pairs them
+  across the change, but a tool that stores occurrence IDs from earlier folder
+  reports will see these locations as new.
+
 - The Tier 3 feedback chat marks its instructions and run evidence for
   Anthropic prompt caching on the native endpoint. When the repeated text
   meets the model's minimum cacheable length, later turns can read it from
@@ -86,6 +179,25 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The skill schema check runs the checks that do not need the parsed
+  frontmatter, such as the body heading and folder structure, when a `--policy`
+  lowers its frontmatter findings to a severity that does not block. Before,
+  any frontmatter finding stopped them, so the skill passed without those
+  checks. The checks that need the parsed frontmatter, such as the name against
+  the folder name, still do not run while the frontmatter does not validate,
+  and a LOW `SCHEMA.frontmatter_checks_skipped` finding now says so. When a
+  policy lowers `SCHEMA.file_readable`, the body check reports a LOW finding
+  that it could not read `SKILL.md`, as the line-count check already did.
+- The code-integrity check keeps failing on a dead or invalid local link or a
+  banned package when a `--policy` changes the severity of another finding in
+  the same check, such as `HYGIENE.symlink_outside_skill`, including a finding
+  in another skill of the same run. Before, the policy dropped those errors and
+  the check passed. Reports list them as gate failures, so they also appear
+  under BENCHMARK.md's blocking findings, as JUnit `gate_failure` cases and as
+  GitHub annotations titled `Code Integrity & Hygiene/gate_failure` instead of
+  `.../error`. In a plugin, the gate failure for a bundled skill starts with
+  its `[skills/<name>]` label. A dead link's error names the document by its
+  path in the skill, such as `references/README.md`, not just its file name.
 - Omit incidental OS metadata and Python tool caches from runtime skill copies
   and decoy identities. Decoy manifests use the version-3 runtime digest and
   older selections must be regenerated; publication source hashes are unchanged.

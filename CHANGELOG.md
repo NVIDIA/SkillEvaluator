@@ -179,6 +179,14 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `validate --fail-fast` judges each check after the active policy's severity
+  overrides, such as those in a `--policy` file, as the verdict does. A finding
+  that the policy lowers no longer stops the run early with later checks, the
+  rest of a plugin's bundled skills and Tier 2 left unrun and a passing verdict.
+  The run goes on, and its verdict matches the run without `--fail-fast`. A
+  check that fails only because the policy raises a finding now stops the run.
+  With `--verbose`, each check's progress line now gives its result under the
+  policy, as the report does, whether or not `--fail-fast` is set.
 - A Tier 1 check of several skills in one run, such as `validate` on an
   installed-skill collection under `.claude/skills`, that stops at a CRITICAL
   finding without `--continue-on-failure` now names the skills it did not
@@ -624,6 +632,19 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- A policy overlay that lowers one Bandit finding, such as
+  `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
+  blocking MEDIUM Bandit findings of that check into warnings. A finding that
+  Bandit rates MEDIUM with MEDIUM or HIGH confidence, such as `B301` for
+  `pickle.loads`, fails the check, but once an overlay changed any finding of
+  the check it became a warning and the run passed.
+  Lowering that finding itself to `low` still makes it advisory, as does
+  lowering a finding that Bandit rates HIGH to `medium`. Setting a finding
+  that Bandit already rates MEDIUM to `medium` changes nothing, also under
+  `"BANDIT.*": medium`, so a blocking one keeps blocking; use `low` to accept
+  it. Each Bandit finding records Bandit's confidence as `bandit_confidence`
+  in its metadata, and a MEDIUM finding with MEDIUM or HIGH confidence also
+  records `fail_on_medium: true`.
 
 ### Documentation
 

@@ -170,6 +170,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 Harbor progress no longer reports the next agent as running before
+  the previous agent's result, as it could when the agents run one at a time
+  (`max_agents: 1`). Each agent's result now comes before the agents started
+  after it, and agents that finish together are reported in the order they
+  were given.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

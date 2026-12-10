@@ -568,12 +568,13 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     - `skillspector_finding_stages` is `true` when the report records finding attribution for the static and LLM stages. Each attributed finding has `metadata.skillspector_stage` set to `static` or `llm`.
     - `skillspector_llm_provenance`: SkillSpector's provider adapter, the model and SkillSpector revision behind each LLM analyzer, the requested and forwarded temperature, seed, and reasoning-effort controls, and a determinism classification. Provider output is never guaranteed to be identical.
     - `skillspector_provider_id` records the SkillEvaluator provider the scan
-      was bridged from (`nv_build`, `openai`, `openai-compatible`, `anthropic`,
-      or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build` provider and
-      model registry with OpenAI-compatible transport. For
+      was bridged from (`nv_build`, `openai`, `openai-compatible`, `aimlapi`,
+      `anthropic`, or `bedrock`). NVIDIA Build uses SkillSpector's `nv_build`
+      provider and model registry with OpenAI-compatible transport. For
       `openai-compatible`, the bridge uses SkillSpector's `openai_compatible`
       adapter when both extra headers and an API key are set. Otherwise it
-      uses the `openai` adapter. `skillspector_llm_provenance` records the adapter that ran.
+      uses the `openai` adapter. The bridge maps `aimlapi` to SkillSpector's
+      `openai` adapter. `skillspector_llm_provenance` records the adapter that ran.
       An explicit `SKILLSPECTOR_PROVIDER` selection takes precedence over the
       bridge. The field is omitted when `SKILLSPECTOR_PROVIDER` directly
       selects `anthropic`, `bedrock`, or `openai`, or names an unsupported

@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from skillevaluator.models.result import Severity
 from skillevaluator.tier1.plugin_checks import PrivatePluginChecks, run_plugin_validation
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 
 
 def bundle(root: Path):
@@ -161,12 +163,15 @@ def test_hygiene_audits_dependencies_and_test_presence_for_each_skill(tmp_path):
     root = bundle(tmp_path)
     (root / "requirements.txt").write_text("root-unpinned\n")
     (root / "skills/a/requirements.txt").write_text(BANNED_PACKAGES[0] + "==1.0\n")
+    (root / "skills/b/requirements.txt").write_text(BANNED_PACKAGES[0] + "==1.0\n")
     (root / "skills/b/requirements-dev.txt").write_text("bundled-unpinned\n")
     (root / "skills/a/test_real.py").write_text("def test_example():\n    assert True\n")
     results = run_plugin_validation(root, options=PrivatePluginChecks(checks=frozenset({"hygiene"})))
     hygiene = next(result for result in results if result.validator_name == "Code Integrity & Hygiene")
     assert "plugin_member" not in hygiene.metadata
-    assert sum("Banned package" in error and "skills/a" in error for error in hygiene.errors) == 1
+    banned = [f"[skills/{name}] requirements.txt:1 - Banned package: {BANNED_PACKAGES[0]}" for name in ("a", "b")]
+    assert hygiene.gate_failures == banned
+    assert [error for error in hygiene.errors if "Banned package" in error] == banned
     assert sum("root-unpinned" in warning for warning in hygiene.warnings) == 1
     assert sum("bundled-unpinned" in warning and "skills/b" in warning for warning in hygiene.warnings) == 1
     discovery = [detail for detail in hygiene.success_details if detail.check_name == "test_discovery"]
@@ -303,6 +308,10 @@ def test_banned_dependency_remains_confirmed_when_another_unit_is_incomplete(tmp
     assert hygiene.is_incomplete
     assert any("Banned package" in error for error in hygiene.errors)
     assert hygiene.metadata.get("confirmed_failure") is True
+    policy = ValidationPolicy(severity_overrides={"PLUGIN_SCHEMA.private_scan_incomplete": Severity.LOW})
+    (overlaid,) = apply_policy([hygiene], policy)
+    banned = f"[skills/a] requirements.txt:1 - Banned package: {BANNED_PACKAGES[0]}"
+    assert [error for error in overlaid.errors if "Banned package" in error] == [banned]
 
 
 def test_hygiene_scanner_failure_alone_is_not_a_confirmed_content_failure(tmp_path, monkeypatch):

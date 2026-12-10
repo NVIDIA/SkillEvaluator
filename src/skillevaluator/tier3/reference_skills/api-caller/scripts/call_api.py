@@ -16,6 +16,20 @@ from url_safety import join_url_path, resolve_openapi_server_url, validate_http_
 _UNSET = object()
 
 
+def _decode_body(raw: bytes, headers) -> str:
+    """Decode a response body as UTF-8, or with its declared charset when it is not valid UTF-8."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        charset = headers.get_content_charset() if headers is not None else None
+        if charset:
+            try:
+                return raw.decode(charset)
+            except (LookupError, ValueError):  # ValueError covers UnicodeError and a NUL in the name
+                pass
+        raise
+
+
 def make_request(
     url: str, method: str = "GET", data: object = _UNSET, headers: dict | None = None, timeout: int = 30
 ) -> dict:
@@ -68,7 +82,7 @@ def _request_with_final_url(
             result["headers"] = dict(response.headers)
 
             # Read and parse response
-            content = response.read().decode("utf-8")
+            content = _decode_body(response.read(), response.headers)
 
             # Try to parse as JSON
             try:
@@ -83,7 +97,7 @@ def _request_with_final_url(
         result["status_code"] = e.code
         result["error"] = f"HTTP {e.code}: {e.reason}"
         try:
-            error_content = e.read().decode("utf-8")
+            error_content = _decode_body(e.read(), e.headers)
             try:
                 result["data"] = json.loads(error_content)
             except json.JSONDecodeError:
@@ -114,6 +128,16 @@ def fetch_openapi_spec(spec_url: str) -> tuple[dict | None, str]:
 _HTTP_METHODS = ("get", "post", "put", "delete", "patch")
 
 
+def _encode_query(params: dict) -> str:
+    """URL-encode query parameters, writing non-string values as JSON, lists as repeated keys and dropping nulls."""
+    pairs = []
+    for key, value in params.items():
+        for item in value if isinstance(value, list) else [value]:
+            if item is not None:
+                pairs.append((key, item if isinstance(item, str) else json.dumps(item)))
+    return urlencode(pairs)
+
+
 def find_operation(spec: dict, operation_id: str) -> tuple:
     """Find an operation in the OpenAPI spec by operation ID."""
     paths = spec.get("paths", {})
@@ -126,6 +150,14 @@ def find_operation(spec: dict, operation_id: str) -> tuple:
                 return path, method.upper(), details
 
     return None, None, None
+
+
+def _encode_path_value(key: str, value: object) -> str:
+    """Percent-encode a path parameter in OpenAPI simple style: JSON scalars, lists joined with commas."""
+    items = value if isinstance(value, list) else [value]
+    if not items or any(item is None or isinstance(item, (list, dict)) for item in items):
+        raise ValueError(f"Path parameter '{key}' must be a string, number, boolean or a non-empty list of them")
+    return ",".join(quote(item if isinstance(item, str) else json.dumps(item), safe="") for item in items)
 
 
 def build_url_from_spec(
@@ -160,10 +192,12 @@ def build_url_from_spec(
     for key, value in params.items():
         placeholder = "{" + key + "}"
         if placeholder in url_path:
-            path_value = str(value)
+            path_value = _encode_path_value(key, value)
+            if not path_value:
+                raise ValueError(f"Path parameter '{key}' must not be empty")
             if path_value in {".", ".."}:
                 raise ValueError(f"Path parameter '{key}' must not be '.' or '..'")
-            url_path = url_path.replace(placeholder, quote(path_value, safe=""))
+            url_path = url_path.replace(placeholder, path_value)
         else:
             query_params[key] = value
 
@@ -173,7 +207,7 @@ def build_url_from_spec(
         name = url_path[leftover + 1 : closing] if closing != -1 else url_path[leftover + 1 :]
         raise ValueError(f"missing path parameter '{name}'")
 
-    return join_url_path(base_url, url_path, query=urlencode(query_params))
+    return join_url_path(base_url, url_path, query=_encode_query(query_params))
 
 
 def _parse_json_argument(value: str | None, label: str, expected_type: type | None = None) -> object | None:
@@ -222,13 +256,13 @@ def main():
     url = args.url
     method = args.method
 
-    # If using direct URL with params, append query parameters
+    # If using direct URL with params, add them to the query, before any #fragment
     if url and params and not args.spec:
-        # Check if URL already has query params
-        if "?" in url:
-            url += "&" + urlencode(params)
-        else:
-            url += "?" + urlencode(params)
+        try:
+            url = join_url_path(url, "", query=_encode_query(params))
+        except ValueError as exc:
+            _print_json({"success": False, "error": f"Invalid input: {exc}"}, file=sys.stderr)
+            sys.exit(1)
 
     # If using OpenAPI spec
     if args.spec and args.operation:

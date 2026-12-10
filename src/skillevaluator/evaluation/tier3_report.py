@@ -2681,7 +2681,11 @@ def _build_agent(
             baseline_only=baseline_only,
         ),
         "cases": _cases(info),
-        **{field: info[field] for field in RUN_STATISTICS_FIELDS if isinstance(info.get(field), dict)},
+        **{
+            field: info[field]
+            for field in RUN_STATISTICS_FIELDS
+            if isinstance(info.get(field), dict) or (field in info and info[field] is None)
+        },
     }
 
 
@@ -4951,13 +4955,25 @@ def _agent_model(name: str, info: dict[str, Any], run_config: dict[str, Any] | N
 
 
 def _case_selection(run_config: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Return the recorded ``max_cases`` counts so reports can flag a partial run."""
+    """Return the recorded case-selection counts so reports can flag a partial run."""
     if not isinstance(run_config, dict) or "case_selection" not in run_config:
         return None
     selection = run_config["case_selection"]
     if not isinstance(selection, dict):
         selection = {}
-    return {key: selection.get(key) for key in ("policy", "limit", "total", "selected", "skipped")}
+    summary = {key: selection.get(key) for key in ("policy", "limit", "total", "selected", "skipped")}
+    source_run = selection.get("source_run")
+    if isinstance(source_run, str):
+        summary["source_run"] = source_run
+    elif isinstance(source_run, dict):
+        recorded_source = {
+            key: value
+            for key in ("run_id", "run_dir", "dataset_digest")
+            if isinstance((value := source_run.get(key)), str) and value
+        }
+        if recorded_source:
+            summary["source_run"] = recorded_source
+    return summary
 
 
 def _read_attempt_policy(run_dir: Path) -> dict[str, Any]:

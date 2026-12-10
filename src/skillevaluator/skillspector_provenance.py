@@ -430,6 +430,9 @@ def sanitize_skillspector_provenance_metadata(metadata: object) -> dict[str, obj
     if not isinstance(metadata, Mapping):
         return {}
     projected: dict[str, object] = {}
+    for key in ("skillspector_llm_stage", "skillspector_finding_stages"):
+        if metadata.get(key) is True:
+            projected[key] = True
     provenance = sanitize_skillspector_llm_provenance(metadata.get("skillspector_llm_provenance"))
     if provenance is not None:
         projected["skillspector_llm_provenance"] = provenance
@@ -442,7 +445,7 @@ def sanitize_skillspector_provenance_metadata(metadata: object) -> dict[str, obj
 def skillspector_provenance_records(metadata: object) -> list[dict[str, object]]:
     """Return the provenance record of one result for human-readable reports, if any."""
     projected = sanitize_skillspector_provenance_metadata(metadata)
-    if not projected:
+    if "skillspector_provider_id" not in projected and "skillspector_llm_provenance" not in projected:
         return []
     return [
         {

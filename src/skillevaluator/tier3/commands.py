@@ -692,6 +692,8 @@ def evaluate(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None = None,
+    case_ids: list[str] | None = None,
+    rerun_failed: str | None = None,
     model: str | None,
     agent_model: tuple[str, ...],
     custom_dockerfile_mode: str | None,
@@ -800,6 +802,8 @@ def evaluate(
                     "max_cost_usd": max_cost_usd,
                     "price_file": price_file,
                     "tolerate_baseline_timeouts": tolerate_baseline_timeouts,
+                    "case_ids": case_ids,
+                    "rerun_failed": rerun_failed,
                 },
             )
             multi_model_agents = sorted(agent for agent, models in agent_models.items() if len(models) != 1)
@@ -859,6 +863,8 @@ def evaluate(
             n_concurrent=n_concurrent,
             max_agents=max_agents,
             max_cases=max_cases,
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
             model=model,
             agent_models=agent_models or None,
             custom_dockerfile_mode=custom_dockerfile_mode,

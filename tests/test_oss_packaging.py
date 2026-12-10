@@ -866,6 +866,18 @@ def test_public_docs_show_tier_two_collection_and_catalog_workflows() -> None:
     assert "NVI" + "DIA" + "_INFERENCE_KEY" not in public_docs  # oss-boundary-anchor: docs-retired-credential
 
 
+def test_public_docs_name_every_bundle_match_verdict() -> None:
+    from skillevaluator.deduplication.plugin.llm_analyzer import VALID_VERDICTS
+
+    reference = (REPO_ROOT / "docs" / "tier2-reference.mdx").read_text(encoding="utf-8")
+    section = reference.split("### Bundle match names and severities", 1)[1].split("\n## ", 1)[0]
+
+    # Every verdict the model may return, and the names a bundle match takes without one
+    # (DISTINCT needs a `similarity-check --threshold` below 0.50).
+    for name in (*sorted(VALID_VERDICTS), "DISTINCT", "MEMBER_OVERLAP", "NAME_COLLISION"):
+        assert f"| `{name}` |" in section, name
+
+
 def test_public_docs_show_external_nvidia_build_harness_paths_only() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     configuration = (REPO_ROOT / "docs" / "configuration.mdx").read_text(encoding="utf-8")

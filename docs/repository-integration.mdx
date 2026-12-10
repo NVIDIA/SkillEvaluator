@@ -1,6 +1,6 @@
 ---
 title: "Bring Skill Evaluation to Your Repository"
-description: "Evaluate changed skills automatically with reusable GitHub and GitLab CI configurations."
+description: "Evaluate changed skills with reusable GitHub and GitLab CI, pre-commit hooks, or an opt-in pytest plugin."
 ---
 
 Run Tier 1 quality and security checks automatically when skills change. Tier 1
@@ -265,6 +265,110 @@ scanners the remaining checks need are installed. Use the
 [GitHub](/skills/skillevaluator/github-actions) or
 [GitLab](/skills/skillevaluator/gitlab-ci) templates for scanner-backed CI, and
 [Gate Your CI](/skills/skillevaluator/ci-integration) for a copy-paste job.
+
+## Pytest
+
+Run those same offline checks as pytest items in a repository that already
+uses pytest. Each skill is one test. The plugin makes no network or model
+call, and it does not write reports. Pytest is not a dependency of
+SkillEvaluator; pytest loads the plugin, and the plugin collects nothing until
+you enable it.
+
+Releases through 1.4.0 do not include the plugin. Install a later
+SkillEvaluator release into the environment that runs pytest. That
+environment needs Python 3.12, 3.13, or 3.14, the same range as the hooks.
+The checks need pytest 7.2 or newer. An older pytest still loads the plugin
+and runs its own tests as before; enabling the checks there stops with a
+usage error that names the minimum.
+
+### Enable the checks
+
+Pass skill directories or files after `--skillevaluator`. A directory is
+scanned for skill roots: a directory that contains `SKILL.md`, or a lowercase
+`skill.md` that the schema check then flags. Manifests under `evals/`,
+`.versions/`, and the other folders the hooks skip are not separate skills.
+Directory scans skip symlinks. Pass a linked directory directly to check its
+skills. Selecting a linked manifest or another linked file checks the skill
+that contains the link. Pytest warns about skipped linked skills and linked
+folders that contain skills outside the scan. It also warns about skipped
+skills under `evals`, `results`, and `versions` folders or their dot-prefixed
+forms when those folders sit outside an enclosing skill. The scan prunes
+dependency and VCS folders (`.venv`, `node_modules`, `.git`, and `__pycache__`)
+without warning.
+The item id is `skill::<name>`, using the skill directory name. Two skills
+that share a directory name get distinct ids.
+
+```bash
+pytest --skillevaluator=skills/ --skillevaluator-min-score 70
+```
+
+Put other pytest arguments before `--skillevaluator`. Paths after the flag are
+skill paths, not test files. `--skillevaluator-min-score` is the quality bar,
+from 0 through 100. The default is 70, the same bar as `quality-check` and
+the quality hook.
+An empty path, a path that does not exist, or a path that yields no skills
+is a usage error (pytest exit status 4). To rerun one skill,
+select it with `-k <name>`; `skill::<name>` ids are not file paths.
+
+Use the equals form to keep pytest's rootdir and configuration selection
+stable. Before pytest loads plugins, it can treat a space-separated skill
+path as a test path. This can change the configuration pytest loads when the
+skill path is outside the project or contains its own pytest configuration.
+Repeat `--skillevaluator=PATH` to select multiple paths. Use an absolute path
+or `"$HOME"` for a path under your home directory because the shell does not
+expand `~` after the equals sign.
+
+```bash
+pytest --skillevaluator=../shared-skills --skillevaluator=skills/
+```
+
+Pytest discovers selected skills during configuration. Create the directories
+and manifests before running pytest or from a `pytest_configure` hook in
+`conftest.py`. A `pytest_sessionstart` hook runs after discovery.
+
+You can enable the checks for an ordinary pytest run by setting
+`skillevaluator_paths`. Without that key and without the flag, collection is
+unchanged. Paths on the command line replace the configured list.
+`--skillevaluator` with no paths uses the configured list.
+
+The configured list applies only to a run that names no test paths or node
+ids, such as a bare `pytest` or one that uses `testpaths`. A targeted run like
+`pytest tests/test_api.py::test_one` or a CI shard like `pytest tests/a`
+collects only what it names. Add `--skillevaluator` to that run to include the
+configured skills, or pass `-p no:skillevaluator` to turn the plugin off.
+With the plugin off, pytest no longer knows the `skillevaluator_paths` key, so
+a run whose config still sets it warns
+`Unknown config option: skillevaluator_paths`. Under `--strict-config` that
+warning is an error and the run stops with exit status 4.
+
+```toml title="pyproject.toml"
+[tool.pytest.ini_options]
+skillevaluator_paths = ["skills/"]
+```
+
+Each item runs quality, schema, and script lint. A failing item prints the
+same lines the pre-commit hooks print. Script lint stays advisory: findings
+are included when the item fails for another check, and they do not fail the
+item on their own.
+
+The plugin does not run security scans, `doctor`, the default `validate`
+lineup, or any model-backed tier. Those stay in CI. See
+[What the hooks do not run](/skills/skillevaluator/repository-integration#what-the-hooks-do-not-run).
+
+### Assert one skill from a test
+
+`assert_skill` checks one skill from a test you write. It does not require
+`--skillevaluator`. Pass the skill directory, its manifest, or a file inside
+the skill. A path that does not exist fails without checking any skill. A
+failure raises `AssertionError` with the same lines the hooks print.
+
+```python
+from skillevaluator.testing import assert_skill
+
+
+def test_calculator():
+    assert_skill("skills/calculator", min_score=70)
+```
 
 ## Other CI systems
 

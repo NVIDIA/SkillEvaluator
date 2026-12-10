@@ -122,6 +122,16 @@ def _public_source_files(repo_root: Path) -> list[Path]:
     )
 
 
+def test_pytest_plugin_entry_point_is_declared_without_a_pytest_dependency() -> None:
+    project = _project()["project"]
+    base = {canonicalize_name(Requirement(value).name) for value in project["dependencies"]}
+
+    assert "pytest" not in base
+    assert project["entry-points"] == {"pytest11": {"skillevaluator": "skillevaluator.pytest_plugin"}}
+    ini = _project().get("tool", {}).get("pytest", {}).get("ini_options", {})
+    assert "skillevaluator_paths" not in ini
+
+
 def test_public_package_has_no_private_package_indexes() -> None:
     project = _project()
 
@@ -614,6 +624,8 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
         wheel_members = set(archive.namelist())
         metadata_member = next(member for member in wheel_members if member.endswith(".dist-info/METADATA"))
         wheel_metadata = archive.read(metadata_member).decode("utf-8")
+        entry_points_member = next(member for member in wheel_members if member.endswith(".dist-info/entry_points.txt"))
+        wheel_entry_points = archive.read(entry_points_member).decode("utf-8")
     missing_from_wheel = runtime_files - wheel_members
     assert not missing_from_wheel, f"wheel is missing runtime bridge files: {sorted(missing_from_wheel)}"
     assert wheel_members >= PACKAGED_CHART_FILES
@@ -621,6 +633,14 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
     assert "Provides-Extra: telemetry" not in wheel_metadata
     assert "Requires-Dist: protobuf" not in wheel_metadata
     assert "Requires-Dist: opentelemetry-" not in wheel_metadata
+    # Pytest stays in the dev extra. The base install must not require it.
+    assert not any(
+        line.startswith("Requires-Dist: pytest") and "extra ==" not in line for line in wheel_metadata.splitlines()
+    )
+    assert "[pytest11]" in wheel_entry_points
+    assert "skillevaluator = skillevaluator.pytest_plugin" in wheel_entry_points
+    assert "skillevaluator/pytest_plugin.py" in wheel_members
+    assert "skillevaluator/testing.py" in wheel_members
 
     with tarfile.open(sdists[0], "r:gz") as archive:
         sdist_members = {member.name.partition("/")[2] for member in archive.getmembers()}
@@ -628,6 +648,8 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
     missing_from_sdist = expected_sdist_members - sdist_members
     assert not missing_from_sdist, f"sdist is missing runtime bridge files: {sorted(missing_from_sdist)}"
     assert {f"src/{path}" for path in PACKAGED_CHART_FILES} <= sdist_members
+    assert "src/skillevaluator/pytest_plugin.py" in sdist_members
+    assert "src/skillevaluator/testing.py" in sdist_members
     assert not any(member.startswith("src/skillevaluator/telemetry/") for member in sdist_members)
 
 

@@ -101,7 +101,7 @@ from skillevaluator.validators.base import (
     script_suffix,
 )
 from skillevaluator.validators.hook_review_artifact import HookReviewArtifact, capture_hook_review_artifact
-from skillevaluator.validators.hook_waivers import HookWaiver, load_hook_waivers
+from skillevaluator.validators.hook_waivers import SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, HookWaiver, load_hook_waivers
 from skillevaluator.validators.pii_ownership import ownership_email_spans
 from skillevaluator.validators.pii_waivers import PIIWaiverSet, configured_pii_categories, pii_evidence_sha256
 from skillevaluator.validators.skillspector_scope import (
@@ -3045,7 +3045,6 @@ def _skillspector_reference_caveat_error(ledger_exceptions: list[dict]) -> str:
 # gate failure instead of an incomplete scan.
 _SKILLSPECTOR_HOOK_ANALYZER = "bundled_execution_surface"
 _SKILLSPECTOR_HOOK_LIMITATION = f"Analyzer {_SKILLSPECTOR_HOOK_ANALYZER} status: degraded."
-_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK = "skillspector_hook_payload_unverified"
 _SKILLSPECTOR_HOOK_WAIVER_CHECK = "skillspector_hook_waiver_applied"
 _REVIEWABLE_HOOK_COMMAND = re.compile(
     r'(?P<interpreter>sh|bash|python|python3)[ \t]+"'
@@ -3060,7 +3059,7 @@ _SKILLSPECTOR_COVERAGE_CHECKS = frozenset(
     {_SKILLSPECTOR_PASSIVE_PNG_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK, "skillspector_reference_caveats"}
 )
 # The hook gate and coverage notes record scanner evidence outside LLM review.
-_LLM_VERIFY_EXEMPT_CHECKS = _SKILLSPECTOR_COVERAGE_CHECKS | {_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK}
+_LLM_VERIFY_EXEMPT_CHECKS = _SKILLSPECTOR_COVERAGE_CHECKS | {SKILLSPECTOR_HOOK_UNVERIFIED_CHECK}
 _SKILLSPECTOR_HOOK_COUNT_FIELDS = (
     "total_components",
     "partially_inspected_files",
@@ -3382,7 +3381,7 @@ class SecurityValidator(ValidatorBase):
     """
 
     # A skill's unmodeled hooks say nothing about the next skill in a folder.
-    _FAIL_FAST_EXEMPT_CHECKS = frozenset({_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK})
+    _FAIL_FAST_EXEMPT_CHECKS = frozenset({SKILLSPECTOR_HOOK_UNVERIFIED_CHECK})
 
     def __init__(
         self,
@@ -4085,7 +4084,7 @@ class SecurityValidator(ValidatorBase):
         reported = {
             (finding.check_name, finding.file_path, finding.message)
             for finding in result.findings
-            if finding.check_name in {_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK}
+            if finding.check_name in {SKILLSPECTOR_HOOK_UNVERIFIED_CHECK, _SKILLSPECTOR_HOOK_WAIVER_CHECK}
         }
         kept: list[Finding] = []
         for finding in enrichment.findings:
@@ -4094,7 +4093,7 @@ class SecurityValidator(ValidatorBase):
                 continue
             legacy = finding.to_legacy_string()
             if (
-                finding.check_name == _SKILLSPECTOR_HOOK_UNVERIFIED_CHECK
+                finding.check_name == SKILLSPECTOR_HOOK_UNVERIFIED_CHECK
                 and finding.severity == Severity.CRITICAL
                 and legacy in enrichment.errors
             ):
@@ -5968,7 +5967,7 @@ class SecurityValidator(ValidatorBase):
                 Finding(
                     category="SECURITY",
                     severity=Severity.CRITICAL,
-                    check_name=_SKILLSPECTOR_HOOK_UNVERIFIED_CHECK,
+                    check_name=SKILLSPECTOR_HOOK_UNVERIFIED_CHECK,
                     message=(
                         f"SkillSpector could not fully model the hooks in {manifest} (analyzer "
                         f"{_SKILLSPECTOR_HOOK_ANALYZER} could not verify what they do with hook input)."

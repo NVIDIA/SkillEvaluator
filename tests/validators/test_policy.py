@@ -21,6 +21,7 @@ from skillevaluator.validators.policy import (
     load_profile,
     resolve_policy,
 )
+from skillevaluator.validators.schema import SchemaValidator
 
 
 @pytest.mark.parametrize("name", ["default", "external"])
@@ -218,6 +219,61 @@ def test_policy_digest_excludes_source_path() -> None:
     second = ValidationPolicy(profile="external", source=Path("/tmp/two.yaml"))
 
     assert first.digest == second.digest
+
+
+@pytest.mark.parametrize(
+    ("severity", "blocking"),
+    [
+        (None, "frontmatter_field"),
+        (Severity.CRITICAL, "frontmatter_field"),
+        (Severity.MEDIUM, "body_heading"),
+        (Severity.LOW, "body_heading"),
+    ],
+)
+def test_frontmatter_gate_stops_the_later_schema_checks_only_on_a_blocking_severity(
+    tmp_path: Path, severity: Severity | None, blocking: str
+) -> None:
+    """The frontmatter gate follows the policy, so a skill whose frontmatter finding it lowers is still checked."""
+    skill = tmp_path / "my-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: my--skill\ndescription: Use when testing.\n---\n\nNo heading.\n", encoding="utf-8"
+    )
+    policy = ValidationPolicy(severity_overrides={"SCHEMA.frontmatter_field": severity} if severity else {})
+
+    (result,) = apply_policy([SchemaValidator(policy=policy).validate(skill)], policy)
+
+    assert [finding.check_name for finding in result.findings if finding.is_blocking] == [blocking]
+    checks = [finding.check_name for finding in result.findings]
+    if blocking == "frontmatter_field":
+        assert checks == ["frontmatter_field"]
+    else:
+        # The checks that need valid frontmatter do not run, and the result says so.
+        assert "frontmatter_checks_skipped" in checks
+        assert "name_consistency" not in checks
+    assert not result.passed
+
+
+def test_unreadable_manifest_reports_the_checks_it_could_not_run_when_a_policy_lowers_file_readable(
+    tmp_path: Path,
+) -> None:
+    """With file_readable lowered, the later checks run; each that cannot read SKILL.md says so."""
+    skill = tmp_path / "my-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_bytes(b"---\nname: my-skill\ndescription: \xff\n---\n\n# My Skill\n")
+    policy = ValidationPolicy(severity_overrides={"SCHEMA.file_readable": Severity.INFO})
+
+    (result,) = apply_policy([SchemaValidator(policy=policy).validate(skill)], policy)
+
+    unchecked = {
+        finding.check_name: finding.message
+        for finding in result.findings
+        if finding.check_name in {"body_heading", "line_count", "frontmatter_checks_skipped"}
+    }
+    assert unchecked["body_heading"].startswith("Could not check the body:")
+    assert unchecked["line_count"].startswith("Could not check line count:")
+    assert "name against the folder name" in unchecked["frontmatter_checks_skipped"]
+    assert all(finding.severity is Severity.LOW for finding in result.findings if finding.check_name in unchecked)
 
 
 @pytest.mark.parametrize("incomplete", [True, False])

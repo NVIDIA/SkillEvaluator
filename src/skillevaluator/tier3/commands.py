@@ -63,6 +63,7 @@ from skillevaluator.tier3.harbor.progress import (
     secret_values_from_environment,
 )
 from skillevaluator.tier3.harbor.runner import (
+    AIMLAPI_HARBOR_AGENT_ERROR,
     _check_prerequisites,
     _harbor_bin,
     _harbor_launch_cwd,
@@ -376,10 +377,14 @@ def parse_agents(raw_agents: str | None) -> list[str]:
     return deduped
 
 
-def resolve_agents(raw_agents: str | None, *, provider: str) -> list[str]:
+def resolve_agents(raw_agents: str | None, *, provider: str, harbor_runtime: bool = True) -> list[str]:
     """Resolve an explicit agent list or choose the provider's native default."""
+    if provider == "aimlapi" and harbor_runtime:
+        raise ValueError(AIMLAPI_HARBOR_AGENT_ERROR)
     if raw_agents is not None:
         return parse_agents(raw_agents)
+    if provider == "aimlapi":
+        raise ValueError("No automatic NeMo Gym agent is configured for provider 'aimlapi'. Select one with --agents.")
     try:
         return [_DEFAULT_AGENT_BY_PROVIDER[provider]]
     except KeyError as exc:
@@ -720,7 +725,9 @@ def evaluate(
             provider = resolve_llm_provider()
         except ProviderConfigurationError as exc:
             raise ValueError(f"A public LLM provider is required for live evaluation: {exc}") from exc
-        agent_list = resolve_agents(None, provider=provider.provider)
+        agent_list = resolve_agents(
+            None, provider=provider.provider, harbor_runtime=execution_backend != NEMO_GYM_BACKEND
+        )
     else:
         agent_list = parse_agents(agents)
         if not agent_list:
@@ -927,12 +934,17 @@ def readiness_rows(
     provider = None
     model_resolution: dict[str, tuple[str, str]] = {}
     runtime_plans: dict[str, Any] = {}
+    agent_selection_error: str | None = None
     try:
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
         rows.append(("Public LLM provider", "fail", str(exc)))
     else:
-        agent_list = resolve_agents(agents, provider=provider.provider)
+        try:
+            agent_list = resolve_agents(agents, provider=provider.provider, harbor_runtime=not gym_backend)
+        except ValueError as exc:
+            agent_list = []
+            agent_selection_error = str(exc)
         rows.append(("Public LLM provider", "pass", f"{provider.provider} / {provider.model}"))
         try:
             overrides = parse_agent_model_overrides(agent_model)
@@ -987,7 +999,9 @@ def readiness_rows(
             rows.append(("Agent runtime credential", "fail", plan_error))
 
     unknown = validate_agents(agent_list)
-    if unknown:
+    if agent_selection_error is not None:
+        rows.append(("Harbor agents", "fail", agent_selection_error))
+    elif unknown:
         rows.append(("Harbor agents", "fail", f"Unknown: {', '.join(unknown)}"))
     elif agents is not None and not agent_list:
         rows.append(("Harbor agents", "fail", "Select at least one agent with --agents."))

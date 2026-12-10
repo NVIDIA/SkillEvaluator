@@ -411,10 +411,14 @@ class SchemaValidator(ValidatorBase):
                 )
             )
 
-        # Frontmatter validation is prerequisite for other checks
+        # Frontmatter validation is prerequisite for other checks. The policy sets
+        # final severities, so only a frontmatter finding that blocks under it stops them.
         frontmatter_result = self._validate_frontmatter(skill_md)
         result.merge(frontmatter_result)
-        if not frontmatter_result.passed:
+        if any(
+            self.policy.severity_for(finding.category, finding.check_name, finding.severity).is_error()
+            for finding in frontmatter_result.findings
+        ):
             return result
 
         # Run remaining validations
@@ -430,6 +434,23 @@ class SchemaValidator(ValidatorBase):
             result.merge(self._validate_author(frontmatter, str(skill_md)))
             result.merge(self._validate_metadata_id(frontmatter, str(skill_md)))
             result.merge(self._validate_portability(skill_path, skill_md, frontmatter))
+        else:
+            # Only a policy that lowers the frontmatter findings gets here. Say what did not run,
+            # so a pass does not read as if the frontmatter-dependent checks were clean.
+            result.add_finding(
+                Finding(
+                    category="SCHEMA",
+                    severity=Severity.LOW,
+                    check_name="frontmatter_checks_skipped",
+                    message=(
+                        "Skipped the checks that need valid frontmatter: name against the folder name, "
+                        "author, metadata.id and harness portability"
+                    ),
+                    file_path=str(skill_md),
+                    suggestion="Fix the frontmatter findings so these checks can run",
+                ),
+                fail_on_low=False,
+            )
 
         return result
 
@@ -923,7 +944,17 @@ class SchemaValidator(ValidatorBase):
 
         try:
             content = skill_md.read_text(encoding="utf-8-sig")
-        except Exception:
+        except Exception as e:
+            result.add_finding(
+                Finding(
+                    category="SCHEMA",
+                    severity=Severity.LOW,
+                    check_name="body_heading",
+                    message=f"Could not check the body: {e}",
+                    file_path=file_path,
+                ),
+                fail_on_low=False,
+            )
             return result
 
         match = FRONTMATTER_PATTERN.match(content)

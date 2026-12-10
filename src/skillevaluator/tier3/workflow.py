@@ -388,15 +388,19 @@ def _raise_on_source_errors(checks: list[Any]) -> None:
 def require_valid_tier3_source(source_path: Path) -> None:
     """Apply the dataset checks of this workflow to an existing source, before any task is generated.
 
-    A source the checks cannot read is left to the engine, which also reads ``evals/dataset.json``.
+    Only the source the runner selects is checked, so a native task leaves an unused dataset alone. A source the
+    checks cannot read is left to the engine, which also reads ``evals/dataset.json``.
     """
     from skillevaluator.tier3.commands import _validate_existing_scaffold_state
     from skillevaluator.tier3.dataset_utils import find_eval_file
     from skillevaluator.tier3.evals_spec import validate_tier3_source
 
-    _validate_existing_scaffold_state(source_path, source_path / "evals", blank_ok=True)
     source, checks = validate_tier3_source(source_path)
-    if source != "missing" and (source != "evals_json" or find_eval_file(source_path) is not None):
+    if source == "evals_json" and find_eval_file(source_path) is None:
+        return
+    if source == "evals_json":
+        _validate_existing_scaffold_state(source_path, source_path / "evals", blank_ok=True)
+    if source != "missing":
         _raise_on_source_errors(checks)
 
 

@@ -167,9 +167,8 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, bl
             if not isinstance(question, str) or not question.strip():
                 raise ValueError(f"invalid eval dataset entry {index}: question must be a non-empty string")
             ground_truth = entry.get("ground_truth")
-            if ground_truth not in (None, entry.get("expected_output")) and (  # checked above as expected_output
-                not isinstance(ground_truth, str) or (dataset_format == "agentskills" and not ground_truth.strip())
-            ):
+            # an agentskills ground_truth must equal expected_output (conflict check), whose blankness was checked above
+            if ground_truth is not None and not isinstance(ground_truth, str):
                 raise ValueError(f"invalid eval dataset entry {index}: ground_truth must be a non-empty string")
             expected_behavior = entry.get("expected_behavior")
             if expected_behavior is not None and (

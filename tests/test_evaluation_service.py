@@ -202,6 +202,10 @@ def test_cli_evaluate_uses_shared_service(monkeypatch: pytest.MonkeyPatch) -> No
         ({"prompt": "Count words in a b c", "assertions": "reports 3"}, "assertions must be a list"),
         ({"prompt": "Count words in a b c", "expected_skill": 5}, "expected_skill must be a skill name string"),
         ({"prompt": "Count words in a b c", "expected_output": None}, "expected_output must be a non-empty string"),
+        (
+            {"question": "Count words in a b c", "ground_truth": 5, "expected_output": 5},
+            "ground_truth must be a non-empty",
+        ),
     ],
 )
 def test_cli_evaluate_refuses_an_invalid_dataset_before_the_engine(
@@ -213,7 +217,7 @@ def test_cli_evaluate_refuses_an_invalid_dataset_before_the_engine(
     (skill / "evals").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Count words.\n---\n# Demo\n", encoding="utf-8")
     entry = {key: value for key, value in {"id": "c1", "expected_output": "3", **case}.items() if value is not None}
-    dataset = {"skill_name": "demo", "evals": [entry]}
+    dataset = {"skill_name": "demo", "evals": [entry]} if "prompt" in entry else [entry]  # no prompt: legacy list
     (skill / "evals" / "evals.json").write_text(json.dumps(dataset), encoding="utf-8")
     monkeypatch.setattr(commands, "evaluate", lambda *_a, **_k: pytest.fail("the engine ran"))
     result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
@@ -254,6 +258,29 @@ def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
     )
     result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
     assert calls, result.output  # a present blank reference leaves goal accuracy N/A, as tier3 validate does
+
+
+def test_cli_evaluate_checks_the_selected_native_task_not_an_unused_dataset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from skillevaluator.tier3 import commands
+
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Count words.\n---\n# Demo\n", encoding="utf-8")
+    assert CliRunner().invoke(cli, ["init-harbor-task", str(skill), "--with-config"]).exit_code == 0
+    draft = {"skill_name": "demo", "evals": [{"id": "c1", "prompt": "  ", "expected_output": "3"}]}
+    (skill / "evals" / "evals.json").write_text(json.dumps(draft), encoding="utf-8")
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
+    )
+    command = ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"]
+    assert CliRunner().invoke(cli, command).exit_code == 0 and calls  # config.yml selects evals/harbor/
+    (skill / "evals" / "harbor" / "case-001" / "task.toml").unlink()
+    result = CliRunner().invoke(cli, command)
+    assert (result.exit_code, len(calls)) == (1, 1), result.output
+    assert "task.toml" in result.output
 
 
 def test_cli_validate_forwards_environment_kwargs_to_tier3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

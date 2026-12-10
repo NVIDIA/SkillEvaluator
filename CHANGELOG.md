@@ -208,7 +208,8 @@ All notable changes to SkillEvaluator are documented in this file.
   a case with no `expected_output`, which `tier3 PATH` and `tier3 validate`
   also refuse. A blank `expected_output`, as trace-grounded generation leaves
   for review, still runs with goal accuracy unavailable, as `tier3 validate`
-  allows.
+  allows. When `evals/config.yml` selects a native `evals/harbor/` task, the
+  native task is checked and an unused dataset beside it is left alone.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding

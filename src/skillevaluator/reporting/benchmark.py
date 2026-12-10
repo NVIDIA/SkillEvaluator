@@ -73,6 +73,7 @@ from skillevaluator.reporting.tier3_token_usage import token_usage_markdown_line
 from skillevaluator.source_identity import evaluated_source_revision, recorded_evaluated_source
 from skillevaluator.subject_wording import reword, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -228,8 +229,15 @@ class BenchmarkReporter(ReporterBase):
                 if completed
                 else "> **Tier 3: No complete agent result**"
             )
+        # A partial run (max_cases, by_id, rerun_failed) repeats its case count
+        # under the first line, so the top of the file never reads as a full-suite result.
+        selection = (ae or {}).get("case_selection") or _mapping((ae or {}).get("summary")).get("case_selection")
+        selection_line = partial_case_selection_line(selection)
+        tier3_header = [tier3_callout]
+        if selection_line:
+            tier3_header += [">", f"> {_publication_safe_inline(selection_line)}"]
         lines: list[str] = (
-            [tier3_callout, "", f"# Skill Benchmark: {skill_name}", ""]
+            [*tier3_header, "", f"# Skill Benchmark: {skill_name}", ""]
             if self.report_scope == "tier3"
             else [
                 f"# Skill Benchmark: {skill_name}",
@@ -524,6 +532,9 @@ class BenchmarkReporter(ReporterBase):
         )
         if baseline := _mapping((ae or {}).get("baseline")):
             lines.append(f"- {_publication_safe_inline(baseline_description(baseline))}")
+        selection = (ae or {}).get("case_selection") or _mapping((ae or {}).get("summary")).get("case_selection")
+        if selection_line := partial_case_selection_line(selection):
+            lines.append(f"- {_publication_safe_inline(selection_line)}")
         if comparison := _mapping((ae or {}).get("prior_version_comparison")):
             lines.extend(f"- {_publication_safe_inline(line)}" for line in version_comparison_lines(comparison))
 

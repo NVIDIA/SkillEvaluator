@@ -132,9 +132,41 @@ def test_native_tier3_options_preserve_complete_paired_coverage(consumer, tmp_pa
     assert options.skip_baseline is False
     assert options.skip_with_skill is False
     assert options.max_cases is None
+    assert options.case_ids is None
+    assert options.rerun_failed is None
     assert options.stop_on_pass is False
     assert options.n_attempts == 1
     assert options.evaluated_source["commit"] == env_for(consumer)["REPORT_COMMIT"]
+
+
+@pytest.mark.parametrize(
+    "selector",
+    ["max_cases: 1", "cases:\n    - case-001"],
+    ids=["harbor.max_cases", "harbor.cases"],
+)
+def test_dataset_preflight_rejects_partial_harbor_selectors(consumer, selector):
+    skill = consumer / "skills" / "alpha"
+    evals = skill / "evals"
+    evals.mkdir()
+    (evals / "evals.json").write_text(
+        json.dumps(
+            {
+                "skill_name": "alpha",
+                "evals": [
+                    {
+                        "id": "case-001",
+                        "prompt": "Run the alpha task.",
+                        "expected_output": "Alpha task succeeds.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (evals / "config.yml").write_text(f"schema_version: 1\nharbor:\n  {selector}\n", encoding="utf-8")
+
+    with pytest.raises(run_tiers.ConfigurationError, match=r"harbor\.max_cases.*harbor\.cases"):
+        run_tiers.dataset_preflight(skill)
 
 
 def test_ci_chat_model_uses_native_agent_provider_resolution(consumer, tmp_path):

@@ -214,6 +214,12 @@ execution environments are covered in
 | `SKILLEVALUATOR_GKE_AUTOPILOT` | auto-detected | Explicitly set `1`/`true` or `0`/`false` (or pass `--ek autopilot=<bool>`) to control GKE Autopilot ephemeral-storage adjustment (`10Gi` → `10176Mi` on non-accelerator `main` containers so adding the `64Mi` probe container stays within Autopilot's `10Gi` general-purpose pod ceiling) when node listing or `gcloud` inspection is unavailable. |
 | `SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC` | `3300` seconds | Maximum wall-clock timeout for each Harbor subprocess invocation when using short-lived Google Application Default Credentials (ADC) with a Vertex AI OpenAPI endpoint outside GKE. It is not a limit on the whole run: the runner computes it as it starts each job. It never exceeds the access token's remaining lifetime less a safety margin of 10% of that lifetime, kept between 30 and 300 seconds, and a token with 30 seconds or less left fails the job before it starts. |
 
+### Dataset generation
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` | `4000` characters | Maximum length of the verbatim `SKILL.md` section in LLM generation prompts for `create-eval-dataset` and autopilot. The excerpt starts at the beginning of the file and includes frontmatter. The prompt includes the parsed skill name and description separately, and the budget does not shorten them. A longer file is cut at the budget, and the command prints the characters used and the total. Set a whole number from `1` to `1000000`; an empty value counts as unset, and any other value stops LLM generation with an error instead of using the default. Template generation (`--no-llm`) and trajectory refinement do not read it. See [SKILL.md prompt budget](/skills/skillevaluator/eval-datasets#skillmd-prompt-budget). |
+
 ### Output-pattern check limits
 
 These variables apply to runtime `output_matches` checks in the unreleased

@@ -493,6 +493,7 @@ def test_benchmark_count_rows_for_two_agents() -> None:
         "codex": {
             "required_checks": counts({"passed": 1, "scored": 2}, {"passed": 2, "scored": 2}, -1),
             "correct_answers": counts({"correct": 1, "scored": 2}, {"correct": 1, "scored": 2}, 0),
+            "security_clean": counts({"clean": 2, "scored": 2}, {"clean": 1, "scored": 2}, 1),
         },
         "opencode": {
             "required_checks": counts(
@@ -501,6 +502,10 @@ def test_benchmark_count_rows_for_two_agents() -> None:
             "correct_answers": counts(
                 {"correct": 2, "scored": 4}, {"correct": 1, "scored": 2}, 0.0, "percentage_points"
             ),
+            # The report rounds 33.3% minus 33.33...% to a difference of -0.0 points.
+            "security_clean": counts(
+                {"clean": 333, "scored": 1000}, {"clean": 1, "scored": 3}, -0.0, "percentage_points"
+            ),
         },
     }
     BenchmarkReporter._render_results_at_a_glance(lines, {"agents": agents}, ())
@@ -508,6 +513,7 @@ def test_benchmark_count_rows_for_two_agents() -> None:
     report = "\n".join(lines)
     assert "| Required checks passed | 2/2 → 1/2 (-1) | 3/4 → 1/2 (-25.0 pp) |" in report
     assert "| Goals met | 1/2 → 1/2 (±0) | 1/2 → 2/4 (±0.0 pp) |" in report
+    assert "| Security clean | 1/2 → 2/2 (+1) | 1/3 → 333/1000 (±0.0 pp) |" in report
 
 
 def test_tier3_benchmark_callout_includes_required_failure_reason(monkeypatch) -> None:

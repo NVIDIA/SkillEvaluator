@@ -461,34 +461,22 @@ def test_notes_heading_after_questions_starts_a_notes_section():
     ("text", "expected"),
     [
         ("## Questions\n- How many words are in\n  this line?\n", {"questions": ["How many words are in this line?"]}),
-        (
-            "## Behaviors\n* Reports the count\n\tas one number\n\tonly.\n",
-            {"behaviors": ["Reports the count as one number only."]},
-        ),
+        ("## Behaviors\n* Reports\n\tone\n\tnumber.\n", {"behaviors": ["Reports one number."]}),
         ("## Questions\nWhat changed?\nHow many words?\n", {"questions": ["What changed?", "How many words?"]}),
         ("## Questions\n- What changed?\n\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
         ("## Questions\n- What changed?\n  - How many words?\n", {"questions": ["What changed?", "How many words?"]}),
-        (
-            "## Questions\n- What changed?\n  ### Tips\n  How many words?\n",
-            {"questions": ["What changed?", "How many words?"]},
-        ),
-        (
-            "## Questions\n- What changed?\n## Behaviors\n  Reports the count.\n",
-            {"questions": ["What changed?"], "behaviors": ["Reports the count."]},
-        ),
+        ("## Questions\n- What changed?\n  ### Tips\n  How many?\n", {"questions": ["What changed?", "How many?"]}),
+        ("## Questions\n- What?\n## Behaviors\n  Counts.\n", {"questions": ["What?"], "behaviors": ["Counts."]}),
         ("## Questions\n<!-- One prompt per bullet. -->\n- What changed?\n", {"questions": ["What changed?"]}),
-        (
-            "<!--\n## Questions\n- An example?\n-->\n## Questions\n- What changed? <!-- tip -->\n",
-            {"questions": ["What changed?"]},
-        ),
+        ("<!--\n## Questions\n- An example?\n-->\n## Questions\n- What? <!-- tip -->\n", {"questions": ["What?"]}),
         (
             "## Questions\n- Scenarios:\n  1. Count words.\n  2) Count lines.\n  + Count bytes.\n  10. Count pages.\n",
             {"questions": ["Scenarios:", "1. Count words.", "2) Count lines.", "+ Count bytes.", "10. Count pages."]},
         ),
         ("## Notes\nKeep answers\n  short.\n", {"notes": ["Keep answers short."]}),
         (
-            "## Behaviors\n- Output has no <!-- markers\n## Questions\n- What changed?\n",
-            {"behaviors": ["Output has no <!-- markers"], "questions": ["What changed?"]},
+            "## Behaviors\n- No <!-- marks\n## Questions\n- What?\n",
+            {"behaviors": ["No <!-- marks"], "questions": ["What?"]},
         ),
         (
             "## Questions\n- Remove every <!-- marker.\n- Draw it: parse --> count.\n## Behaviors\n- Lists them.\n",
@@ -499,15 +487,21 @@ def test_notes_heading_after_questions_starts_a_notes_section():
             {"questions": ["Q1", "```html", "<!-- open", "```"], "behaviors": ["B1"]},
         ),
         ("## Questions\n  What changed?\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
-        (
-            "## Questions\n    - How many words are in\n\tthis line?\n",
-            {"questions": ["How many words are in this line?"]},
-        ),
+        ("## Questions\n    - Two\n\twords?\n", {"questions": ["Two words?"]}),
         (
             "## Questions\n- <!-- add one -->\n- What changed?\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n- Counts.\n",
             {"questions": ["What changed?"], "behaviors": ["Counts."]},
         ),
         ("## Questions\n  - What changed\n  <!-- tip --> and why?\n", {"questions": ["What changed and why?"]}),
+        (
+            "## Questions\n- Between version 2 and version\n  3.\n## Behaviors\n- At least\n  10.\n42.\n",
+            {"questions": ["Between version 2 and version 3."], "behaviors": ["At least 10.", "42."]},
+        ),
+        ("## Questions\n- Why?\n  1. <!-- todo -->\n-\t<!-- a --> <!-- b -->\n", {"questions": ["Why?"]}),
+        (
+            "## Questions\n```\n<!-- start\n```\n## Behaviors\n- Closed with `-->` here.\n- Ends -->\n",
+            {"questions": ["```", "<!-- start", "```"], "behaviors": ["Closed with `-->` here.", "Ends -->"]},
+        ),
     ],
     ids=[
         "wrapped",
@@ -528,6 +522,9 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         "tab-after-spaces",
         "comment-only-items",
         "comment-keeps-indent",
+        "wrapped-number",
+        "comment-only-sub-item",
+        "comment-marker-in-fence-then-arrow",
     ],
 )
 def test_eval_hints_join_wrapped_items_and_skip_comments(text, expected):

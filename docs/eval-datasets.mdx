@@ -572,11 +572,12 @@ context:
 - General context and constraints
 ```
 
-Each list item or unindented line is one hint. A line indented deeper than the
-line that began a hint continues it, so a long item can wrap; an indented detail
-such as `Expected: 3` under a question becomes part of that question, so put
-expected answers under `## Behaviors`. HTML comments (`<!-- ... -->`) are
-skipped.
+In template mode (`--no-llm`, or the fallback when the provider fails), each
+list item or unindented line is one hint. A line indented deeper than the line
+that began a hint continues it, so a long item can wrap; an indented detail such
+as `Expected: 3` under a question becomes part of that question, so put expected
+answers under `## Behaviors`. HTML comments (`<!-- ... -->`) are skipped. With a
+provider, the LLM prompt receives the file as written, comments included.
 
 Author guidance is the highest-priority input: behaviors you list here are
 preserved in the generated cases even when a trial agent skipped them — that

@@ -1051,10 +1051,10 @@ def test_llm_full_generation_skips_fenced_dataset_with_colliding_ids(tmp_path, m
     assert [case["id"] for case in generated] == ["case-0", "case-1", "case-2", "case-3"]
 
 
-@pytest.mark.parametrize("repeated", ["case-0", "CASE-0"])
-def test_llm_full_generation_rejects_a_single_dataset_with_colliding_ids(tmp_path, monkeypatch, repeated):
+@pytest.mark.parametrize("rejected_id", ["case-0", "CASE-0", "case-1.", "con"])
+def test_llm_full_generation_rejects_a_single_dataset_with_colliding_ids(tmp_path, monkeypatch, rejected_id):
     cases = [{**_REPLY_CASE, "id": f"case-{number}"} for number in range(4)]
-    cases[1]["id"] = repeated
+    cases[1]["id"] = rejected_id
     _fake_llm_reply(monkeypatch, f"```json\n{json.dumps(cases)}\n```")
     skill_path = tmp_path / "my-skill"
     skill_path.mkdir()

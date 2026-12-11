@@ -20,7 +20,13 @@ from skillevaluator.config import CONFIG_DIR
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS, SCAN_EXCLUDED_FILES
 from skillevaluator.utils.path_security import matches_filesystem_name
 from skillevaluator.utils.tool_runner import Severity, Tools, parse_json_output
-from skillevaluator.validators.base import Finding, ValidationResult, ValidatorBase, iter_scannable_files
+from skillevaluator.validators.base import (
+    Finding,
+    ValidationResult,
+    ValidatorBase,
+    iter_scannable_files,
+    shebang_suffix,
+)
 
 _SEMGREP_PARSE_ERROR_TYPES = frozenset(
     {"SyntaxError", "PartialParsing", "LexicalError", "ParseError", "OtherParseError", "AstBuilderError"}
@@ -204,10 +210,12 @@ class CodeRiskValidator(ValidatorBase):
         Files under Tier 1 artifact directories (``evals/``, ``results/``,
         ``versions/`` and dot-prefixed variants) are excluded so that
         evaluation snapshots do not skew the counts that decide whether
-        bandit / semgrep should run.
+        bandit / semgrep should run. Python files are ``*.py`` and ``*.pyw``
+        files and the files without an extension whose ``#!`` line runs
+        Python.
         """
         return {
-            "py": len(iter_scannable_files(skill_path, {".py"})),
+            "py": len(iter_scannable_files(skill_path, {".py", ".pyw"})) + len(self._python_scripts(skill_path)),
             "sh": len(iter_scannable_files(skill_path, {".sh"})),
             "js": len(
                 iter_scannable_files(
@@ -306,7 +314,9 @@ class CodeRiskValidator(ValidatorBase):
         Python file below a directory such as ``test_tools``, and Bandit
         also reads each entry as plain text. A file that the patterns hide
         and the scan covers is therefore passed by name, in a run that
-        excludes nothing and opens no other file. Bandit adds its own ``*``
+        excludes nothing and opens no other file. So is a file without an
+        extension whose ``#!`` line runs Python, because Bandit's walk reads
+        only ``*.py`` and ``*.pyw`` files. Bandit adds its own ``*``
         to an entry that is the path of a directory, and the entry then no
         longer hides what it should. With such an entry every file is passed
         by name, and Bandit does not walk the tree at all. The same is done
@@ -315,19 +325,20 @@ class CodeRiskValidator(ValidatorBase):
         """
         excludes = self._bandit_excludes(root)
         files = self._bandit_files(root)
-        by_name = [(batch, "") for batch in self._bandit_batches(files)]
+        scripts = self._python_scripts(root)
+        by_name = [(batch, "") for batch in self._bandit_batches(sorted(files + scripts))]
         # os.path.isdir is the call Bandit makes. It is False for a path that
         # cannot be read, where Path.is_dir raises.
         if any(os.path.isdir(entry) for entry in excludes):  # noqa: PTH112
             return by_name
         whole_tree = [(["-r", str(root)], ",".join(excludes))]
         hidden = [file for file in files if any(fnmatch(file, entry) or entry in file for entry in excludes)]
-        if not hidden:
+        if not hidden and not scripts:
             return whole_tree
         # Each run starts Bandit again. The files often all fit one command
         # line, and one run then does what the run over the tree and a run
         # for the hidden files would do between them.
-        whole_tree += [(batch, "") for batch in self._bandit_batches(hidden)]
+        whole_tree += [(batch, "") for batch in self._bandit_batches(sorted(hidden + scripts))]
         return by_name if len(by_name) < len(whole_tree) else whole_tree
 
     @staticmethod
@@ -367,6 +378,16 @@ class CodeRiskValidator(ValidatorBase):
                     continue
                 files.append(str(Path(current, name)))
         return sorted(files)
+
+    def _python_scripts(self, root: Path) -> list[str]:
+        """The files without an extension below *root* whose ``#!`` line runs Python.
+
+        They are found as the PII check finds scripts, outside the directories
+        that the scan leaves out, and a link that leaves *root* is not opened.
+        """
+        skipped = SCAN_EXCLUDED_DIRS | ({"tests", "test"} if self.exclude_tests else set())
+        scripts = iter_scannable_files(root, (), skipped, include_shebang_scripts=True)
+        return sorted(str(path) for path in scripts if shebang_suffix(path) == ".py")
 
     def _bandit_excludes(self, root: Path) -> list[str]:
         """Patterns for what Bandit skips below *root*.

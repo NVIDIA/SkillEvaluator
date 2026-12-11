@@ -429,7 +429,12 @@ class ExternalTool:
         if self._ensure is not None and self._path == self._ensure[0] and (error := self._ensure[1]()):
             return ToolResult(success=False, stdout="", stderr="", exit_code=-1, error_message=error)
 
-        cmd = [self._path, *launch_args, *args]
+        executable = self._path
+        if cwd is not None and not Path(executable).is_absolute():
+            # A relative executable would otherwise be looked up below *cwd*
+            # instead of the directory it was found from.
+            executable = str(Path.cwd() / executable)
+        cmd = [executable, *launch_args, *args]
         if launch_args:
             child_env = {**(os.environ if child_env is None else child_env), **SKILLSPECTOR_UV_ENV}
 

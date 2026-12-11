@@ -116,12 +116,13 @@ def _rich_incomplete_detail(result: ValidationResult) -> str:
     if result.incomplete_scans:
         return f"{escape_markup(', '.join(result.incomplete_scans))} did not complete"
     agent_eval = result.metadata.get("agent_eval")
-    if (
-        isinstance(agent_eval, dict)
-        and agent_eval.get("execution_status") == "succeeded"
-        and agent_eval.get("verdict") == "inconclusive"
-    ):
-        return reword("Evaluation completed. Skill never activated")
+    if isinstance(agent_eval, dict) and agent_eval.get("execution_status") == "succeeded":
+        if agent_eval.get("verdict") == "inconclusive":
+            return reword("Evaluation completed. Skill never activated")
+        reason = agent_eval.get("verdict_reason")
+        if agent_eval.get("verdict") == "incomplete" and isinstance(reason, str) and reason:
+            # The run budget left planned attempts not run.
+            return _rich_line(reason)
     return "Evidence incomplete"
 
 

@@ -430,12 +430,25 @@ class TestExternalTool:
     def test_skillspector_install_hint_uses_release_wheel(self):
         with patch("shutil.which", return_value=None):
             tool = ExternalTool("SkillSpector", "skillspector")
+        with patch("skillevaluator.utils.tool_runner.sys.platform", "darwin"):
+            hint = tool.get_install_hint()
 
         assert (
-            tool.get_install_hint() == 'Install with: uv tool install --python ">=3.12,<3.14" '
+            hint == 'Install with: uv tool install --python ">=3.12,<3.14" '
             "https://github.com/NVIDIA/SkillSpector/releases/download/v2.13.7/skillspector-2.13.7-py3-none-any.whl"
         )
-        assert "[security]" not in tool.get_install_hint()
+        assert "[security]" not in hint
+
+    def test_windows_skillspector_install_hint_scopes_python_range_to_uv(self):
+        with patch("shutil.which", return_value=None):
+            tool = ExternalTool("SkillSpector", "skillspector")
+        with patch("skillevaluator.utils.tool_runner.sys.platform", "win32"):
+            hint = tool.get_install_hint()
+
+        assert hint.startswith("Install in PowerShell with: & { $previousUvPython = $env:UV_PYTHON; ")
+        assert "try { $env:UV_PYTHON = '>=3.12,<3.14'; uv tool install https://" in hint
+        assert hint.endswith("finally { $env:UV_PYTHON = $previousUvPython } }")
+        assert "--python" not in hint
 
     def test_bundled_scanner_hints_point_at_reinstalling_skillevaluator(self):
         """Bundled scanners hint at reinstalling SkillEvaluator, not a bare pip install.

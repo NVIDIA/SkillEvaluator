@@ -44,7 +44,7 @@ def _gitleaks_tarball(content: bytes = b"#!/bin/sh\necho gitleaks\n") -> bytes:
     [
         (b"unverified", None, "Scanner 1.0 download failed checksum verification", True),
         (b"x" * 17, None, "Scanner 1.0 download exceeded the size limit", True),
-        (b"partial", 16, "couldn't download Scanner 1.0 (truncated HTTP response)", False),
+        (b"partial", 16, "couldn't download Scanner 1.0 (the reply ended early)", False),
     ],
 )
 def test_installer_distinguishes_rejected_and_truncated_responses(monkeypatch, payload, length, message, rejected):

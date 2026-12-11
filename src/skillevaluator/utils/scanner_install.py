@@ -94,7 +94,7 @@ def _download_verified(url: str, sha256: str, name: str) -> bytes:
         raise _InstallError(f"{name} {_SIZE_LIMIT_EXCEEDED}")
     # A bounded HTTPResponse.read can return a short body without raising.
     if declared_length is not None and len(payload) < declared_length:
-        raise _InstallError(f"couldn't download {name} (truncated HTTP response)")
+        raise _InstallError(f"couldn't download {name} (the reply ended early)")
     if hashlib.sha256(payload).hexdigest() != sha256:
         raise _InstallError(f"{name} {_CHECKSUM_FAILED}")
     return payload

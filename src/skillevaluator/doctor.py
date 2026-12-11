@@ -81,9 +81,9 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     if result.error_message:
         detail = result.error_message
         if result.managed_install_failed:
-            from skillevaluator.utils.scanner_install import REJECTED_DOWNLOAD_REASONS
+            from skillevaluator.utils.scanner_install import is_rejected_scanner_download
 
-            if detail.endswith(REJECTED_DOWNLOAD_REASONS):
+            if is_rejected_scanner_download(detail):
                 # A manual install does not check what it fetches against the pin.
                 detail = (
                     f"{detail}. No manual install is suggested for a download that fails this check. Try again later"

@@ -197,18 +197,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- `doctor --tier 1` and `health-check --tier 1` name the command to install
-  SkillSpector or Gitleaks yourself when SkillEvaluator cannot download or
-  save the pinned scanner artifact. The row preserves the provisioning error.
-  A download that fails its checksum or exceeds the size limit gets no install
-  command, because a manual install does not check what it fetches against
-  the pinned checksum. A download that breaks off or gets a reply that is not
-  HTTP is now reported as a failed download instead of ending in a traceback.
-  Other rows, statuses and exit codes are unchanged. The
-  readiness documentation now states that the probe downloads a missing
-  SkillSpector or Gitleaks as the first Tier 1 run does, and the Tier 1
-  reference records that SkillSpector intentionally stays outside the
-  package's dependencies.
+- `doctor --tier 1`, `health-check --tier 1` and `validate` report the
+  provisioning error and a manual install command when SkillEvaluator cannot
+  download or save pinned SkillSpector or Gitleaks. The SkillSpector command
+  selects Python 3.13. Checksum and size rejections report the reason without
+  suggesting manual installation. Interrupted and invalid HTTP replies are
+  reported as failed downloads.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its
   five lines leave out, split into gate failures and findings, such as
   `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
@@ -688,6 +682,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- The scanner readiness guide explains first-run provisioning of missing
+  scanners. The Tier 1 reference explains why SkillSpector runs in a separate
+  environment outside the SkillEvaluator package's dependencies.
 - The CI guide says how to require that a tier ran: `validate --tiers 1,2`
   without an embedding provider exits `0` with Tier 2 skipped, even with
   `--block-on-dedup`, and that a check of the saved reports cannot show that

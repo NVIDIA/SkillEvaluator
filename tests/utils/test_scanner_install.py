@@ -4,6 +4,7 @@
 """Managed scanner provisioning: verified SkillSpector wheel, optional Semgrep, pinned Gitleaks."""
 
 import hashlib
+import http.client
 import io
 import os
 import tarfile
@@ -36,6 +37,49 @@ def _gitleaks_tarball(content: bytes = b"#!/bin/sh\necho gitleaks\n") -> bytes:
         info.size = len(content)
         archive.addfile(info, io.BytesIO(content))
     return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("payload", "length", "message", "rejected"),
+    [
+        (b"unverified", None, "Scanner 1.0 download failed checksum verification", True),
+        (b"x" * 17, None, "Scanner 1.0 download exceeded the size limit", True),
+        (b"partial", 16, "couldn't download Scanner 1.0 (truncated HTTP response)", False),
+    ],
+)
+def test_installer_distinguishes_rejected_and_truncated_responses(monkeypatch, payload, length, message, rejected):
+    response = io.BytesIO(payload)
+    response.length = length
+    monkeypatch.setattr(scanner_install, "_MAX_DOWNLOAD_BYTES", 16)
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+
+    with pytest.raises(scanner_install._InstallError) as raised:
+        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
+
+    assert str(raised.value) == message
+    assert scanner_install.is_rejected_scanner_download(str(raised.value)) == rejected
+
+
+@pytest.mark.parametrize(
+    ("failure", "detail"),
+    [
+        (http.client.IncompleteRead(b"half", 4), "the reply ended early"),
+        (http.client.RemoteDisconnected(), "the reply ended early"),
+        (http.client.BadStatusLine("not http"), "the reply was not valid HTTP"),
+        (ConnectionResetError("reset"), "reset"),
+    ],
+    ids=["cut-short", "closed-before-reply", "not-http", "reset"],
+)
+def test_a_download_that_breaks_off_is_a_download_failure(monkeypatch, failure, detail):
+    def broken(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", broken)
+
+    with pytest.raises(scanner_install._InstallError) as raised:
+        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
+
+    assert str(raised.value) == f"couldn't download Scanner 1.0 ({detail})"
 
 
 class TestSkillSpectorWheel:

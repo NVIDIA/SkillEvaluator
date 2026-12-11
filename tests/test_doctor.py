@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import subprocess
@@ -190,12 +189,26 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
     )
 
 
+def _validation_scanner_diagnostic(label, path) -> str:
+    from skillevaluator.validators.secrets import SecretsValidator
+    from skillevaluator.validators.security import SecurityValidator
+
+    if label == "SkillSpector":
+        result = SecurityValidator()._run_skillspector_once(path, original_root=path, use_llm=False)
+        assert result.is_incomplete
+        return result.errors[0]
+    result = SecretsValidator()._validate_single_skill(path)
+    assert result.is_incomplete
+    return result.warnings[0]
+
+
 @pytest.mark.parametrize(
     ("label", "error"),
     [
         ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
         ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
         ("SkillSpector", "SkillSpector install failed: [Errno 13] Permission denied: '/runtime/skillspector'"),
+        ("Gitleaks", "Gitleaks install failed: [Errno 13] Permission denied: '/runtime/gitleaks'"),
         # The reason of a failed request can repeat the wording of a rejected download.
         ("Gitleaks", "couldn't download Gitleaks 8.30.0 (download exceeded the size limit)"),
     ],
@@ -209,6 +222,7 @@ def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeyp
     hint = tools[label].get_install_hint()
     assert hint.startswith("Install with: ")
     assert rows[label] == ("fail", f"{error}. {hint}")
+    assert _validation_scanner_diagnostic(label, tmp_path) == f"{error}. {hint}"
     # The download never completed, so nothing was launched for this scanner.
     assert all(call[0][0] != tools[label].path for call in scanners.calls)
     other = "Gitleaks" if label == "SkillSpector" else "SkillSpector"
@@ -235,64 +249,8 @@ def test_tier1_rejected_download_names_no_manual_install(scanners, monkeypatch, 
     assert detail == f"{error}. No manual install is suggested for a download that fails this check. Try again later"
     assert "Install with" not in detail
     assert tools[label].get_install_hint() not in detail
+    assert _validation_scanner_diagnostic(label, tmp_path) == error
     assert readiness.doctor(tier="1", checks="security,code") == 1
-
-
-def test_installer_distinguishes_rejected_and_truncated_responses(monkeypatch) -> None:
-    """The readiness row recognizes a rejected download by the installer's own wording."""
-    from skillevaluator.utils import scanner_install
-
-    class Response:
-        def __init__(self, payload: bytes, length: int | None = None) -> None:
-            self.payload = payload
-            self.length = length
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc) -> None:
-            return None
-
-        def read(self, limit: int) -> bytes:
-            return self.payload[:limit]
-
-    responses = iter(
-        [
-            Response(b"not the pinned release"),
-            Response(b"x" * (scanner_install._MAX_DOWNLOAD_BYTES + 1)),
-            Response(b"partial", 64),
-        ]
-    )
-    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", lambda *_args, **_kwargs: next(responses))
-
-    messages = []
-    for _ in range(3):
-        with pytest.raises(scanner_install._InstallError) as raised:
-            scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
-        messages.append(str(raised.value))
-
-    assert messages == [
-        *(f"Scanner 1.0 {reason}" for reason in scanner_install.REJECTED_DOWNLOAD_REASONS),
-        "couldn't download Scanner 1.0 (truncated HTTP response)",
-    ]
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [http.client.IncompleteRead(b"half", 4), http.client.BadStatusLine("not http"), ConnectionResetError("reset")],
-    ids=["cut-short", "not-http", "reset"],
-)
-def test_a_download_that_breaks_off_is_a_download_failure(monkeypatch, failure) -> None:
-    """A reply that ends early or is not HTTP is reported like any failed download, not raised."""
-    from skillevaluator.utils import scanner_install
-
-    def broken(*_args, **_kwargs):
-        raise failure
-
-    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", broken)
-
-    with pytest.raises(scanner_install._InstallError, match=r"^couldn't download Scanner 1\.0 "):
-        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
 
 
 def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:
@@ -592,9 +550,9 @@ def test_readiness_table_keeps_a_long_install_url() -> None:
     url = tool_runner.SKILLSPECTOR_WHEEL_URL
 
     readiness.print_readiness_table(
-        [("SkillSpector", "fail", f"Download failed. Install with: uv tool install {url}")],
+        [("SkillSpector", "fail", f"Download failed. Install with: uv tool install --python 3.13 {url}")],
         title="Doctor",
-        output=Console(file=output, width=80),
+        output=Console(file=output, width=80, color_system=None),
     )
 
     assert url in "".join(output.getvalue().split())

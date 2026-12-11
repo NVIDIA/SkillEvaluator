@@ -351,7 +351,7 @@ class ExternalTool:
             "safety": "Optional secondary scanner; install separately with: uv tool install safety",
             "bandit": bundled_scanner_hint,
             "semgrep": semgrep_hint,
-            "skillspector": f"Install with: uv tool install {SKILLSPECTOR_WHEEL_URL}",
+            "skillspector": f"Install with: uv tool install --python 3.13 {SKILLSPECTOR_WHEEL_URL}",
             "skillevaluator": (
                 'Install with: uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
             ),

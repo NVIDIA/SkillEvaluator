@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from skillevaluator.constants import SCAN_EXCLUDED_DIRS
+from skillevaluator.utils.scanner_install import is_rejected_scanner_download
 from skillevaluator.utils.tool_runner import (
     GITLEAKS_FINDINGS_EXIT_CODE,
     Severity,
@@ -138,8 +139,10 @@ tags = ["nvidia", "api-key"]
             )
 
             if tool_result.error_message:
-                hint = Tools.gitleaks.get_install_hint() if tool_result.error_message.startswith("couldn't ") else ""
-                result.add_warning(f"{tool_result.error_message}. {hint}".rstrip(". "))
+                detail = tool_result.error_message
+                if tool_result.managed_install_failed and not is_rejected_scanner_download(detail):
+                    detail = f"{detail}. {Tools.gitleaks.get_install_hint()}"
+                result.add_warning(detail.rstrip(". "))
                 result.mark_scan_incomplete("gitleaks")
                 return result
             result.record_scanner("gitleaks", Tools.gitleaks.version)

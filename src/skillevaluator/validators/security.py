@@ -80,7 +80,7 @@ from skillevaluator.skillspector_references import (
 )
 from skillevaluator.spdx import is_spdx_only_html_comment
 from skillevaluator.utils.path_security import matches_filesystem_name
-from skillevaluator.utils.scanner_install import prepare_skillspector
+from skillevaluator.utils.scanner_install import is_rejected_scanner_download, prepare_skillspector
 from skillevaluator.utils.secure_fs import (
     MAX_SECURE_DIRECTORY_DEPTH,
     SecurePathError,
@@ -3923,16 +3923,15 @@ class SecurityValidator(ValidatorBase):
 
         if tool_result.exit_code not in _SKILLSPECTOR_POLICY_EXIT_CODES:
             error_message = tool_result.error_message
+            managed_install_failed = tool_result.managed_install_failed
             if not error_message and Tools.skillspector.resolution_source == "uv tool run":
                 error_message = prepare_skillspector(Tools.skillspector.path)
-            hint = Tools.skillspector.get_install_hint() if (error_message or "").startswith("couldn't ") else ""
-            detail = (
-                f"{error_message}. {hint}".rstrip(". ")
-                if error_message
-                else (
-                    f"{stage_name} failed with unexpected exit code {tool_result.exit_code}: "
-                    "scanner diagnostics were redacted"
-                )
+                managed_install_failed = bool(error_message)
+            if error_message and managed_install_failed and not is_rejected_scanner_download(error_message):
+                error_message = f"{error_message}. {Tools.skillspector.get_install_hint()}"
+            detail = error_message or (
+                f"{stage_name} failed with unexpected exit code {tool_result.exit_code}: "
+                "scanner diagnostics were redacted"
             )
             if (
                 use_llm

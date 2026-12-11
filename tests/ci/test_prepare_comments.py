@@ -62,7 +62,7 @@ def assert_no_writes(api):
     assert not any(call[0] in {"POST", "PATCH"} for call in api.feedback.calls)
 
 
-@pytest.mark.parametrize("status", ["passed", "failed", "skipped", "advisory"])
+@pytest.mark.parametrize("status", ["passed", "failed", "skipped", "advisory", "incomplete-reported"])
 def test_comment_is_byte_identical_to_native_renderer_with_scores_fixes_and_noop(tmp_path, status):
     from ci import native_reports
 
@@ -71,6 +71,9 @@ def test_comment_is_byte_identical_to_native_renderer_with_scores_fixes_and_noop
     if status in {"failed", "advisory"}:
         summary = evidence_fixtures.failed_summary(advisory_downgraded=status == "advisory")
         report = evidence_fixtures.failed_report()
+    if status == "incomplete-reported":
+        summary = evidence_fixtures.incomplete_summary(reported=True)
+        report = evidence_fixtures.incomplete_report()
     if status == "skipped":
         summary = evidence_fixtures.skipped_summary()
     report["quality_summary"] = [{"overall_score": 85.8, "grade": "B", "dimensions": {}}]
@@ -111,7 +114,15 @@ def test_comment_is_byte_identical_to_native_renderer_with_scores_fixes_and_noop
         assert b"85.8" not in body
     else:
         assert b"85.8 / B" in body
-        assert (b"What to fix" in body) is (status in {"failed", "advisory"})
+        assert (b"What to fix" in body) is (status in {"failed", "advisory", "incomplete-reported"})
+    # A green check for a reported incomplete scan still reads as incomplete.
+    assert (b"**Incomplete scans are reported, not enforced** (`incomplete: report`)" in body) is (
+        status == "incomplete-reported"
+    )
+    if status == "incomplete-reported":
+        assert b"**Tier 1 scan result: INCOMPLETE**" in body
+        assert b"0 passed \xc2\xb7 0 failed \xc2\xb7 1 incomplete" in body
+        assert b"| skills/example | INCOMPLETE |" in body
     # A second invocation follows the same existing upsert protocol.
     assert invoke(api, output)["comment_action"] == "unchanged"
 
@@ -173,6 +184,40 @@ def test_untrusted_or_inconsistent_evidence_never_posts(tmp_path, failure, monke
         summary["selection"]["head"] = "e" * 40
         api.payload = evidence_fixtures.archive([("summary.json", summary)])
     with pytest.raises(comments.publish_reports.PublicationError):
+        invoke(api, tmp_path)
+    assert_no_writes(api)
+
+
+@pytest.mark.parametrize(
+    "summary,report,message",
+    [
+        # The scanner returned no report, so the run cannot have reported its incomplete scan.
+        (
+            evidence_fixtures.incomplete_summary(reported=True),
+            evidence_fixtures.incomplete_report(scanner_ran=False),
+            "lacks its scanner's report",
+        ),
+        # An advisory downgrade covers findings, never an incomplete scan that was not reported.
+        (
+            {
+                **evidence_fixtures.incomplete_summary(),
+                "overall_status": "failed",
+                "incomplete": 0,
+                "skills": [{**evidence_fixtures.incomplete_summary()["skills"][0], "overall_status": "failed"}],
+                "enforcement": {"mode": "advisory", "downgraded": True},
+            },
+            evidence_fixtures.incomplete_report(),
+            "enforcement metadata contradicts its skill results",
+        ),
+    ],
+    ids=["scanner-did-not-run", "downgraded-with-unreported-incomplete-scan"],
+)
+def test_green_run_with_an_unaccounted_incomplete_scan_never_posts(tmp_path, summary, report, message):
+    api = FakeAPI(
+        payload=evidence_fixtures.archive([("summary.json", summary), ("skill-001/skillevaluator-tier1.json", report)])
+    )
+    assert api.record["conclusion"] == "success"
+    with pytest.raises(comments.publish_reports.PublicationError, match=message):
         invoke(api, tmp_path)
     assert_no_writes(api)
 

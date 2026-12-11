@@ -19,6 +19,11 @@ DETAIL_LIMIT = 500 * 1024
 SUMMARY_SKILL_LIMIT = 5
 COMMENT_LIMIT = 50 * 1024
 REPORT_LIMIT = 32 * 1024 * 1024
+# Shown wherever a run is green although a scan is incomplete (incomplete: report).
+INCOMPLETE_REPORTED_NOTE = (
+    "**Incomplete scans are reported, not enforced** (`incomplete: report`). "
+    "Skills with an incomplete scan did not pass."
+)
 _CONTROL_CHARACTERS = dict.fromkeys(range(32), " ")
 
 
@@ -316,6 +321,33 @@ def _brief(value: object, limit: int = 320) -> str:
     return _md(text if len(text) <= limit else text[:limit] + "… (see full report)")
 
 
+def incomplete_reported(summary: dict) -> bool:
+    """Whether the run kept incomplete scans non-blocking at the caller's request."""
+    return _dict(summary.get("enforcement")).get("incomplete_reported") is True
+
+
+def has_incomplete_scan(row: dict) -> bool:
+    """Whether a summary row records an incomplete scan, as the workflow warning counts it."""
+    return bool(row.get("incomplete_scans")) or row.get("overall_status") == "incomplete"
+
+
+def incomplete_coverage(rows: list[dict], outcomes: list[str]) -> int | None:
+    """Count the skills with an incomplete scan when the displayed counts do not show them all.
+
+    A skill with findings and an incomplete scan is displayed as failed, so
+    the incomplete count leaves it out. Every view then states the number of
+    skills with incomplete scanner coverage on its own, as the workflow
+    warning and ``incomplete_coverage`` in ``summary.json`` do. None means
+    that no such skill is displayed under another outcome. The displayed
+    incomplete count can still be larger, because it also counts a skill
+    whose report could not be read.
+    """
+    partial = [has_incomplete_scan(row) for row in rows]
+    if any(flag and outcome != "INCOMPLETE" for flag, outcome in zip(partial, outcomes, strict=True)):
+        return sum(partial)
+    return None
+
+
 def is_noop_summary(summary: dict) -> bool:
     """Recognize only a complete, neutral Git changed-selection receipt."""
     if (
@@ -545,15 +577,32 @@ def _compact_summary(
     lines.append(
         f"{len(models)} {noun} · {counts['PASS']} passed · {counts['FAIL']} failed · {counts['INCOMPLETE']} incomplete"
     )
+    # A skill with findings and an incomplete scan is counted as failed above.
+    # Count incomplete scanner coverage on its own, as the workflow warning does.
+    partial = [has_incomplete_scan(model["row"]) for model in models]
+    coverage = incomplete_coverage([model["row"] for model in models], outcomes)
+    if coverage is not None:
+        lines.append(f"**Incomplete scanner coverage:** {coverage} of {len(models)} {noun}.")
+    if incomplete_reported(summary):
+        # The check is green by request; say so next to the counts that are not.
+        lines.append(INCOMPLETE_REPORTED_NOTE)
     if include_scores and models:
         lines.extend(["| Skill | Status | Quality / 100 |", "| --- | --- | --- |"])
         for model, outcome in list(zip(models, outcomes, strict=True))[:SUMMARY_SKILL_LIMIT]:
             quality = model["quality"][0] if len(model["quality"]) == 1 else {}
             score = _score(quality.get("overall_score"))
             grade = _brief(quality.get("grade"))
-            lines.append(f"| {_brief(model['row'].get('path'), 240)} | {outcome} | {score} / {grade} |")
+            label = "FAIL (incomplete scan)" if outcome == "FAIL" and model["row"].get("incomplete_scans") else outcome
+            lines.append(f"| {_brief(model['row'].get('path'), 240)} | {label} | {score} / {grade} |")
         if len(models) > SUMMARY_SKILL_LIMIT:
             lines.append(f"{len(models) - SUMMARY_SKILL_LIMIT} more skills are listed in the full report.")
+            # The table stops early. Still name each skill whose scan is incomplete.
+            unlisted = [model for model, flag in list(zip(models, partial, strict=True))[SUMMARY_SKILL_LIMIT:] if flag]
+            if unlisted:
+                named = ", ".join(_brief(model["row"].get("path"), 120) for model in unlisted[:SUMMARY_SKILL_LIMIT])
+                if len(unlisted) > SUMMARY_SKILL_LIMIT:
+                    named += f" and {len(unlisted) - SUMMARY_SKILL_LIMIT} more"
+                lines.append(f"**Incomplete scans among them:** {len(unlisted)} ({named}).")
     if summary.get("error"):
         lines.extend(
             [f"**Run error:** {_brief(summary['error'])}", "Correct the workflow configuration and rerun the scan."]
@@ -568,6 +617,8 @@ def _compact_summary(
         for model in affected[:SUMMARY_SKILL_LIMIT]:
             reason, location, fix = _first_action(model)
             lines.append(f"**{_brief(model['row'].get('path'), 200)}**")
+            if model["skill_status"] == "FAIL" and (scans := _items(model["row"].get("incomplete_scans"))):
+                lines.append(f"Incomplete scanner coverage: {_brief(', '.join(map(str, scans)), 240)}")
             lines.append(f"Problem: {_brief(reason)}")
             if location:
                 lines.append(f"File: {_brief(location, 240)}")
@@ -670,6 +721,8 @@ def render_reports(
     displayed = {key: sum(model["skill_status"] == key for model in models) for key in ("PASS", "FAIL", "INCOMPLETE")}
     overview = f"{len(models)} skills · {displayed['PASS']} passed · {displayed['FAIL']} failed · {displayed['INCOMPLETE']} incomplete"
     counts = f"Errors: {_text(summary.get('total_errors'))} · Warnings: {_text(summary.get('total_warnings'))}"
+    # The same count as in the step summary and the PR comment, for the same skills.
+    coverage = incomplete_coverage([model["row"] for model in models], [model["skill_status"] for model in models])
     hosted = f"{report_url.rstrip('/')}/index.html" if report_url else None
     navigation = ([("Open full report", hosted)] if hosted else []) + (
         [("Workflow run and logs", run_url)] if run_url else []
@@ -679,7 +732,9 @@ def render_reports(
         "# SkillEvaluator evaluation report",
         f"**Tier 1 scan result: {_md(status)}**",
         _md(overview),
+        *([] if coverage is None else [f"**Incomplete scanner coverage:** {coverage} of {len(models)} skills."]),
         _md(counts),
+        *([INCOMPLETE_REPORTED_NOTE] if incomplete_reported(summary) else []),
         "## Evaluation scope",
         _md(scope),
         _md(llm),
@@ -733,6 +788,9 @@ def render_reports(
         quality = model["quality"][0] if len(model["quality"]) == 1 else {}
         score, grade = _score(quality.get("overall_score")), _text(quality.get("grade"))
         errors, warnings = data.get("total_errors"), data.get("total_warnings")
+        if skill_status == "FAIL" and row.get("incomplete_scans"):
+            # The skill failed and a scan of it is incomplete; show both, as the PR comment does.
+            skill_status = "FAIL (incomplete scan)"
         markdown.append(f"| {_md(skill)} | {skill_status} | {score} | {_md(grade)} | {_md(errors)} | {_md(warnings)} |")
     details = _Budget(markdown, DETAIL_LIMIT, footer)
     for model in models:

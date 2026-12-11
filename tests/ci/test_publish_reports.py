@@ -163,6 +163,39 @@ def failed_report():
     return payload
 
 
+def incomplete_summary(*, reported=False):
+    """One skill whose only problem is an incomplete scan, from an advisory run."""
+    payload = summary()
+    payload.update(passed=0, failed=1, incomplete=1, overall_passed=False, overall_status="incomplete", total_errors=1)
+    payload["skills"][0].update(
+        passed=False, overall_status="incomplete", incomplete_scans=["skillspector"], exit_code=1, total_errors=1
+    )
+    payload["enforcement"] = {
+        "mode": "advisory",
+        "downgraded": False,
+        "incomplete": "report" if reported else "fail",
+        "incomplete_reported": reported,
+    }
+    return payload
+
+
+def incomplete_report(*, scanner_ran=True):
+    """A report whose scanner returned partial analysis, or returned no report at all."""
+    payload = report()
+    payload.update(overall_passed=False, overall_status="incomplete", incomplete_scans=["skillspector"], total_errors=1)
+    payload["results"][0].update(
+        passed=False,
+        status="incomplete",
+        incomplete_scans=["skillspector"],
+        legacy={"errors": ["skillspector analysis was partial"], "warnings": [], "messages": []},
+    )
+    if scanner_ran:
+        payload["results"][0]["scanners"] = {"skillspector": "2.13.7"}
+        payload["results"][0]["reported_incomplete_scans"] = ["skillspector"]
+    payload["results"][0]["summary"]["errors"] = 1
+    return payload
+
+
 def valid_archive():
     return archive(
         [
@@ -1174,6 +1207,281 @@ def test_successful_run_with_failed_summary_still_rejected_without_advisory_down
             tmp_path / "output",
             render=fake_render,
         )
+
+
+@pytest.mark.parametrize("conclusion,reported", [("success", True), ("failure", False)])
+def test_reported_incomplete_summary_publishes_with_the_matching_conclusion(tmp_path, conclusion, reported):
+    class IncompleteAPI(FakeAPI):
+        def download_artifact(self, artifact_id):
+            if artifact_id == 457:
+                return signed_receipt(self.record)
+            assert artifact_id == 456
+            return archive(
+                [
+                    ("summary.json", incomplete_summary(reported=reported)),
+                    ("skill-001/skillevaluator-tier1.json", incomplete_report()),
+                ]
+            )
+
+    evidence = publisher.load_report_evidence(
+        IncompleteAPI(record={**run_record(), "conclusion": conclusion}), "owner/consumer", 123, 1
+    )
+    # The published verdict is the scan's own: reporting never turns it into a pass.
+    assert (evidence["summary"]["overall_passed"], evidence["summary"]["overall_status"]) == (False, "incomplete")
+    assert evidence["summary"]["skills"][0]["incomplete_scans"] == ["skillspector"]
+    publisher.publish(
+        IncompleteAPI(record={**run_record(), "conclusion": conclusion}),
+        "owner/consumer",
+        123,
+        "https://owner.github.io/consumer",
+        tmp_path / "site",
+        tmp_path / "output",
+        render=fake_render,
+    )
+
+
+@pytest.mark.parametrize(
+    "conclusion,enforcement",
+    [
+        ("success", {"mode": "advisory", "downgraded": False, "incomplete": "fail", "incomplete_reported": False}),
+        ("success", {"mode": "advisory", "downgraded": False, "incomplete": "report", "incomplete_reported": False}),
+        # A summary written before the incomplete policy existed.
+        ("success", {"mode": "advisory", "downgraded": False}),
+        ("success", None),
+        ("failure", {"mode": "advisory", "downgraded": False, "incomplete": "report", "incomplete_reported": True}),
+    ],
+)
+def test_incomplete_summary_must_match_the_workflow_conclusion(conclusion, enforcement):
+    payload = incomplete_summary()
+    if enforcement is None:
+        del payload["enforcement"]
+    else:
+        payload["enforcement"] = enforcement
+
+    class IncompleteAPI(FakeAPI):
+        def download_artifact(self, artifact_id):
+            if artifact_id == 457:
+                return signed_receipt(self.record)
+            return archive([("summary.json", payload), ("skill-001/skillevaluator-tier1.json", incomplete_report())])
+
+    with pytest.raises(publisher.PublicationError, match="workflow conclusion contradicts"):
+        publisher.load_report_evidence(
+            IncompleteAPI(record={**run_record(), "conclusion": conclusion}), "owner/consumer", 123, 1
+        )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["strict", "policy-fail", "unknown-policy", "not-boolean", "no-incomplete-skill", "error-row", "crashed-row"],
+)
+def test_reported_incomplete_metadata_must_match_the_skill_rows(case):
+    payload = incomplete_summary(reported=True)
+    publisher.validate_summary(payload)
+    message = "enforcement metadata contradicts its verdict"
+    if case == "strict":
+        payload["enforcement"]["mode"] = "strict"
+    elif case == "policy-fail":
+        payload["enforcement"]["incomplete"] = "fail"
+    elif case == "unknown-policy":
+        payload["enforcement"]["incomplete"] = "warn"
+        message = "enforcement metadata is invalid"
+    elif case == "not-boolean":
+        payload["enforcement"]["incomplete_reported"] = "true"
+        message = "enforcement metadata is invalid"
+    elif case == "no-incomplete-skill":
+        # A complete policy failure is an advisory downgrade, not a reported incomplete scan.
+        payload = failed_summary(advisory_downgraded=True)
+        payload["enforcement"].update(incomplete="report", incomplete_reported=True)
+    elif case == "error-row":
+        payload["skills"][0].update(overall_status="error", incomplete_scans=[], error="Evaluator execution failed.")
+    else:
+        payload["skills"][0]["exit_code"] = 137
+        message = "enforcement metadata contradicts its skill results"
+    with pytest.raises(publisher.PublicationError, match=message):
+        publisher.validate_summary(payload)
+
+
+def two_skill_summary(first, second):
+    """A failed two-skill summary: each row is the base row updated with the given fields."""
+    payload = failed_summary(advisory_downgraded=True)
+    row = payload["skills"][0]
+    payload["skills"] = [
+        {**row, "path": "skills/a", "report_dir": "skill-001", **first},
+        {**row, "path": "skills/b", "report_dir": "skill-002", **second},
+    ]
+    rows = payload["skills"]
+    payload.update(
+        total=2,
+        passed=sum(item["passed"] for item in rows),
+        failed=sum(not item["passed"] for item in rows),
+        incomplete=sum(item["overall_status"] in {"incomplete", "error"} for item in rows),
+        total_validators=sum(item.get("total_validators", 0) for item in rows),
+        total_errors=sum(item.get("total_errors", 0) for item in rows),
+        severity_counts={
+            key: sum(item.get("severity_counts", {}).get(key, 0) for item in rows)
+            for key in ("critical", "high", "medium", "low")
+        },
+    )
+    return payload
+
+
+ERROR_ROW = {"overall_status": "error", "exit_code": None, "error": "Evaluator execution failed."}
+INCOMPLETE_ROW = {"overall_status": "incomplete", "incomplete_scans": ["skillspector"]}
+REPORTED = {"incomplete": "report", "incomplete_reported": True}
+
+
+@pytest.mark.parametrize(
+    "second,enforcement,rejected",
+    [
+        # A complete policy failure beside a complete pass: the advisory downgrade is consistent.
+        ({"passed": True, "overall_status": "passed", "exit_code": 0, "total_errors": 0}, {}, False),
+        ({}, {}, False),
+        # An advisory downgrade never rescues a skill that was not evaluated to a complete report.
+        (ERROR_ROW, {}, True),
+        ({"exit_code": 137}, {}, True),
+        ({"exit_code": 2}, {}, True),
+        ({"error": "Scan time limit reached; this skill did not finish."}, {}, True),
+        ({"error": ""}, {}, True),
+        # ... and it covers an incomplete scan only together with the reported opt-in.
+        (INCOMPLETE_ROW, {}, True),
+        ({"incomplete_scans": ["semgrep"]}, {}, True),
+        (INCOMPLETE_ROW, {"incomplete": "report", "incomplete_reported": False}, True),
+        (INCOMPLETE_ROW, {"incomplete": "fail", "incomplete_reported": False}, True),
+        (INCOMPLETE_ROW, REPORTED, False),
+        ({"incomplete_scans": ["semgrep"]}, REPORTED, False),
+        # The opt-in does not rescue an error either.
+        ({**ERROR_ROW, "incomplete_scans": []}, REPORTED, True),
+    ],
+)
+def test_a_green_run_that_did_not_pass_needs_a_complete_evaluation_of_every_skill(second, enforcement, rejected):
+    payload = two_skill_summary({}, second)
+    if REPORTED.items() <= enforcement.items() and not any(row["incomplete_scans"] for row in payload["skills"]):
+        payload["skills"][0]["incomplete_scans"] = ["semgrep"]
+    payload["enforcement"].update(enforcement)
+    assert publisher.advisory_downgraded(payload)
+    if not rejected:
+        publisher.validate_summary(payload)
+        return
+    with pytest.raises(publisher.PublicationError, match="enforcement metadata contradicts its skill results"):
+        publisher.validate_summary(payload)
+    # The same rows are a consistent summary of a run that failed.
+    payload["enforcement"].update(downgraded=False, incomplete_reported=False)
+    publisher.validate_summary(payload)
+
+
+def test_a_green_run_cannot_carry_a_run_error():
+    payload = failed_summary(advisory_downgraded=True)
+    publisher.validate_summary(payload)
+    payload["error"] = "The workspace or runtime configuration could not be read."
+    with pytest.raises(publisher.PublicationError, match="enforcement metadata contradicts its skill results"):
+        publisher.validate_summary(payload)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda summary: summary["enforcement"].update(mode=["advisory"]),
+        lambda summary: summary["enforcement"].update(incomplete=["report"]),
+        lambda summary: summary["enforcement"].update(incomplete={"report": True}),
+        lambda summary: summary["enforcement"].update(incomplete_reported=["true"]),
+        lambda summary: summary.update(overall_status=["incomplete"]),
+        lambda summary: summary["skills"][0].update(overall_status=["incomplete"]),
+        lambda summary: summary["skills"][0].update(exit_code=[1]),
+        lambda summary: summary["skills"][0].update(incomplete_scans=[["skillspector"]]),
+        lambda summary: summary["skills"][0].update(total_errors=[1]),
+        lambda summary: summary.update(severity_counts=[]),
+    ],
+)
+def test_a_summary_field_of_the_wrong_type_is_a_publication_error(change):
+    payload = incomplete_summary(reported=True)
+    publisher.validate_summary(payload)
+    change(payload)
+    with pytest.raises(publisher.PublicationError):
+        publisher.validate_summary(payload)
+
+
+def test_a_count_of_the_wrong_type_in_an_error_row_is_a_publication_error():
+    # The counts of an error row are not checked one by one, only added up.
+    payload = incomplete_summary()
+    payload["skills"][0].update(overall_status="error", incomplete_scans=[], error="Evaluator execution failed.")
+    publisher.validate_summary(payload)
+    payload["skills"][0]["total_errors"] = [1]
+    with pytest.raises(publisher.PublicationError, match="summary is malformed"):
+        publisher.validate_summary(payload)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda report: report.update(overall_status=["incomplete"]),
+        lambda report: report["results"][0].update(status=["incomplete"]),
+        lambda report: report["results"][0].update(incomplete_scans=[["skillspector"]]),
+        lambda report: report["results"][0]["summary"].update(errors=[1]),
+        lambda report: report.update(total_errors=[1]),
+    ],
+)
+def test_a_report_field_of_the_wrong_type_is_a_publication_error(change):
+    payload = incomplete_report()
+    row = incomplete_summary(reported=True)["skills"][0]
+    publisher.validate_report(payload, row)
+    change(payload)
+    with pytest.raises(publisher.PublicationError):
+        publisher.validate_report(payload, row)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # The scanner did not start, crashed or timed out: it recorded no report.
+        lambda result: result.pop("scanners"),
+        lambda result: result.update(scanners={}),
+        lambda result: result.update(scanners={"gitleaks": "8.30.0"}),
+        # Only part of the incomplete scans come from a scanner that ran.
+        lambda result: result.update(incomplete_scans=["skillspector", "gitleaks"]),
+        # An LLM stage and a redacted name are never accounted for.
+        lambda result: result.update(
+            incomplete_scans=["skillspector-llm"], reported_incomplete_scans=["skillspector-llm"]
+        ),
+        lambda result: result.update(
+            incomplete_scans=["[REDACTED]"], reported_incomplete_scans=["[REDACTED]"], scanners={"[REDACTED]": "1"}
+        ),
+    ],
+)
+def test_a_reported_incomplete_scan_needs_its_scanners_report(change):
+    payload = incomplete_report()
+    result = payload["results"][0]
+    change(result)
+    payload["incomplete_scans"] = result["incomplete_scans"]
+    reported = incomplete_summary(reported=True)
+    reported["skills"][0]["incomplete_scans"] = result["incomplete_scans"]
+
+    class IncompleteAPI(FakeAPI):
+        def download_artifact(self, artifact_id):
+            if artifact_id == 457:
+                return signed_receipt(self.record)
+            return archive([("summary.json", self.summary), ("skill-001/skillevaluator-tier1.json", payload)])
+
+    api = IncompleteAPI(record={**run_record(), "conclusion": "success"})
+    api.summary = reported
+    with pytest.raises(publisher.PublicationError, match="lacks its scanner's report"):
+        publisher.load_report_evidence(api, "owner/consumer", 123, 1)
+    # The same evidence from a run that failed is published as a failure.
+    api = IncompleteAPI(record={**run_record(), "conclusion": "failure"})
+    api.summary = {**reported, "enforcement": {**reported["enforcement"], "incomplete_reported": False}}
+    evidence = publisher.load_report_evidence(api, "owner/consumer", 123, 1)
+    assert evidence["summary"]["overall_status"] == "incomplete"
+
+
+def test_reported_incomplete_scans_may_accompany_an_advisory_downgrade():
+    payload = failed_summary(advisory_downgraded=True)
+    payload["skills"][0]["incomplete_scans"] = ["semgrep"]
+    payload["enforcement"].update(incomplete="report", incomplete_reported=True)
+    publisher.validate_summary(payload)
+    assert publisher.advisory_downgraded(payload) and publisher.incomplete_reported(payload)
+    # A failed verdict that was not downgraded cannot have been reported as incomplete only.
+    payload["enforcement"]["downgraded"] = False
+    with pytest.raises(publisher.PublicationError, match="enforcement metadata contradicts its verdict"):
+        publisher.validate_summary(payload)
 
 
 @pytest.mark.parametrize(

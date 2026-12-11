@@ -60,6 +60,34 @@ All notable changes to SkillEvaluator are documented in this file.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 
+- The Tier 1 reusable workflow accepts `incomplete: fail|report` (default
+  `fail`). With `enforcement-mode: advisory`, opt-in `report` keeps an
+  incomplete scan from failing the job when its scanner ran and returned a
+  report, such as a SkillSpector `partial` analysis. The skill stays
+  `INCOMPLETE` in the step summary, PR comment, reports and `summary.json`,
+  and the run emits a workflow warning naming the skills.
+  A scanner that did not start, crashed or timed out still blocks, even when
+  another run of it on the same skill returned a report. So do an incomplete
+  LLM stage, a missing exact version pin for a dependency in audit scope, evaluator
+  errors, the scan time limit and missing or contradictory evidence. A report
+  covering other dependencies does not account for an unpinned requirement.
+  With `upload-sarif`, a reported incomplete full scan skips the Code Scanning
+  upload with a warning; it is never published. `incomplete: report` with
+  `enforcement-mode: strict`, or an unknown value, is a configuration error.
+  The option requires workflow and scanner image pins from a release that
+  includes it, and the same release as the `tools-ref` of the report publisher
+  and PR comment workflows; the released 1.4.0 bundle does not accept this
+  input, and the Stable wrapper does not forward it until the next release.
+
+- JSON reports list `pip-audit` under a check's `scanners` once it has returned
+  a report. Bandit, Semgrep and Gitleaks are now listed only after their report
+  could be read, not after a crash. A check also lists under
+  `reported_incomplete_scans` each incomplete scan whose gaps all come from the
+  scanner's own validated report; the field is omitted when there is none.
+  The CI `summary.json` adds `incomplete_coverage`, the number of skills with
+  an incomplete scan, and records `incomplete` and `incomplete_reported` under
+  `enforcement`. A pinned requirement that pip-audit skips is now warned about
+  once instead of twice.
 - Repositories that already run pytest can check skills as test items. Pass
   `pytest --skillevaluator=skills/` or set `skillevaluator_paths` in pytest
   configuration. Each skill is one item, `skill::<name>`, and runs the same

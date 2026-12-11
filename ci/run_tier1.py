@@ -45,9 +45,9 @@ except ModuleNotFoundError:
     from ci.native_reports import render_native_reports
 
 try:
-    from publish_reports import PublicationError, validate_report
+    from publish_reports import PublicationError, scanners_reported, validate_report
 except ModuleNotFoundError:
-    from ci.publish_reports import PublicationError, validate_report
+    from ci.publish_reports import PublicationError, scanners_reported, validate_report
 
 try:
     from report_views import finding_repository_path, render_reports
@@ -80,6 +80,11 @@ STOP_GRACE_SECONDS = 5
 POLL_SECONDS = 0.1
 DEFAULT_SCAN_WORKERS = 4
 MAX_SCAN_WORKERS = 16
+ENFORCEMENT_MODES = ("strict", "advisory")
+# What an incomplete scan does to the job in advisory mode: fail it, or report it.
+INCOMPLETE_POLICIES = ("fail", "report")
+# How many skill paths the incomplete-scan warning names before counting the rest.
+INCOMPLETE_WARNING_SKILLS = 10
 PROVIDER_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "nv_build": "NVIDIA_API_KEY"}
 PROCESS_ENV = {
     "PATH",
@@ -243,6 +248,16 @@ def _load_report(path: Path) -> dict:
     return data
 
 
+def validate_enforcement(enforcement_mode: str, incomplete: str) -> None:
+    """Reject an unknown enforcement setting, or one that would relax a blocking run."""
+    if enforcement_mode not in ENFORCEMENT_MODES:
+        raise ConfigurationError("enforcement-mode must be strict or advisory.")
+    if incomplete not in INCOMPLETE_POLICIES:
+        raise ConfigurationError("incomplete must be fail or report.")
+    if incomplete == "report" and enforcement_mode != "advisory":
+        raise ConfigurationError("incomplete: report requires enforcement-mode: advisory.")
+
+
 def _summary(skills: list[dict], error: str | None = None) -> dict:
     passed = sum(item["passed"] for item in skills)
     incomplete = sum(item["overall_status"] in {"incomplete", "error"} for item in skills)
@@ -251,6 +266,9 @@ def _summary(skills: list[dict], error: str | None = None) -> dict:
         "passed": passed,
         "failed": len(skills) - passed,
         "incomplete": incomplete,
+        "incomplete_coverage": sum(
+            bool(item.get("incomplete_scans")) or item["overall_status"] == "incomplete" for item in skills
+        ),
         "overall_passed": bool(skills) and passed == len(skills) and error is None,
         "overall_status": "error"
         if error
@@ -518,8 +536,16 @@ def evaluate_skill(
     return fields, data, False
 
 
-def _set_enforcement(summary: dict, *, mode: str, downgraded: bool) -> None:
-    summary["enforcement"] = {"mode": mode, "downgraded": downgraded}
+def _set_enforcement(
+    summary: dict, *, mode: str, downgraded: bool, incomplete: str = "fail", incomplete_reported: bool = False
+) -> None:
+    """Record the gate that applied; the verdict, counts and skill rows are never changed."""
+    summary["enforcement"] = {
+        "mode": mode,
+        "downgraded": downgraded,
+        "incomplete": incomplete,
+        "incomplete_reported": incomplete_reported,
+    }
 
 
 def run(
@@ -530,14 +556,20 @@ def run(
     execute=None,
     clock=time.monotonic,
     enforcement_mode: str = "strict",
+    incomplete: str = "fail",
 ) -> int:
     """Run selected skills; advisory mode only relaxes complete policy verdicts.
+
+    With ``incomplete="report"``, advisory mode also keeps an incomplete scan
+    non-blocking when its scanner ran and returned a report. The skill stays
+    INCOMPLETE in every report. A scanner that did not start, crashed or timed
+    out, runtime errors and missing or contradictory evidence still fail.
 
     ``execute`` is called like subprocess.run. The default, run_scan, also
     ends running scans when the run stops early on an interrupt or error.
     """
-    if enforcement_mode not in {"strict", "advisory"}:
-        raise ConfigurationError("enforcement-mode must be strict or advisory.")
+    validate_enforcement(enforcement_mode, incomplete)
+    set_enforcement = functools.partial(_set_enforcement, mode=enforcement_mode, incomplete=incomplete)
     if reports.is_symlink():
         raise ConfigurationError("The report directory must not be a symlink.")
     reports.mkdir(parents=True, exist_ok=True)
@@ -638,7 +670,7 @@ def run(
         if selection is not None:
             summary["selection"] = selection
         summary["execution"] = context
-        _set_enforcement(summary, mode=enforcement_mode, downgraded=False)
+        set_enforcement(summary, downgraded=False)
         _write_summary(reports, summary)
         print(f"SkillEvaluator configuration failed: {json.dumps(message)}", flush=True)
         return 1
@@ -647,7 +679,7 @@ def run(
     if not selected:
         summary = _summary([])
         summary.update(overall_status="skipped", overall_passed=False, selection=selection, execution=context)
-        _set_enforcement(summary, mode=enforcement_mode, downgraded=False)
+        set_enforcement(summary, downgraded=False)
         _write_summary(reports, summary)
         print("NO SKILLS CHANGED: no skill was evaluated between the selected Git commits.", flush=True)
         return 0
@@ -670,7 +702,7 @@ def run(
     def checkpoint() -> None:
         summary = _summary(rows)
         summary.update(selection=selection, execution=context)
-        _set_enforcement(summary, mode=enforcement_mode, downgraded=False)
+        set_enforcement(summary, downgraded=False)
         _write_json(reports / "summary.json", summary)
         render_reports(reports, summary, context)
 
@@ -738,6 +770,8 @@ def run(
     if len(threads) > 1:
         print(f"SkillEvaluator: scanning {len(rows)} skills, up to {len(threads)} at a time.", flush=True)
     started: set[int] = set()
+    # Skills with an incomplete scan that its scanner's own report accounts for.
+    scanner_reported: set[int] = set()
     announced: set[int] = set()
     results: dict[int, dict | None] = {}
     logged = 0
@@ -802,6 +836,8 @@ def run(
                         else:
                             rows[index][key] = value
                     results[index] = data
+                    if data is not None and scanners_reported(data):
+                        scanner_reported.add(index)
                     unsaved.append(saved)
             flush_logs()
             if unsaved:
@@ -840,18 +876,27 @@ def run(
     summary = _summary(rows)
     summary["selection"] = selection
     summary["execution"] = context
-    downgraded = (
-        enforcement_mode == "advisory"
-        and summary["overall_status"] == "failed"
-        and all(
-            row["overall_status"] in {"passed", "failed"}
-            and not row["incomplete_scans"]
-            and row["exit_code"] in {0, 1}
-            and not row.get("error")
-            for row in rows
-        )
+    # Every skill ran to a validated report: no runtime error and no missing
+    # or contradictory evidence. Only then can advisory mode relax anything.
+    evaluated = all(
+        row["overall_status"] in {"passed", "failed", "incomplete"}
+        and row["exit_code"] in {0, 1}
+        and not row.get("error")
+        for row in rows
     )
-    _set_enforcement(summary, mode=enforcement_mode, downgraded=downgraded)
+    incomplete_rows = [
+        index for index, row in enumerate(rows) if row["incomplete_scans"] or row["overall_status"] == "incomplete"
+    ]
+    incomplete_skills = [rows[index]["path"] for index in incomplete_rows]
+    # A scanner that did not start, crashed or timed out left no report.
+    unreported = [rows[index]["path"] for index in incomplete_rows if index not in scanner_reported]
+    # Incomplete scans are tolerated only on request, and only when every one
+    # of them comes from a scanner that ran and returned a report.
+    tolerated = not incomplete_skills or (incomplete == "report" and not unreported)
+    relaxed = enforcement_mode == "advisory" and evaluated and tolerated and not summary["overall_passed"]
+    downgraded = relaxed and summary["overall_status"] == "failed"
+    incomplete_reported = relaxed and bool(incomplete_skills)
+    set_enforcement(summary, downgraded=downgraded, incomplete_reported=incomplete_reported)
     _write_summary(reports, summary)
     print(f"SkillEvaluator finished: {summary['passed']} of {summary['total']} skills passed.", flush=True)
     # Reports have been validated and rendered. A failed headline can coexist
@@ -862,6 +907,26 @@ def run(
             "keeps policy findings non-blocking. See the uploaded report.",
             flush=True,
         )
+    if incomplete_reported:
+        named = ", ".join(json.dumps(path) for path in incomplete_skills[:INCOMPLETE_WARNING_SKILLS])
+        if len(incomplete_skills) > INCOMPLETE_WARNING_SKILLS:
+            named += f" and {len(incomplete_skills) - INCOMPLETE_WARNING_SKILLS} more"
+        message = (
+            f"Tier 1 scans are INCOMPLETE for {len(incomplete_skills)} of {len(rows)} skills: {named}. "
+            "incomplete=report keeps incomplete scans non-blocking in advisory mode; "
+            "these skills did not pass. See the uploaded report."
+        )
+        print(f"::warning title=Tier 1 (incomplete)::{annotation_text(message)}", flush=True)
+    elif incomplete == "report" and unreported:
+        named = ", ".join(json.dumps(path) for path in unreported[:INCOMPLETE_WARNING_SKILLS])
+        if len(unreported) > INCOMPLETE_WARNING_SKILLS:
+            named += f" and {len(unreported) - INCOMPLETE_WARNING_SKILLS} more"
+        print(
+            "SkillEvaluator: incomplete=report does not apply to this run. It covers only a scan whose "
+            f"scanner ran and returned a report, and that is not recorded for: {named}.",
+            flush=True,
+        )
+    if relaxed:
         return 0
     return 0 if summary["overall_passed"] else 1
 
@@ -870,10 +935,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path("/workspace"))
     parser.add_argument("--reports", type=Path, default=Path("/reports"))
-    parser.add_argument("--enforcement-mode", choices=("strict", "advisory"), default="strict")
+    parser.add_argument("--enforcement-mode", choices=ENFORCEMENT_MODES, default="strict")
+    parser.add_argument(
+        "--incomplete",
+        choices=INCOMPLETE_POLICIES,
+        default="fail",
+        help="report keeps an incomplete scan non-blocking when its scanner returned a report; "
+        "it requires --enforcement-mode advisory",
+    )
     args = parser.parse_args()
     try:
-        return run(args.workspace, args.reports, dict(os.environ), enforcement_mode=args.enforcement_mode)
+        validate_enforcement(args.enforcement_mode, args.incomplete)
+    except ConfigurationError as exc:
+        parser.error(str(exc))
+    try:
+        return run(
+            args.workspace,
+            args.reports,
+            dict(os.environ),
+            enforcement_mode=args.enforcement_mode,
+            incomplete=args.incomplete,
+        )
     except (ConfigurationError, OSError):
         print("SkillEvaluator could not safely initialize the report directory.", flush=True)
         return 1

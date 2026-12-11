@@ -354,9 +354,14 @@ def retained_results(
         # Retain source identity under the exact carrier consumed by reporters.
         if payload.get("evaluated_source") is not None:
             metadata["evaluated_source"] = mapping(payload["evaluated_source"], "evaluated_source")
-        for key in ("incomplete_scans", "gate_failures", "semgrep_unparsed_files"):
+        for key in ("incomplete_scans", "reported_incomplete_scans", "gate_failures", "semgrep_unparsed_files"):
             if key in row:
                 metadata[key] = _strings(row[key], key)
+        if "reported_incomplete_scans" in metadata:
+            _require(
+                set(metadata["reported_incomplete_scans"]) <= set(metadata.get("incomplete_scans", [])),
+                "Reported scanner gaps must belong to incomplete scans",
+            )
         if "semgrep_unparsed_files_omitted" in row:
             omitted = row["semgrep_unparsed_files_omitted"]
             _require(type(omitted) is int and omitted >= 0, "Invalid semgrep_unparsed_files_omitted")

@@ -323,6 +323,20 @@ def render_native_reports(reports: Path, summary: dict, context: dict) -> dict[s
         else f"Tier 1 static checks · LLM: {llm} · Tier 2 and Tier 3: Not run"
     )
     page.append(f'</div><div class="scope"><strong>Scope</strong> &nbsp; {scope}</div>')
+    # A skill with findings and an incomplete scan is counted under "Changes
+    # required" above. State the coverage count that the other views state.
+    coverage = views.incomplete_coverage([item[0] for item in models], [item[3] for item in models])
+    if coverage is not None:
+        page.append(
+            '<div class="scope"><strong>Incomplete scanner coverage</strong> &nbsp; '
+            f"{coverage} of {len(models)} skills</div>"
+        )
+    if views.incomplete_reported(summary):
+        # The check is green by request; say so above the skills that are not.
+        page.append(
+            '<div class="scope"><strong>Incomplete scans are reported, not enforced</strong> &nbsp; '
+            "<code>incomplete: report</code> keeps this check green. Skills with an incomplete scan did not pass.</div>"
+        )
     attention = [item for item in models if item[3] != "PASS"]
     if attention or summary.get("error"):
         page.append('<section class="attention"><h2>Needs attention</h2>')
@@ -357,8 +371,14 @@ def render_native_reports(reports: Path, summary: dict, context: dict) -> dict[s
             if minimum != "Not recorded" and score != "Not recorded":
                 grade = " · ".join(part for part in (str(grade), f"min {minimum}") if part)
             link = f'<a href="{h(url)}">View report →</a>' if url else "Unavailable"
+            # The skill failed and a scan of it is incomplete; show both, as the PR comment does.
+            partial = (
+                ' <span class="muted">incomplete scan</span>'
+                if status == "FAIL" and row.get("incomplete_scans")
+                else ""
+            )
             page.append(
-                f'<tr id="{h(row["report_dir"])}"><td>{h(row["path"])}</td><td><span class="status {css}">{h(verdict_word(status))}</span></td><td class="score">{h(score)} <span class="muted">{h(grade)}</span></td><td>{h(data.get("total_errors", "—"))}</td><td>{h(data.get("total_warnings", "—"))}</td><td class="evidence">{link}</td></tr>'
+                f'<tr id="{h(row["report_dir"])}"><td>{h(row["path"])}</td><td><span class="status {css}">{h(verdict_word(status))}</span>{partial}</td><td class="score">{h(score)} <span class="muted">{h(grade)}</span></td><td>{h(data.get("total_errors", "—"))}</td><td>{h(data.get("total_warnings", "—"))}</td><td class="evidence">{link}</td></tr>'
             )
         page.append("</tbody></table></div>")
     elif no_changes:

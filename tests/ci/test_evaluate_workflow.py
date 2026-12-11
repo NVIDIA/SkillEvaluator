@@ -74,10 +74,46 @@ def test_enforcement_mode_validation_executes_before_setup(tmp_path, mode, expec
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
         cwd=tmp_path,
-        env={**os.environ, "ENFORCEMENT_MODE": mode},
+        env={**os.environ, "ENFORCEMENT_MODE": mode, "INCOMPLETE": "fail"},
         capture_output=True,
     )
     assert result.returncode == expected
+
+
+def test_incomplete_scans_fail_by_default():
+    policy = _workflow()["on"]["workflow_call"]["inputs"]["incomplete"]
+    assert (policy["type"], policy["default"]) == ("string", "fail")
+    validate = _job()["steps"][0]
+    assert validate["env"]["INCOMPLETE"] == "${{ inputs.incomplete }}"
+    scan = next(step for step in _job()["steps"] if step.get("name") == "Evaluate selected skills")
+    assert scan["env"]["INCOMPLETE"] == "${{ inputs.incomplete }}"
+
+
+@pytest.mark.parametrize(
+    "mode,incomplete,error",
+    [
+        ("strict", "fail", ""),
+        ("advisory", "fail", ""),
+        ("advisory", "report", ""),
+        # A blocking run cannot be relaxed, so the combination is refused up front.
+        ("strict", "report", "incomplete: report requires enforcement-mode: advisory"),
+        ("advisory", "Report", "incomplete must be fail or report"),
+        ("advisory", "warn", "incomplete must be fail or report"),
+        ("advisory", "", "incomplete must be fail or report"),
+        ("bogus", "report", "enforcement-mode must be strict or advisory"),
+    ],
+)
+def test_incomplete_policy_validation_executes_before_setup(tmp_path, mode, incomplete, error):
+    step = _job()["steps"][0]
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "ENFORCEMENT_MODE": mode, "INCOMPLETE": incomplete},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == (1 if error else 0)
+    assert error in result.stderr
 
 
 @pytest.mark.parametrize("mode", ["strict", "advisory"])
@@ -135,6 +171,20 @@ def test_real_workflow_shell_preserves_container_boundary_and_secret_selection(t
     args = json.loads(captured.read_text())
     image_index = args.index(env["IMAGE"])
     assert args[image_index + 1 :] == (["--enforcement-mode", "advisory"] if mode == "advisory" else [])
+    # Only an advisory run asks the image to report incomplete scans.
+    for incomplete in ("fail", "report"):
+        subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", scan["run"]],
+            env={**env, "INCOMPLETE": incomplete},
+            check=True,
+            capture_output=True,
+        )
+        args = json.loads(captured.read_text())
+        assert args[args.index(env["IMAGE"]) + 1 :] == (
+            ["--enforcement-mode", "advisory", *(["--incomplete", "report"] if incomplete == "report" else [])]
+            if mode == "advisory"
+            else []
+        )
     passed_environment = [args[index + 1] for index, arg in enumerate(args) if arg == "--env"]
     assert {
         "SCAN_MODE",
@@ -291,10 +341,13 @@ def _prepare_sarif(reports, output):
     )
 
 
-def _run_sarif_step_with_local_docker(tmp_path):
+def _run_sarif_step_with_local_docker(tmp_path, docker=None, **environment):
     binary = tmp_path / "docker"
+    # The last argument is the incomplete policy the step passes to its script.
     binary.write_text(
-        '#!/bin/sh\nexec "$TEST_PYTHON" - "$RUNNER_TEMP/skill-reports" "$RUNNER_TEMP/skill-sarif"\n'
+        docker
+        or "#!/bin/sh\nfor policy; do :; done\n"
+        'exec "$TEST_PYTHON" - "$RUNNER_TEMP/skill-reports" "$RUNNER_TEMP/skill-sarif" "$policy"\n'
     )
     binary.chmod(0o755)
     return subprocess.run(
@@ -313,6 +366,7 @@ def _run_sarif_step_with_local_docker(tmp_path):
             "SARIF_CATEGORY": "catalog",
             "EVENT_NAME": "push",
             "FORK_PR": "false",
+            **environment,
         },
         capture_output=True,
         text=True,
@@ -739,6 +793,150 @@ def test_incomplete_or_invalid_full_scans_do_not_publish(tmp_path, case):
     assert result.returncode != 0
     assert "Code Scanning upload skipped" in result.stderr
     assert not (output / "catalog.sarif.json").exists()
+
+
+REPORTING = {"ENFORCEMENT_MODE": "advisory", "INCOMPLETE": "report"}
+UPLOAD_SKIPPED = (
+    "Code Scanning upload skipped: 1 of 2 skills have an incomplete scan. "
+    "incomplete=report keeps the job green, but an incomplete full scan is never published to Code Scanning."
+)
+REPORTED = {"mode": "advisory", "downgraded": False, "incomplete": "report", "incomplete_reported": True}
+
+
+def _reported_incomplete_evidence(tmp_path, enforcement=REPORTED, **row):
+    """A full scan of two skills; the second has an incomplete scan that the run reported."""
+    reports, _, summary = _sarif_evidence(tmp_path)
+    summary["skills"][1].update(
+        {"overall_status": "incomplete", "incomplete_scans": ["skillspector"], "exit_code": 1, **row}
+    )
+    if enforcement is not None:
+        summary["enforcement"] = enforcement
+    (reports / "summary.json").write_text(json.dumps(summary))
+    reports.rename(tmp_path / "skill-reports")
+
+
+def test_sarif_step_receives_the_incomplete_policy_from_trusted_inputs():
+    environment = _sarif_step()["env"]
+    assert environment["ENFORCEMENT_MODE"] == "${{ inputs.enforcement-mode }}"
+    assert environment["INCOMPLETE"] == "${{ inputs.incomplete }}"
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {},
+        # Findings and an incomplete scan in one skill: the run was downgraded as well.
+        {"overall_status": "failed", "incomplete_scans": ["semgrep"]},
+    ],
+)
+def test_reported_incomplete_scan_skips_the_upload_without_failing_the_job(tmp_path, row):
+    enforcement = {**REPORTED, "downgraded": row.get("overall_status") == "failed"}
+    _reported_incomplete_evidence(tmp_path, enforcement, **row)
+
+    result = _run_sarif_step_with_local_docker(tmp_path, **REPORTING)
+
+    assert result.returncode == 0, result.stderr
+    (warning,) = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
+    assert warning == f"::warning title=Code Scanning::{UPLOAD_SKIPPED}"
+    # The run page says so too: a step shows no more than ten warnings.
+    assert (tmp_path / "step-summary").read_text() == f"{UPLOAD_SKIPPED}\n"
+    # Nothing is prepared, so the upload step does not run.
+    assert not (tmp_path / "github-output").exists()
+    assert not (tmp_path / "skill-sarif/catalog.sarif.json").exists()
+
+
+def test_reported_incomplete_scan_does_not_upload_a_catalog_left_by_an_earlier_run(tmp_path):
+    _reported_incomplete_evidence(tmp_path)
+    leftover = tmp_path / "skill-sarif"
+    leftover.mkdir()
+    (leftover / "catalog.sarif.json").write_text(json.dumps(_sarif_document("earlier-run")))
+    (leftover / "warnings.md").write_text("A warning of the earlier run.\n")
+
+    result = _run_sarif_step_with_local_docker(tmp_path, **REPORTING)
+
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "github-output").exists()
+    assert not (leftover / "catalog.sarif.json").exists()
+    assert (tmp_path / "step-summary").read_text() == f"{UPLOAD_SKIPPED}\n"
+
+
+def test_complete_scan_is_uploaded_after_an_earlier_run_skipped_the_upload(tmp_path):
+    reports, _, _ = _sarif_evidence(tmp_path)
+    reports.rename(tmp_path / "skill-reports")
+    leftover = tmp_path / "skill-sarif"
+    leftover.mkdir()
+    (leftover / "upload-skipped.md").write_text(f"{UPLOAD_SKIPPED}\n")
+
+    result = _run_sarif_step_with_local_docker(tmp_path, **REPORTING)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "github-output").read_text() == "ready=true\n"
+    assert not (tmp_path / "step-summary").exists()
+    merged = json.loads((leftover / "catalog.sarif.json").read_text())
+    assert [rule["id"] for rule in merged["runs"][0]["tool"]["driver"]["rules"]] == ["rule-1", "rule-2"]
+
+
+def test_sarif_step_fails_when_its_script_prepares_nothing(tmp_path):
+    _reported_incomplete_evidence(tmp_path)
+    (tmp_path / "skill-sarif").mkdir()
+    (tmp_path / "skill-sarif/catalog.sarif.json").write_text(json.dumps(_sarif_document("earlier-run")))
+
+    # The script neither skipped the upload nor wrote a catalog.
+    result = _run_sarif_step_with_local_docker(tmp_path, docker="#!/bin/sh\nexit 0\n", **REPORTING)
+
+    assert result.returncode == 1
+    assert "::error::Code Scanning upload skipped: no SARIF was prepared." in result.stdout
+    assert not (tmp_path / "github-output").exists()
+    assert not (tmp_path / "step-summary").exists()
+
+
+@pytest.mark.parametrize(
+    "environment,enforcement,row",
+    [
+        # The caller did not ask for incomplete scans to be reported.
+        ({}, REPORTED, {}),
+        ({"ENFORCEMENT_MODE": "advisory", "INCOMPLETE": "fail"}, REPORTED, {}),
+        ({"ENFORCEMENT_MODE": "strict", "INCOMPLETE": "report"}, REPORTED, {}),
+        # The scan step failed, for example because a scanner did not start.
+        ({**REPORTING, "SCAN_EXIT_CODE": "1"}, REPORTED, {}),
+        # The scan did not record that it reported the incomplete scan.
+        (REPORTING, None, {}),
+        (REPORTING, {**REPORTED, "incomplete_reported": False}, {}),
+        (REPORTING, {**REPORTED, "incomplete": "fail"}, {}),
+        (REPORTING, {**REPORTED, "mode": "strict"}, {}),
+        (REPORTING, "advisory", {}),
+        # A skill that was not evaluated to a complete report is never just skipped.
+        (REPORTING, REPORTED, {"overall_status": "error", "incomplete_scans": []}),
+        (REPORTING, REPORTED, {"exit_code": 137}),
+        (REPORTING, REPORTED, {"error": "Scan time limit reached; this skill did not finish."}),
+        (REPORTING, REPORTED, {"incomplete_scans": "skillspector"}),
+    ],
+)
+def test_incomplete_scan_still_fails_the_sarif_step_unless_the_run_reported_it(tmp_path, environment, enforcement, row):
+    _reported_incomplete_evidence(tmp_path, enforcement, **row)
+
+    result = _run_sarif_step_with_local_docker(tmp_path, **environment)
+
+    assert result.returncode != 0
+    assert "Code Scanning upload skipped: missing, malformed, or incomplete scan evidence" in result.stderr
+    assert "one or more skills did not complete" in result.stderr
+    assert "::warning" not in result.stdout
+    assert not (tmp_path / "github-output").exists()
+    assert not (tmp_path / "skill-sarif/catalog.sarif.json").exists()
+
+
+def test_complete_scan_is_uploaded_when_incomplete_scans_would_be_reported(tmp_path):
+    reports, _, summary = _sarif_evidence(tmp_path)
+    summary["enforcement"] = {**REPORTED, "incomplete_reported": False}
+    (reports / "summary.json").write_text(json.dumps(summary))
+    reports.rename(tmp_path / "skill-reports")
+
+    result = _run_sarif_step_with_local_docker(tmp_path, **REPORTING)
+
+    assert result.returncode == 0, result.stderr
+    assert "::warning" not in result.stdout
+    assert (tmp_path / "github-output").read_text() == "ready=true\n"
+    assert (tmp_path / "skill-sarif/catalog.sarif.json").is_file()
 
 
 @pytest.mark.parametrize("exit_code", ["0", "1", ""])

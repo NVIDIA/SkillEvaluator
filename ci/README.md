@@ -37,7 +37,8 @@ policy label. Profile names do not control network access or report visibility.
 | `artifact-name` | Keep `skill-evaluator-tier1` for PR comments or the optional hosted publisher |
 | `report-base-url` | Optional own Pages URL, only after hosted publication is configured |
 | `scan-workers` | `4`; skills scanned at once, from 1 to 16. `1` scans one skill at a time |
-| `enforcement-mode` | `strict` (default) blocks on failed verdicts; `advisory` keeps complete policy/score failures non-blocking but still blocks runtime/evidence/incomplete failures |
+| `enforcement-mode` | `strict` (default) blocks on failed verdicts; `advisory` keeps complete policy/score failures non-blocking but still blocks runtime and evidence failures and, unless `incomplete: report` is set, incomplete scans |
+| `incomplete` | `fail` (default) fails the job when a scan is incomplete; `report` keeps an incomplete scan non-blocking and visible when its scanner ran and returned a report, only with `enforcement-mode: advisory`, as described below |
 | `security-baselines` | `false`; explicitly apply reviewed per-skill SkillSpector baselines as described below |
 
 The runtime discovers exact-case `SKILL.md` files, rejects unsafe paths and
@@ -68,8 +69,55 @@ local-path and included requirements that cannot be audited safely are
 reported as incomplete; transitive coverage requires an explicitly pinned
 file. Tier 2/3 and plugin evaluation are outside this workflow.
 Scanner installation and source evaluation happen in the prebuilt Linux image;
-reports are written outside the read-only consumer checkout. Missing scanners,
-incomplete scans and missing or contradictory report evidence fail the job.
+reports are written outside the read-only consumer checkout. Missing scanners
+and missing or contradictory report evidence fail the job in both enforcement
+modes. So do incomplete scans by default.
+
+An advisory caller can set `incomplete: report` to stop an incomplete scan from
+failing the job when its scanner ran and returned a report, for example when
+SkillSpector reports partial analysis of a reference file. The skill does not
+pass: it stays `INCOMPLETE` in `summary.md`, `details.md`, the PR comment and
+the HTML and JSON reports, and `summary.json` keeps `overall_passed: false`, the
+`incomplete_coverage` count and each skill's `incomplete_scans`. When a skill
+both failed and has an incomplete scan, `summary.md`, `details.md`, the PR
+comment and the HTML index state that count as "Incomplete scanner coverage".
+The run adds a workflow warning that names the skills and records
+`incomplete: report` and `incomplete_reported: true` under `enforcement` in
+`summary.json`.
+
+The per-skill JSON lists scanner versions under `scanners` and records gaps
+from validated reports under `reported_incomplete_scans`: a SkillSpector
+`partial` analysis, an error that Bandit or Semgrep lists in its own report
+(most often a file it could not parse), or a pinned package of a requirements
+file that pip-audit reports it skipped. A package skipped in a
+`pyproject.toml` audit still fails the job.
+The job stays green only when every incomplete scanner has validated coverage
+evidence for every one of its incomplete invocations. A scanner that did not
+start, crashed or timed out still fails the job, even if another invocation
+for the same skill returned a report. So do a scanner report that contradicts
+itself or the scanner's exit code, an incomplete LLM stage with `llm: true`,
+an evaluator error, the scan time limit, and missing or contradictory report
+evidence. Unpinned, URL, local-path and included requirements in
+`requirements*.txt` also fail the job. In `pyproject.toml`, URL and local-path
+dependencies are unsupported, and dependencies that apply to the scanner
+platform must have exact version pins. A report covering the other dependencies
+does not account for these gaps. Diagnostic text never decides this.
+
+With `upload-sarif` enabled, an incomplete full scan is never published to Code
+Scanning. When the run reported the incomplete scan, the upload is skipped with
+a workflow warning and a line in the step summary, and the job stays green, so
+hosted reports and PR comments are still published. Otherwise the Code Scanning
+step fails, as it does without this option.
+
+`incomplete: report` with `enforcement-mode: strict`, and any value other than
+`fail` or `report`, is rejected as a configuration error before the scan
+starts. The option needs a workflow and scanner image from a release that
+includes it; an older image rejects the flag. Hosted reports and PR comments
+need that release too: set the `uses:` revision and `tools-ref` of the
+publisher and comment workflows to it, because an older publisher rejects a
+green run whose summary records an incomplete scan. The Stable entry point
+`skill-checks-stable.yml` does not forward `incomplete` until the next release.
+The default, `fail`, works with existing images.
 
 The short `summary.md` is the Actions landing view. `details.md`, original
 per-skill JSON, native HTML, SARIF and scanner logs retain detailed evidence in

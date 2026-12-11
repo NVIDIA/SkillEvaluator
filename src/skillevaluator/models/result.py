@@ -483,6 +483,15 @@ class ValidationResult:
         return [name for name in value if isinstance(name, str) and name]
 
     @property
+    def reported_incomplete_scans(self) -> list[str]:
+        """Incomplete scanners whose gaps all came from validated reports."""
+        value = self.metadata.get("reported_incomplete_scans")
+        if not isinstance(value, list):
+            return []
+        incomplete = set(self.incomplete_scans)
+        return list(dict.fromkeys(name for name in value if isinstance(name, str) and name in incomplete))
+
+    @property
     def gate_failures(self) -> list[str]:
         """Failed requirements independent of finding severity, such as a minimum score."""
         value = self.metadata.get("gate_failures")
@@ -749,18 +758,39 @@ class ValidationResult:
         """
         self.messages.append(message)
 
-    def mark_scan_incomplete(self, tool_name: str) -> None:
+    def mark_scan_incomplete(self, tool_name: str, *, reported: bool = False) -> None:
         """Record that an external scanner did not produce complete trustworthy results.
 
         Partial, missing, timed-out, crashed, and malformed scanner runs are
         gate failures. Trustworthy partial findings remain available, while
         reporters distinguish these runs from completed scans with policy
         findings by using the canonical ``incomplete`` status.
+        Set ``reported`` for a gap identified by a validated scanner report.
+        An unreported gap stays unreported even if another invocation reports one.
         """
         scans = self.metadata.setdefault("incomplete_scans", [])
+        reported_scans = self.reported_incomplete_scans
         if tool_name not in scans:
             scans.append(tool_name)
+            if reported:
+                reported_scans.append(tool_name)
+        if not reported and tool_name in reported_scans:
+            reported_scans.remove(tool_name)
+        self._set_reported_incomplete_scans(reported_scans)
         self.passed = False
+
+    def _set_reported_incomplete_scans(self, scans: list[str]) -> None:
+        if scans:
+            self.metadata["reported_incomplete_scans"] = scans
+        else:
+            self.metadata.pop("reported_incomplete_scans", None)
+
+    def _merged_scan_coverage(self, other: ValidationResult) -> tuple[list[str], list[str]]:
+        incomplete = list(dict.fromkeys([*self.incomplete_scans, *other.incomplete_scans]))
+        unreported = (set(self.incomplete_scans) - set(self.reported_incomplete_scans)) | (
+            set(other.incomplete_scans) - set(other.reported_incomplete_scans)
+        )
+        return incomplete, [name for name in incomplete if name not in unreported]
 
     @property
     def scanners(self) -> dict[str, str]:
@@ -769,7 +799,12 @@ class ValidationResult:
         return dict(value) if isinstance(value, dict) else {}
 
     def record_scanner(self, name: str, version: str | None) -> None:
-        """Record that scanner *name* ran, so reports show which scanner versions produced the result."""
+        """Record that scanner *name* ran, so reports show which scanner versions produced the result.
+
+        Call this once a scanner has returned a readable report. This records
+        version provenance. Incomplete coverage is tracked per invocation by
+        ``mark_scan_incomplete``.
+        """
         self.metadata["scanners"] = {**self.scanners, name: version or "unknown"}
 
     def merge(self, other: ValidationResult) -> None:
@@ -784,7 +819,7 @@ class ValidationResult:
         self.messages.extend(other.messages)
         # dict.update would let one sub-result's incomplete_scans clobber
         # another's (e.g. bandit and semgrep both failing); concatenate.
-        incomplete = list(dict.fromkeys([*self.incomplete_scans, *other.incomplete_scans]))
+        incomplete, reported = self._merged_scan_coverage(other)
         gate_failures = [*self.gate_failures, *other.gate_failures]
         scanners = {**self.scanners, **other.scanners}
         completeness = merge_completeness(
@@ -795,6 +830,7 @@ class ValidationResult:
             self.metadata["skillspector_completeness"] = completeness
         if incomplete:
             self.metadata["incomplete_scans"] = incomplete
+        self._set_reported_incomplete_scans(reported)
         if scanners:
             self.metadata["scanners"] = scanners
         if gate_failures:
@@ -842,9 +878,10 @@ class ValidationResult:
             )
             self.success_details.append(prefixed_detail)
 
-        incomplete = list(dict.fromkeys([*self.incomplete_scans, *other.incomplete_scans]))
+        incomplete, reported = self._merged_scan_coverage(other)
         if incomplete:
             self.metadata["incomplete_scans"] = incomplete
+        self._set_reported_incomplete_scans(reported)
         gate_failures = [*self.gate_failures, *(f"[{prefix}] {message}" for message in other.gate_failures)]
         if gate_failures:
             self.metadata["gate_failures"] = gate_failures

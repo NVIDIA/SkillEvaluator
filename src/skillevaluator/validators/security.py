@@ -4733,7 +4733,7 @@ class SecurityValidator(ValidatorBase):
                             # As for a partial report's gaps, the findings are
                             # still checked and kept.
                             result.add_error(_skillspector_reference_caveat_error(ledger_exceptions))
-                            result.mark_scan_incomplete(stage_name)
+                            result.mark_scan_incomplete(stage_name, reported=True)
                         else:
                             caveat_warnings = caveat_notes
                 elif not complete_by_applicability:
@@ -4842,7 +4842,7 @@ class SecurityValidator(ValidatorBase):
                             separator = " " if message.endswith(".") else ". "
                             message = f"{message}{separator}{accounting_note}"
                         result.fail_gate(message)
-                        result.mark_scan_incomplete(stage_name)
+                        result.mark_scan_incomplete(stage_name, reported=True)
 
         status = data.get("status")
         if status is not None and not isinstance(status, str):

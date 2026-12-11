@@ -230,14 +230,79 @@ error, 10 warning, and 10 notice annotations per step; see
     merge gating. Set `enforcement-mode: advisory` for visibility runs:
     complete policy or score failures retain their failed verdict and full
     artifacts, emit a workflow warning, and leave the job successful.
-    Configuration errors, incomplete scanners, missing or malformed evidence,
-    and runtime failures still fail the job.
+    Configuration errors, missing or malformed evidence, and runtime failures
+    still fail the job. So does an incomplete scan by default; an advisory
+    caller can opt in to report it instead, as the next section describes.
 
     Hosted publication and PR comments run for advisory downgrades recorded as
     `enforcement: {mode: advisory, downgraded: true}`; strict failures still
     require a failing workflow conclusion. An older image without advisory
     support rejects the explicit advisory flag; strict mode continues to work
     with existing images.
+  </Accordion>
+  <Accordion title="Report incomplete scans without failing an advisory check">
+    An incomplete scan fails the job in both enforcement modes by default. A
+    scanner can run and still report partial analysis, for example for a
+    reference file it cannot fully read, so a PR that touches such a skill
+    shows a failed check even when its findings are advisory. To keep those
+    runs green, add `incomplete: report` to an advisory caller of
+    `evaluate-skills.yml`:
+
+    ```yaml
+    with:
+      enforcement-mode: advisory
+      incomplete: report
+    ```
+
+    The skill is still reported as incomplete, never as passed. The step
+    summary, PR comment and reports show `INCOMPLETE` with the affected skills
+    and add a line saying that incomplete scans are reported, not enforced. The
+    run emits a workflow warning naming the skills. `summary.json` keeps
+    `overall_passed: false` and each skill's `incomplete_scans`. The
+    `incomplete_coverage` count includes skills that also failed policy. When
+    there is such a skill, the step summary, PR comment, `details.md` and the
+    HTML index state that count as "Incomplete scanner coverage". The run records
+    `enforcement: {mode: advisory, incomplete: report, incomplete_reported: true}`.
+    Hosted reports and PR comments are published for these results.
+
+    `report` covers gaps identified in validated scanner reports: a
+    SkillSpector `partial` analysis, an error that Bandit or Semgrep lists in
+    its own report (most often a file it could not parse), or a pinned package
+    of a requirements file that pip-audit reports it skipped. A package skipped
+    in a `pyproject.toml` audit still fails the job. The per-skill JSON lists scanner versions under
+    `scanners` and separately lists covered gaps under
+    `reported_incomplete_scans`. The job stays green only when every
+    incomplete scanner has validated coverage evidence for every one of its
+    incomplete invocations. The following still fail the job:
+
+    - a scanner that did not start, crashed or timed out, even when another
+      run of that scanner on the same skill returned a report;
+    - a scanner report that contradicts itself or the scanner's exit code;
+    - an incomplete LLM stage when `llm: true`;
+    - an unpinned, URL, local-path or included requirement in
+      `requirements*.txt`. For `pyproject.toml`, this includes URL and
+      local-path dependencies and any dependency that applies to the scanner
+      platform without an exact version pin. A report covering other
+      dependencies does not account for these gaps.
+    - an evaluator error, the scan time limit, or missing or malformed evidence.
+
+    The adapter makes this decision from the structured result fields.
+
+    With `upload-sarif: true`, an incomplete full scan is never published to
+    Code Scanning. When the run reported the incomplete scan, the upload is
+    skipped with a workflow warning and a line in the step summary, and the
+    job stays green. Otherwise the Code Scanning step fails.
+
+    `incomplete: report` with `enforcement-mode: strict`, or any value other
+    than `fail` and `report`, is a configuration error. Pin a workflow and
+    scanner image from a release that includes this input; an older workflow
+    does not accept it, and an older image rejects the flag. For hosted
+    reports and PR comments, also set the `uses:` revision and `tools-ref` of
+    the publisher and comment workflows to that release: an older publisher
+    rejects a green run whose summary records an incomplete scan. The stable
+    entry point `skill-checks-stable.yml` does not forward `incomplete` until
+    the next release. Omit the input, or set `incomplete: fail`, to keep the
+    default.
   </Accordion>
   <Accordion title="Why is an author email reported as PII?">
     The `metadata.author` attribution is accepted. Extra copies in contact
@@ -421,8 +486,8 @@ or let the [CLI](/skills/skillevaluator/cli-onboarding) handle it.
     runs quality and security checks only.
 
     Keep `enforcement-mode: strict` for a required check. Advisory checks stay
-    green on failed policy or score verdicts, so do not use them as required
-    merge gates.
+    green on failed policy or score verdicts, and with `incomplete: report`
+    also on incomplete scans, so do not use them as required merge gates.
   </Accordion>
   <Accordion title="The scan finished, but the comment is missing">
     Confirm setup is on the default branch and the PR is eligible for comments.

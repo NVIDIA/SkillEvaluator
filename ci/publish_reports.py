@@ -52,6 +52,8 @@ SHA_PATTERN = github_api.COMMIT_SHA
 REPO_PATTERN = github_api.REPOSITORY
 REPORT_DIRECTORY = re.compile(r"skill-(?:00[1-9]|0[1-9][0-9]|100)")
 REPORT_MEMBER = re.compile(rf"(?:{REPORT_DIRECTORY.pattern})/skillevaluator-tier1\.json")
+# Scanners that a per-skill result lists under ``scanners`` once they return a report.
+REPORTING_SCANNERS = frozenset({"skillspector", "bandit", "semgrep", "gitleaks", "pip-audit"})
 
 
 class PublicationError(ValueError):
@@ -120,6 +122,40 @@ def _scanner_list(value):
     return isinstance(value, list) and len(value) <= MAX_FILES and all(isinstance(item, str) for item in value)
 
 
+def _choice(value, choices) -> bool:
+    """Whether an untrusted value is one of the expected strings; any other type is not."""
+    return isinstance(value, str) and value in choices
+
+
+def scanners_reported(report: dict) -> bool:
+    """Whether a scanner's own report accounts for every incomplete scan of a per-skill report.
+
+    The evaluator records version provenance under ``scanners``. It separately
+    records gaps under ``reported_incomplete_scans`` only when every incomplete
+    invocation of that scanner returned validated coverage evidence. Older
+    reports and invocations without coverage evidence stay blocking. Scan
+    names are compared exactly, so redacted names also stay blocking.
+    """
+    results = report.get("results") if isinstance(report, dict) else None
+    if not isinstance(results, list):
+        return False
+    covered = False
+    for result in results:
+        if not isinstance(result, dict):
+            return False
+        scans = result.get("incomplete_scans")
+        if not scans and result.get("status") != "incomplete":
+            continue
+        scanners = result.get("scanners")
+        reported = result.get("reported_incomplete_scans")
+        if not _scanner_list(scans) or not scans or not _scanner_list(reported) or not isinstance(scanners, dict):
+            return False
+        if set(scans) != set(reported) or any(scan not in REPORTING_SCANNERS or scan not in scanners for scan in scans):
+            return False
+        covered = True
+    return covered
+
+
 def advisory_downgraded(summary: dict) -> bool:
     enforcement = summary.get("enforcement")
     return (
@@ -129,7 +165,27 @@ def advisory_downgraded(summary: dict) -> bool:
     )
 
 
+def incomplete_reported(summary: dict) -> bool:
+    """Whether advisory mode with ``incomplete: report`` kept incomplete scans non-blocking."""
+    enforcement = summary.get("enforcement")
+    return (
+        isinstance(enforcement, dict)
+        and enforcement.get("mode") == "advisory"
+        and enforcement.get("incomplete") == "report"
+        and enforcement.get("incomplete_reported") is True
+    )
+
+
 def validate_summary(summary: dict) -> None:
+    """Reject a summary that is malformed or contradicts itself."""
+    try:
+        _validate_summary(summary)
+    except TypeError as exc:
+        # A field of an unexpected type, such as a list where a number is expected.
+        raise PublicationError("The report summary is malformed.") from exc
+
+
+def _validate_summary(summary: dict) -> None:
     if not isinstance(summary, dict) or not isinstance(summary.get("skills"), list):
         raise PublicationError("The report summary lacks its skill list.")
     rows = summary["skills"]
@@ -137,13 +193,9 @@ def validate_summary(summary: dict) -> None:
         raise PublicationError("The summary has an unsupported skill list.")
     if any(not _integer(summary.get(key)) for key in ("total", "passed", "failed", "incomplete")):
         raise PublicationError("The summary contains invalid counts.")
-    if type(summary.get("overall_passed")) is not bool or summary.get("overall_status") not in {
-        "passed",
-        "failed",
-        "incomplete",
-        "error",
-        "skipped",
-    }:
+    if type(summary.get("overall_passed")) is not bool or not _choice(
+        summary.get("overall_status"), ("passed", "failed", "incomplete", "error", "skipped")
+    ):
         raise PublicationError("The summary verdict is invalid.")
     directories = set()
     paths = set()
@@ -155,12 +207,9 @@ def validate_summary(summary: dict) -> None:
             raise PublicationError("The summary contains invalid skill paths.")
         directories.add(directory)
         paths.add(path)
-        if type(row.get("passed")) is not bool or row.get("overall_status") not in {
-            "passed",
-            "failed",
-            "incomplete",
-            "error",
-        }:
+        if type(row.get("passed")) is not bool or not _choice(
+            row.get("overall_status"), ("passed", "failed", "incomplete", "error")
+        ):
             raise PublicationError("The summary contains an invalid skill verdict.")
         if not _scanner_list(row.get("incomplete_scans")):
             raise PublicationError("The summary lacks scanner completeness evidence.")
@@ -184,6 +233,11 @@ def validate_summary(summary: dict) -> None:
                 raise PublicationError("A skill summary lacks valid severity counts.")
     passed = sum(row["passed"] for row in rows)
     incomplete = sum(row["overall_status"] in {"incomplete", "error"} for row in rows)
+    if "incomplete_coverage" in summary:
+        coverage = summary["incomplete_coverage"]
+        expected = sum(bool(row["incomplete_scans"]) or row["overall_status"] == "incomplete" for row in rows)
+        if not _integer(coverage) or coverage != expected:
+            raise PublicationError("The summary scanner coverage contradicts its skill rows.")
     if (summary["total"], summary["passed"], summary["failed"], summary["incomplete"]) != (
         len(rows),
         passed,
@@ -232,7 +286,7 @@ def validate_summary(summary: dict) -> None:
     if enforcement is not None:
         if (
             not isinstance(enforcement, dict)
-            or enforcement.get("mode") not in {"strict", "advisory"}
+            or not _choice(enforcement.get("mode"), ("strict", "advisory"))
             or type(enforcement.get("downgraded")) is not bool
         ):
             raise PublicationError("The summary enforcement metadata is invalid.")
@@ -242,6 +296,32 @@ def validate_summary(summary: dict) -> None:
             and summary["overall_passed"] is False
         ):
             raise PublicationError("The summary enforcement metadata contradicts its verdict.")
+        # Summaries written before the incomplete policy existed have neither key.
+        reported = enforcement.get("incomplete_reported", False)
+        if not _choice(enforcement.get("incomplete", "fail"), ("fail", "report")) or type(reported) is not bool:
+            raise PublicationError("The summary enforcement metadata is invalid.")
+        # A row with incomplete scans is failed or incomplete, and an incomplete row has them.
+        partial = any(row["incomplete_scans"] for row in rows)
+        # A reported incomplete scan needs the opt-in and a skill that is incomplete.
+        if reported and not (
+            incomplete_reported(summary)
+            and summary["overall_passed"] is False
+            and (enforcement["downgraded"] or summary["overall_status"] == "incomplete")
+            and partial
+        ):
+            raise PublicationError("The summary enforcement metadata contradicts its verdict.")
+        # Either flag lets a run that did not pass end green. That needs a
+        # complete evaluator run for every skill: it never rescues an error.
+        # Incomplete scans end green only when they were reported.
+        if (enforcement["downgraded"] or reported) and (
+            summary.get("error")
+            or (partial and not reported)
+            or any(
+                row["overall_status"] == "error" or row["exit_code"] not in (0, 1) or row.get("error") is not None
+                for row in rows
+            )
+        ):
+            raise PublicationError("The summary enforcement metadata contradicts its skill results.")
     for key in ("total_validators", "total_errors", "total_warnings"):
         if not _integer(summary.get(key)) or summary[key] != sum(row.get(key, 0) for row in rows):
             raise PublicationError("The summary aggregates contradict its per-skill result counts.")
@@ -258,6 +338,15 @@ def validate_summary(summary: dict) -> None:
 
 
 def validate_report(report: dict, row: dict) -> None:
+    """Reject a per-skill report that is malformed or contradicts its summary row."""
+    try:
+        _validate_report(report, row)
+    except TypeError as exc:
+        # A field of an unexpected type, such as a list where a number is expected.
+        raise PublicationError("A per-skill report is malformed.") from exc
+
+
+def _validate_report(report: dict, row: dict) -> None:
     if not isinstance(report, dict) or type(report.get("overall_passed")) is not bool:
         raise PublicationError("A per-skill report lacks a boolean verdict.")
     results = report.get("results")
@@ -265,7 +354,7 @@ def validate_report(report: dict, row: dict) -> None:
         raise PublicationError("A per-skill report lacks validator evidence.")
     if not _integer(report.get("total_validators"), 1) or report["total_validators"] != len(results):
         raise PublicationError("A per-skill report contains inconsistent validator counts.")
-    if report.get("overall_status") not in {"passed", "failed", "incomplete"} or not _scanner_list(
+    if not _choice(report.get("overall_status"), ("passed", "failed", "incomplete")) or not _scanner_list(
         report.get("incomplete_scans")
     ):
         raise PublicationError("A per-skill report contains invalid completeness evidence.")
@@ -282,7 +371,7 @@ def validate_report(report: dict, row: dict) -> None:
     totals = {"errors": 0, "warnings": 0, "critical_count": 0, "high_count": 0, "medium_count": 0, "low_count": 0}
     for result in results:
         status = result.get("status")
-        if type(result.get("passed")) is not bool or status not in {"passed", "failed", "incomplete", "skipped"}:
+        if type(result.get("passed")) is not bool or not _choice(status, ("passed", "failed", "incomplete", "skipped")):
             raise PublicationError("A validator has an invalid verdict.")
         scans = result.get("incomplete_scans")
         if not _scanner_list(scans):
@@ -418,6 +507,12 @@ def read_artifact(payload: bytes) -> tuple[dict, dict[str, dict]]:
                 validate_report(reports[row["report_dir"]], row)
     except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise PublicationError("The artifact could not be safely redacted.") from exc
+    if incomplete_reported(summary) and any(
+        row["incomplete_scans"] and not scanners_reported(reports[row["report_dir"]]) for row in summary["skills"]
+    ):
+        # The scan reports an incomplete scan as non-blocking only when the
+        # scanner ran. Check the same evidence before publishing a green run.
+        raise PublicationError("A reported incomplete scan lacks its scanner's report.")
     return summary, reports
 
 
@@ -974,7 +1069,12 @@ def load_report_evidence(api, repository: str, run_id: int, run_attempt: int, *,
     provenance = _validate_workflow_provenance(api, repository, run)
     artifact = _select_artifact(api, repository, run)
     summary, reports = read_artifact(api.download_artifact(artifact["id"]))
-    successful = summary["overall_passed"] or summary["overall_status"] == "skipped" or advisory_downgraded(summary)
+    successful = (
+        summary["overall_passed"]
+        or summary["overall_status"] == "skipped"
+        or advisory_downgraded(summary)
+        or incomplete_reported(summary)
+    )
     if (run["conclusion"] == "success") != successful:
         raise PublicationError("The workflow conclusion contradicts the report artifact verdict.")
     if summary["overall_status"] == "skipped" and summary["selection"]["head"] != run["head_sha"]:

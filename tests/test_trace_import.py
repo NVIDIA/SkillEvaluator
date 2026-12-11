@@ -423,7 +423,7 @@ def test_accept_writes_nothing_when_validation_fails(workspace, invalid):
         assert result.exit_code == 1, result.output
         assert "no files were written" in result.output
         if invalid == "unparsable existing case":  # the parse error names the user's file, not the staging copy
-            assert f"path='{target}', status='error', message='Cannot parse dataset" in result.output
+            assert f"path={str(target)!r}, status='error', message='Cannot parse dataset" in result.output
     assert not (skill / "evals/trace-files").exists()
     assert (target.read_bytes() if target.exists() else None) == before
 

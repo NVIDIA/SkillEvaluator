@@ -32,9 +32,6 @@ the [NVIDIA Verified Skills pipeline](https://github.com/NVIDIA/skills).
 
 ## Skill Validator Demo
 
-Follow Anthropic's `internal-comms` skill from a missing heading in `SKILL.md`
-to a passing schema check, then compare OpenCode's results with and without the skill.
-
 https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ## Get started

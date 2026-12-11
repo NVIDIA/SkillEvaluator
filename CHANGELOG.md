@@ -197,6 +197,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `tier3 validate` reports an error for a case that sets both `prompt` and
+  `question` to different values. The run uses `question` and ignores
+  `prompt`, so the case passed while the agent never saw the task written in
+  `prompt`; `migrate-dataset` and `init-harbor-task` already refused it. The
+  Tier 3 step of `validate PATH`, the CI dataset preflight and
+  `tier3 accept-traces` use the same check and stop on such a case too.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its
   five lines leave out, split into gate failures and findings, such as
   `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still

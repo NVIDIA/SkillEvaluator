@@ -1077,6 +1077,18 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     return errors
 
 
+def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:
+    """Report a case that sets ``prompt`` and ``question`` to different values.
+
+    The run reads ``question`` and ignores ``prompt``, so the task the author
+    wrote in ``prompt`` would never reach the agent. ``migrate-dataset`` and
+    ``init-harbor-task`` already refuse such a case.
+    """
+    if "prompt" in entry and "question" in entry and entry["prompt"] != entry["question"]:
+        return ["conflicting prompt and question; choose one authored value. The run uses question."]
+    return []
+
+
 def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_path: Path | None = None) -> None:
     """Validate the contents of a dataset file."""
     from .dataset_utils import load_dataset_entries_with_format
@@ -1085,7 +1097,7 @@ def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_
     authored_type_errors: list[list[str]] = []
 
     def inspect_authored_entry(entry: dict[str, Any]) -> None:
-        authored_type_errors.append(_dataset_field_type_errors(entry))
+        authored_type_errors.append(_dataset_field_type_errors(entry) + _dataset_alias_conflict_errors(entry))
 
     try:
         entries, dataset_format = load_dataset_entries_with_format(path, inspect_authored_entry=inspect_authored_entry)

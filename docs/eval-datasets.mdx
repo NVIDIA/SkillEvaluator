@@ -274,6 +274,10 @@ including sample sizes and the lack of independent human labels.
     | `expected_skill` (recommended) | `expected_skill` (unchanged) |
     | `acceptable_alternates` | `acceptable_skills` |
 
+    Use one name per field. When a case has both `prompt` and `question`, the
+    run uses `question`, so `tier3 validate` reports an error if their text
+    differs, as `migrate-dataset` and `init-harbor-task` do.
+
     A legacy entry without `expected_skill` and `should_trigger` has no skill
     to discover or measure, so its Discoverability and Efficiency are N/A. If
     no entry is a positive case that names an `expected_skill`, the agent

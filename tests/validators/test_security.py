@@ -7755,6 +7755,7 @@ class TestSkillspectorCliProviders:
         ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("USER", "skill-author")
+        _ = Tools.skillspector  # Resolve the scanner before replacing the shared shutil.which.
         monkeypatch.setattr("skillevaluator.validators.security.shutil.which", _agent_cli_installed)
 
     @staticmethod
@@ -8440,6 +8441,7 @@ class TestSkillspectorLlmStageDirectory:
         ):
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("USER", "skill-author")
+        _ = Tools.skillspector  # Resolve the scanner before replacing the shared shutil.which.
         monkeypatch.setattr("skillevaluator.validators.security.shutil.which", _agent_cli_installed)
 
     @pytest.fixture

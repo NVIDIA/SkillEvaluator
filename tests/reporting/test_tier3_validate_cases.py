@@ -561,28 +561,49 @@ def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypa
 
 
 @pytest.mark.parametrize(
-    ("error", "action"),
+    ("adapter", "error", "action"),
     [
         (
+            "opencode_cli",
             "skillspector-llm did not run: its working directory could not be created (PermissionError)",
             "point TMPDIR at a writable directory outside the target",
         ),
         (
+            "opencode_cli",
             "skillspector-llm did not run: the temporary directory is inside the directory being scanned.",
             "point TMPDIR at a directory outside the target",
         ),
-        ("", "check that the installed OpenCode release is supported by SkillSpector"),
+        (
+            "claude_cli",
+            "[alpha-skill] skillspector-llm did not run: the temporary directory is inside the directory being scanned.",
+            "point TMPDIR at a directory outside the target",
+        ),
+        (
+            "openai",
+            "[alpha-skill] skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        (
+            None,
+            "skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        ("opencode_cli", "", "check that the installed OpenCode release is supported by SkillSpector"),
     ],
 )
-def test_llm_fix_guides_opencode_working_directory_and_release(monkeypatch, error, action):
+def test_llm_fix_guides_working_directory_and_opencode_release(monkeypatch, adapter, error, action):
     from skillevaluator.reporting.console_ui import _llm_fix
     from skillevaluator.validators import security as security_validator
 
     for name in security_validator._CI_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
-    installed = str(Path("/agent-clis/opencode").absolute())
-    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: installed)
+    if adapter is None:
+        monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+    else:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", adapter)
+    monkeypatch.setattr(
+        security_validator.shutil, "which", lambda name, **_kwargs: str(Path("/agent-clis", name).absolute())
+    )
     result = _security_without_llm()
     result.metadata["incomplete_scans"] = ["skillspector-llm"]
     if error:

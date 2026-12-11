@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+)", re.MULTILINE)
 SHELL_FUNC_PATTERN = re.compile(r"^(?:function\s+)?(\w+)\s*\(\)\s*\{", re.MULTILINE)
+# Lines end at \r\n, \r or \n, as in markdown-it; str.splitlines() also breaks
+# at form feeds and Unicode separators, which would shift fences and line numbers.
+_LINE_PATTERN = re.compile(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+")
 
 
 @dataclass
@@ -126,7 +129,7 @@ def _bounded_pieces(chunk: ContentChunk) -> list[ContentChunk]:
             add(buffer, buffer_start, last)
             buffer = ""
 
-    lines = chunk.text.splitlines(keepends=True)
+    lines = _LINE_PATTERN.findall(chunk.text)
     for offset, line in enumerate(lines):
         if len(line) > limit:
             flush(max(0, offset - 1))
@@ -147,7 +150,7 @@ def chunk_markdown(
     min_chars: int,
 ) -> list[ContentChunk]:
     """Split markdown into heading-level sections with line tracking."""
-    lines = collected.content.splitlines(keepends=True)
+    lines = _LINE_PATTERN.findall(collected.content)
     # A heading-like line in a fenced example is literal content, not a section.
     fenced_lines = {
         line + collected.line_offset + 1

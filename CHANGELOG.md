@@ -201,6 +201,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
   `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
   running or hanging Windows pipe cleanup past the drain timeout.
+- BENCHMARK.md's Blocking Findings list ends with a count of the items its
+  five lines leave out, split into gate failures and findings, such as
+  `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
+  come first. Before, a skill with six dead local links and a PII finding,
+  such as a Social Security number, listed five of the links and said nothing
+  about the sixth or the finding.
 - Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
   allow rules before checking dangerous interpreter and wrapper prefixes, so
   rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no

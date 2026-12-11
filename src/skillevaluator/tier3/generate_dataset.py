@@ -908,7 +908,7 @@ No other fields."""
             )
 
         cases = _parse_reply_json(text, lambda value: is_valid_dataset(value, unique=True))
-        if not is_valid_dataset(cases):
+        if not is_valid_dataset(cases, unique=True):
             raise ValueError(
                 "provider returned an invalid one-case dataset"
                 if not full

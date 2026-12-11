@@ -667,6 +667,11 @@ All notable changes to SkillEvaluator are documented in this file.
   it. Each Bandit finding records Bandit's confidence as `bandit_confidence`
   in its metadata, and a MEDIUM finding with MEDIUM or HIGH confidence also
   records `fail_on_medium: true`.
+- `create-eval-dataset` no longer writes an LLM-generated dataset whose case
+  IDs repeat or differ only in case, such as `demo-001` and `DEMO-001`.
+  `tier3 validate` and Tier 3 runs reject such a dataset, so the reply now
+  counts as invalid, like any other malformed generation, and falls back to
+  template cases or fails as configured.
 
 ### Documentation
 

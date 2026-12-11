@@ -428,6 +428,7 @@ matching retained results to refine existing cases.
 | --- | --- |
 | `--full` | Generate the full bucket set instead of one. LLM mode targets four cases; `--no-llm` template mode emits three cases unless `EVAL.md` includes a negative prompt. |
 | `--no-llm` | Use local templates only — no API key required. |
+| `--require-llm` | Exit `1` without writing a dataset when LLM generation or refinement would fall back to templates. |
 | `--dry-run` | Preview without writing. |
 | `--force` | Overwrite existing `evals/evals.json`. |
 | `--prompt PATH` | Use a developer guidance file instead of auto-detected `evals/EVAL.md`. |
@@ -442,6 +443,36 @@ guidance, matching retained traces, or explicit `--grounding skill`. Missing
 automatic grounding fails before provider access, trajectory collection, or
 writing a dataset. Exact defaults are in the
 [CLI Reference](/skills/skillevaluator/cli-reference#create-eval-dataset).
+
+The fallback still exits `0`, so a script has to read `generation.mode` to notice
+it. To make an unattended run fail instead, pass `--require-llm`:
+
+```bash title="Fail instead of writing template cases"
+skillevaluator create-eval-dataset ./my-skill --full --prompt eval-guidance.md --require-llm
+```
+
+If the provider is not configured, the request fails, or the reply cannot be
+used, the command exits `1` with the reason the fallback would have recorded.
+It writes no dataset, and an existing `evals/evals.json` is left as it was. The
+same applies to LLM refinement (`--refine` or trace grounding). A refinement
+reply that returns only some of the cases is still used: the cases it left out
+get template-based updates and `review.status: needs_review`, as they do
+without the flag. A returned case with no prompt or no refined expectation
+counts as left out. Placeholder assertions such as `"N/A"`, which loading a
+dataset drops, are not a refined expectation and are not saved. An authored
+case with an existing expected outcome needs a new usable assertion because
+the saved case keeps the authored outcome. With the flag, an authored case
+that the command loads and
+refines keeps its prompt and routing fields (`expected_skill`,
+`expected_script`, `should_trigger`, `acceptable_skills` and its legacy
+alias `acceptable_alternates`). Without the flag, `--grounding trace`
+can still rewrite them, except that it never writes `should_trigger`. The
+command keeps results from trajectory collection that finished before the
+failure.
+`--require-llm` cannot be combined with
+`--no-llm`; that is a usage error and exits `2`. From Python, set
+`require_llm=True` on `DatasetOptions`; the failure is raised as
+`DatasetGenerationError`.
 
 You don't have to generate a dataset up front at all: `validate PATH`,
 `tier3 PATH`, or `tier3 evaluate PATH --autopilot` creates exactly

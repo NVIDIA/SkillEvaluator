@@ -7171,12 +7171,12 @@ def _run_harbor_eval_impl(
             )
         )
     errors: list[str] = []
-    started_agents: SimpleQueue[str] = SimpleQueue()
+    # Each worker queues its agent's start, then its finish, so the queue keeps the order they happened in.
+    agent_steps: SimpleQueue[tuple[str, bool]] = SimpleQueue()
     # Ctrl+C reaches only this thread; workers observe it through this object.
     cancellation = _HarborRunCancellation()
 
     def _execute_agent(agent: str) -> list[str]:
-        started_agents.put(agent)
         return _run_agent_pair(
             skill_name=skill_path.name,
             agent=agent,
@@ -7214,15 +7214,15 @@ def _run_harbor_eval_impl(
         )
 
     active_agents: set[str] = set()
-    reported_agents: set[str] = set()
     unexpected_worker_error: Exception | None = None
     running_detail = "baseline only" if skip_with_skill else "with-skill" if skip_baseline else "with-skill + baseline"
 
-    def _report_running(agent: str) -> None:
-        if agent not in reported_agents:
-            reported_agents.add(agent)
-            active_agents.add(agent)
-            reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=running_detail))
+    def _execute_and_queue_steps(agent: str) -> list[str]:
+        agent_steps.put((agent, False))
+        try:
+            return _execute_agent(agent)
+        finally:
+            agent_steps.put((agent, True))
 
     futures: dict[Future[list[str]], str] = {}
 
@@ -7255,19 +7255,21 @@ def _run_harbor_eval_impl(
 
     with ThreadPoolExecutor(max_workers=min(max_agents, len(agents))) as executor:
         try:
-            futures = {executor.submit(_execute_agent, agent): agent for agent in agents}
+            futures = {executor.submit(_execute_and_queue_steps, agent): agent for agent in agents}
+            future_by_agent = {agent: future for future, agent in futures.items()}
             pending = set(futures)
             while pending:
                 wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                started = [started_agents.get() for _ in range(started_agents.qsize())]
-                # A worker finishes one agent before it starts the next, so a check after the drain finds every
-                # completion that came before these starts. Report those first, in submission order.
-                for future in [future for future in futures if future in pending and future.done()]:
+                for agent, finished in [agent_steps.get() for _ in range(agent_steps.qsize())]:
+                    if not finished:
+                        active_agents.add(agent)
+                        reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=running_detail))
+                        continue
+                    future = future_by_agent[agent]
                     pending.discard(future)
-                    agent = futures[future]
-                    _report_running(agent)  # it may have started and finished since the last check
                     active_agents.discard(agent)
                     try:
+                        # The worker queued its finish as it returned, so this waits at most for the result to be set.
                         agent_errors = future.result()
                     except Exception as exc:
                         reporter.emit(
@@ -7290,8 +7292,6 @@ def _run_harbor_eval_impl(
                         )
                     else:
                         reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="complete"))
-                for agent in started:
-                    _report_running(agent)
         except BaseException:
             # Without this, the executor exit would wait for every running
             # Harbor job to finish and would still start queued agents. Cancel

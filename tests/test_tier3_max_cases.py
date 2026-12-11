@@ -11,6 +11,7 @@ snapshot, collector expectations and run config all describe that subset.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +146,21 @@ def test_final_budget_snapshot_is_shared_by_all_result_artifacts(monkeypatch, tm
     assert config["budget"]["started_attempts"] == 1
     assert saved["summary"]["verdict"] == "incomplete"
     assert saved["execution_status"] == "succeeded"
+
+
+def test_parallel_agents_report_each_start_before_either_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    both_started = threading.Barrier(2)
+    real_wait = runner.wait
+    # Both agents start before either finishes, and the loop wakes only after both finished.
+    monkeypatch.setattr(runner, "wait", lambda pending, **_kwargs: real_wait(pending, timeout=30))
+    config = "schema_version: 1\nharbor:\n  task_source: evals_json\n  max_agents: 2\n"
+    _result, captured = _run_engine(monkeypatch, tmp_path, config, on_pair=lambda _budget: both_started.wait(10))
+
+    steps = [(stage, state) for stage, state, _detail in captured["progress"] if stage.startswith("agent:")]
+    assert sorted(steps[:2]) == [("agent:codex", "running"), ("agent:opencode", "running")]
+    assert sorted(steps[2:]) == [("agent:codex", "complete"), ("agent:opencode", "complete")]
 
 
 def test_unset_max_cases_runs_every_staged_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1145,14 +1161,10 @@ def test_offline_cli_validate_case_and_evaluate_rerun_failed_reach_harbor_eval(
     )
     assert rerun_outcome.exit_code == 0, rerun_outcome.output
     assert sorted(launches) == [("with", ["case-003"]), ("without", ["case-003"])]
-    assert (
-        f"Reran 1 of 3 cases from run {prior.name}; score and lift cover only these cases." in rerun_outcome.output
-    )
+    assert f"Reran 1 of 3 cases from run {prior.name}; score and lift cover only these cases." in rerun_outcome.output
 
 
-def test_offline_evaluate_plugin_bundle_with_case_selection(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_offline_evaluate_plugin_bundle_with_case_selection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from tier3.test_private_runtime_report_acceptance import _harbor_result, _offline_engine, _prepared, _trajectory
 
     bundle_root = tmp_path / "bundle"

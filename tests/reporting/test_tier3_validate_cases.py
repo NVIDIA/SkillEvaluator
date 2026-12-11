@@ -3,6 +3,7 @@
 
 import io
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -502,6 +503,116 @@ def test_llm_fix_follows_a_skillspector_adapter_chosen_directly(monkeypatch):
     monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "bedrock")
     item = _llm_fix([security])
     assert item.actions[0] == "check your AWS credentials and SKILLSPECTOR_MODEL for SKILLSPECTOR_PROVIDER=bedrock"
+
+
+def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypatch):
+    from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.validators import security as security_validator
+
+    for name in ("SKILL_EVAL_LLM_PROVIDER", "SKILL_EVAL_LLM_API_KEY", "NVIDIA_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in security_validator._CI_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    # Absolute on every platform, as an installed CLI resolves.
+    installed = str(Path("/agent-clis/claude").absolute())
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: installed)
+    security = _security_without_llm()
+    security.metadata["incomplete_scans"] = ["skillspector-llm"]
+
+    item = _llm_fix([security])
+    assert item.problem == "security LLM review didn't run: SkillSpector's claude_cli provider call failed"
+    assert item.actions == [
+        "check the claude login (claude auth login) and SKILLSPECTOR_MODEL for SKILLSPECTOR_PROVIDER=claude_cli",
+        "or rerun without --llm",
+    ]
+    assert "API_KEY" not in " ".join([item.problem, *item.actions])
+
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: None)
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: the claude CLI for SKILLSPECTOR_PROVIDER=claude_cli is not on PATH"
+    )
+    assert item.actions == ["install claude, then log in with: claude auth login", "or rerun without --llm"]
+
+    # Windows searches the current directory first; a hit there is relative.
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: f".{os.sep}claude.EXE")
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: the claude on PATH for SKILLSPECTOR_PROVIDER=claude_cli resolves "
+        "through a relative PATH entry or the current directory and is not used"
+    )
+    assert item.actions == [
+        "put a claude installed elsewhere first on PATH through an absolute entry",
+        "or rerun without --llm",
+    ]
+
+    monkeypatch.setenv("GITLAB_CI", "true")
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: SKILLSPECTOR_PROVIDER=claude_cli runs on a local claude login "
+        "and is refused in CI (GITLAB_CI is set)"
+    )
+    assert item.actions == [
+        "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key",
+        "or rerun without --llm",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("adapter", "error", "action"),
+    [
+        (
+            "opencode_cli",
+            "skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        (
+            "opencode_cli",
+            "skillspector-llm did not run: the temporary directory is inside the directory being scanned.",
+            "point TMPDIR at a directory outside the target",
+        ),
+        (
+            "claude_cli",
+            "[alpha-skill] skillspector-llm did not run: the temporary directory is inside the directory being scanned.",
+            "point TMPDIR at a directory outside the target",
+        ),
+        (
+            "openai",
+            "[alpha-skill] skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        (
+            None,
+            "skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        ("opencode_cli", "", "check that the installed OpenCode release is supported by SkillSpector"),
+    ],
+)
+def test_llm_fix_guides_working_directory_and_opencode_release(monkeypatch, adapter, error, action):
+    from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.validators import security as security_validator
+
+    for name in security_validator._CI_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    if adapter is None:
+        monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+    else:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", adapter)
+    monkeypatch.setattr(
+        security_validator.shutil, "which", lambda name, **_kwargs: str(Path("/agent-clis", name).absolute())
+    )
+    result = _security_without_llm()
+    result.metadata["incomplete_scans"] = ["skillspector-llm"]
+    if error:
+        result.add_error(error)
+
+    item = _llm_fix([result])
+
+    assert action in item.actions
+    assert any("auth login" in text for text in item.actions) is (not error)
 
 
 def test_llm_fix_for_bedrock_set_through_skillspector_gives_no_public_provider_advice(monkeypatch):

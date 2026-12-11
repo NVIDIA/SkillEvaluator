@@ -60,6 +60,25 @@ All notable changes to SkillEvaluator are documented in this file.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 
+- The `--llm` security analysis can run on a local agent CLI login: set
+  `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`. The provider is
+  used only when named, no API key or other provider credential is forwarded
+  by SkillEvaluator, and `SKILLSPECTOR_MODEL` and slot-specific model settings
+  are forwarded when set. For calls without either override, the CLI picks
+  the model without loading its saved default model preference. The report records the CLI provider as
+  `skillspector_provider_id`. These
+  providers are for local use on your own account and on skills you are
+  evaluating yourself, because the text of the skill is sent to your agent
+  CLI: the LLM stage is refused when a CI variable such as `CI` or
+  `GITHUB_ACTIONS` is set, and `--llm-verify` still needs an API-key provider.
+  A CLI found through a relative `PATH` entry, in the current directory, or
+  inside the scanned directory (for one scanned file, the directory that
+  holds it) is not used. `doctor --tier 1` reports whether
+  the selected CLI is on `PATH`. SkillSpector's `gemini_cli` provider is not
+  enabled and stays fail-closed, because its non-interactive permission model
+  has not been verified to the same standard as the other two. See
+  [Local CLI providers](docs/environment-variables.mdx#local-cli-providers).
+
 - Repositories that already run pytest can check skills as test items. Pass
   `pytest --skillevaluator=skills/` or set `skillevaluator_paths` in pytest
   configuration. Each skill is one item, `skill::<name>`, and runs the same
@@ -148,6 +167,13 @@ All notable changes to SkillEvaluator are documented in this file.
   (advisory)" table. Scores, verdicts and gates are unchanged.
 
 ### Changed
+
+- The `--llm` security analysis starts SkillSpector in a new, empty temporary
+  directory instead of the directory the command is run from, for every
+  provider. Relative paths you pass still resolve from your directory. A
+  scanner that runs in another directory and was found through a relative
+  `PATH` entry is now started from where it was found, not looked up again
+  below that directory.
 
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.

@@ -1530,9 +1530,12 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
         ("opencode", (3000, "no prompt count"), False, None),
         ("opencode", (0, None), False, 0),
         ("opencode", (0, "cache used"), False, None),  # The step's own calls read 500 tokens from cache.
+        ("opencode", (3000, "cache used as text"), False, None),  # Validation drops a per-call "500".
+        ("opencode", (3000, "negative cache use"), False, None),
         ("opencode", (3000, None), True, None),  # A resumed session keeps a running total, which cannot drop to 0.
         ("opencode", ((3000, None), 500), False, None),  # So does a step continued in a second file.
         ("opencode", ((None, None), 500), False, 500),
+        ("opencode", ((None, "invalid"), 3000), False, None),  # Only the continuation file held a count.
         ("opencode", (3000, "invalid"), False, None),  # Validation drops "500", which was not left out.
         ("opencode", ("invalid", 3000), False, None),
         ("codex", (0, None), False, None),  # Only OpenCode leaves out a cache count of zero.
@@ -1557,8 +1560,9 @@ def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
             del metrics["total_cached_tokens"]
         if count == "no prompt count":
             del metrics["total_prompt_tokens"]
-        if count == "cache used":
-            trajectory["steps"][-1]["metrics"] = {"prompt_tokens": 4000, "cached_tokens": 500}
+        per_call = {"cache used": 500, "cache used as text": "500", "negative cache use": -5}
+        if count in per_call:
+            trajectory["steps"][-1]["metrics"] = {"prompt_tokens": 4000, "cached_tokens": per_call[count]}
         for step in trajectory["steps"][:index] if resumed else ():
             step["is_copied_context"] = True
         if head_count is not False:  # The step starts in a head file that continues in trajectory.cont-1.json.
@@ -1578,7 +1582,9 @@ def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
         steps.append((f"step-{index}", trajectory))
     _write_multistep_trial(tmp_path, tuple(steps), resume_trajectory=resumed)
     for step_name, continuation in continuations:
-        (tmp_path / "steps" / step_name / "agent" / "trajectory.cont-1.json").write_text(json.dumps(continuation))
+        (tmp_path / "steps" / step_name / "agent" / "trajectory.cont-1.json").write_text(
+            json.dumps(continuation), encoding="utf-8"
+        )
 
     merged = _merged_step_trajectory(tmp_path)
 

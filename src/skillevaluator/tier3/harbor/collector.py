@@ -2485,12 +2485,17 @@ def _read_referenced_trajectory(
         data = json.loads(raw)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise _TrajectoryMergeError("invalid trajectory JSON") from exc
-    if (
-        isinstance(data, dict)
-        and isinstance(data.get("final_metrics"), dict)
-        and "total_cached_tokens" in data["final_metrics"]
-    ):
-        state.cache_count_files.add(cache_key)
+    if isinstance(data, dict):
+        final_metrics, steps = data.get("final_metrics"), data.get("steps")
+        # Harbor's OpenCode writes a per-call cached_tokens only above 0, so even an invalid one shows a count.
+        if (isinstance(final_metrics, dict) and "total_cached_tokens" in final_metrics) or (
+            isinstance(steps, list)
+            and any(
+                isinstance(step, dict) and isinstance(step.get("metrics"), dict) and "cached_tokens" in step["metrics"]
+                for step in steps
+            )
+        ):
+            state.cache_count_files.add(cache_key)
     validated = _validated_trajectory_dict(data)
     state.raw_cache[cache_key] = validated
     return copy.deepcopy(validated), key

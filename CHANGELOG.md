@@ -212,6 +212,11 @@ All notable changes to SkillEvaluator are documented in this file.
   allow rules before checking dangerous interpreter and wrapper prefixes, so
   rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
   longer bypass broad-permission risk detection.
+- The Pass@k sentence in Tier 3 reports and terminal summaries now states the
+  rule for a passing attempt: it passes at the Overall threshold when no
+  required goal or security check fails. It previously named only the Overall
+  threshold, so attempts above it that missed their goal looked miscounted.
+
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

@@ -79,7 +79,18 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     version_args = ["version"] if tool.command == "gitleaks" else ["--version"]
     result = tool.run(version_args, timeout=timeout, log_command=False, **_probe_run_options(tool.command))
     if result.error_message:
-        return (label, "fail", result.error_message)
+        detail = result.error_message
+        if result.managed_install_failed:
+            from skillevaluator.utils.scanner_install import is_rejected_scanner_download
+
+            if is_rejected_scanner_download(detail):
+                # A manual install does not check what it fetches against the pin.
+                detail = (
+                    f"{detail}. No manual install is suggested for a download that fails this check. Try again later"
+                )
+            else:
+                detail = f"{detail}. {tool.get_install_hint()}"
+        return (label, "fail", detail)
     location = tool.path
     if tool.resolution_source.startswith("override:"):
         location += f" (from {tool.override_env})"
@@ -300,7 +311,7 @@ def print_readiness_table(rows: Sequence[Row], *, title: str, output: Console | 
     table = Table(title=title, box=SIMPLE, show_edge=False)
     table.add_column("Check", style="bold")
     table.add_column("Status")
-    table.add_column("Details")
+    table.add_column("Details", overflow="fold")
     status_styles = {"pass": "green", "warn": "yellow", "fail": "red"}
     for name, status, detail in rows:
         style = status_styles[status]

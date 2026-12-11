@@ -223,6 +223,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `doctor --tier 1`, `health-check --tier 1` and `validate` report the
+  provisioning error and a manual install command when SkillEvaluator cannot
+  download or save pinned SkillSpector or Gitleaks. The SkillSpector command
+  accepts Python 3.12 or 3.13. Checksum and size rejections report the reason without
+  suggesting manual installation. Interrupted and invalid HTTP replies are
+  reported as failed downloads.
 - Tier 3 Harbor progress reports each agent's start and result in the order
   they happened. It no longer reports the next agent as running before the
   previous agent's result when the agents run one at a time
@@ -725,6 +731,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Documentation
 
+- The scanner readiness guide explains first-run provisioning of missing
+  scanners. The Tier 1 reference explains why SkillSpector runs in a separate
+  environment outside the SkillEvaluator package's dependencies.
 - The CI guide says how to require that a tier ran: `validate --tiers 1,2`
   without an embedding provider exits `0` with Tier 2 skipped, even with
   `--block-on-dedup`, and that a check of the saved reports cannot show that

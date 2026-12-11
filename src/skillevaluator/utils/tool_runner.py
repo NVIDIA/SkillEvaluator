@@ -28,6 +28,7 @@ from skillevaluator.models.result import Severity
 from skillevaluator.models.skill import SEMVER_RE
 from skillevaluator.utils.scanner_install import (
     GITLEAKS_VERSION,
+    SKILLSPECTOR_PYTHON,
     SKILLSPECTOR_UV_ENV,
     SKILLSPECTOR_VERSION,
     SKILLSPECTOR_WHEEL_URL,
@@ -123,6 +124,7 @@ class ToolResult:
     stderr: str
     exit_code: int
     error_message: str | None = None
+    managed_install_failed: bool = False
 
 
 def _captured_text(value: str | bytes | None) -> str:
@@ -333,9 +335,16 @@ class ExternalTool:
             'uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
         )
         gitleaks_go = "go install github.com/zricethezav/gitleaks/v8@latest"
+        skillspector_hint = f'Install with: uv tool install --python "{SKILLSPECTOR_PYTHON}" {SKILLSPECTOR_WHEEL_URL}'
         if sys.platform == "win32":
             gitleaks_hint = f"Install with: winget install Gitleaks.Gitleaks or {gitleaks_go}"
             semgrep_hint = "Optional; install separately with: uv tool install semgrep"
+            # PowerShell can invoke a batch shim, so pass the range through the environment.
+            skillspector_hint = (
+                "Install in PowerShell with: & { $previousUvPython = $env:UV_PYTHON; "
+                f"try {{ $env:UV_PYTHON = '{SKILLSPECTOR_PYTHON}'; uv tool install {SKILLSPECTOR_WHEEL_URL} }} "
+                "finally { $env:UV_PYTHON = $previousUvPython } }"
+            )
         elif sys.platform == "darwin":
             gitleaks_hint = f"Install with: brew install gitleaks or {gitleaks_go}"
             semgrep_hint = "Optional; install separately with: brew install semgrep or uv tool install semgrep"
@@ -350,7 +359,7 @@ class ExternalTool:
             "safety": "Optional secondary scanner; install separately with: uv tool install safety",
             "bandit": bundled_scanner_hint,
             "semgrep": semgrep_hint,
-            "skillspector": f"Install with: uv tool install {SKILLSPECTOR_WHEEL_URL}",
+            "skillspector": skillspector_hint,
             "skillevaluator": (
                 'Install with: uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
             ),
@@ -427,7 +436,9 @@ class ExternalTool:
 
         launch_args = self._launch_args()
         if self._ensure is not None and self._path == self._ensure[0] and (error := self._ensure[1]()):
-            return ToolResult(success=False, stdout="", stderr="", exit_code=-1, error_message=error)
+            return ToolResult(
+                success=False, stdout="", stderr="", exit_code=-1, error_message=error, managed_install_failed=True
+            )
 
         executable = self._path
         if cwd is not None and not Path(executable).is_absolute():

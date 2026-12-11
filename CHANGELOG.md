@@ -6,6 +6,24 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
+  script-lint checks when skill files change. It polls mtimes and sizes (no
+  extra dependency), skips the same excluded directories as the pre-commit
+  hook, and checks only the skill folders that changed. It also prunes
+  `site-packages` folders and virtualenvs (folders holding `pyvenv.cfg`). It
+  does not follow a symlink, junction, or reparse point inside a skill, but
+  adding, removing, or retargeting one reruns that skill. `--interval` (default 0.5 seconds, up to 3600) debounces a burst of saves
+  into one run, separately for each skill, so a skill that keeps changing does
+  not hold back a settled edit in another. A skill that loses its `SKILL.md`
+  or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.
+  A missing path, or a file outside every skill, is a usage error (exit 2).
+- `draft-hook-waivers REPORT.json --output DRAFT.yaml` creates an unapproved
+  waiver draft from the packaged plugin's JSON security report. It preserves
+  the artifact, manifest, and payload hashes, leaves review fields blank,
+  and rejects incomplete hook coverage or an existing output file. The command
+  reads larger reports within limits specific to report parsing.
+  [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
+
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
@@ -81,6 +99,15 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
+
+- `create-eval-dataset` and the autopilot starter case say when LLM generation
+  cuts `SKILL.md`: one line names the characters used and the total, and the
+  dataset's `generation` record keeps both as `skill_md_truncated`. The prompt
+  still carries the first 4,000 characters by default.
+  `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` sets another limit, and a value that is
+  not a whole number from 1 to 1000000 stops LLM generation with an error.
+  Template generation is unchanged.
+  See [SKILL.md prompt budget](docs/eval-datasets.mdx#skillmd-prompt-budget).
 
 - `report-diff BASE NEW` compares two JSON reports and lists findings a change
   introduced, findings it fixed, unchanged findings whose severity rose
@@ -170,11 +197,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- Tier 3 Harbor progress no longer reports the next agent as running before
-  the previous agent's result, as it could when the agents run one at a time
-  (`max_agents: 1`). Each agent's result now comes before the agents started
-  after it, and agents that finish together are reported in the order they
-  were given.
+- Tier 3 Harbor progress reports each agent's start and result in the order
+  they happened. It no longer reports the next agent as running before the
+  previous agent's result when the agents run one at a time
+  (`max_agents: 1`), or an agent's result before the start of another agent
+  that was already running alongside it.
+- Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
+  allow rules before checking dangerous interpreter and wrapper prefixes, so
+  rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
+  longer bypass broad-permission risk detection.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

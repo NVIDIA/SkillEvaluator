@@ -7171,8 +7171,8 @@ def _run_harbor_eval_impl(
             )
         )
     errors: list[str] = []
-    # Each worker queues its agent's start, then its finish, so the queue keeps the order they happened in.
-    agent_steps: SimpleQueue[tuple[str, bool]] = SimpleQueue()
+    # Workers queue each start, then its finish, keyed by submission index: the queue keeps the order they happened in.
+    agent_steps: SimpleQueue[tuple[int, str, bool]] = SimpleQueue()
     # Ctrl+C reaches only this thread; workers observe it through this object.
     cancellation = _HarborRunCancellation()
 
@@ -7217,12 +7217,12 @@ def _run_harbor_eval_impl(
     unexpected_worker_error: Exception | None = None
     running_detail = "baseline only" if skip_with_skill else "with-skill" if skip_baseline else "with-skill + baseline"
 
-    def _execute_and_queue_steps(agent: str) -> list[str]:
-        agent_steps.put((agent, False))
+    def _execute_queued(index: int, agent: str) -> list[str]:
+        agent_steps.put((index, agent, False))
         try:
             return _execute_agent(agent)
         finally:
-            agent_steps.put((agent, True))
+            agent_steps.put((index, agent, True))
 
     futures: dict[Future[list[str]], str] = {}
 
@@ -7255,17 +7255,17 @@ def _run_harbor_eval_impl(
 
     with ThreadPoolExecutor(max_workers=min(max_agents, len(agents))) as executor:
         try:
-            futures = {executor.submit(_execute_and_queue_steps, agent): agent for agent in agents}
-            future_by_agent = {agent: future for future, agent in futures.items()}
+            futures = {executor.submit(_execute_queued, index, agent): agent for index, agent in enumerate(agents)}
+            submitted = list(futures)
             pending = set(futures)
             while pending:
                 wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                for agent, finished in [agent_steps.get() for _ in range(agent_steps.qsize())]:
+                for index, agent, finished in [agent_steps.get() for _ in range(agent_steps.qsize())]:
                     if not finished:
                         active_agents.add(agent)
                         reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=running_detail))
                         continue
-                    future = future_by_agent[agent]
+                    future = submitted[index]
                     pending.discard(future)
                     active_agents.discard(agent)
                     try:

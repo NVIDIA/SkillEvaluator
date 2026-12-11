@@ -60,7 +60,7 @@ def _run_engine(
         tasks = []
         for case_id in CASES:
             task = target / case_id
-            (task / "tests").mkdir(parents=True)
+            (task / "tests").mkdir(parents=True, exist_ok=True)
             (task / "tests" / "entry.json").write_text(json.dumps({"id": case_id}), encoding="utf-8")
             tasks.append(task)
         return tasks
@@ -161,6 +161,20 @@ def test_parallel_agents_report_each_start_before_either_result(
     steps = [(stage, state) for stage, state, _detail in captured["progress"] if stage.startswith("agent:")]
     assert sorted(steps[:2]) == [("agent:codex", "running"), ("agent:opencode", "running")]
     assert sorted(steps[2:]) == [("agent:codex", "complete"), ("agent:opencode", "complete")]
+
+
+def test_repeated_agent_name_finishes_both_submissions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    outcome: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    # A regression keeps polling a finished submission forever; the daemon thread and bounded join keep it from hanging.
+    run = threading.Thread(target=lambda: outcome.append(_run_engine(monkeypatch, tmp_path, agents=["codex", "codex"])))
+    run.daemon = True
+    run.start()
+    run.join(30)
+
+    assert outcome, "the runner did not return after both submissions finished"
+    _result, captured = outcome[0]
+    assert len(captured["pairs"]) == 2
+    assert [(stage, state) for stage, state, _detail in captured["progress"]].count(("agent:codex", "complete")) == 2
 
 
 def test_unset_max_cases_runs_every_staged_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

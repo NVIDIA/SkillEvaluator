@@ -1310,9 +1310,23 @@ Use `--hook-waivers FILE` to record approval of eligible command hooks in a spec
 
   ### Record the approval
 
+  In source checkouts with the unreleased `draft-hook-waivers` command, use the
+  JSON report from the whole-package scan above to generate a draft. Substitute
+  your report path for `REPORT.json`.
+
+  ```bash title="Draft a waiver from the packaged plugin's JSON report"
+  skillevaluator draft-hook-waivers REPORT.json --output ./trusted/hook-waivers.draft.yaml
+  ```
+
+  The draft carries over `artifact_sha256`, `manifest_sha256`, and all payload
+  paths and hashes. The command requires confirmed coverage evidence for the
+  hooks under review and writes only to a new output file. It leaves
+  `owner`, `reason`, `created`, and `expires` blank. Review the hooks and package,
+  fill in those fields, and save the approved YAML to the trusted location.
+
   SkillEvaluator reads a waiver file only when the operator supplies `--hook-waivers FILE`. Pass a direct filesystem path to the UTF-8 YAML file. A plugin author who can change the CI command or its waiver file can approve their own hooks. For independent approval, use a protected CI workflow and load the waiver file from a separate policy repository with its own reviewers.
 
-  Replace the example digests with the values from the unwaived scan for the exact package you reviewed.
+  To write the file by hand, replace the example digests with the values from the unwaived scan for the exact package you reviewed.
 
   ```yaml title="trusted/hook-waivers.yaml"
   version: 1

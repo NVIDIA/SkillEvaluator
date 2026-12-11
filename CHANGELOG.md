@@ -722,6 +722,12 @@ All notable changes to SkillEvaluator are documented in this file.
   it. Each Bandit finding records Bandit's confidence as `bandit_confidence`
   in its metadata, and a MEDIUM finding with MEDIUM or HIGH confidence also
   records `fail_on_medium: true`.
+- `create-eval-dataset` and autopilot no longer write an LLM-generated case ID
+  that `tier3 validate` and Tier 3 runs reject: a repeated ID, IDs that differ
+  only in case such as `demo-001` and `DEMO-001`, an ID ending in `.`, or a
+  Windows device name such as `con`. Such a reply now counts as invalid, like
+  any other malformed generation, and the command falls back to template cases
+  with a warning.
 
 ### Documentation
 

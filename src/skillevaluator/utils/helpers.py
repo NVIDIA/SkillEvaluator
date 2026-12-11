@@ -249,8 +249,8 @@ def _ssh_to_https(remote_url: str) -> str | None:
     if match:
         return f"https://{match.group(1)}{match.group(2)}"
 
-    # git@host:path
-    match = re.match(r"[^@]+@([^:]+):(.+)", url)
+    # git@host:path; a slash before the "@" means a URL such as https://user@host:port/path
+    match = re.match(r"[^@/]+@([^:/]+):(.+)", url)
     if match:
         return f"https://{match.group(1)}/{match.group(2)}"
 

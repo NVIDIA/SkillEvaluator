@@ -133,6 +133,11 @@ class TestSshToHttps:
                 "https://oauth2:some-token-value@github.com/org/project",
                 "https://github.com/org/project",
             ),
+            # HTTPS with credentials and a port keeps the port
+            (
+                "https://gitlab-ci-token:example-token@gitlab.example.com:8443/group/repo.git",
+                "https://gitlab.example.com:8443/group/repo",
+            ),
             # Plain HTTPS without credentials (unchanged)
             (
                 "https://github.com/example/project.git",

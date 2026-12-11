@@ -660,6 +660,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- The repository link for a report target keeps the port of an HTTPS `origin`
+  that carries credentials, such as
+  `https://user:token@gitlab.example.com:8443/group/repo.git`. It read the URL
+  as an SSH `user@host:path` remote and linked to
+  `https://gitlab.example.com/8443/group/repo`.
 - A policy overlay that lowers one Bandit finding, such as
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that

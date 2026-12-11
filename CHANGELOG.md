@@ -243,15 +243,19 @@ All notable changes to SkillEvaluator are documented in this file.
   required goal or security check fails. It previously named only the Overall
   threshold, so attempts above it that missed their goal looked miscounted.
 
-- `tier3 evaluate PATH` now checks an existing eval dataset before it generates
-  any task, as `skillevaluator tier3 PATH` does, and stops with the error
-  instead of running it. A case with a blank `prompt`, different `prompt` and
-  `question` text, or `assertions` that are not a list was run before. So was
-  a case with no `expected_output`, which `tier3 PATH` and `tier3 validate`
-  also refuse. A blank `expected_output`, as trace-grounded generation leaves
-  for review, still runs with goal accuracy unavailable, as `tier3 validate`
-  allows. When `evals/config.yml` selects a native `evals/harbor/` task, the
-  native task is checked and an unused dataset beside it is left alone.
+- `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
+  tier3 PATH` before it generates any task, and stops with the error instead
+  of running the dataset. It checks the private snapshot the run builds its
+  tasks from, so the source the run selects is the one checked: the dataset,
+  including `evals/dataset.json` and `evals/dataset.jsonl`, or a native
+  `evals/harbor/` task, whose unused dataset is left alone. These cases ran
+  before and now stop the command: a blank `prompt`, different `prompt` and
+  `question` text, `assertions` that are not a list, an `expected_skill` that
+  is not a skill name, no `expected_output`, and an `expected_output` that
+  differs from `ground_truth`. `tier3 validate` passes some of these, so a
+  passing `tier3 validate` no longer means the run starts. An `expected_output`
+  that is a string, a number, a boolean or `null` still runs, as `tier3
+  validate` allows; a blank or `null` one leaves goal accuracy unavailable.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding

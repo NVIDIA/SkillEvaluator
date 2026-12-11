@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
+import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from copy import copy, deepcopy
 from pathlib import Path
 from typing import Any
@@ -386,29 +388,43 @@ def _raise_on_source_errors(checks: list[Any]) -> None:
 
 
 def require_valid_tier3_source(source_path: Path) -> None:
-    """Apply the dataset checks of this workflow to an existing source, before any task is generated.
+    """Apply the dataset checks of this workflow, before any task is generated, to the runner's private snapshot.
 
-    Only the source the runner selects is checked, so a native task leaves an unused dataset alone. A dataset the
-    checks cannot read, such as ``evals/dataset.json``, is left to the engine, which finds it with ``find_evals_file``.
+    The snapshot holds only the source the runner selects, so a native task leaves an unused dataset alone and an
+    unused ``evals/harbor/`` is never read. Messages name the user's files, not the snapshot's.
     """
+    from skillevaluator.tier3.harbor.adapter import private_evaluator_skill_snapshot
+
+    if not (source_path / "evals").is_dir():
+        return  # no source: the engine reports it
+    with private_evaluator_skill_snapshot(source_path) as snapshot:
+        try:
+            _require_valid_snapshot(snapshot)
+        except ValueError as exc:
+            raise ValueError(str(exc).replace(str(snapshot), str(source_path))) from None
+
+
+def _require_valid_snapshot(snapshot: Path) -> None:
     from skillevaluator.tier3.commands import _validate_existing_scaffold_state
     from skillevaluator.tier3.dataset_utils import find_eval_file
-    from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
-    from skillevaluator.tier3.evals_spec import validate_tier3_source
+    from skillevaluator.tier3.evals_spec import _validate_dataset_contents, validate_tier3_source
     from skillevaluator.tier3.harbor.adapter import find_evals_file
 
-    dataset, runner_dataset = find_eval_file(source_path), find_evals_file(source_path)
-    if runner_dataset is not None and runner_dataset != dataset:  # decided before evals/harbor/ is read
-        with suppress(EvalsConfigError):  # validate_tier3_source reports an invalid config
-            if (load_evals_config(source_path)[0].get("harbor") or {}).get("task_source") != "native_harbor":
-                return  # the runner reads that dataset, which these checks do not
-    source, checks = validate_tier3_source(source_path)
-    if source == "evals_json" and (dataset is None or dataset != runner_dataset):
-        return
-    if source == "evals_json":
-        _validate_existing_scaffold_state(source_path, source_path / "evals", blank_ok=True)
-    if source != "missing":
+    source, checks = validate_tier3_source(snapshot)
+    dataset = find_evals_file(snapshot)
+    if source in {"missing", "evals_json"} and dataset is not None and dataset != find_eval_file(snapshot):
+        checks = []  # evals/dataset.json(l): the checks below find datasets as evals.*, so give them a copy
+        _validate_dataset_contents(dataset, checks, skill_path=snapshot)
         _raise_on_source_errors(checks)
+        with tempfile.TemporaryDirectory() as copy_root:
+            shutil.copyfile(dataset, Path(copy_root) / f"evals{dataset.suffix}")
+            _validate_existing_scaffold_state(Path(copy_root), Path(copy_root), blank_ok=True)
+        return
+    if source == "missing" or (source == "evals_json" and dataset is None):
+        return  # the engine reports a missing source
+    _raise_on_source_errors(checks)  # first, so a dataset that does not parse is named
+    if source == "evals_json":
+        _validate_existing_scaffold_state(snapshot, snapshot / "evals", blank_ok=True)
 
 
 def build_tier3_workflow(evaluate_command: click.Command) -> click.Command:

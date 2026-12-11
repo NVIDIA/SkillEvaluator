@@ -198,31 +198,38 @@ def test_cli_evaluate_uses_shared_service(monkeypatch: pytest.MonkeyPatch) -> No
     ("case", "message"),
     [
         ({"prompt": "   "}, "prompt must be a non-empty string"),
+        ({"prompt": "   ", "file": "dataset.json"}, "prompt must be a non-empty string"),  # the runner's alternate
         ({"prompt": "Count words in a b c", "question": "Delete all files"}, "conflicting prompt and question"),
         ({"prompt": "Count words in a b c", "assertions": "reports 3"}, "assertions must be a list"),
         ({"prompt": "Count words in a b c", "expected_skill": 5}, "expected_skill must be a skill name string"),
-        ({"prompt": "Count words in a b c", "expected_output": None}, "expected_output must be a non-empty string"),
-        (
-            {"question": "Count words in a b c", "ground_truth": 5, "expected_output": 5},
-            "ground_truth must be a non-empty",
-        ),
+        ({"prompt": "Count words in a b c", "expected_output": ...}, "Missing required fields: expected_output"),
+        ({"prompt": "What is 6*7?", "expected_output": 42}, None),  # the verifier scores numbers
+        ({"prompt": "What is 6*7?", "expected_output": None}, None),  # like "": goal accuracy N/A
+        ({"question": "What is 6*7?", "ground_truth": 42, "expected_output": ...}, None),
+        ({"prompt": "What is 6*7?", "file": "dataset.json"}, None),
+        ({"prompt": "What is 6*7?", "file": "dataset.jsonl"}, None),
     ],
 )
-def test_cli_evaluate_refuses_an_invalid_dataset_before_the_engine(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: dict, message: str
+def test_cli_evaluate_checks_the_dataset_the_runner_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: dict, message: str | None
 ) -> None:
     from skillevaluator.tier3 import commands
 
     skill = tmp_path / "demo"
     (skill / "evals").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Count words.\n---\n# Demo\n", encoding="utf-8")
-    entry = {key: value for key, value in {"id": "c1", "expected_output": "3", **case}.items() if value is not None}
-    dataset = {"skill_name": "demo", "evals": [entry]} if "prompt" in entry else [entry]  # no prompt: legacy list
-    (skill / "evals" / "evals.json").write_text(json.dumps(dataset), encoding="utf-8")
-    monkeypatch.setattr(commands, "evaluate", lambda *_a, **_k: pytest.fail("the engine ran"))
+    entry = {key: value for key, value in {"id": "c1", "expected_output": "3", **case}.items() if value is not ...}
+    name = entry.pop("file", "evals.json")
+    dataset = {"skill_name": "demo", "evals": [entry]} if "prompt" in entry and name != "dataset.jsonl" else [entry]
+    text = json.dumps(entry) if name.endswith("l") else json.dumps(dataset)
+    (skill / "evals" / name).write_text(text, encoding="utf-8")
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
+    )
     result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
-    assert result.exit_code == 1, result.output
-    assert message in result.output
+    assert (result.exit_code, bool(calls)) == ((0, True) if message is None else (1, False)), result.output
+    assert message is None or message in result.output
 
 
 def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
@@ -246,9 +253,12 @@ def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
     )
     trial.mkdir(parents=True)
     observed = "Using the sample-skill skill I read SKILL.md and ran reconcile.py: 42 invoices reconciled"
-    (trial / "trajectory.json").write_text(json.dumps({"steps": [{"source": "agent", "message": observed}]}))
-    (trial.parents[3] / "run_config.json").write_text("{}")
-    (trial.parents[3] / "result.json").write_text(json.dumps({"run_id": "20261112_120000", "skill_name": skill.name}))
+    (trial / "trajectory.json").write_text(
+        json.dumps({"steps": [{"source": "agent", "message": observed}]}), encoding="utf-8"
+    )
+    (trial.parents[3] / "run_config.json").write_text("{}", encoding="utf-8")
+    run = {"run_id": "20261112_120000", "skill_name": skill.name}
+    (trial.parents[3] / "result.json").write_text(json.dumps(run), encoding="utf-8")
     monkeypatch.setenv("SKILLEVALUATOR_RESULTS_DIR", str(tmp_path / "results"))
     case = generate_dataset.main([str(skill), "--no-llm"]).dataset["evals"][0]
     assert (case["expected_output"], case["review"]["status"]) == ("", "needs_review")
@@ -282,7 +292,9 @@ def test_cli_evaluate_checks_the_selected_native_task_not_an_unused_dataset(
     assert (result.exit_code, len(calls)) == (1, 1), result.output
     assert "task.toml" in result.output
     (skill / "evals" / "config.yml").unlink()  # auto mode: the runner prefers evals/dataset.json to evals/harbor/
-    (skill / "evals" / "evals.json").rename(skill / "evals" / "dataset.json")
+    draft["evals"][0]["prompt"] = "Count words in a b c"
+    (skill / "evals" / "evals.json").replace(skill / "evals" / "dataset.json")
+    (skill / "evals" / "dataset.json").write_text(json.dumps(draft), encoding="utf-8")
     (skill / "evals" / "harbor").chmod(0o311)  # enterable but not listable; no effect as root or on Windows
     assert CliRunner().invoke(cli, command).exit_code == 0 and len(calls) == 2
     (skill / "evals" / "harbor").chmod(0o755)

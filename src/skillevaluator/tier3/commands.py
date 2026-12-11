@@ -138,6 +138,7 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, bl
         raise ValueError("multiple eval datasets found: " + ", ".join(str(path) for path in datasets))
     if datasets:
         entries, dataset_format = load_dataset_entries_with_format(datasets[0])
+        references = (str, int, float, bool, type(None)) if blank_ok else str  # any reference the verifier reads
         if not entries:
             raise ValueError(f"eval dataset is empty: {datasets[0]}")
         validate_case_ids(entry.get("id") for entry in entries)
@@ -145,7 +146,8 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, bl
             required_text = ("prompt", "expected_output") if dataset_format == "agentskills" else ("question",)
             for field_name in required_text:
                 value = entry.get(field_name)
-                if not isinstance(value, str) or not (value.strip() or (blank_ok and field_name == "expected_output")):
+                reference_ok = blank_ok and field_name == "expected_output" and isinstance(value, references)
+                if not (isinstance(value, str) and value.strip()) and not (reference_ok and field_name in entry):
                     raise ValueError(f"invalid eval dataset entry {index}: {field_name} must be a non-empty string")
             if dataset_format == "agentskills":
                 for authored_name, runtime_name in (
@@ -167,8 +169,7 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, bl
             if not isinstance(question, str) or not question.strip():
                 raise ValueError(f"invalid eval dataset entry {index}: question must be a non-empty string")
             ground_truth = entry.get("ground_truth")
-            # an agentskills ground_truth must equal expected_output (conflict check), whose blankness was checked above
-            if ground_truth is not None and not isinstance(ground_truth, str):
+            if ground_truth is not None and not isinstance(ground_truth, references):
                 raise ValueError(f"invalid eval dataset entry {index}: ground_truth must be a non-empty string")
             expected_behavior = entry.get("expected_behavior")
             if expected_behavior is not None and (

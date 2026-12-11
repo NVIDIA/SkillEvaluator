@@ -197,6 +197,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Scan TypeScript (`.ts`) files during Tier 1 invisible-Unicode detection even
+  when the host MIME database maps `.ts` to `video/mp2t` or
+  `video/vnd.dlna.mpeg-tts`, while still skipping binary files containing NUL
+  bytes and 188-byte MPEG-TS transport streams.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its
   five lines leave out, split into gate failures and findings, such as
   `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still

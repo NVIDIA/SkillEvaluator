@@ -507,22 +507,38 @@ class UnicodeSmuggleValidator(ValidatorBase):
         return stripped
 
     @staticmethod
+    def _is_mpeg_ts_stream(chunk: bytes) -> bool:
+        """Detect 188-byte MPEG-TS packet streams (sync byte 0x47) without NUL bytes."""
+        packet_count = len(chunk) // 188
+        if packet_count < 2 or not all(chunk[offset] == 0x47 for offset in range(0, packet_count * 188, 188)):
+            return False
+        try:
+            chunk.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return exc.start < len(chunk) - 3
+        return False
+
+    @staticmethod
     def _is_binary(file_path: Path) -> bool:
         """Check if a file is likely binary using MIME type and null-byte detection."""
-        mime_type, _ = mimetypes.guess_type(str(file_path))
-        if (
-            mime_type
-            and not mime_type.startswith("text/")
-            and mime_type not in _TEXTUAL_MIME_TYPES
-            and not mime_type.endswith("+json")
-            and not mime_type.endswith("+xml")
-        ):
-            return True
+        # Known text extensions (e.g. .ts -> video/mp2t) rely on content checks.
+        if file_path.suffix.lower() not in UNICODE_SCAN_EXTENSIONS:
+            mime_type, _ = mimetypes.guess_type(str(file_path))
+            if (
+                mime_type
+                and not mime_type.startswith("text/")
+                and mime_type not in _TEXTUAL_MIME_TYPES
+                and not mime_type.endswith("+json")
+                and not mime_type.endswith("+xml")
+            ):
+                return True
 
         try:
             with file_path.open("rb") as f:
                 chunk = f.read(BINARY_CHECK_CHUNK_SIZE)
                 if b"\x00" in chunk:
+                    return True
+                if file_path.suffix.lower() == ".ts" and UnicodeSmuggleValidator._is_mpeg_ts_stream(chunk):
                     return True
         except OSError:
             return True

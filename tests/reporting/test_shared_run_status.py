@@ -140,9 +140,10 @@ _REFERENCES = {"skillspector_reference_summary": {"affected_artifacts": 2, "refe
         "blocking-no-details",
     ],
 )
-def test_markdown_reports_a_result_stored_as_passed_by_its_status(
-    name, metadata, blocking, details, heading, failed, incomplete
+def test_markdown_and_terminal_reports_show_a_result_stored_as_passed_by_its_status(
+    name, metadata, blocking, details, heading, failed, incomplete, monkeypatch
 ):
+    from skillevaluator.reporting.cli import CLIReporter
     from skillevaluator.reporting.html import HTMLReporter
     from skillevaluator.reporting.markdown import MarkdownReporter
 
@@ -180,6 +181,53 @@ def test_markdown_reports_a_result_stored_as_passed_by_its_status(
     referenced = any(line.startswith("- skillspector could not completely inspect 2 referenced") for line in lines)
     assert referenced is (metadata is _REFERENCES)
 
+    # The terminal report too: its table row and its result block carry no pass mark, and the block keeps
+    # the details without [OK] and the reference summary of a failed result.
+    monkeypatch.setenv("COLUMNS", "200")
+    terminal = [
+        line.rstrip() for line in re.sub(r"\x1b\[[0-9;]*m", "", CLIReporter().render_all([schema, result])).splitlines()
+    ]
+    (row,) = [line for line in terminal if line.startswith(f"│ {name} ")]
+    assert "checks passed" not in row and "│ OK " not in row
+    assert "[PASS] Validation passed" not in terminal and not any("[OK]" in line for line in terminal)
+    assert ("[FAIL] Validation failed" in terminal) is blocking
+    assert (f"  {name.lower()}: {name} complete" in terminal) is (blocking and details)
+    referenced = any(line.startswith("  skillspector could not completely inspect 2 referenced") for line in terminal)
+    assert referenced is (metadata is _REFERENCES)
+
+
+@pytest.mark.parametrize(("verdict", "mark"), [("pass", "✓ pass"), ("fail", "✗ fail"), ("incomplete", "! incomplete")])
+def test_compact_view_closes_the_tier3_block_by_the_run_status(tmp_path, monkeypatch, verdict, mark):
+    from click.testing import CliRunner
+
+    import skillevaluator.cli as cli_module
+
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: skill\ndescription: Use when testing.\n---\n# Skill\n", encoding="utf-8"
+    )
+    # A completed run is stored as passed whatever its verdict.
+    result = ValidationResult(validator_name="AGENT_EVAL")
+    result.metadata["agent_eval"] = {
+        "execution_status": "succeeded",
+        "verdict": verdict,
+        "summary": {"verdict": verdict},
+    }
+    result.add_success("agent_eval", f"Tier 3 evaluation complete: verdict {verdict.upper()}")
+    monkeypatch.setattr(cli_module, "run_validation", lambda _path, **_kwargs: [])
+    monkeypatch.setattr(cli_module, "_ensure_autopilot_dataset", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli_module, "_run_agent_eval_or_skip", lambda *_args, **_kwargs: result)
+    monkeypatch.setenv("COLUMNS", "120")
+
+    outcome = CliRunner().invoke(
+        cli_module.cli, ["validate", str(skill), "--tiers", "1,3", "--no-autopilot", "-o", str(tmp_path / "out")]
+    )
+
+    # Tier 3 is advisory, so the run passes; the Tier 1 block passes and the Tier 3 block shows the run's status.
+    assert outcome.exit_code == 0, outcome.output
+    assert re.findall(r"(✓ pass|✗ fail|! incomplete) · ", outcome.output) == ["✓ pass", mark]
+
 
 @pytest.mark.parametrize(
     ("verdict", "heading", "mark"),
@@ -190,7 +238,8 @@ def test_markdown_reports_a_result_stored_as_passed_by_its_status(
         ("pass", "### ✅ AGENT_EVAL", "[OK] "),
     ],
 )
-def test_markdown_marks_a_retained_tier3_message_by_its_status(verdict, heading, mark):
+def test_markdown_and_terminal_mark_a_retained_tier3_message_by_its_status(verdict, heading, mark):
+    from skillevaluator.reporting.cli import CLIReporter
     from skillevaluator.reporting.json_reporter import JSONReporter
     from skillevaluator.reporting.markdown import MarkdownReporter
     from skillevaluator.reporting.retained import retained_results
@@ -207,6 +256,15 @@ def test_markdown_marks_a_retained_tier3_message_by_its_status(verdict, heading,
     lines = MarkdownReporter().render_all([retained]).splitlines()
     assert heading in lines
     assert f"- {mark}agent_eval: Tier 3 evaluation complete: verdict {verdict.upper()}" in lines
+
+    # Where Tier 3 blocks, the terminal report prints the message of a failed or passed run, marked the same way.
+    retained.metadata["gating"] = {"tier": 3, "blocking": True}
+    terminal = [
+        line.rstrip() for line in re.sub(r"\x1b\[[0-9;]*m", "", CLIReporter().render_all([retained])).splitlines()
+    ]
+    message = f"agent_eval: Tier 3 evaluation complete: verdict {verdict.upper()}"
+    assert (f"  {mark}{message}" in terminal) is (verdict in ("fail", "pass"))
+    assert verdict == "pass" or not any(f"[OK] {message}" in line for line in terminal)
 
 
 @pytest.mark.parametrize("blocking", [False, True])

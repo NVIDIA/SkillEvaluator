@@ -3498,11 +3498,18 @@ def validate(
             tier3_result.metadata["skip_reason"] = report_skip_reason
             tier3_skip = sanitize_tier3_console_text(report_skip_reason)
         if tier3_ran:
+            from skillevaluator.reporting.run_status import Status, result_status
+
             bundle_detail_rows = (
                 [detail_row(label, text, fit="wrap") for label, text in bundle_rows(facts)] if plugin_scan else []
             )
+            # A completed run is stored as passed whatever its verdict, so the block follows its status.
+            tier3_status = result_status(tier3_result)
             view.tier_done(
-                tier3_index, failed=not tier3_ok, rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows]
+                tier3_index,
+                failed=not tier3_ok or tier3_status == Status.FAILED,
+                incomplete=tier3_ok and tier3_status == Status.INCOMPLETE,
+                rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows],
             )
         else:
             view.tier_skip(tier3_index, tier3_skip)

@@ -465,7 +465,7 @@ _SECTION_CUES = (
 )
 # A comment spans lines only when `<!--` starts a line and `-->` ends one; a line keeps its indent; comment-only lines go.
 _EVAL_COMMENT = re.compile(
-    r"(?m)^[^\S\n]*+<!--(?s:(?!<!--|-->).)*-->[^\S\n]*$|^([^\S\n]*+)(?:<!--(?:(?!<!--|-->).)*-->[^\S\n]*+)+"
+    r"(?m)^[^\S\n]*+<!--(?s:(?!<!--|-->).)*-->[^\S\n]*$\n?|^([^\S\n]*+)(?:<!--(?:(?!<!--|-->).)*-->[^\S\n]*+)+"
     r"|^[^\S\n]*+(?:[-*+]|\d+[.)])?(?:[^\S\n]*+<!--(?:(?!<!--|-->).)*-->)+[^\S\n]*$|<!--(?:(?!<!--|-->).)*-->"
 )
 _NOTES_HEADING = re.compile(

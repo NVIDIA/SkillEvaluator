@@ -489,8 +489,9 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         ("## Questions\n  What changed?\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
         ("## Questions\n    - Two\n\twords?\n", {"questions": ["Two words?"]}),
         (
-            "## Questions\n- <!-- add\n  one -->\n- What? <!-- a\n  b -->\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n- Counts.\n",
-            {"questions": ["What?"], "behaviors": ["Counts."]},
+            "## Questions\n- <!-- add\n  one -->\n- What? <!-- a\n  b -->\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n"
+            "- Counts\n  <!-- c -->\n  words.\n",
+            {"questions": ["What?"], "behaviors": ["Counts words."]},
         ),
         ("## Questions\n- A\n  <!--t--> b\n<!--n-->\xa0C\n  - D\n  <!--u--> E", {"questions": ["A b", "C", "D", "E"]}),
         (

@@ -91,9 +91,15 @@ class StaticPluginReport:
     _serialized: str
     _root: str
     _components: tuple[tuple[str, str, str], ...]
+    # The plugin's own quality score as the check recorded it; the JSON report's root ``plugin_quality``.
+    _quality: str | None = None
 
     def payload(self) -> dict[str, Any]:
         return json.loads(self._serialized)
+
+    def quality_score(self) -> dict[str, Any] | None:
+        """The report-only score of the plugin's own parts, when the projected results carried one."""
+        return json.loads(self._quality) if self._quality is not None else None
 
     def component_for(self, file_path: object, metadata: object = None) -> dict[str, str] | None:
         raw = _path(file_path)
@@ -274,6 +280,33 @@ def _count_rows(value: object) -> int | None:
     return len(value) if isinstance(value, (list, tuple)) else None
 
 
+def _quality_score(metadata: dict) -> dict | None:
+    """One result's report-only plugin quality score, when it holds one with a usable number."""
+    score = metadata.get("plugin_quality")
+    return score if isinstance(score, dict) and _number(score.get("overall_score")) is not None else None
+
+
+def _recorded_quality(score: dict | None) -> str | None:
+    """The score as the JSON report records it; one that is not plain JSON within the output bound is left out."""
+    if score is None:
+        return None
+    try:
+        recorded = json.dumps(score, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return None
+    # Text of the plugin can hold a lone surrogate, which is not UTF-8; replace it as the reporters do.
+    encoded = recorded.encode("utf-8", errors="replace")
+    return encoded.decode("utf-8") if len(encoded) <= MAX_OUTPUT_BYTES else None
+
+
+def plugin_quality_score(results: list[ValidationResult]) -> dict | None:
+    """The report-only quality score of a plugin's own parts, for a view that builds no static projection."""
+    for result in results:
+        if (score := _quality_score(_mapping(result.metadata))) is not None:
+            return score
+    return None
+
+
 def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport | None:
     """Reduce private static results once, keeping unknown and incomplete facts explicit."""
     projection = _Projection()
@@ -281,6 +314,7 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
     sources = []
     endpoints = []
     conflicts = []
+    quality: dict | None = None
     blocked = False
     incomplete = len(results) > MAX_RESULTS
     known_keys = (
@@ -335,6 +369,8 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
         endpoint = _mapping(metadata.get("endpoint_resolution"))
         if endpoint:
             endpoints.append(endpoint)
+        if quality is None:
+            quality = _quality_score(metadata)
     projection.truncated |= len(results) > MAX_RESULTS
     if not merged:
         return None
@@ -367,6 +403,43 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
                 for row in manifests
             ],
             total=_count_rows(declarations),
+        )
+    if quality is not None:
+        dimensions = _mapping(quality.get("dimensions"))
+        issues = [
+            (dimension, issue)
+            for dimension, block in islice(dimensions.items(), 8)
+            for issue in projection.records(_mapping(block).get("issues"))
+        ]
+        scores = "; ".join(
+            f"{dimension} {projection.label(_number(_mapping(block).get('score')))}"
+            for dimension, block in islice(dimensions.items(), 8)
+        )
+        projection.section(
+            "quality_score",
+            "Plugin quality score (report-only)",
+            ("Dimension", "Rule", "Severity", "Points", "Detail"),
+            [
+                [
+                    dimension,
+                    issue.get("rule"),
+                    issue.get("severity"),
+                    _number(issue.get("deduction")),
+                    issue.get("message"),
+                ]
+                for dimension, issue in issues
+            ],
+            notes=[
+                f"Score {projection.label(_number(quality.get('overall_score')))}/100, grade "
+                f"{projection.label(quality.get('grade'))}; {scores}",
+                "Covers the plugin's own parts (manifest, commands, agents, hooks, README). Bundled skills keep "
+                "their own quality score. Report-only: it does not change whether the plugin passes.",
+                *(
+                    [f"Rules not applicable to this plugin: {projection.names(quality['not_applicable'])}"]
+                    if quality.get("not_applicable")
+                    else []
+                ),
+            ],
         )
     hook_block = _mapping(merged.get("hook_risk"))
     privilege_block = _mapping(merged.get("privileges"))
@@ -712,4 +785,4 @@ def project_plugin_static(results: list[ValidationResult]) -> StaticPluginReport
         section["omitted"] += 1
         payload["truncated"] = True
         serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    return StaticPluginReport(serialized, root, index)
+    return StaticPluginReport(serialized, root, index, _recorded_quality(quality))

@@ -24,6 +24,22 @@ All notable changes to SkillEvaluator are documented in this file.
   reads larger reports within limits specific to report parsing.
   [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
 
+- Tier 1 plugin validation reports a quality score for the plugin's own parts,
+  on the scale of the skill quality score: the same four categories and weights,
+  100 points per category, and A to F grades. Its 19 rules cover the manifest
+  and marketplace entry, command and agent descriptions, Claude Code hook
+  wiring (`${CLAUDE_PLUGIN_ROOT}` paths, timeouts, matchers, the `"hooks"`
+  wrapper), the README and the plugin's own always-on context cost, which
+  leaves out bundled skills and their hooks. The score runs with the
+  `quality` check and is report-only: it adds no finding and does not change
+  whether a plugin passes. Bundled skills keep their own scores. The JSON report
+  has a new `plugin_quality` object, the CLI, Markdown and HTML reports a
+  **Plugin quality score (report-only)** section, and the Tier 1 panel a
+  `plugin` row. `validate --plugin-quality-config FILE` overlays the packaged
+  `plugin-quality-default.yaml`; `points: 0` turns a rule off and an unknown key
+  is a usage error, as is the option on a target that is not a plugin. Skill
+  quality scores do not change.
+  See [Tier 1 reference](docs/tier1-reference.mdx#the-checks).
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.

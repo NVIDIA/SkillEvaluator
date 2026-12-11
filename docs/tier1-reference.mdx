@@ -137,6 +137,8 @@ auto-detection. The manifest schema and component inventory run with any
 `--checks` selection. `--skip schema` is rejected for plugins. Selected tree
 scans cover the package, and selected `quality`, `lint`, and `version` checks run
 on applicable bundled skills. Rules and workflows skip those three checks.
+The `quality` check also reports a separate, report-only
+[score for the plugin's own parts](#the-checks).
 Direct `tier1 PATH` and `tier1 validate PATH` take one skill folder.
 [Walk through plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
 
@@ -378,6 +380,7 @@ Each section is a bounded view, not a full listing. A section shows at most 64 r
 | Section | Shows |
 | --- | --- |
 | Plugin manifests | Each recognized manifest with its type, name and version, and the one Tier 1 selected |
+| Plugin quality score (report-only) | When the `quality` check runs: the [score of the plugin's own parts](#the-checks) with its grade and the score of each category, and a row per deduction with its rule, severity and points |
 | Component inventory and support, Component counts | The skills, rules, MCP servers, hooks, agents, commands, LSP servers, output styles, monitors and settings files, where each came from, whether it was statically checked, and how many findings it has |
 | Dependency state counts, Dependency resolution | The five states above, and a row per declared dependency with its reason |
 | MCP declarations and pinning, MCP pinning totals | Each server's kind, transport and whether its package or image is pinned (`yes`, `no` or `unknown`), and the pinned ratio |
@@ -1000,6 +1003,51 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     ```
   </Accordion>
 
+  <Accordion title="plugin quality — the plugin's own score (report-only)">
+    When the `quality` check runs on a plugin, `validate` also scores the plugin's own parts: the manifest and its marketplace entry, the descriptions of its commands and agents, its Claude Code hook wiring, and its README. The scale is the one the skill score uses: the same four categories and weights (35 / 25 / 25 / 15), each category starts at 100 and loses fixed points per rule, and the grade cut-offs are the same. The score is static: no LLM, no network access, and no API key. Security is not scored; it stays with the security, secrets and code-integrity checks.
+
+    **Report-only.** The score adds no finding and never changes whether the plugin passes or the exit code. The plugin grade and `meets_min_score` both use the displayed one-decimal score. `--min-score` is recorded as `min_score`, and the rules for something a client refuses or does not load are listed under `error_rules`, but neither fails the run. Bundled skills are not part of this score. Each keeps its own skill quality score and its `--min-score` gate, as before.
+
+    | Category | Rule | Points | Deducted when |
+    | --- | --- | --- | --- |
+    | Correctness | `manifest_invalid` (error) | 15 | The manifest cannot be read, its path spelling differs from the client path, or a field such as a component path uses a format the client rejects |
+    | Correctness | `component_path_missing` (error) | 15 | The manifest declares a component path that does not exist in the plugin |
+    | Correctness | `component_path_outside_root` | 15 | The manifest declares a component path that is absolute or leaves the plugin root |
+    | Correctness | `name_format` | 15 | The schema check reports a name the client accepts but advises against, such as a name that is not kebab-case |
+    | Correctness | `name_reserved` | 15 | The plugin name contains `anthropic` or `claude` as a whole word |
+    | Correctness | `author_missing` | 5 | Neither the manifest nor the plugin's Claude Code marketplace entry names an author |
+    | Correctness | `version_missing` | 5 | Neither the manifest nor the marketplace entry sets a version |
+    | Correctness | `hooks_file_unwrapped` (error) | 15 | A hooks file holds the event map without the top-level `"hooks"` key, so Claude Code does not load it |
+    | Correctness | `hook_without_plugin_root` | 10 | A hook command appears to look for code in the project directory. A directly rooted executable, or an interpreter whose first argument after an optional `--` is the rooted script, may take project-relative data arguments. The score checks scripts behind a rooted launcher when it can unwrap the launcher and recognizes the interpreter's options. |
+    | Discoverability | `description_short` | 20 | The plugin description is missing or shorter than 20 characters |
+    | Discoverability | `description_long` | 5 | The plugin description is longer than 200 characters |
+    | Discoverability | `description_vague` | 15 | The plugin description contains a vague word such as `various` or `things` |
+    | Discoverability | `description_person` | 15 | The plugin description uses first or second person, such as `you can` |
+    | Discoverability | `component_description_missing` | 10 each, at most 30 | A command or agent has no `description` in its frontmatter or its `commands` map entry |
+    | Discoverability | `readme_missing` | 10 | The plugin root has no README file |
+    | Reliability | `hook_timeout_missing` | 5 | A command hook sets no `timeout` |
+    | Reliability | `readme_limitations_missing` | 5 | The Markdown README has none of `## Limitations`, `## Known Limitations`, `## Troubleshooting`, `## Common Issues` or `## FAQ` |
+    | Efficiency | `context_cost_high` | 15 | The plugin's own always-on text exceeds an estimated 5,000 tokens. The estimate for this rule excludes bundled skills and their hooks, and a hooks file that Claude Code does not load |
+    | Efficiency | `hook_matcher_broad` | 10 | A `PreToolUse` or `PostToolUse` hook has no matcher (or `""`, `"*"`, `".*"`) and no `if` condition, so it runs on every tool call |
+
+    A rule deducts its points once, however many places it fires in; the message names up to three of them. The description comes from the manifest, or from the marketplace entry when the manifest has none. The hook rules read hooks files and inline manifest hooks of a Claude Code manifest (`.claude-plugin/plugin.json`). For a manifest of another client they are listed under `not_applicable` and deduct nothing, as is `author_missing` for an OpenClaw manifest, which has no author field. Hooks in the frontmatter of a skill or command are not scored. Claude Code does not load a hooks file without the `"hooks"` wrapper, so only `hooks_file_unwrapped` reads it: the other hook rules and the context estimate leave it out, also when `hooks_file_unwrapped` is turned off.
+
+    **Where to read it.** The Tier 1 panel shows a `plugin` row with the grade and score. The CLI, Markdown and HTML reports add a **Plugin quality score (report-only)** section to the static plugin evidence, with one row per deduction. The JSON report has a root `plugin_quality` object, next to the `quality_summary` list of the bundled skills' scores: `overall_score`, `grade`, `dimensions` (each with `score`, `weight` and `issues`, and each issue with its `rule`), `error_rules`, `not_applicable`, `gating` (`report_only`), `min_score`, `meets_min_score`, and `config` (the source, file name and digest of the rules). Leave the score out with `--skip quality` or a `--checks` list without `quality`.
+
+    **Config file.** Pass `--plugin-quality-config PATH` to `validate` to adjust the rules. The option is for plugin targets: for a skill, a folder of skills, rules or workflows, `validate` stops with a usage error (exit code 2) before it runs anything, since no skill check reads the file. The file has the format of the quality config file: one section per category, and under it the rules to change. Anything you leave out keeps its packaged value from `plugin-quality-default.yaml`, a list you set replaces the packaged list, and `points: 0` turns a rule off. Each rule takes `points`, `message` and `suggestion`. `name_reserved`, `description_vague` and `description_person` also take `terms`; `description_short` takes `min_chars`; `description_long` takes `max_chars`; `component_description_missing` takes `max_points`; `readme_limitations_missing` takes `headings`; `context_cost_high` takes `max_tokens`; and `hook_matcher_broad` takes `events`.
+
+    ```yaml title="plugin-quality.yaml"
+    discoverability:
+      readme_missing:
+        points: 0
+    efficiency:
+      context_cost_high:
+        max_tokens: 8000
+    ```
+
+    The file is checked before any validation runs, like `--quality-config`. An unknown section, rule or key, or a value of the wrong type, is a usage error with exit code 2 that names the file and the problem.
+  </Accordion>
+
   <Accordion title="rubric-eval — LLM-as-judge (requires a provider)">
     `rubric-eval` sends bounded skill documentation and selected supplementary content to your configured LLM provider. It scores nine criteria:
 
@@ -1376,7 +1424,7 @@ The option is also available on `security-scan`, `tier1 security-scan`, `tier1`,
 | --- | --- |
 | `0` | Success — every gate passed |
 | `1` | Validation failed — a check failed or required scanner evidence is incomplete |
-| `2` | Usage error — an unknown flag, a value outside an option's type or choices, a target path that does not exist, or an invalid `--quality-config` or `--pii-waivers` file |
+| `2` | Usage error — an unknown flag, a value outside an option's type or choices, a target path that does not exist, an invalid `--quality-config`, `--plugin-quality-config` or `--pii-waivers` file, or `--plugin-quality-config` on a target that is not a plugin |
 
 Tier 1 checks always gate the exit code inside `validate`. Tier 2 gates when it runs unless `--no-block-on-dedup` is set. Tier 3 is advisory unless `--block-on-agent-eval` is set. The `quality` check requires the composite score to reach `--min-score` (default `70`) as well as no HIGH or CRITICAL quality findings under the active policy. Severity overrides cannot waive the minimum. Reports record the effective gate membership for every tier so saved evidence and process status agree.
 

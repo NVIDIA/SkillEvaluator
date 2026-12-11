@@ -1205,7 +1205,7 @@ def _run_file_checks(target: Path, spec: EntrySpec, results: list[CheckResult]) 
         else:
             content = target.read_text(encoding="utf-8")
             lines = [ln.strip() for ln in content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-            if not lines or not lines[0].upper().startswith("FROM"):
+            if not next((ln for ln in lines if not re.match(r"(?i)ARG\s.*[^\\`]$", ln)), "").upper().startswith("FROM"):
                 results.append(
                     CheckResult(
                         spec.rel_path,

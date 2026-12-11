@@ -1453,8 +1453,8 @@ reasons. A recorded lift of zero remains a real zero. Older summaries expose
 whatever identity and score fields they recorded; missing facts stay unknown.
 
 Each agent has its own chronological segments. The P0 baseline comparison
-identity excludes skill revisions but includes model, dataset/cases,
-environment, judge/scorer, attempts, score policy, and evaluator version.
+identity excludes skill revisions but includes model, pinned reasoning
+effort, dataset/cases, environment, judge/scorer, attempts, score policy, and evaluator version.
 Configuration changes start a numbered segment, set `config_changed`, and
 list mismatch reasons; Markdown exports insert a break line. Known changes
 in unavailable rows also break the segment. `lift_change` compares only

@@ -233,6 +233,9 @@ def comparison_mismatches(current: dict[str, Any], source: dict[str, Any]) -> li
     current_config, source_config = current["config"], source["config"]
     for agent, model in current_config.get("agents", {}).items():
         old = source_config.get("agents", {}).get(agent)
+        if isinstance(old, dict) and isinstance(model, dict) and "reasoning_effort" not in old:
+            # Runs recorded before the pinned effort was stored still match on the rest of the entry.
+            model = {key: value for key, value in model.items() if key != "reasoning_effort"}
         if old != model:
             reasons.append(f"model changed for {agent}: {old} -> {model}")
     added = sorted(set(current.get("expected_case_ids", [])) - set(source.get("expected_case_ids", [])))

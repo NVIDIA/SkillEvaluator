@@ -207,12 +207,13 @@ using Harbor 0.27:
   that they are new enough for the model. `run_config.json` records a pinned
   effort as `reasoning_effort` in the agent's `agents` entry, next to its
   model; an agent without one runs at its CLI's default effort.
-- Baseline reuse compares the whole `agents` entry, so a run made before the
-  effort was recorded is not a baseline source for an agent with a pinned
-  effort. `--reuse-baseline latest` skips it and runs a fresh baseline;
-  `--reuse-baseline RUN` with that run's id fails before any agent starts and
-  reports the model as changed. Use `latest`, or run once without the option,
-  to store a new baseline.
+- Baseline reuse, `--compare-to` and `tier3 history` compare the pinned effort
+  with the model, so runs with different efforts do not match. A run recorded
+  before the effort was stored has no `reasoning_effort` and still matches on
+  the rest of the agent's entry.
+- With the `nv_build` provider in Docker, Kata or local mode, Codex and Claude
+  Code run through the NVIDIA Build compatibility bridge, which does not
+  forward the effort to the model. The recorded value is the CLI's setting.
 - Installed Codex adapters merge existing user and MCP configuration before the
   selected runtime provider and endpoint take precedence over conflicting route
   keys.

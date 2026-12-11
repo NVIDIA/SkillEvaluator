@@ -269,6 +269,17 @@ def test_version_compatibility_uses_shared_identity(evaluation, changed):
         )
 
 
+def test_compare_to_accepts_a_prior_run_recorded_before_the_effort(evaluation):
+    prior = evaluation()
+    identity = copy.deepcopy(prior["comparison_identity"])
+    identity["config"]["agents"]["opencode"]["reasoning_effort"] = "high"
+    root = Path(prior["run_dir"]).parent
+
+    selection = select_prior_version(root, prior["run_id"], identity, current_run_dir=root / "new")
+
+    assert selection["status"] == "available"
+
+
 def test_latest_rejects_incompatible_candidates(evaluation):
     prior = evaluation()
     identity = dict(prior["comparison_identity"])

@@ -4765,7 +4765,7 @@ def evaluate(
         engine_result = (
             service.evaluate_plugin(options, plugin_options=plugin_options, progress_reporter=progress_reporter)
             if plugin_options is not None
-            else service.evaluate(options, progress_reporter=progress_reporter)
+            else evaluate_with_snapshot_check(service.evaluate, options, progress_reporter=progress_reporter)
         )
         failure = service.failure_reason(engine_result)
         display_result = engine_result
@@ -5435,7 +5435,7 @@ from skillevaluator.tier3.interaction_commands import interact_command
 
 tier3.add_command(interact_command, "interact")
 
-from skillevaluator.tier3.workflow import build_tier3_workflow, require_valid_tier3_source
+from skillevaluator.tier3.workflow import build_tier3_workflow, evaluate_with_snapshot_check, require_valid_tier3_source
 
 tier3.workflow = build_tier3_workflow(evaluate)
 cli.add_command(harbor_view, "harbor-view")

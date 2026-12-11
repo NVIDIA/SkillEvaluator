@@ -245,17 +245,20 @@ All notable changes to SkillEvaluator are documented in this file.
 
 - `tier3 evaluate PATH` now applies the dataset checks of `skillevaluator
   tier3 PATH` before it generates any task, and stops with the error instead
-  of running the dataset. It checks the private snapshot the run builds its
-  tasks from, so the source the run selects is the one checked: the dataset,
-  including `evals/dataset.json` and `evals/dataset.jsonl`, or a native
-  `evals/harbor/` task, whose unused dataset is left alone. These cases ran
-  before and now stop the command: a blank `prompt`, different `prompt` and
-  `question` text, `assertions` that are not a list, an `expected_skill` that
-  is not a skill name, no `expected_output`, and an `expected_output` that
-  differs from `ground_truth`. `tier3 validate` passes some of these, so a
-  passing `tier3 validate` no longer means the run starts. An `expected_output`
-  that is a string, a number, a boolean or `null` still runs, as `tier3
-  validate` allows; a blank or `null` one leaves goal accuracy unavailable.
+  of running the dataset. It checks a private snapshot before any prompt, and
+  the Harbor runner checks its own snapshot again before it builds tasks, so
+  an edit made in between is caught. Either way the source checked is the one
+  the run selects: the dataset, including `evals/dataset.json` and
+  `evals/dataset.jsonl`, or a native `evals/harbor/` task, whose unused
+  dataset is left alone; a missing `evals/harbor/dataset.toml` is still
+  written for you. These cases ran before and now stop the command: a blank
+  `prompt`, different `prompt` and `question` text, `assertions` that are not
+  a list, an `expected_skill` that is not a skill name, no `expected_output`,
+  and an `expected_output` that differs from `ground_truth`. `tier3 validate`
+  passes some of these, so a passing `tier3 validate` no longer means the run
+  starts. An `expected_output` that is a string, a number, a boolean or `null`
+  still runs, as `tier3 validate` allows; a blank or `null` one leaves goal
+  accuracy unavailable.
   [Command reference](docs/cli-reference.mdx#tier3-evaluate)
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding

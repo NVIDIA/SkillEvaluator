@@ -270,10 +270,12 @@ def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
     assert calls, result.output  # a present blank reference leaves goal accuracy N/A, as tier3 validate does
 
 
-def test_cli_evaluate_checks_the_selected_native_task_not_an_unused_dataset(
+def test_cli_evaluate_checks_the_source_the_runner_selects_and_snapshots(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from skillevaluator import cli as cli_module
     from skillevaluator.tier3 import commands
+    from skillevaluator.tier3.harbor import runner
 
     skill = tmp_path / "demo"
     skill.mkdir()
@@ -282,6 +284,7 @@ def test_cli_evaluate_checks_the_selected_native_task_not_an_unused_dataset(
     draft = {"skill_name": "demo", "evals": [{"id": "c1", "prompt": "  ", "expected_output": "3"}]}
     (skill / "evals" / "evals.json").write_text(json.dumps(draft), encoding="utf-8")
     calls: list[Path] = []
+    engine = commands.evaluate
     monkeypatch.setattr(
         commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
     )
@@ -301,6 +304,19 @@ def test_cli_evaluate_checks_the_selected_native_task_not_an_unused_dataset(
     (skill / "evals" / "harbor").chmod(0o311)  # enterable but not listable; no effect as root or on Windows
     assert CliRunner().invoke(cli, command).exit_code == 0 and len(calls) == 2
     (skill / "evals" / "harbor").chmod(0o755)
+    early_check = cli_module.require_valid_tier3_source
+    draft["evals"][0]["prompt"] = "  "
+
+    def check_then_edit(path: Path) -> None:  # an edit after the early check is caught in the runner's own snapshot
+        early_check(path)
+        (skill / "evals" / "dataset.json").write_text(json.dumps(draft), encoding="utf-8")
+
+    monkeypatch.setattr(cli_module, "require_valid_tier3_source", check_then_edit)
+    monkeypatch.setattr(commands, "evaluate", engine)
+    monkeypatch.setattr(runner, "load_evals_config", lambda *_a: pytest.fail("the run went past its snapshot"))
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    assert "prompt must be a non-empty string" in CliRunner().invoke(cli, command).output
 
 
 def test_cli_validate_forwards_environment_kwargs_to_tier3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

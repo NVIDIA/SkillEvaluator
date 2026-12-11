@@ -9,8 +9,9 @@ import os
 import shutil
 import stat
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy, deepcopy
 from pathlib import Path
 from typing import Any
@@ -387,8 +388,11 @@ def _raise_on_source_errors(checks: list[Any]) -> None:
         raise ValueError("Invalid Tier 3 evaluation source: " + "; ".join(errors))
 
 
+_SNAPSHOT_CHECK: ContextVar[Path | None] = ContextVar("tier3_snapshot_check", default=None)
+
+
 def require_valid_tier3_source(source_path: Path) -> None:
-    """Apply the dataset checks of this workflow, before any task is generated, to the runner's private snapshot.
+    """Apply the dataset checks of this workflow, before any prompt or task, to a private snapshot like the runner's.
 
     The snapshot holds only the source the runner selects, so a native task leaves an unused dataset alone and an
     unused ``evals/harbor/`` is never read. Messages name the user's files, not the snapshot's.
@@ -398,10 +402,34 @@ def require_valid_tier3_source(source_path: Path) -> None:
     if not (source_path / "evals").is_dir():
         return  # no source: the engine reports it
     with private_evaluator_skill_snapshot(source_path) as snapshot:
-        try:
-            _require_valid_snapshot(snapshot)
-        except ValueError as exc:
-            raise ValueError(str(exc).replace(str(snapshot), str(source_path))) from None
+        _require_valid_snapshot_of(source_path, snapshot)
+
+
+def evaluate_with_snapshot_check(evaluate: Callable[..., Any], options: Any, **kwargs: Any) -> Any:
+    """Call ``evaluate`` so that the Harbor runner applies the same checks to the snapshot it builds tasks from."""
+    token = _SNAPSHOT_CHECK.set(Path(options.skill_path).resolve())
+    try:
+        return evaluate(options, **kwargs)
+    finally:
+        _SNAPSHOT_CHECK.reset(token)
+
+
+@contextmanager
+def checked_run_snapshot(skill_path: Path) -> Iterator[Path]:
+    """Open the runner's private snapshot; inside ``evaluate_with_snapshot_check`` for this skill, check it first."""
+    from skillevaluator.tier3.harbor.adapter import private_evaluator_skill_snapshot
+
+    with private_evaluator_skill_snapshot(skill_path) as snapshot:
+        if _SNAPSHOT_CHECK.get() == Path(skill_path).resolve():
+            _require_valid_snapshot_of(skill_path, snapshot)
+        yield snapshot
+
+
+def _require_valid_snapshot_of(source_path: Path, snapshot: Path) -> None:
+    try:
+        _require_valid_snapshot(snapshot)
+    except ValueError as exc:
+        raise ValueError(str(exc).replace(str(snapshot), str(source_path))) from None
 
 
 def _require_valid_snapshot(snapshot: Path) -> None:

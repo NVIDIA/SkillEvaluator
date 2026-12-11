@@ -1520,21 +1520,23 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
 
 
 @pytest.mark.parametrize(
-    ("cached", "resumed", "expected"),
+    ("agent", "cached", "resumed", "expected"),
     [
-        ((None, 3000), False, 3000),
-        ((3000, None), False, 3000),
-        ((3000, None, 500), False, 3500),
-        ((None, None), False, None),  # No step counts cached tokens.
-        ((None,), False, None),
-        ((3000, "no prompt count"), False, None),
-        ((0, None), False, 0),
-        ((0, "cache used"), False, None),  # The step's own calls read 500 tokens from cache.
-        ((3000, None), True, None),  # A resumed session keeps a running total, which cannot drop to 0.
+        ("opencode", (None, 3000), False, 3000),
+        ("opencode", (3000, None), False, 3000),
+        ("opencode", (3000, None, 500), False, 3500),
+        ("opencode", (None, None), False, None),  # No step counts cached tokens.
+        ("opencode", (None,), False, None),
+        ("opencode", (3000, "no prompt count"), False, None),
+        ("opencode", (0, None), False, 0),
+        ("opencode", (0, "cache used"), False, None),  # The step's own calls read 500 tokens from cache.
+        ("opencode", (3000, None), True, None),  # A resumed session keeps a running total, which cannot drop to 0.
+        ("codex", (0, None), False, None),  # Only OpenCode leaves out a cache count of zero.
+        ("codex", (None, 3000), False, None),
     ],
 )
 def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
-    tmp_path: Path, cached: tuple, resumed: bool, expected: int | None
+    tmp_path: Path, agent: str, cached: tuple, resumed: bool, expected: int | None
 ) -> None:
     steps = []
     for index, count in enumerate(cached):
@@ -1543,6 +1545,7 @@ def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
         trajectory = _trajectory(
             session, labels, prompt_tokens=4000 * (index + 1), completion_tokens=2, reasoning_tokens=1, cost_usd=0.1
         )
+        trajectory["agent"]["name"] = agent
         metrics = trajectory["final_metrics"]
         metrics["total_cached_tokens"] = count
         if not isinstance(count, int):

@@ -3435,11 +3435,14 @@ def _sum_trajectory_metric_segments(
     total: int | float = 0
     segment_value: int | float | None = None
     segment_known = False
-    # One agent runs every step. Once a step counts cached tokens, a step with a prompt count but no
-    # cache count read nothing from cache: Harbor's OpenCode and OpenHands leave out a count of zero.
-    cache_counted = key == "total_cached_tokens" and any(
-        isinstance(metrics := trajectory.get("final_metrics"), dict) and metrics.get(key) is not None
-        for trajectory in trajectories
+    # Harbor's OpenCode leaves out a cumulative cache count of zero. One agent runs every step, so once an
+    # OpenCode step counts cached tokens, a step with a prompt count but no cache count read nothing from cache.
+    cache_counted = (
+        key == "total_cached_tokens"
+        and all(isinstance(agent := t.get("agent"), dict) and agent.get("name") == "opencode" for t in trajectories)
+        and any(
+            isinstance(metrics := t.get("final_metrics"), dict) and metrics.get(key) is not None for t in trajectories
+        )
     )
     for index, trajectory in enumerate(trajectories):
         if index == 0 or not continuation_flags[index]:

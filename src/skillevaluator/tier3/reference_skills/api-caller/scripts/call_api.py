@@ -138,11 +138,15 @@ def _encode_query(params: dict) -> str:
     return urlencode(pairs)
 
 
+def _spec_paths(spec: dict) -> dict:
+    """Return the spec's ``paths`` object, or an empty one when it is missing or not an object."""
+    paths = spec.get("paths")
+    return paths if isinstance(paths, dict) else {}
+
+
 def find_operation(spec: dict, operation_id: str) -> tuple:
     """Find an operation in the OpenAPI spec by operation ID."""
-    paths = spec.get("paths", {})
-
-    for path, methods in paths.items():
+    for path, methods in _spec_paths(spec).items():
         if not isinstance(methods, dict):
             continue
         for method, details in methods.items():
@@ -275,7 +279,7 @@ def main():
         if not path:
             # List available operations
             available = []
-            for p, methods in spec.get("paths", {}).items():
+            for p, methods in _spec_paths(spec).items():
                 if not isinstance(methods, dict):
                     continue
                 for m, details in methods.items():

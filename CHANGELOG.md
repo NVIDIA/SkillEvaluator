@@ -6,6 +6,24 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
+  script-lint checks when skill files change. It polls mtimes and sizes (no
+  extra dependency), skips the same excluded directories as the pre-commit
+  hook, and checks only the skill folders that changed. It also prunes
+  `site-packages` folders and virtualenvs (folders holding `pyvenv.cfg`). It
+  does not follow a symlink, junction, or reparse point inside a skill, but
+  adding, removing, or retargeting one reruns that skill. `--interval` (default 0.5 seconds, up to 3600) debounces a burst of saves
+  into one run, separately for each skill, so a skill that keeps changing does
+  not hold back a settled edit in another. A skill that loses its `SKILL.md`
+  or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.
+  A missing path, or a file outside every skill, is a usage error (exit 2).
+- `draft-hook-waivers REPORT.json --output DRAFT.yaml` creates an unapproved
+  waiver draft from the packaged plugin's JSON security report. It preserves
+  the artifact, manifest, and payload hashes, leaves review fields blank,
+  and rejects incomplete hook coverage or an existing output file. The command
+  reads larger reports within limits specific to report parsing.
+  [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
+
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
@@ -178,6 +196,26 @@ All notable changes to SkillEvaluator are documented in this file.
   the provider's five-minute cache.
 
 ### Fixed
+
+- Tier 3 Harbor progress reports each agent's start and result in the order
+  they happened. It no longer reports the next agent as running before the
+  previous agent's result when the agents run one at a time
+  (`max_agents: 1`), or an agent's result before the start of another agent
+  that was already running alongside it.
+- BENCHMARK.md's Blocking Findings list ends with a count of the items its
+  five lines leave out, split into gate failures and findings, such as
+  `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
+  come first. Before, a skill with six dead local links and a PII finding,
+  such as a Social Security number, listed five of the links and said nothing
+  about the sixth or the finding.
+- Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
+  allow rules before checking dangerous interpreter and wrapper prefixes, so
+  rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
+  longer bypass broad-permission risk detection.
+- The Pass@k sentence in Tier 3 reports and terminal summaries now states the
+  rule for a passing attempt: it passes at the Overall threshold when no
+  required goal or security check fails. It previously named only the Overall
+  threshold, so attempts above it that missed their goal looked miscounted.
 
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
@@ -623,6 +661,19 @@ All notable changes to SkillEvaluator are documented in this file.
   `Error: number is outside the floating-point range` or
   `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
   instead, such as `inf celsius = inf fahrenheit`.
+- A Tier 3 run that the run budget stopped before all planned attempts ran is
+  incomplete, not passed, when both arms produced scores and it is stored as
+  passed. Markdown heads and counts it as incomplete, the HTML report no longer
+  counts it as passed, and its result `status` in the JSON report reads
+  `incomplete`. With `--block-on-agent-eval`, the run's `overall_status`, badge
+  and headlines read incomplete instead of failed; the exit code is still `1`.
+  The terminal table gives the budget reason, and when Tier 3 is advisory the
+  detailed Tier 3 block under the table is no longer printed. The `jq` check in
+  the CI guide that fails on an incomplete result now fails for such a run. A
+  failed run that the budget also stopped still reads as failed. JSON reports
+  written before this change still load and read the run as incomplete; earlier
+  versions reject a report written by this one, so update a separately pinned
+  evaluator image and CI tools together.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.

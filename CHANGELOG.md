@@ -249,6 +249,11 @@ All notable changes to SkillEvaluator are documented in this file.
   required goal or security check fails. It previously named only the Overall
   threshold, so attempts above it that missed their goal looked miscounted.
 
+- `create-eval-dataset` keeps a wrapped `EVAL.md` list item whole in template
+  generation: a line indented deeper than the line that began a hint continues
+  it, so a long question is no longer cut off as the test prompt, and its second
+  half no longer becomes a prompt of its own in `--full` mode. HTML comments in
+  `EVAL.md` are skipped instead of read as questions or behaviors.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

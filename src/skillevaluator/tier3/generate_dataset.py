@@ -463,6 +463,11 @@ _SECTION_CUES = (
     r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
     r"off.skill|counterexamples?)\b"
 )
+# A comment spans lines only on a line of comments that `-->` ends; a line keeps its indent; comment-only lines go.
+_EVAL_COMMENT = re.compile(
+    r"(?m)^[^\S\n]*+(?:<!--(?s:(?!<!--|-->).)*-->[^\S\n]*+)+$\n?|^([^\S\n]*+)(?:<!--(?:(?!<!--|-->).)*-->[^\S\n]*+)+"
+    r"|^[^\S\n]*+(?:[-*+]|\d+[.)])?(?:[^\S\n]*+<!--(?:(?!<!--|-->).)*-->)+[^\S\n]*$|<!--(?:(?!<!--|-->).)*-->"
+)
 _NOTES_HEADING = re.compile(
     rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
     rf"(?!\s*(?:[-\u2013\u2014:;&/,+]|and\b)\s*{_SECTION_CUES})"
@@ -470,23 +475,14 @@ _NOTES_HEADING = re.compile(
 
 
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
-    """Extract structured hints from developer eval guidance for template-based generation.
-
-    Looks for markdown sections like ## Questions, ## Behaviors, ## Edge Cases
-    and returns lists of strings for each. Falls back to treating the whole
-    content as general hints if no sections are found.
-    """
-    hints: dict[str, list[str]] = {"questions": [], "behaviors": [], "notes": [], "negatives": []}
-    if not eval_prompt:
-        return hints
-
-    current_section = "notes"
-    for line in eval_prompt.split("\n"):
-        stripped = line.strip()
-        lower = stripped.lower()
-        if lower.startswith("## ") or lower.startswith("# "):
-            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", lower.lstrip("# ")).strip()
-            current_section = "notes"
+    """Sort EVAL.md lines into hints by heading; a line indented deeper than a hint's start continues that hint."""
+    hints: dict[str, list[list[str]]] = {"questions": [], "behaviors": [], "notes": [], "negatives": []}
+    current_section, hint_col = "notes", None
+    for line in _EVAL_COMMENT.sub(r"\1", eval_prompt).split("\n"):
+        stripped, indent = line.strip(), len(line.expandtabs()) - len(line.expandtabs().lstrip())
+        if stripped.startswith(("## ", "# ")):
+            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", stripped.lower().lstrip("# ")).strip()
+            current_section, hint_col = "notes", None
             if not _NOTES_HEADING.search(heading):
                 if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
                     current_section = "negatives"
@@ -495,12 +491,16 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
                 elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
                     current_section = "behaviors"
             continue
-        if stripped.startswith("- ") or stripped.startswith("* "):
-            hints[current_section].append(stripped.lstrip("-* ").strip())
-        elif stripped and not stripped.startswith("#"):
-            hints[current_section].append(stripped)
-
-    return hints
+        if stripped.startswith(("- ", "* ")):
+            hints[current_section].append([stripped.lstrip("-* ").strip()])
+        elif hint_col is not None and indent > hint_col and not re.match(r"$|(#{1,6}|[-*+])(\s|$)|\d+[.)]\s", stripped):
+            hints[current_section][-1].append(stripped)
+            continue
+        elif stripped[:1] not in ("", "#"):
+            hints[current_section].append([stripped])
+        hint_col = indent if stripped[:1] not in ("", "#") else None
+    texts = {key: [_EVAL_COMMENT.sub("", " ".join(parts)).strip() for parts in items] for key, items in hints.items()}
+    return {key: [text for text in items if text] for key, items in texts.items()}
 
 
 def _description_lower(skill: dict[str, Any]) -> str:

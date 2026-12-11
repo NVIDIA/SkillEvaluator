@@ -457,6 +457,106 @@ def test_notes_heading_after_questions_starts_a_notes_section():
     assert hints["notes"] == ["Keep answers short."]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("## Questions\n- How many words are in\n  this line?\n", {"questions": ["How many words are in this line?"]}),
+        ("## Behaviors\n* Reports\n\tone\n\tnumber.\n", {"behaviors": ["Reports one number."]}),
+        ("## Questions\nWhat changed?\nHow many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        ("## Questions\n- What changed?\n\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        ("## Questions\n- What changed?\n  - How many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        ("## Questions\n- What is\n  #1?\n  ### Tips\n  How many?\n", {"questions": ["What is #1?", "How many?"]}),
+        ("## Questions\n- What?\n## Behaviors\n  Counts.\n", {"questions": ["What?"], "behaviors": ["Counts."]}),
+        ("## Questions\n<!-- One prompt per bullet. -->\n- What changed?\n", {"questions": ["What changed?"]}),
+        ("<!--\n## Questions\n- An example?\n-->\n## Questions\n- What? <!-- tip -->\n", {"questions": ["What?"]}),
+        (
+            "## Questions\n- Scenarios:\n  1. Count words.\n  2) Count lines.\n  + Count bytes.\n  10. Count pages.\n",
+            {"questions": ["Scenarios:", "1. Count words.", "2) Count lines.", "+ Count bytes.", "10. Count pages."]},
+        ),
+        ("## Notes\nKeep answers\n  short.\n", {"notes": ["Keep answers short."]}),
+        (
+            "## Behaviors\n- No <!-- marks\n## Questions\n- What?\n",
+            {"behaviors": ["No <!-- marks"], "questions": ["What?"]},
+        ),
+        (
+            "## Questions\n- Remove every <!-- marker.\n- Draw it: parse --> count.\n## Behaviors\n- Lists them.\n",
+            {"questions": ["Remove every <!-- marker.", "Draw it: parse --> count."], "behaviors": ["Lists them."]},
+        ),
+        (
+            "## Questions\n- Q1\n```html\n<!-- open\n```\n## Behaviors\n- B1\n<!-- real -->\n",
+            {"questions": ["Q1", "```html", "<!-- open", "```"], "behaviors": ["B1"]},
+        ),
+        ("## Questions\n  What changed?\n  How many words?\n", {"questions": ["What changed?", "How many words?"]}),
+        ("## Questions\n    - Two\n\twords?\n", {"questions": ["Two words?"]}),
+        (
+            "## Questions\n- <!-- add\n  one -->\n- What? <!-- a\n  b -->\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n"
+            "- Counts\n  <!-- c -->\n  every\n  <!-- d --> <!-- e -->\n  word.\n",
+            {"questions": ["What?"], "behaviors": ["Counts every word."]},
+        ),
+        ("## Questions\n- A\n  <!--t--> b\n<!--n-->\xa0C\n  - D\n  <!--u--> E", {"questions": ["A b", "C", "D", "E"]}),
+        (
+            "## Questions\n- Between version 2 and version\n  3.\n## Behaviors\n- At least\n  10.\n42.\n",
+            {"questions": ["Between version 2 and version 3."], "behaviors": ["At least 10.", "42."]},
+        ),
+        ("## Questions\n- Why?\n  1. <!-- todo -->\n-\t<!-- a --> <!-- b -->\n", {"questions": ["Why?"]}),
+        (
+            "## Questions\n```\n<!-- start\n```\n## Behaviors\n- Closed with `-->` here.\n- Ends -->\n",
+            {"questions": ["```", "<!-- start", "```"], "behaviors": ["Closed with `-->` here.", "Ends -->"]},
+        ),
+        ("## Questions\n- <!-- a\n- Q\n## Notes\n- B -->\n", {"questions": ["<!-- a", "Q"], "notes": ["B -->"]}),
+    ],
+    ids=[
+        "wrapped",
+        "tab-wrapped",
+        "unindented",
+        "blank-line",
+        "nested",
+        "deeper-heading-and-hash",
+        "after-heading",
+        "comment",
+        "multi-line-comment",
+        "numbered-sub-items",
+        "paragraph",
+        "unclosed-comment",
+        "comment-marker-as-text",
+        "comment-marker-in-fence",
+        "uniform-indent",
+        "tab-after-spaces",
+        "comment-only-and-wrapped-comments",
+        "comment-keeps-indent",
+        "wrapped-number",
+        "comment-only-sub-item",
+        "comment-marker-in-fence-then-arrow",
+        "item-starting-with-comment-marker",
+    ],
+)
+def test_eval_hints_join_wrapped_items_and_skip_comments(text, expected):
+    assert {section: lines for section, lines in _extract_eval_hints(text).items() if lines} == expected
+
+
+def test_main_keeps_wrapped_eval_lines_whole(tmp_path):
+    skill = tmp_path / "demo"
+    evals = skill / "evals"
+    evals.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Count the words in supplied text.\n---\n# Demo\nCount words.\n",
+        encoding="utf-8",
+    )
+    (evals / "EVAL.md").write_text(
+        "## Questions\n<!-- One prompt per bullet. -->\n- How many words are in this paragraph about\n"
+        "  the printing press?\n\n## Behaviors\n- The response reports one number\n  and no word list.\n",
+        encoding="utf-8",
+    )
+
+    generate_dataset.main([str(skill), "--no-llm", "--full"])
+
+    cases = json.loads((evals / "evals.json").read_text(encoding="utf-8"))["evals"]
+    prompts = [case["prompt"] for case in cases]
+    assert prompts[0] == "How many words are in this paragraph about the printing press?"
+    assert "the printing press?" not in prompts
+    assert "The response reports one number and no word list." in cases[0]["assertions"]
+
+
 @pytest.mark.parametrize("extra_args", [[], ["--full"]])
 @pytest.mark.parametrize(
     ("heading", "line", "field"),

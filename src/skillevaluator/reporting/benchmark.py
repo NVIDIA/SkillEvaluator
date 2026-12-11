@@ -909,16 +909,16 @@ class BenchmarkReporter(ReporterBase):
         ]
 
         if gate_failures or blocking:
-            lines.extend(["## Blocking Findings", ""])
-            shown_gates = gate_failures[: max(0, self.max_findings_shown)]
-            for validator, message in shown_gates:
-                lines.append(
-                    f"- **GATE** {_publication_safe_inline(validator, private_labels)}: "
-                    f"{_publication_safe_inline(message, private_labels)}"
-                )
-            remaining_slots = max(0, self.max_findings_shown - len(shown_gates))
-            for finding in _top_findings(blocking, limit=remaining_slots):
-                lines.append(_finding_line(finding, private_labels))
+            limit = max(0, self.max_findings_shown)
+            entries = [
+                f"- **GATE** {_publication_safe_inline(validator, private_labels)}: "
+                f"{_publication_safe_inline(message, private_labels)}"
+                for validator, message in gate_failures[:limit]
+            ] + [_finding_line(finding, private_labels) for finding in _top_findings(blocking, limit=limit)]
+            lines.extend(["## Blocking Findings", "", *entries[:limit]])
+            if hidden := len(gate_failures) + len(blocking) - len(entries[:limit]):
+                gates = max(0, len(gate_failures) - limit)
+                lines.append(f"- {hidden} more not listed: {gates} gate failure(s), {hidden - gates} finding(s).")
             lines.append("")
 
         static_test_limitations = list(

@@ -9,6 +9,7 @@ import math
 import operator
 import re
 import sys
+from fractions import Fraction
 
 OPERATORS = {
     ast.Add: operator.add,
@@ -120,6 +121,35 @@ def safe_eval(expr: str) -> float:
     return _eval(tree)
 
 
+MAX_EXACT_BITS = 10_000
+
+
+def _exact_value(expr: str) -> Fraction | None:
+    """Return the exact value of an expression, with decimals as written, or None if that is not a plain fraction."""
+
+    def _eval(node):
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant):
+            return Fraction(ast.get_source_segment(expr, node))
+        if isinstance(node, ast.UnaryOp):
+            return OPERATORS[type(node.op)](_eval(node.operand))
+        left, right = _eval(node.left), _eval(node.right)
+        if isinstance(node.op, ast.Pow):
+            size = max(left.numerator.bit_length(), left.denominator.bit_length())
+            if right.denominator != 1 or size * abs(right.numerator) > MAX_EXACT_BITS:
+                raise ValueError("not exact")
+        value = OPERATORS[type(node.op)](left, right)
+        if max(value.numerator.bit_length(), value.denominator.bit_length()) > MAX_EXACT_BITS:
+            raise ValueError("too large")
+        return value
+
+    try:
+        return _eval(ast.parse(expr, mode="eval"))
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return None
+
+
 # A signed decimal number: "-40", "+2", "3.5", ".5" or "5.".
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 
@@ -198,7 +228,11 @@ def main():
 
     try:
         result = safe_eval(expr)
-        if result == int(result):
+        if isinstance(result, float) and abs(result) >= 1e16 and _exact_value(expr) != result:
+            # Rounded on the way, as 1e23 is: print the shortest round-trip form (1e+23),
+            # not the binary value int() would print (99999999999999991611392).
+            print(f"Result: {result!r}")
+        elif result == int(result):
             print(f"Result: {int(result)}")
         else:
             print(f"Result: {result:g}")

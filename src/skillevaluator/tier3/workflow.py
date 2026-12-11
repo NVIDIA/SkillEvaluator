@@ -422,6 +422,7 @@ def _require_valid_snapshot(snapshot: Path) -> None:
         return
     if source == "missing" or (source == "evals_json" and dataset is None):
         return  # the engine reports a missing source
+    checks = [check for check in checks if check.message != "Harbor dataset manifest is required."]  # runner writes it
     _raise_on_source_errors(checks)  # first, so a dataset that does not parse is named
     if source == "evals_json":
         _validate_existing_scaffold_state(snapshot, snapshot / "evals", blank_ok=True)

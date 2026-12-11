@@ -286,6 +286,9 @@ def test_cli_evaluate_checks_the_selected_native_task_not_an_unused_dataset(
         commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
     )
     command = ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"]
+    (skill / "evals" / "harbor" / "dataset.toml").write_text("[[tasks", encoding="utf-8")
+    assert CliRunner().invoke(cli, command).exit_code == 1 and not calls  # a manifest that is there must parse
+    (skill / "evals" / "harbor" / "dataset.toml").unlink()  # a missing one the runner writes
     assert CliRunner().invoke(cli, command).exit_code == 0 and calls  # config.yml selects evals/harbor/
     (skill / "evals" / "harbor" / "case-001" / "task.toml").unlink()
     result = CliRunner().invoke(cli, command)

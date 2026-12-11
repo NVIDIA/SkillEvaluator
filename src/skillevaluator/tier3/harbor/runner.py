@@ -6152,6 +6152,8 @@ def _run_harbor_eval_impl(
             provider=provider,
         )
         model_resolution[agent] = {"agent": agent, "model": selected, "source": source}
+        if effort := _harbor_agent_kwargs(agent, selected, env_mode).get("reasoning_effort"):
+            model_resolution[agent]["reasoning_effort"] = effort
 
     provider_env = _provider_environment(provider)
     configured_runtime_env, runtime_errors = _resolve_runtime_env(

@@ -4,6 +4,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Skill Validator Demo
+
+Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
+`internal-comms` skill and compare OpenCode's results with and without the skill.
+
+https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
+
 ### Added
 
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and

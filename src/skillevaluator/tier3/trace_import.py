@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tempfile
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -16,7 +17,7 @@ from skillevaluator.config import load_pii_patterns
 from skillevaluator.tier3.dataset_utils import find_eval_file
 from skillevaluator.tier3.eval_core import log_converters
 from skillevaluator.tier3.eval_core.codex_tool_call_normalizer import atif_content_text, recorded_mcp_identity
-from skillevaluator.tier3.evals_spec import _validate_dataset_contents, validate_tier3_source
+from skillevaluator.tier3.evals_spec import CheckResult, _validate_dataset_contents, validate_tier3_source
 from skillevaluator.tier3.generate_dataset import _parse_skill
 from skillevaluator.utils.redaction import redact_sensitive_data, redact_sensitive_text
 
@@ -556,13 +557,22 @@ def accept_traces(skill: Path, review_dir: Path, *, dry_run: bool = False, allow
         updated_dataset = {**dataset, "evals": [*dataset["evals"], *additions]}
         copy_bytes = [(dest, content.encode("utf-8")) for dest, content in copies]
         dataset_bytes = (json.dumps(updated_dataset, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        with tempfile.TemporaryDirectory() as staging:  # validate before writing, so a refused run leaves no files
+            staged = Path(staging) / "evals.json"
+            staged.write_bytes(dataset_bytes)
+            _validate_dataset_contents(staged, validation, skill_path=skill)
+        # Name the file the user edits, not the staging copy that is already gone.
+        validation = [CheckResult(str(target), c.status, c.message) if c.path == str(staged) else c for c in validation]
+    elif present:  # a retry still reports accepted rows that fail validation
+        _validate_dataset_contents(target, validation)
+    if any(check.status == "error" for check in validation):
+        additions = []
     if not dry_run and additions:
         for dest, content in copy_bytes:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(content)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(dataset_bytes)
-        _validate_dataset_contents(target, validation)
     return {
         "added": [e["id"] for e in additions],
         "already present": present,

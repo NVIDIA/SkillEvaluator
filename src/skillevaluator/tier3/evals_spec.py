@@ -1052,9 +1052,15 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     ``expected_behavior`` and ``assertions`` are judged item by item, so a
     string would be judged character by character. An omitted field, ``null``,
     an empty ``expected_skill`` (a negative case) and an empty list (a case
-    graded by ``checks`` alone) stay valid. Messages name types, never values.
+    graded by ``checks`` alone) stay valid. A blank ``prompt`` or ``question``
+    gives the agent no task. Messages name types, never values.
     """
-    errors: list[str] = []
+    errors: list[str] = [
+        f"{name} must be a non-empty string"
+        + ("." if isinstance(entry[name], str) else f", got {type(entry[name]).__name__}.")
+        for name in ("prompt", "question")
+        if name in entry and not (isinstance(entry[name], str) and entry[name].strip())
+    ]
     expected_skill = entry.get("expected_skill")
     if expected_skill is not None and not isinstance(expected_skill, str):
         errors.append(

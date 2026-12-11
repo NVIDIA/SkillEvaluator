@@ -243,6 +243,23 @@ All notable changes to SkillEvaluator are documented in this file.
   required goal or security check fails. It previously named only the Overall
   threshold, so attempts above it that missed their goal looked miscounted.
 
+- `tier3 validate` reports an error for a case whose `prompt` (legacy: `question`)
+  is empty, whitespace only, or not a string. It only checked that the key was
+  present, so a case with no task passed with "all checks passed", while
+  `migrate-dataset` and `init-harbor-task` already rejected it. A value that is
+  not a string is named by type, as in `prompt must be a non-empty string, got
+  bool.` The same check runs in the Tier 3 step of `validate PATH`, in CI's
+  strict dataset preflight and in `tier3 accept-traces`, so these now stop on
+  such a case too: `validate PATH` no longer starts the Tier 3 run, the CI Tier 3
+  row becomes `incomplete`, and `accept-traces` exits 1. A repository with such
+  a case committed sees this after upgrading.
+- `tier3 accept-traces` validates the dataset with the new cases before it
+  writes anything, `--dry-run` included. A case that fails validation, or an
+  invalid case already in `evals/evals.json`, no longer leaves the new case and
+  its copied fixtures on disk after the command exits 1, and an identical retry
+  no longer exits 0 with "already present" while `tier3 validate` rejects the
+  dataset: when every accepted case is already present, the existing dataset is
+  validated and errors exit 1.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

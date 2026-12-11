@@ -25,14 +25,15 @@ These variables select and configure the provider used for LLM-backed checks and
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILL_EVAL_LLM_PROVIDER` | auto-selected (see below) | Provider for chat and judging: `openai`, `anthropic`, `nv_build`, `bedrock`, or `openai-compatible`. |
-| `SKILL_EVAL_LLM_MODEL` | OpenAI: `gpt-6.1-sol`; Anthropic: `claude-opus-5-5`; NVIDIA Build: `nvidia/nemotron-3.5-lightning-30b-a3b`; OpenAI-compatible: `nvidia/nvidia/nemotron-3-super-120b-long-ctx`; Bedrock: `us.anthropic.claude-opus-5-5` | Chat model override. For gateways, use the exact catalog ID when it differs from the default. Setting it to an empty string is a configuration error. For a lower-cost OpenAI option, use `gpt-5.4-mini`. |
-| `SKILL_EVAL_LLM_BASE_URL` | provider default endpoint | Endpoint override; takes precedence over `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL`. Required for `openai-compatible`. Ignored by `nv_build`, whose endpoint is fixed to `https://integrate.api.nvidia.com/v1` — point a custom endpoint at the `openai-compatible` provider instead. |
+| `SKILL_EVAL_LLM_PROVIDER` | auto-selected (see below) | Provider for chat and judging: `openai`, `anthropic`, `nv_build`, `aimlapi`, `bedrock`, or `openai-compatible`. |
+| `SKILL_EVAL_LLM_MODEL` | OpenAI: `gpt-6.1-sol`; Anthropic: `claude-opus-5-5`; NVIDIA Build: `nvidia/nemotron-3.5-lightning-30b-a3b`; AI/ML API: `openai/gpt-6.1-sol`; OpenAI-compatible: `nvidia/nvidia/nemotron-3-super-120b-long-ctx`; Bedrock: `us.anthropic.claude-opus-5-5` | Chat model override. For gateways, use the exact catalog ID when it differs from the default. Setting it to an empty string is a configuration error. For a lower-cost OpenAI option, use `gpt-5.4-mini`. |
+| `SKILL_EVAL_LLM_BASE_URL` | provider default endpoint | Endpoint override; takes precedence over `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL`. Required for `openai-compatible`. Ignored by `nv_build` and `aimlapi`, whose endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1` — point a custom endpoint at the `openai-compatible` provider instead. |
 | `SKILL_EVAL_LLM_REASONING_MODEL` | unset | For `openai-compatible` using an API key, names the underlying GPT-5 or GPT-6 model behind the deployment alias in `SKILL_EVAL_LLM_MODEL`. Azure OpenAI v1 reasoning requests use `max_completion_tokens` and omit custom `temperature`. The reasoning identity applies only to requests for that deployment, including judge overrides that select it. Requests for a different judge or fallback model use their own identity. |
 | `SKILL_EVAL_LLM_API_KEY` | — | API key for the `openai-compatible` provider (local servers still require it to be set). |
 | `SKILL_EVAL_MODEL_CATALOG_ALLOW_HTTP_HOSTS` | unset | Comma-separated hosts whose model catalog may be read over plain HTTP. Catalog reads otherwise require HTTPS unless the host is loopback, because the request carries a bearer token. Use this only when the transport is already encrypted and authenticated below HTTP — a WireGuard or comparable tunnel peer, for example — where the tool cannot see that the link is protected. Each entry matches one whole host as written, with no resolution, no suffix matching, and no wildcards. A plain-HTTP request to an accepted host also bypasses any inherited HTTP proxy, so the bearer token is never offered to an intermediary. The transport rechecks authorization before dispatch and rejects hosts that are no longer allowed. HTTPS routing is unchanged. |
 | `NVIDIA_API_KEY` | — | Credential for the `nv_build` provider (NVIDIA Build). |
 | `OPENAI_API_KEY` | — | Credential for the `openai` provider. |
+| `AIMLAPI_API_KEY` | — | Credential for the `aimlapi` provider (AI/ML API, fixed endpoint `https://api.aimlapi.com/v1`). Used only when `SKILL_EVAL_LLM_PROVIDER=aimlapi` (or `SKILL_EVAL_EMBEDDING_PROVIDER=aimlapi`); it does not take part in auto-selection. |
 | `ANTHROPIC_API_KEY` | — | Credential for the `anthropic` provider. |
 | `SKILL_EVAL_LLM_EXTRA_HEADERS` | unset | JSON object of extra HTTP headers for host-side `openai-compatible` chat calls and the Tier 1 SkillSpector LLM security scan, for gateways that need a routing header (for example `{"x-opencode-session": "{uuid}"}`). Use ASCII values without surrounding whitespace. A `{uuid}` placeholder is replaced once per client or scan with a random UUID. Other providers ignore it. Values are never printed. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Alternate OpenAI endpoint; `SKILL_EVAL_LLM_BASE_URL` wins when both are set. |
@@ -72,9 +73,21 @@ and timeouts are also retried, but TLS certificate verification failures are
 not: retrying cannot repair an untrusted or invalid certificate. The host LLM
 client inspects the underlying HTTP status in wrapped SDK errors; an adapter's
 generic 500 or 503 does not hide a terminal failure. In the verifier, Bedrock
-throttling and service-unavailable errors are also retried. Other HTTP errors,
-such as 400, 401, 403, or 404, are not retried. When a retryable response carries
-a `Retry-After` header,
+throttling and service-unavailable errors are also retried. On the verifier's
+HTTP providers (`openai`, `openai-compatible`, `nv_build`, and `anthropic`), a
+reply that is cut off is retried too: the connection closes before the declared
+length or the chunked body is complete, the status line cannot be read (an
+endpoint that does not answer in HTTP, such as another program on a mistyped
+port, does that), or a reply that declares no length stops before its JSON does
+(see
+[Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
+for what is recognized). Any other malformed reply, including one that arrives
+in full with a JSON syntax error, is not retried. Other HTTP errors,
+such as 400, 401, 403, or 404, are not retried. These HTTP calls read at most
+2 MiB of a reply, and cut an error body at the same size: a longer reply fails
+the judge without a retry. Bedrock (boto3) and the RAGAS scorer use their own
+clients, so the cut-off retry and the size limit do not apply to them. When a
+retryable response carries a `Retry-After` header,
 either in seconds or as an HTTP date, the next attempt waits that long plus 0.1
 to 0.5 seconds of jitter instead of the computed backoff. An unparseable value
 waits the base delay. If `Retry-After` asks for longer than
@@ -87,8 +100,12 @@ would pass the deadline ends the judge with a timeout. The RAGAS goal scorer
 runs under the same budget. A judge that runs out of time is an infrastructure
 failure, not a `0.0` score (see
 [Tier 3 judge failure semantics](#tier-3-judge-failure-semantics)). The three
-required judges run one after another inside the generated task's 600-second
+required judges run one after another, each with its own full budget (540
+seconds in all at the default), inside the generated task's 600-second
 verifier timeout, so the default leaves time to write a failed-run report.
+`--timeout-multiplier` scales that timeout but not the budget; see
+[Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
+for lowering the budget when the verifier timeout is shorter.
 
 Set these variables in the host environment that runs `skillevaluator`. When
 one is set, Tier 3 stages it into the generated Harbor task's `[verifier.env]`,
@@ -110,6 +127,8 @@ When `SKILL_EVAL_LLM_PROVIDER` is unset, auto-selection only happens when exactl
 - `OPENAI_API_KEY` → `openai`
 - `ANTHROPIC_API_KEY` → `anthropic`
 
+`AIMLAPI_API_KEY` is not used for auto-selection; select that provider with `SKILL_EVAL_LLM_PROVIDER=aimlapi`.
+
 If none is set, LLM-backed commands fail with a configuration error. If more than one is set, that is also a configuration error — there is no silent preference order, so set `SKILL_EVAL_LLM_PROVIDER` explicitly when multiple keys are exported.
 
 ### SkillSpector bridge
@@ -119,7 +138,7 @@ The `--llm` security analysis runs [SkillSpector](https://github.com/NVIDIA/Skil
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `SKILLSPECTOR_PROVIDER` | bridged from your provider | Overrides the provider SkillSpector uses. Must name a supported public provider (`openai`, `anthropic`, `bedrock`, or `nv_build`) — only that provider's credential variables are forwarded. Any other value fails closed: SkillSpector runs without a credential. Without an override, `openai-compatible` is bridged to `openai`, or to `openai_compatible` with `SKILLSPECTOR_COMPAT_*` credentials when extra headers and an API key are set; `skillspector_llm_provenance` records whichever adapter ran. |
-| `SKILLSPECTOR_MODEL` | `SKILL_EVAL_LLM_MODEL` when set, else the SkillSpector default for your provider | Model SkillSpector uses for its LLM analysis. SkillSpector defaults: OpenAI `gpt-6.1-sol`, Anthropic `claude-opus-5-5`, Bedrock `us.anthropic.claude-opus-5-5`, NVIDIA Build `nvidia/nemotron-3.5-lightning-30b-a3b`, OpenAI-compatible `nvidia/nvidia/nemotron-3-super-120b-long-ctx`. They track the models the pinned SkillSpector release supports, not the chat defaults. |
+| `SKILLSPECTOR_MODEL` | `SKILL_EVAL_LLM_MODEL` when set, else the SkillSpector default for your provider | Model SkillSpector uses for its LLM analysis. SkillSpector defaults: OpenAI `gpt-6.1-sol`, Anthropic `claude-opus-5-5`, Bedrock `us.anthropic.claude-opus-5-5`, NVIDIA Build `nvidia/nemotron-3.5-lightning-30b-a3b`, AI/ML API `openai/gpt-6.1-sol`, OpenAI-compatible `nvidia/nvidia/nemotron-3-super-120b-long-ctx`. They track the models the pinned SkillSpector release supports, not the chat defaults. |
 | `SKILLSPECTOR_MODEL_<SLOT>` | unset | Per-analyzer model override, such as `SKILLSPECTOR_MODEL_META_ANALYZER`. Forwarded as set. |
 | `SKILLSPECTOR_MODEL_REGISTRY` | Pinned OpenAI model registry for header-routed scans. Otherwise unset. | Path to a complete custom SkillSpector model registry. An explicit path always takes precedence. Header-routed scans use the OpenAI registry from SkillEvaluator's pinned SkillSpector release by default, including when an executable override selects a different release. |
 | `SKILLSPECTOR_REASONING_EFFORT` | `medium` for GPT-6 models, else unset | Reasoning effort for every SkillSpector analyzer. Your value wins. SkillEvaluator sets it only when every SkillSpector model, including `SKILLSPECTOR_MODEL_<SLOT>` overrides, is a GPT-6 model, so never for Claude. |
@@ -131,10 +150,10 @@ Tier 2 semantic checks use an OpenAI-compatible embeddings API. Workflow context
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SKILL_EVAL_EMBEDDING_PROVIDER` | falls back to `SKILL_EVAL_LLM_PROVIDER` | Embedding provider: `openai`, `nv_build`, or `openai-compatible`. `anthropic` and `bedrock` are rejected — they provide no embeddings API. |
-| `SKILL_EVAL_EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI, `nvidia/nemotron-3.5-embed-1b` for NVIDIA Build on GitHub main, `nvidia/nvidia/nemotron-3-embed-1b` for OpenAI-compatible gateways | Select an embedding model using the exact provider catalog ID. With NVIDIA Build on PyPI 1.2.1, set this to `nvidia/nemotron-3.5-embed-1b` because the built-in endpoint retired. |
-| `SKILL_EVAL_EMBEDDING_BASE_URL` | provider default endpoint | Embedding endpoint override; for `openai-compatible` it falls back to `SKILL_EVAL_LLM_BASE_URL`. Ignored by `nv_build`, whose endpoint is fixed to `https://integrate.api.nvidia.com/v1` — use `openai-compatible` for a custom endpoint. |
-| `SKILL_EVAL_EMBEDDING_API_KEY` | falls back to `SKILL_EVAL_LLM_API_KEY` | API key for `openai-compatible` embeddings. `openai` and `nv_build` use their own provider keys. |
+| `SKILL_EVAL_EMBEDDING_PROVIDER` | falls back to `SKILL_EVAL_LLM_PROVIDER` | Embedding provider: `openai`, `nv_build`, `aimlapi`, or `openai-compatible`. `anthropic` and `bedrock` are rejected — they provide no embeddings API. |
+| `SKILL_EVAL_EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI, `nvidia/nemotron-3.5-embed-1b` for NVIDIA Build on GitHub main, `text-embedding-3-small` for AI/ML API, `nvidia/nvidia/nemotron-3-embed-1b` for OpenAI-compatible gateways | Select an embedding model using the exact provider catalog ID. With NVIDIA Build on PyPI 1.2.1, set this to `nvidia/nemotron-3.5-embed-1b` because the built-in endpoint retired. |
+| `SKILL_EVAL_EMBEDDING_BASE_URL` | provider default endpoint | Embedding endpoint override; for `openai-compatible` it falls back to `SKILL_EVAL_LLM_BASE_URL`. Ignored by `nv_build` and `aimlapi`, whose endpoints are fixed to `https://integrate.api.nvidia.com/v1` and `https://api.aimlapi.com/v1` — use `openai-compatible` for a custom endpoint. |
+| `SKILL_EVAL_EMBEDDING_API_KEY` | falls back to `SKILL_EVAL_LLM_API_KEY` | API key for `openai-compatible` embeddings. `openai`, `nv_build` and `aimlapi` use their own provider keys. |
 
 ## Validation (Tier 1)
 
@@ -145,6 +164,7 @@ These variables tune the static and security checks. The check-by-check guide is
 | `SKILLEVALUATOR_PROFILE` | `default` | Validation policy when no `--profile` flag is passed: `default` or `registry`. `external` remains a compatibility alias for `default`. The CLI flag always wins. |
 | `SKILLEVALUATOR_BANDIT_PATH` | auto-discovered | Absolute path to the Bandit executable. |
 | `SKILLEVALUATOR_SEMGREP_PATH` | auto-discovered | Absolute path to the Semgrep executable. |
+| `SKILLEVALUATOR_REQUIRE_SEMGREP` | unset | Set to `1`, `true` or `yes` (case-insensitive, with surrounding whitespace ignored) to make a missing Semgrep leave the Code Risk Analysis result of a skill with code files `INCOMPLETE` (it belongs to the `code-integrity` check), so `validate` exits non-zero. Without it, a missing Semgrep is skipped and only Bandit runs. Any other value, including `0`, leaves Semgrep optional. See [Scanner setup](/skills/skillevaluator/tier1-reference#scanner-setup). |
 | `SKILLEVALUATOR_SKILLSPECTOR_PATH` | auto-discovered | Absolute path to the SkillSpector executable. Header forwarding needs SkillSpector `>= 2.13.5`; an override to an older build runs `openai_compatible` without the headers. |
 | `SKILLEVALUATOR_SKILLSPECTOR_TIMEOUT_SECONDS` | `1200` | Watchdog for each SkillSpector run, in seconds. The static stage and, with `--llm`, the LLM stage each get the full value. A run that exceeds it is stopped and the security scan is `INCOMPLETE`. Set a positive integer; values above `86400` are capped, and other values fall back to the default with a warning. Keep it above `SKILLSPECTOR_MAX_WORKFLOW_SECONDS` so SkillSpector's own deadline ends a slow scan first. The effective value is recorded as `skillspector_timeout_seconds` in the security result. |
 | `SKILLEVALUATOR_RUBRIC_SUPPLEMENT_BYTES` | `1048576` (1 MiB) | Total bytes of supplementary content `rubric-eval` collects for the judge: first the complete linked Markdown that `SKILL.md` requires, then bounded optional previews of `scripts/` and `references/`. Required linked guidance is never truncated — a document that does not fit the remaining budget fails the evaluation with an `unsafe_skill_input` finding instead of reaching the judge in part. Set a positive integer; values above `8388608` (8 MiB) are capped, and other values fall back to the default with a warning. The budget bounds how many bytes are read, never which paths: every reference is still confined to the skill's own declared root. |
@@ -192,7 +212,13 @@ execution environments are covered in
 | `SKILLEVALUATOR_GKE_ALLOW_WORKLOAD_IDENTITY` | `false` | Opt in (`1`, `true`, `yes`) to single-pod GKE Workload Identity (`CLAUDE_CODE_USE_VERTEX=1` or a GCP-bound Kubernetes ServiceAccount). Restricted to trusted skills because the pod ServiceAccount and GCE/GKE metadata server are shared with evaluated skill commands. |
 | `SKILLEVALUATOR_GKE_METADATA_PROBE_IMAGE` | `python:3.12-slim` | Trusted container image used by `skillevaluator-metadata-probe-init` and `skillevaluator-metadata-probe` in unprivileged `--env-mode gke` pods to verify that `169.254.169.254` and `169.254.169.252:988` are unreachable. Override when your GKE cluster restricts Docker Hub pulls and requires an internal Artifact Registry mirror. |
 | `SKILLEVALUATOR_GKE_AUTOPILOT` | auto-detected | Explicitly set `1`/`true` or `0`/`false` (or pass `--ek autopilot=<bool>`) to control GKE Autopilot ephemeral-storage adjustment (`10Gi` → `10176Mi` on non-accelerator `main` containers so adding the `64Mi` probe container stays within Autopilot's `10Gi` general-purpose pod ceiling) when node listing or `gcloud` inspection is unavailable. |
-| `SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC` | `3300` seconds | Maximum wall-clock timeout per Harbor subprocess invocation when using short-lived Google Application Default Credentials (ADC) with a Vertex AI OpenAPI endpoint, capped to the remaining token lifetime minus a 60-second safety margin. |
+| `SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC` | `3300` seconds | Maximum wall-clock timeout for each Harbor subprocess invocation when using short-lived Google Application Default Credentials (ADC) with a Vertex AI OpenAPI endpoint outside GKE. It is not a limit on the whole run: the runner computes it as it starts each job. It never exceeds the access token's remaining lifetime less a safety margin of 10% of that lifetime, kept between 30 and 300 seconds, and a token with 30 seconds or less left fails the job before it starts. |
+
+### Dataset generation
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` | `4000` characters | Maximum length of the verbatim `SKILL.md` section in LLM generation prompts for `create-eval-dataset` and autopilot. The excerpt starts at the beginning of the file and includes frontmatter. The prompt includes the parsed skill name and description separately, and the budget does not shorten them. A longer file is cut at the budget, and the command prints the characters used and the total. Set a whole number from `1` to `1000000`; an empty value counts as unset, and any other value stops LLM generation with an error instead of using the default. Template generation (`--no-llm`) and trajectory refinement do not read it. See [SKILL.md prompt budget](/skills/skillevaluator/eval-datasets#skillmd-prompt-budget). |
 
 ### Output-pattern check limits
 

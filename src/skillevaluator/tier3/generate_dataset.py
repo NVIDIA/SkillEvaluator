@@ -23,7 +23,7 @@ generate_one_case/autopilot generation retains its skill-grounded contract.
 
 Context fed to LLM (cumulative — each layer adds more grounding):
   Layer 1: SKILL.md name + description + script filenames (always)
-  Layer 2: Full SKILL.md body up to 4000 chars (always)
+  Layer 2: SKILL.md, frontmatter included, up to SKILL_EVAL_DATASET_SKILL_MD_BUDGET characters (default 4000)
   Layer 3: evals/EVAL.md developer guidance (if present, or via --prompt)
   Layer 4: Real agent trajectory from Harbor (if --refine)
 
@@ -136,6 +136,61 @@ def _has_substantive_guidance(text: str) -> bool:
     return bool(re.search(r"\w", content))
 
 
+# Characters of SKILL.md, frontmatter included, that the LLM generation prompt carries.
+SKILL_MD_BUDGET_ENV = "SKILL_EVAL_DATASET_SKILL_MD_BUDGET"
+_DEFAULT_SKILL_MD_BUDGET = 4000
+_MAX_SKILL_MD_BUDGET = 1_000_000
+
+
+def _skill_md_budget() -> int:
+    """Return the SKILL.md character budget for the generation prompt; an unusable setting is an error."""
+    raw = os.environ.get(SKILL_MD_BUDGET_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_SKILL_MD_BUDGET
+    try:
+        budget = int(raw) if raw.isascii() and raw.isdigit() else 0
+    except ValueError:  # more digits than int() converts
+        budget = 0
+    if not 1 <= budget <= _MAX_SKILL_MD_BUDGET:
+        raise DatasetGenerationError(
+            f"{SKILL_MD_BUDGET_ENV} must be a whole number of characters from 1 to {_MAX_SKILL_MD_BUDGET}"
+        )
+    return budget
+
+
+def _skill_md_notice(chars_used: int, chars_total: int) -> str:
+    return (
+        f"Generation uses the first {chars_used:,} of {chars_total:,} characters of SKILL.md; "
+        f"set {SKILL_MD_BUDGET_ENV} to change the limit."
+    )
+
+
+def skill_md_truncation_notice(skill_path: Path) -> str | None:
+    """Return the notice for a SKILL.md that LLM generation cuts, or ``None`` when all of it is sent.
+
+    For callers that report generation themselves and keep the generator quiet.
+    Raises ``DatasetGenerationError`` for an unusable budget setting.
+    """
+    budget = _skill_md_budget()
+    try:
+        chars_total = len((skill_path / "SKILL.md").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return None  # Generation reports a SKILL.md it cannot read.
+    return _skill_md_notice(budget, chars_total) if chars_total > budget else None
+
+
+def _skill_md_for_prompt(skill: dict[str, Any], *, announce: bool) -> str:
+    """Return the part of SKILL.md the generation prompt carries, recording a cut for the dataset."""
+    content = skill.get("content", "")
+    budget = _skill_md_budget()
+    if len(content) <= budget:
+        return content
+    skill["_generation_skill_md_truncated"] = {"chars_used": budget, "chars_total": len(content)}
+    if announce:
+        print(f"  Note: {_skill_md_notice(budget, len(content))}")
+    return content[:budget]
+
+
 def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, Any]:
     """Parse SKILL.md for name, description, scripts, interactive hints, and developer eval guidance.
 
@@ -224,7 +279,8 @@ def _parse_skill(skill_path: Path, prompt_file: str | None = None) -> dict[str, 
         "interactive_scripts": interactive_scripts,
         # Scripts that only define code for other scripts to import; the agent never runs them.
         "import_only_scripts": {name for name, path in script_paths.items() if _is_import_only_script(path)},
-        "content": content[:4000],
+        # All of SKILL.md; the generation prompt takes its budgeted part in _skill_md_for_prompt.
+        "content": content,
         "eval_prompt": eval_prompt,
         "eval_prompt_source": eval_prompt_source,
     }
@@ -402,6 +458,17 @@ def _template_negative_question(skill: dict[str, Any], eval_hints: dict[str, lis
     return None
 
 
+_SECTION_WORDS = r"question|prompt|query|scenario|behavio|expectation|criteria|negative|off.skill|counterexample"
+_SECTION_CUES = (
+    r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
+    r"off.skill|counterexamples?)\b"
+)
+_NOTES_HEADING = re.compile(
+    rf"^(?:notes?|(?:(?!{_SECTION_WORDS}).)*\b(?:question|prompt|query|scenario)s?[ -]notes?)\b"
+    rf"(?!\s*(?:[-\u2013\u2014:;&/,+]|and\b)\s*{_SECTION_CUES})"
+)
+
+
 def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
     """Extract structured hints from developer eval guidance for template-based generation.
 
@@ -418,15 +485,15 @@ def _extract_eval_hints(eval_prompt: str) -> dict[str, list[str]]:
         stripped = line.strip()
         lower = stripped.lower()
         if lower.startswith("## ") or lower.startswith("# "):
-            heading = lower.lstrip("# ").strip()
-            if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
-                current_section = "negatives"
-            elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
-                current_section = "questions"
-            elif any(k in heading for k in ("behavior", "expectation", "criteria")):
-                current_section = "behaviors"
-            else:
-                current_section = "notes"
+            heading = re.sub(r"[*`~]+|(?<!\w)_+|_+(?!\w)", "", lower.lstrip("# ")).strip()
+            current_section = "notes"
+            if not _NOTES_HEADING.search(heading):
+                if any(k in heading for k in ("negative", "off-skill", "off skill", "counterexample")):
+                    current_section = "negatives"
+                elif any(k in heading for k in ("question", "prompt", "query", "scenario")):
+                    current_section = "questions"
+                elif any(k in heading for k in ("behavior", "behaviour", "expectation", "criteria")):
+                    current_section = "behaviors"
             continue
         if stripped.startswith("- ") or stripped.startswith("* "):
             hints[current_section].append(stripped.lstrip("-* ").strip())
@@ -708,7 +775,7 @@ async def _generate_with_llm(
     name = skill["name"]
     script = _pick_primary_script(skill)
     desc = skill["description"]
-    skill_content = skill.get("content", "")
+    skill_content = _skill_md_for_prompt(skill, announce=announce_provider)
     eval_prompt = skill.get("eval_prompt", "")
 
     guidelines = f"""
@@ -1828,6 +1895,8 @@ def _generation_record(
         record["refined"] = True
     if mode == "template_fallback" and isinstance(skill.get("_generation_fallback_reason"), str):
         record["fallback_reason"] = skill["_generation_fallback_reason"]
+    if mode == "llm" and isinstance(skill.get("_generation_skill_md_truncated"), dict):
+        record["skill_md_truncated"] = skill["_generation_skill_md_truncated"]
     return record
 
 

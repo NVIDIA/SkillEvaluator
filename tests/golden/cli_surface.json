@@ -78,7 +78,7 @@
         {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
         {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -121,7 +121,7 @@
         {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
         {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -177,6 +177,12 @@
         {"choices": ["harbor", "nemo-gym"], "default": "harbor", "name": "backend", "opts": ["--backend"], "param_type": "option"},
         {"default": "False", "is_flag": true, "name": "verify_models", "opts": ["--verify-models"], "param_type": "option", "type": "boolean"},
         {"default": "False", "is_flag": true, "name": "as_json", "opts": ["--json"], "param_type": "option", "type": "boolean"}
+      ]
+    },
+    "draft-hook-waivers": {
+      "params": [
+        {"name": "report", "opts": ["report"], "param_type": "argument", "required": true, "type": "file"},
+        {"name": "output", "opts": ["--output"], "param_type": "option", "required": true, "type": "file"}
       ]
     },
     "evaluate": {
@@ -236,6 +242,8 @@
         {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
         {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
         {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+        {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+        {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
         {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
         {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
         {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -353,7 +361,7 @@
       "params": [
         {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -375,7 +383,7 @@
         {"default": "False", "is_flag": true, "name": "llm_verify", "opts": ["--llm-verify"], "param_type": "option", "type": "boolean"},
         {"name": "pii_waivers", "opts": ["--pii-waivers"], "param_type": "option", "type": "file"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -399,7 +407,7 @@
         {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -409,12 +417,21 @@
         {"default": "reports", "name": "output_dir", "opts": ["--output-dir", "-o"], "param_type": "option", "type": "directory"}
       ]
     },
+    "report-diff": {
+      "params": [
+        {"name": "base", "opts": ["base"], "param_type": "argument", "required": true, "type": "path"},
+        {"name": "new", "opts": ["new"], "param_type": "argument", "required": true, "type": "path"},
+        {"default": "False", "is_flag": true, "name": "fail_on_new", "opts": ["--fail-on-new"], "param_type": "option", "type": "boolean"},
+        {"choices": ["info", "low", "medium", "high", "critical"], "name": "min_severity", "opts": ["--min-severity"], "param_type": "option"},
+        {"name": "json_path", "opts": ["--json"], "param_type": "option", "type": "file"}
+      ]
+    },
     "rubric-eval": {
       "params": [
         {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
         {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -432,7 +449,7 @@
         {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
         {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -458,7 +475,7 @@
         {"default": "False", "is_flag": true, "name": "llm_verdict", "opts": ["--llm"], "param_type": "option", "type": "boolean"},
         {"name": "llm_model", "opts": ["--llm-model"], "param_type": "option", "type": "text"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -474,7 +491,7 @@
           "params": [
             {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -490,7 +507,7 @@
             {"default": "False", "is_flag": true, "name": "llm_verify", "opts": ["--llm-verify"], "param_type": "option", "type": "boolean"},
             {"name": "pii_waivers", "opts": ["--pii-waivers"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -506,7 +523,7 @@
             {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
             {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -521,7 +538,7 @@
             {"name": "target_path", "opts": ["target_path"], "param_type": "argument", "required": true, "type": "path"},
             {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -539,7 +556,7 @@
             {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
             {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -564,7 +581,7 @@
             {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
             {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli', 'json', 'html')",
               "multiple": true,
               "name": "report_formats",
@@ -591,7 +608,7 @@
           {"name": "skillspector_baseline", "opts": ["--skillspector-baseline"], "param_type": "option", "type": "file"},
           {"name": "hook_waivers", "opts": ["--hook-waivers"], "param_type": "option", "type": "file"},
           {
-            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
             "default": "('cli', 'json', 'html')",
             "multiple": true,
             "name": "report_formats",
@@ -614,7 +631,7 @@
             {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
             {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -636,7 +653,7 @@
             {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
             {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -662,7 +679,7 @@
             {"default": "False", "is_flag": true, "name": "llm_verdict", "opts": ["--llm"], "param_type": "option", "type": "boolean"},
             {"name": "llm_model", "opts": ["--llm-model"], "param_type": "option", "type": "text"},
             {
-              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+              "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
               "default": "('cli',)",
               "multiple": true,
               "name": "report_formats",
@@ -682,7 +699,7 @@
           {"default": "0.75", "name": "similarity_threshold", "opts": ["--similarity-threshold"], "param_type": "option", "type": "float"},
           {"default": "False", "is_flag": true, "name": "full_body", "opts": ["--full-body"], "param_type": "option", "type": "boolean"},
           {
-            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+            "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
             "default": "('cli', 'json', 'html')",
             "multiple": true,
             "name": "report_formats",
@@ -834,6 +851,8 @@
             {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
             {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
             {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+            {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+            {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
             {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
             {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
             {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -916,6 +935,8 @@
             {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
             {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
             {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+            {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+            {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
             {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
             {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
             {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -1050,6 +1071,8 @@
             {"multiple": true, "name": "environment_kwarg", "opts": ["--ek", "--environment-kwarg"], "param_type": "option", "type": "text"},
             {"default": "1", "name": "n_attempts", "opts": ["--n-attempts"], "param_type": "option", "type": "integer range"},
             {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer range"},
+            {"choices": ["sequential", "interleaved"], "default": "sequential", "name": "execution_order", "opts": ["--execution-order"], "param_type": "option"},
+            {"default": "0", "name": "schedule_seed", "opts": ["--schedule-seed"], "param_type": "option", "type": "integer range"},
             {"choices": ["goal_accuracy", "accuracy", "overall"], "default": "goal_accuracy", "name": "metric", "opts": ["--metric"], "param_type": "option"},
             {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"},
             {"default": "False", "is_flag": true, "name": "harbor_keep_jobs", "opts": ["--harbor-keep-jobs"], "param_type": "option", "type": "boolean"},
@@ -1178,6 +1201,8 @@
           {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
           {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
           {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+          {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+          {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
           {"name": "model", "opts": ["--model"], "param_type": "option", "type": "text"},
           {"multiple": true, "name": "agent_model", "opts": ["--agent-model"], "param_type": "option", "type": "text"},
           {"choices": ["preserve", "rebase"], "name": "custom_dockerfile_mode", "opts": ["--custom-dockerfile-mode"], "param_type": "option"},
@@ -1282,6 +1307,8 @@
         {"name": "n_concurrent", "opts": ["--n-concurrent"], "param_type": "option", "type": "integer"},
         {"name": "max_agents", "opts": ["--max-agents"], "param_type": "option", "type": "integer"},
         {"name": "max_cases", "opts": ["--max-cases"], "param_type": "option", "type": "integer range"},
+        {"multiple": true, "name": "case_ids", "opts": ["--case"], "param_type": "option", "type": "text"},
+        {"name": "rerun_failed", "opts": ["--rerun-failed"], "param_type": "option", "type": "text"},
         {"name": "n_attempts", "opts": ["--n-attempts"], "param_type": "option", "type": "integer"},
         {"name": "max_agent_tokens", "opts": ["--max-agent-tokens"], "param_type": "option", "type": "integer range"},
         {"name": "max_judge_calls", "opts": ["--max-judge-calls"], "param_type": "option", "type": "integer range"},
@@ -1321,7 +1348,7 @@
         {"name": "max_scalar_comparisons", "opts": ["--plugin-context-max-scalar-comparisons"], "param_type": "option", "type": "integer range"},
         {"name": "max_chunks", "opts": ["--plugin-context-max-chunks"], "param_type": "option", "type": "integer range"},
         {
-          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github"],
+          "choices": ["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"],
           "default": "('cli',)",
           "multiple": true,
           "name": "report_formats",
@@ -1335,6 +1362,14 @@
       "params": [
         {"name": "skill_path", "opts": ["skill_path"], "param_type": "argument", "required": true, "type": "path"},
         {"name": "results_dir", "opts": ["--results-dir"], "param_type": "option", "type": "directory"}
+      ]
+    },
+    "watch": {
+      "params": [
+        {"name": "paths", "opts": ["paths"], "param_type": "argument", "type": "path"},
+        {"default": "70", "name": "min_score", "opts": ["--min-score"], "param_type": "option", "type": "integer range"},
+        {"default": "0.5", "name": "interval", "opts": ["--interval"], "param_type": "option", "type": "float range"},
+        {"name": "quality_config", "opts": ["--quality-config"], "param_type": "option", "type": "file"}
       ]
     }
   },

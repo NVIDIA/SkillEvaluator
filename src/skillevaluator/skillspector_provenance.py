@@ -80,8 +80,8 @@ SKILLSPECTOR_LLM_PROVENANCE_CONTROL_ADAPTERS = {
 # name the SkillEvaluator configuration, which SkillSpector's own adapter label
 # cannot: ``nv_build`` uses the Build registry with OpenAI-compatible transport.
 # ``openai-compatible`` runs as ``openai_compatible`` when both extra headers and
-# an API key are configured. Otherwise it runs as ``openai``.
-SKILLSPECTOR_PROVIDER_IDS = frozenset({"anthropic", "bedrock", "nv_build", "openai", "openai-compatible"})
+# an API key are configured. Otherwise it runs as ``openai``, as ``aimlapi`` does.
+SKILLSPECTOR_PROVIDER_IDS = frozenset({"aimlapi", "anthropic", "bedrock", "nv_build", "openai", "openai-compatible"})
 SKILLSPECTOR_LLM_PROVENANCE_MIN_SEED = -(1 << 63)
 SKILLSPECTOR_LLM_PROVENANCE_MAX_SEED = (1 << 63) - 1
 
@@ -430,6 +430,9 @@ def sanitize_skillspector_provenance_metadata(metadata: object) -> dict[str, obj
     if not isinstance(metadata, Mapping):
         return {}
     projected: dict[str, object] = {}
+    for key in ("skillspector_llm_stage", "skillspector_finding_stages"):
+        if metadata.get(key) is True:
+            projected[key] = True
     provenance = sanitize_skillspector_llm_provenance(metadata.get("skillspector_llm_provenance"))
     if provenance is not None:
         projected["skillspector_llm_provenance"] = provenance
@@ -442,7 +445,7 @@ def sanitize_skillspector_provenance_metadata(metadata: object) -> dict[str, obj
 def skillspector_provenance_records(metadata: object) -> list[dict[str, object]]:
     """Return the provenance record of one result for human-readable reports, if any."""
     projected = sanitize_skillspector_provenance_metadata(metadata)
-    if not projected:
+    if "skillspector_provider_id" not in projected and "skillspector_llm_provenance" not in projected:
         return []
     return [
         {

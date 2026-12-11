@@ -529,22 +529,26 @@ class CodeRiskValidator(ValidatorBase):
         cwe_ref = f" (CWE-{cwe_id})" if cwe_id else ""
         message = f"{issue_text}{cwe_ref}"
 
-        # HIGH severity or MEDIUM with decent confidence are errors
-        is_error = severity_str == "HIGH" or (severity_str == "MEDIUM" and confidence in ("HIGH", "MEDIUM"))
+        metadata: dict = {"cwe": cwe_id} if cwe_id else {}
+        metadata["bandit_confidence"] = confidence
+        # HIGH severity, or MEDIUM with MEDIUM or HIGH confidence, fails the
+        # result. Recording the MEDIUM gate on the finding keeps it when a
+        # policy rebuilds the result from its findings. The gate follows
+        # Bandit's severity: a HIGH finding a policy lowers to MEDIUM is advisory.
+        if severity_str == "MEDIUM" and confidence in ("HIGH", "MEDIUM"):
+            metadata["fail_on_medium"] = True
 
-        result.add_structured_finding(
-            Finding(
-                category="BANDIT",
-                severity=severity,
-                check_name=f"{test_id}:{test_name}",
-                message=message,
-                file_path=filename,
-                line_number=line,
-                suggestion=f"Review {test_name} ({test_id}){cwe_ref}",
-                metadata={"cwe": cwe_id} if cwe_id else {},
-            ),
-            is_error=is_error,
+        finding = Finding(
+            category="BANDIT",
+            severity=severity,
+            check_name=f"{test_id}:{test_name}",
+            message=message,
+            file_path=filename,
+            line_number=line,
+            suggestion=f"Review {test_name} ({test_id}){cwe_ref}",
+            metadata=metadata,
         )
+        result.add_structured_finding(finding, is_error=finding.is_blocking)
 
     def _map_bandit_severity(self, severity_str: str) -> Severity:
         """Map Bandit severity string to Severity enum."""

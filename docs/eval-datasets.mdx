@@ -309,8 +309,9 @@ surrounding spaces.
 }
 ```
 
-Without at least one such case among the cases the run will use (the first `--max-cases` or
-`harbor.max_cases` cases, when either is set), `--lift-mode integration` is refused and `both`
+Without at least one such case among the cases the run will use (`--case` or `harbor.cases`,
+the failed cases from `--rerun-failed`, or the first `--max-cases` or `harbor.max_cases` cases,
+when one of those selectors is set), `--lift-mode integration` is refused and `both`
 and `ladder` fall back to effectiveness (see
 [Dataset readiness](/skills/skillevaluator/bundle-evaluation#dataset-readiness)).
 One case is enough to start the run, but the integration verdict of a `ladder` run
@@ -550,6 +551,47 @@ supported negative heading (see below).
 | Contextual | The task appears inside a realistic project scenario. |
 | Negative | A request that should not activate the skill. |
 
+### SKILL.md prompt budget
+
+LLM generation includes a verbatim `SKILL.md` section in its prompt. The
+budget caps that section and nothing else. By default, the section contains
+the first 4,000 characters of the file, including frontmatter. The prompt also
+includes the parsed skill name and description separately, in full, whatever
+the budget. With the default budget, later sections such as examples, edge
+cases or "when not to use" may be outside the excerpt.
+[Tier 1](/skills/skillevaluator/tier1-reference) recommends keeping `SKILL.md`
+within about 5,000 tokens, roughly 20,000 characters, so a skill near that
+size is cut to about its first fifth by default.
+
+When the file is cut, `create-eval-dataset` prints one line with both counts:
+
+```text
+  Note: Generation uses the first 4,000 of 18,240 characters of SKILL.md; set SKILL_EVAL_DATASET_SKILL_MD_BUDGET to change the limit.
+```
+
+The dataset's `generation` record keeps the same counts as
+`skill_md_truncated: {"chars_used": 4000, "chars_total": 18240}`. Autopilot
+prints the line on standard error with its other `Autopilot:` messages and
+writes the same record. The line appears once per run, not once per case.
+Nothing is printed or recorded when the whole file fits, or with `--no-llm` or
+no configured provider, because template cases do not use the prompt. If the
+request fails and generation falls back to templates, the record leaves
+`skill_md_truncated` out. Trajectory refinement does not send `SKILL.md`, so
+the budget does not apply to it.
+
+Set `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` to put more or less of the file in
+that section:
+
+```bash title="Send up to 20,000 characters of SKILL.md"
+SKILL_EVAL_DATASET_SKILL_MD_BUDGET=20000 skillevaluator create-eval-dataset ./my-skill --full --grounding skill
+```
+
+The value is a whole number of characters from `1` to `1000000`. It counts
+Unicode characters, not bytes or tokens. An empty value counts as unset. Any
+other value, such as `20k`, `1.5` or `0`, stops LLM generation with an error
+instead of using the default. A larger budget sends more prompt tokens to the
+provider.
+
 ### Guide generation with EVAL.md
 
 Place an `EVAL.md` in `evals/` and the generator picks it up automatically.
@@ -657,8 +699,9 @@ grading:
 | `harbor.pass_threshold` | 0.0–1.0 | Minimum score for an attempt to count as a pass. |
 | `harbor.stop_on_pass` | boolean | Stop a case's remaining attempts after the first pass. Requires `n_attempts` > 1. |
 | `harbor.n_concurrent` | integer ≥ 1 | Concurrent trials. |
-| `harbor.max_agents` | integer ≥ 1 | Cap on agents evaluated in one run. |
-| `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. The `--max-cases` CLI flag overrides this value. |
+| `harbor.max_agents` | integer ≥ 1 | Cap on how many agents run side by side. Every selected agent is still evaluated; the cap only makes the rest wait for a slot. Default: all selected agents at once. |
+| `harbor.max_cases` | integer ≥ 1 | Run only the first N cases in staged order (eval dataset order, or task-directory name order for native Harbor tasks). Unset runs every case. A run that skips cases is not publication evidence. Any of `--max-cases`, `--case`, or `--rerun-failed` overrides this value. Mutually exclusive with `harbor.cases`. |
+| `harbor.cases` | list of strings or integers | Run only case ids matching these patterns (exact ids or shell-style globs such as `api-*`), in dataset order. An unknown pattern stops the run and lists the known ids. A run that skips cases is not publication evidence. Any of `--case`, `--rerun-failed`, or `--max-cases` overrides this value. Mutually exclusive with `harbor.max_cases`. Harbor backend only. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. |
 | `harbor.max_agent_tokens` | integer ≥ 0 | Maximum observed agent-model tokens across the run. |
 | `harbor.max_judge_calls` | integer ≥ 0 | Maximum recorded non-salvage judge attempts; excludes transport retries and RAGAS-internal requests. |
 | `harbor.max_attempts_total` | integer ≥ 0 | Maximum logical Harbor attempts admitted across agents and arms, including private comparison arms. |

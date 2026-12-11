@@ -124,8 +124,9 @@ def safe_eval(expr: str) -> float:
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
 
 CONVERSIONS = {
-    ("celsius", "fahrenheit"): lambda c: c * 9 / 5 + 32,
-    ("fahrenheit", "celsius"): lambda f: (f - 32) * 5 / 9,
+    # One multiplication by 9 / 5 or 5 / 9, so a large value does not overflow before the division.
+    ("celsius", "fahrenheit"): lambda c: c * (9 / 5) + 32,
+    ("fahrenheit", "celsius"): lambda f: (f - 32) * (5 / 9),
     ("miles", "km"): lambda m: m * 1.60934,
     ("km", "miles"): lambda k: k / 1.60934,
     ("kg", "lbs"): lambda k: k * 2.20462,
@@ -141,6 +142,13 @@ def _unit_label(unit: str) -> str:
     return unit if len(unit) <= MAX_UNIT_LABEL_CHARS else unit[: MAX_UNIT_LABEL_CHARS - 3] + "..."
 
 
+def _parse_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("number is outside the floating-point range")
+    return value
+
+
 def try_conversion(expr: str) -> str | None:
     m = re.fullmatch(
         rf"({NUMBER})\s+(\w+)\s+to\s+(\w+)",
@@ -149,7 +157,7 @@ def try_conversion(expr: str) -> str | None:
     )
     if not m:
         return None
-    value = float(m.group(1))
+    value = _parse_number(m.group(1))
     from_unit = m.group(2).lower()
     to_unit = m.group(3).lower()
     fn = CONVERSIONS.get((from_unit, to_unit))
@@ -158,7 +166,7 @@ def try_conversion(expr: str) -> str | None:
             f"Unknown conversion: {_unit_label(from_unit)} to {_unit_label(to_unit)}. "
             f"Supported units: {SUPPORTED_UNITS}"
         )
-    result = fn(value)
+    result = _check_result(fn(value))
     return f"{value:g} {from_unit} = {result:.4g} {to_unit}"
 
 
@@ -166,9 +174,9 @@ def try_percentage(expr: str) -> str | None:
     m = re.fullmatch(rf"({NUMBER})%\s+of\s+({NUMBER})", expr.strip(), re.IGNORECASE)
     if not m:
         return None
-    pct = float(m.group(1))
-    base = float(m.group(2))
-    result = pct / 100 * base
+    pct = _parse_number(m.group(1))
+    base = _parse_number(m.group(2))
+    result = _check_result(pct / 100 * base)
     return f"Result: {result:g}"
 
 
@@ -180,17 +188,12 @@ def main():
     expr = " ".join(sys.argv[1:])
 
     try:
-        conv = try_conversion(expr)
+        conv = try_conversion(expr) or try_percentage(expr)
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     if conv:
         print(conv)
-        return
-
-    pct = try_percentage(expr)
-    if pct:
-        print(pct)
         return
 
     try:

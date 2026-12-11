@@ -21,14 +21,18 @@
 SkillEvaluator checks AI agent skills and plugins, and measures a skill's effect
 on task results: start with quality checks, then compare runs with and without a skill.
 
-Catch skill issues before merge. Connect your repository to SkillEvaluator with a
-[CI template](https://docs.nvidia.com/skills/skillevaluator/repository-integration)
-for automated quality and security gates, without building or maintaining
-evaluation code.
+The [CI template](https://docs.nvidia.com/skills/skillevaluator/repository-integration)
+automates skill quality and security checks before merge without maintaining evaluation code.
 
 Agent skills are folders of instructions and supporting files defined by the
 [Agent Skills specification](https://agentskills.io/). SkillEvaluator is part of
 the [NVIDIA Verified Skills pipeline](https://github.com/NVIDIA/skills).
+
+## Skill Validator Demo
+
+[Watch on GitHub](https://github.com/NVIDIA/SkillEvaluator#skill-validator-demo).
+
+https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ## Get started
 

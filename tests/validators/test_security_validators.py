@@ -17,6 +17,7 @@ from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.base import ValidationResult
 from skillevaluator.validators.code_risk import BANDIT_INI_PATH, CodeRiskValidator
 from skillevaluator.validators.dependencies import DependencySecurityValidator
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 from skillevaluator.validators.secrets import SecretsValidator
 
 # =============================================================================
@@ -529,6 +530,98 @@ class TestCodeRiskValidator:
 
         assert not result.passed
         assert any("BANDIT" in e for e in result.errors)
+
+    @pytest.mark.parametrize(
+        ("severity", "confidence", "blocks"),
+        [
+            ("HIGH", "HIGH", True),
+            ("HIGH", "MEDIUM", True),
+            ("HIGH", "LOW", True),
+            ("MEDIUM", "HIGH", True),
+            ("MEDIUM", "MEDIUM", True),
+            ("MEDIUM", "LOW", False),
+        ],
+    )
+    def test_bandit_gate_follows_severity_and_confidence(
+        self, skill_with_security_issues: Path, mock_tool_available, severity: str, confidence: str, blocks: bool
+    ):
+        """tier1-reference.mdx: LOW findings are filtered by -ll; MEDIUM with LOW confidence stays advisory.
+
+        An overlay that sets the finding to ``medium`` lets a HIGH finding through and leaves a MEDIUM one as it was.
+        """
+        validator = CodeRiskValidator(use_semgrep=False)
+
+        mock_result = MagicMock()
+        mock_result.success = True
+        mock_result.exit_code = 1
+        mock_result.error_message = None
+        issue = {
+            "test_id": "B113",
+            "test_name": "request_without_timeout",
+            "issue_severity": severity,
+            "issue_confidence": confidence,
+            "issue_text": "Call to requests without timeout",
+            "filename": "script.py",
+            "line_number": 4,
+        }
+        mock_result.stdout = json.dumps({"results": [issue], "metrics": {}})
+
+        with (
+            mock_tool_available("bandit", "/usr/bin/bandit"),
+            patch.object(Tools.bandit, "run", return_value=mock_result) as bandit_run,
+        ):
+            result = validator.validate(skill_with_security_issues)
+
+        assert "-ll" in bandit_run.call_args.args[0]
+        assert result.passed is not blocks
+        assert [finding.check_name for finding in result.findings] == ["B113:request_without_timeout"]
+        policy = ValidationPolicy(severity_overrides={"BANDIT.B113:request_without_timeout": Severity.MEDIUM})
+        [result] = apply_policy([result], policy)
+        assert result.passed is (severity == "HIGH" or not blocks)
+
+    def test_overlay_lowering_one_bandit_finding_keeps_the_other_medium_findings_blocking(
+        self, skill_with_security_issues: Path, mock_tool_available
+    ):
+        """tier1-reference.mdx: the overlay changes only the findings it names."""
+        validator = CodeRiskValidator(use_semgrep=False)
+
+        mock_result = MagicMock()
+        mock_result.success = True
+        mock_result.exit_code = 1
+        mock_result.error_message = None
+        issues = [
+            {
+                "test_id": test_id,
+                "test_name": test_name,
+                "issue_severity": "MEDIUM",
+                "issue_confidence": confidence,
+                "issue_text": "Finding",
+                "filename": "script.py",
+                "line_number": line,
+            }
+            for test_id, test_name, confidence, line in (
+                ("B301", "blacklist", "HIGH", 3),
+                ("B113", "request_without_timeout", "LOW", 4),
+            )
+        ]
+        mock_result.stdout = json.dumps({"results": issues, "metrics": {}})
+
+        with (
+            mock_tool_available("bandit", "/usr/bin/bandit"),
+            patch.object(Tools.bandit, "run", return_value=mock_result),
+        ):
+            result = validator.validate(skill_with_security_issues)
+        assert not result.passed
+
+        policy = ValidationPolicy(severity_overrides={"BANDIT.B113:request_without_timeout": Severity.LOW})
+        [result] = apply_policy([result], policy)
+
+        assert not result.passed
+        assert [finding.check_name for finding in result.findings if finding.is_blocking] == ["B301:blacklist"]
+        assert {finding.check_name: finding.severity for finding in result.findings} == {
+            "B301:blacklist": Severity.MEDIUM,
+            "B113:request_without_timeout": Severity.LOW,
+        }
 
     def test_validate_bandit_crash_is_not_a_clean_pass(self, skill_with_security_issues: Path, mock_tool_available):
         """A bandit usage error (exit 2, empty stdout) must warn, not report a clean scan."""

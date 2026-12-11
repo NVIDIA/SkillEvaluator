@@ -110,6 +110,8 @@ for skills. Its Tier 1 LLM checks still run only when requested.
   Confirmed findings keep their original severity. High-confidence false positives stay visible but are downgraded to INFO and carry verification metadata explaining the review. Each finding that gets a verdict names the provider and model that gave it as `llm_provider` and `llm_model_used` in its JSON metadata. For a Claude 5.5 or later model on the native Claude API, the model is the one the reply names; otherwise it is the configured model, unless a server-side `fallback` block in the reply names another model. Verdicts kept from a reply cut off at the output-token limit name the model that wrote that reply. Static scanning always runs first — if a requested LLM stage is unavailable or returns unusable evidence, the run does not silently turn green. `security-scan` and `pii-scan` accept `--llm-verify` too.
 
   HTML, Markdown, and terminal reports show the recorded verification verdict, confidence, and reasoning beside each finding, together with its reported severity.
+
+  On your own machine, the `--llm` security analysis can run on an agent CLI login: set `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`, and SkillSpector calls the agent CLI you are logged in to. No API key is forwarded by SkillEvaluator. These providers are refused in CI, and `--llm-verify` still needs an API-key provider. See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
 </Steps>
 
 Direct `tier1 PATH` and `tier1 validate PATH` print the terminal report and
@@ -579,8 +581,16 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
       bridge. The field is omitted when `SKILLSPECTOR_PROVIDER` directly
       selects `anthropic`, `bedrock`, or `openai`, or names an unsupported
       provider. `SKILLSPECTOR_PROVIDER=nv_build` also records `nv_build`.
+      When `SKILLSPECTOR_PROVIDER` selects a
+      [local CLI provider](/skills/skillevaluator/environment-variables#local-cli-providers),
+      the field records the requested adapter (`claude_cli` or
+      `opencode_cli`), including when the stage does not start because CI
+      refuses it or the CLI is missing or not used.
+      A valid provenance record shows which adapter SkillSpector reported.
+      The local CLI adapter uses its own login; no API key is forwarded by
+      SkillEvaluator.
 
-    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
+    The HTML report shows the same data in the **Tier 1 LLM Provenance** table on the Tier 1 tab, and labels the requested CLI provider as configured. With matching provenance it shows `(local CLI login, no API key forwarded)`. The record contains no prompts, endpoints, or credentials. A record that does not match SkillSpector's provenance contract, or that contains a URL or credential-shaped value, is left out rather than partially shown. If the LLM stage fails or SkillSpector does not confirm LLM analysis, a valid record in SkillSpector's output is still kept to show what was attempted, and the Security result stays incomplete. Provenance is recorded when you scan a single skill. A scan of a folder with several skills does not record it yet.
 
     SkillSpector 2.11.1 and later tags an exact read-only `/etc/passwd` bind mount, such as `docker run -v /etc/passwd:/etc/passwd:ro` or the Podman, `--volume`, and quoted forms, as likely benign but still reports it as a HIGH Credential Access (PE3) finding. SkillEvaluator ignores that finding only when SkillSpector tagged it benign and every `/etc/passwd` on the reported source line is the source or target of such a mount. Writable or implicit-mode mounts, other source or target paths, and reads such as `cat /etc/passwd` still block.
 
@@ -1531,6 +1541,30 @@ Tier 1 checks always gate the exit code inside `validate`. Tier 2 gates when it 
     provider SDK's own retries, so SkillEvaluator does not read it from those
     releases. A provider error that SkillSpector records under a different
     reason also keeps the generic error.
+  </Accordion>
+  <Accordion title="A local CLI provider did not run the LLM stage">
+    With `SKILLSPECTOR_PROVIDER` set to `claude_cli` or `opencode_cli`, the
+    security scan is `INCOMPLETE` and the static findings are kept in each of
+    these cases:
+
+    - `skillspector-llm did not run: ... is refused in CI`: a CI variable such
+      as `CI` or `GITHUB_ACTIONS` is set. Use an API-key provider there.
+    - `skillspector-llm did not run: ... was not found on PATH`: install the
+      CLI and log in.
+    - `skillspector-llm did not run: ... resolves through a relative PATH entry
+      or the current directory` or `... is inside the directory being scanned`:
+      the skill under review could supply that CLI, so it is not used. Put
+      your own installation first on `PATH` through an absolute entry.
+    - `skillspector-llm did not run: the temporary directory is inside the
+      directory being scanned`: point `TMPDIR` at a directory outside it.
+    - `skillspector-llm failed with unexpected exit code 2`, followed by advice
+      to check the login: the CLI call failed. The usual causes are a
+      logged-out CLI (`claude auth login` or `opencode auth login`), a
+      `SKILLSPECTOR_MODEL` that the login cannot use, or an OpenCode release
+      that SkillSpector has not verified.
+      SkillSpector's own diagnostics stay redacted.
+
+    See [Local CLI providers](/skills/skillevaluator/environment-variables#local-cli-providers).
   </Accordion>
   <Accordion title="An LLM-backed stage fails immediately">
     Configure a supported provider or select a keyless Tier 1 run with

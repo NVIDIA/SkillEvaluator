@@ -1542,7 +1542,7 @@ def _llm_fix(results: list[ValidationResult]) -> FixItem:
     )
     # SkillSpector reads its own provider settings when SKILLSPECTOR_PROVIDER names an adapter, so the
     # public provider matters only for the other stages.
-    direct = _skillspector_adapter_fix() if "skillspector-llm" in scans else None
+    direct = _skillspector_adapter_fix(results) if "skillspector-llm" in scans else None
     parts = [direct] if direct else []
     if direct is None or "llm-verification" in scans:
         reason, fixes = _public_provider_fix()
@@ -1576,14 +1576,57 @@ def _public_provider_fix() -> tuple[str, list[str]]:
     ]
 
 
-def _skillspector_adapter_fix() -> tuple[str, list[str]] | None:
-    """The problem and actions for a failed SkillSpector LLM stage when ``SKILLSPECTOR_PROVIDER`` names its adapter.
+def _skillspector_adapter_fix(results: list[ValidationResult]) -> tuple[str, list[str]] | None:
+    """Describe a SkillSpector workdir refusal or explicit adapter failure."""
+    from skillevaluator.validators.security import (
+        _CLI_BINARY_IN_SCANNED_TREE,
+        _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV,
+        _SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED,
+        _SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN,
+        _skillspector_cli_provider_status,
+    )
 
-    ``None`` when it does not: SkillSpector then runs on the provider bridged from ``SKILL_EVAL_LLM_*``.
-    """
-    from skillevaluator.validators.security import _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV
+    # Folder results prefix errors with the skill name. Workdir refusals apply to every provider.
+    errors = [str(error) for result in results for error in result.errors]
+    if any(_SKILLSPECTOR_LLM_WORKDIR_INSIDE_SCAN in error for error in errors):
+        return "the SkillSpector LLM working directory is inside the scanned tree", [
+            "point TMPDIR at a directory outside the target"
+        ]
+    if any(_SKILLSPECTOR_LLM_WORKDIR_CREATE_FAILED in error for error in errors):
+        return "the SkillSpector LLM working directory could not be created", [
+            "point TMPDIR at a writable directory outside the target"
+        ]
 
     adapter = os.environ.get("SKILLSPECTOR_PROVIDER", "").strip().lower()
+    cli = _skillspector_cli_provider_status()
+    if cli is not None:
+        # SkillEvaluator forwards no key to a local CLI provider: name the CLI and its login instead.
+        selected = f"SKILLSPECTOR_PROVIDER={cli.provider}"
+        if cli.ci_marker is not None:
+            return f"{selected} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set)", [
+                "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key"
+            ]
+        # Only the scan knows its directories, so its own refusal names a CLI found inside them.
+        issue = cli.binary_issue or next(
+            (
+                _CLI_BINARY_IN_SCANNED_TREE
+                for error in errors
+                if selected in error and _CLI_BINARY_IN_SCANNED_TREE in error
+            ),
+            None,
+        )
+        if issue is not None:
+            return f"the {cli.binary} on PATH for {selected} {issue} and is not used", [
+                f"put a {cli.binary} installed elsewhere first on PATH through an absolute entry"
+            ]
+        if cli.binary_path is None:
+            return f"the {cli.binary} CLI for {selected} is not on PATH", [
+                f"install {cli.binary}, then log in with: {cli.login_command}"
+            ]
+        actions = [f"check the {cli.binary} login ({cli.login_command}) and SKILLSPECTOR_MODEL for {selected}"]
+        if cli.provider == "opencode_cli":
+            actions.append("check that the installed OpenCode release is supported by SkillSpector")
+        return f"SkillSpector's {cli.provider} provider call failed", actions
     if adapter not in _SKILLSPECTOR_EXPLICIT_PROVIDER_ENV:
         return None
     key = next(

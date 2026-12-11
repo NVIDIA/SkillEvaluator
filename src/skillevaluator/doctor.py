@@ -114,6 +114,49 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     return (label, "pass", f"{match.group(0)} at {location}")
 
 
+def _skillspector_cli_provider_row() -> Row | None:
+    """Report a local CLI provider selected for the ``--llm`` security stage.
+
+    Only the CLI binary is located. It is not started, so a pass claims
+    neither a verified login nor a CLI version that SkillSpector accepts. The
+    static scan does not use the provider, so a CLI that cannot run here is a
+    warning, not a failure.
+    """
+    from skillevaluator.validators.security import _skillspector_cli_provider_status
+
+    cli = _skillspector_cli_provider_status()
+    if cli is None:
+        return None
+    label = "SkillSpector LLM provider"
+    if cli.ci_marker is not None:
+        return (
+            label,
+            "warn",
+            f"{cli.provider} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set); "
+            "--llm needs an API-key provider here",
+        )
+    if cli.binary_issue is not None:
+        # No scan is known here, so only a CLI that resolves relative to this directory is caught.
+        return (
+            label,
+            "warn",
+            f"{cli.provider}: the {cli.binary} on PATH {cli.binary_issue} and is not used; "
+            "--llm security analysis cannot run",
+        )
+    if cli.binary_path is None:
+        return (label, "warn", f"{cli.provider}: {cli.binary} not found on PATH; --llm security analysis cannot run")
+    unchecked = "not checked here"
+    if cli.provider == "opencode_cli":
+        # SkillSpector checks the OpenCode version itself when the stage runs.
+        unchecked = "login and OpenCode version not checked here; SkillSpector accepts only releases it has verified"
+    return (
+        label,
+        "pass",
+        f"{cli.provider}: {cli.binary} at {cli.binary_path}; uses that CLI's own login ({unchecked}), "
+        "no API key is forwarded by SkillEvaluator",
+    )
+
+
 def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
     from skillevaluator.tier1.commands import RECOGNIZED_CHECKS, enabled_check_lineup
     from skillevaluator.utils.tool_runner import Tools
@@ -125,7 +168,10 @@ def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
     names = dict.fromkeys(name for check in lineup for name in _SCANNERS_BY_CHECK.get(check, ()))
     if not names:
         return [("Tier 1 scanners", "pass", "the selected checks run no external scanner")]
-    return [_scanner_row(getattr(Tools, name), timeout) for name in names]
+    rows = [_scanner_row(getattr(Tools, name), timeout) for name in names]
+    if "skillspector" in names and (cli_row := _skillspector_cli_provider_row()) is not None:
+        rows.append(cli_row)
+    return rows
 
 
 def _module_available(module: str) -> bool:

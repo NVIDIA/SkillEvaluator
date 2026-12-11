@@ -167,6 +167,23 @@ def test_default_skill_keeps_the_actual_harness_check(plugin_with_local_scanners
     assert not any(detail.metadata.get("not_applicable") for detail in harness.success_details)
 
 
+def test_plugin_security_keeps_source_root_in_the_cli_scan_boundary(tmp_path, monkeypatch):
+    root = _plugin(tmp_path / "plugin").resolve()
+    (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+    seen = []
+
+    def inspect_scan(validator, view):
+        assert view != root and view.is_dir()
+        seen.append(validator._scanned_roots(view, view))
+        return ValidationResult()
+
+    monkeypatch.setattr(SecurityValidator, "_run_skillspector", inspect_scan)
+    run_public_plugin_validation(root, checks="security", use_llm=True)
+
+    assert len(seen) == 2
+    assert all(root in roots for roots in seen)
+
+
 def test_selected_skipped_checks_stay_explicit(tmp_path):
     manifest = tmp_path / ".claude-plugin/plugin.json"
     manifest.parent.mkdir()

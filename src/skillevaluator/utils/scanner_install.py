@@ -21,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
@@ -139,6 +140,28 @@ def ensure_skillspector_wheel() -> str | None:
 def skillspector_uv_run_args(wheel: Path) -> tuple[str, ...]:
     """Arguments after ``uv`` that run the pinned SkillSpector wheel; pair them with ``SKILLSPECTOR_UV_ENV``."""
     return ("tool", "run", "--quiet", "--from", str(wheel), "skillspector")
+
+
+def skillspector_uv_directory_env(uv: str, env: Mapping[str, str], cwd: Path) -> dict[str, str]:
+    """Return the settings that keep uv's Python and tool directories where *env* puts them.
+
+    uv derives both from ``XDG_DATA_HOME``. A run that must hand that variable
+    to SkillSpector asks uv for the directories without it and pins them, so
+    uv finds the Python and the environment it already uses for the scanner.
+    A directory uv does not report is left unpinned.
+    """
+    pinned: dict[str, str] = {}
+    for name, command in (("UV_PYTHON_INSTALL_DIR", ("python", "dir")), ("UV_TOOL_DIR", ("tool", "dir"))):
+        try:
+            proc = subprocess.run(
+                [uv, *command], capture_output=True, text=True, timeout=30, env=dict(env), cwd=cwd, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        directory = (proc.stdout or "").strip()
+        if proc.returncode == 0 and Path(directory).is_absolute():
+            pinned[name] = directory
+    return pinned
 
 
 def prepare_skillspector(uv: str) -> str | None:

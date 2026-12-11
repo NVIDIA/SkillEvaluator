@@ -60,6 +60,25 @@ All notable changes to SkillEvaluator are documented in this file.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 
+- The `--llm` security analysis can run on a local agent CLI login: set
+  `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`. The provider is
+  used only when named, no API key or other provider credential is forwarded
+  by SkillEvaluator, and `SKILLSPECTOR_MODEL` and slot-specific model settings
+  are forwarded when set. For calls without either override, the CLI picks
+  the model without loading its saved default model preference. The report records the CLI provider as
+  `skillspector_provider_id`. These
+  providers are for local use on your own account and on skills you are
+  evaluating yourself, because the text of the skill is sent to your agent
+  CLI: the LLM stage is refused when a CI variable such as `CI` or
+  `GITHUB_ACTIONS` is set, and `--llm-verify` still needs an API-key provider.
+  A CLI found through a relative `PATH` entry, in the current directory, or
+  inside the scanned directory (for one scanned file, the directory that
+  holds it) is not used. `doctor --tier 1` reports whether
+  the selected CLI is on `PATH`. SkillSpector's `gemini_cli` provider is not
+  enabled and stays fail-closed, because its non-interactive permission model
+  has not been verified to the same standard as the other two. See
+  [Local CLI providers](docs/environment-variables.mdx#local-cli-providers).
+
 - Repositories that already run pytest can check skills as test items. Pass
   `pytest --skillevaluator=skills/` or set `skillevaluator_paths` in pytest
   configuration. Each skill is one item, `skill::<name>`, and runs the same
@@ -149,6 +168,13 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Changed
 
+- The `--llm` security analysis starts SkillSpector in a new, empty temporary
+  directory instead of the directory the command is run from, for every
+  provider. Relative paths you pass still resolve from your directory. A
+  scanner that runs in another directory and was found through a relative
+  `PATH` entry is now started from where it was found, not looked up again
+  below that directory.
+
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.
 
@@ -203,6 +229,11 @@ All notable changes to SkillEvaluator are documented in this file.
   accepts Python 3.12 or 3.13. Checksum and size rejections report the reason without
   suggesting manual installation. Interrupted and invalid HTTP replies are
   reported as failed downloads.
+- Tier 3 Harbor progress reports each agent's start and result in the order
+  they happened. It no longer reports the next agent as running before the
+  previous agent's result when the agents run one at a time
+  (`max_agents: 1`), or an agent's result before the start of another agent
+  that was already running alongside it.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its
   five lines leave out, split into gate failures and findings, such as
   `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
@@ -213,6 +244,11 @@ All notable changes to SkillEvaluator are documented in this file.
   allow rules before checking dangerous interpreter and wrapper prefixes, so
   rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
   longer bypass broad-permission risk detection.
+- The Pass@k sentence in Tier 3 reports and terminal summaries now states the
+  rule for a passing attempt: it passes at the Overall threshold when no
+  required goal or security check fails. It previously named only the Overall
+  threshold, so attempts above it that missed their goal looked miscounted.
+
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the
@@ -657,6 +693,19 @@ All notable changes to SkillEvaluator are documented in this file.
   `Error: number is outside the floating-point range` or
   `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
   instead, such as `inf celsius = inf fahrenheit`.
+- A Tier 3 run that the run budget stopped before all planned attempts ran is
+  incomplete, not passed, when both arms produced scores and it is stored as
+  passed. Markdown heads and counts it as incomplete, the HTML report no longer
+  counts it as passed, and its result `status` in the JSON report reads
+  `incomplete`. With `--block-on-agent-eval`, the run's `overall_status`, badge
+  and headlines read incomplete instead of failed; the exit code is still `1`.
+  The terminal table gives the budget reason, and when Tier 3 is advisory the
+  detailed Tier 3 block under the table is no longer printed. The `jq` check in
+  the CI guide that fails on an incomplete result now fails for such a run. A
+  failed run that the budget also stopped still reads as failed. JSON reports
+  written before this change still load and read the run as incomplete; earlier
+  versions reject a report written by this one, so update a separately pinned
+  evaluator image and CI tools together.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.

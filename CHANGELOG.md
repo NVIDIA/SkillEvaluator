@@ -223,6 +223,15 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- The terminal reports show a result stored as passed by its status, as the
+  Markdown report does. A completed Tier 3 run is stored as passed whatever
+  its verdict, so with `--block-on-agent-eval` a run with verdict FAIL printed
+  `[PASS] Validation passed` and an `[OK]` line above `[FAIL] Changes
+  required`, and its table row could read `FAIL` with `1 checks passed`. The
+  full report (`-r cli`) now prints `[FAIL] Validation failed` with the
+  details unmarked, and the compact view closes the Tier 3 block as failed for
+  a FAIL verdict and as incomplete for a run its budget stopped, instead of
+  with a pass mark. Exit codes do not change.
 - Tier 3 Harbor progress reports each agent's start and result in the order
   they happened. It no longer reports the next agent as running before the
   previous agent's result when the agents run one at a time

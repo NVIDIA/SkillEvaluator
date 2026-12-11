@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.test_tier3_max_cases import _run_engine
 
 import skillevaluator.tier3.harbor.runner as harbor_runner
 from skillevaluator import __version__
@@ -827,3 +828,27 @@ def test_result_artifact_reference_rejects_oversize_or_invalid_json(tmp_path: Pa
 
     artifact.write_text("{not-json", encoding="utf-8")
     assert harbor_runner._result_artifact_reference(run_dir, relative) is None
+
+
+@pytest.mark.parametrize(
+    ("claude_model", "claude_effort"), [("anthropic/claude-opus-5-5", "medium"), ("anthropic/claude-opus-4-8", None)]
+)
+def test_run_config_records_each_agents_pinned_reasoning_effort(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, claude_model: str, claude_effort: str | None
+) -> None:
+    result, _ = _run_engine(
+        monkeypatch,
+        tmp_path,
+        agents=["codex", "claude-code", "opencode"],
+        agent_models={"codex": "openai/gpt-5.4-mini", "claude-code": claude_model},
+    )
+    run_config = json.loads((Path(result["run_dir"]) / "run_config.json").read_text(encoding="utf-8"))
+    saved = json.loads(Path(result["result_path"]).read_text(encoding="utf-8"))
+
+    assert saved["run_config"]["agents"] == run_config["agents"]
+    assert {agent: entry.get("reasoning_effort") for agent, entry in run_config["agents"].items()} == {
+        "codex": "high",
+        "claude-code": claude_effort,
+        "opencode": None,
+    }
+    assert "reasoning_effort" not in run_config["agents"]["opencode"]

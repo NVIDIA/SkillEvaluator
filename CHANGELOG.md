@@ -165,6 +165,17 @@ All notable changes to SkillEvaluator are documented in this file.
   target lift would need at the observed spread. It is written to
   `statistics.json` under `power_planning` and shown as the "Power Analysis
   (advisory)" table. Scores, verdicts and gates are unchanged.
+- Record each agent's pinned reasoning effort in `run_config.json`. An
+  `agents` entry now holds `reasoning_effort` next to the model when
+  SkillEvaluator pins one, such as `high` for Codex and `medium` for Claude
+  Code on Claude 5.5 and later, so two reports can be compared by hand. An
+  agent that runs at its CLI's default effort has no such key. Baseline reuse,
+  `--compare-to` and `tier3 history` now compare the effort with the model, so
+  runs with different pinned efforts no longer match. An entry recorded before
+  this change has no effort and still matches on its model. With the `nv_build`
+  provider, the NVIDIA Build bridge that runs Codex and Claude Code does not
+  forward the effort to the model.
+  [Tier 3 runtime](docs/tier3-runtime.mdx)
 
 ### Changed
 

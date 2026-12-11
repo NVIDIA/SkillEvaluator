@@ -204,7 +204,16 @@ using Harbor 0.27:
   rather than the latest release, so a new CLI release does not change
   results. Claude Code runs Claude 5.5 and later models with
   `reasoning_effort=medium`. Local mode uses your installed CLIs and checks
-  that they are new enough for the model.
+  that they are new enough for the model. `run_config.json` records a pinned
+  effort as `reasoning_effort` in the agent's `agents` entry, next to its
+  model; an agent without one runs at its CLI's default effort.
+- Baseline reuse, `--compare-to` and `tier3 history` compare the pinned effort
+  with the model, so runs with different efforts do not match. A run recorded
+  before the effort was stored has no `reasoning_effort` and still matches on
+  the rest of the agent's entry.
+- With the `nv_build` provider in Docker, Kata or local mode, Codex and Claude
+  Code run through the NVIDIA Build compatibility bridge, which does not
+  forward the effort to the model. The recorded value is the CLI's setting.
 - Installed Codex adapters merge existing user and MCP configuration before the
   selected runtime provider and endpoint take precedence over conflicting route
   keys.

@@ -35,6 +35,7 @@ def _run(
     revision="a",
     status="succeeded",
     baseline="fresh",
+    effort=None,
 ):
     name = f"20260101_{hour:02d}0000"
     directory = root / name
@@ -44,6 +45,8 @@ def _run(
         "judge": {"model": "judge-a"},
         "evaluated_source": {"commit": revision * 40},
     }
+    if effort:
+        config["agents"]["opencode"]["reasoning_effort"] = effort
     condition = {
         "execution_status": "succeeded",
         "scored_cases": 1,
@@ -112,6 +115,17 @@ def test_segment_break_stops_trend_across_configuration_change(tmp_path, change)
     assert rows[1]["segment"] == 2 and rows[1]["config_changed"] is True
     assert rows[1]["lift_change"] is None
     assert ("model changed" if change == "model" else "score policy changed") in str(rows[1]["comparison_mismatches"])
+
+
+def test_history_trend_continues_from_a_run_recorded_before_the_effort(tmp_path):
+    skill = tmp_path / "demo"
+    root = skill / "evals/results"
+    _run(root, 1)
+    _run(root, 2, effort="high")
+    _run(root, 3, effort="medium")
+    rows = collect_history(skill)["rows"]
+    assert [row["segment"] for row in rows] == [1, 1, 2]
+    assert "model changed for opencode" in str(rows[2]["comparison_mismatches"])
 
 
 @pytest.mark.parametrize(

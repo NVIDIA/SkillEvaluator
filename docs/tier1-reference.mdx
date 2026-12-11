@@ -1008,7 +1008,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | Correctness | `author_missing` | 5 | Neither the manifest nor the plugin's Claude Code marketplace entry names an author |
     | Correctness | `version_missing` | 5 | Neither the manifest nor the marketplace entry sets a version |
     | Correctness | `hooks_file_unwrapped` (error) | 15 | A hooks file holds the event map without the top-level `"hooks"` key, so Claude Code does not load it |
-    | Correctness | `hook_without_plugin_root` | 10 | A hook command appears to look for code in the project directory. A directly rooted executable or interpreter script may take project-relative data arguments. |
+    | Correctness | `hook_without_plugin_root` | 10 | A hook command appears to look for code in the project directory. A directly rooted executable, or an interpreter whose first argument after an optional `--` is the rooted script, may take project-relative data arguments. The score checks scripts behind a rooted launcher when it can unwrap the launcher and recognizes the interpreter's options. |
     | Discoverability | `description_short` | 20 | The plugin description is missing or shorter than 20 characters |
     | Discoverability | `description_long` | 5 | The plugin description is longer than 200 characters |
     | Discoverability | `description_vague` | 15 | The plugin description contains a vague word such as `various` or `things` |

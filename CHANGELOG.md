@@ -150,7 +150,10 @@ All notable changes to SkillEvaluator are documented in this file.
   `agents` entry now holds `reasoning_effort` next to the model when
   SkillEvaluator pins one, such as `high` for Codex and `medium` for Claude
   Code on Claude 5.5 and later, so two reports can be compared by hand. An
-  agent that runs at its CLI's default effort has no such key.
+  agent that runs at its CLI's default effort has no such key. A baseline
+  stored before this change no longer matches such an agent:
+  `--reuse-baseline latest` runs a fresh baseline, and an explicit run id
+  fails before any agent starts.
   [Tier 3 runtime](docs/tier3-runtime.mdx)
 
 ### Changed

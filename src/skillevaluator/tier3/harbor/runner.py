@@ -1460,8 +1460,9 @@ _CODEX_VERSION = PINNED_RUNTIME_VERSIONS["codex"]
 _CLAUDE_CODE_VERSION = PINNED_RUNTIME_VERSIONS["claude-code"]
 OPENCODE_VERSION = PINNED_RUNTIME_VERSIONS["opencode"]
 PI_VERSION = PINNED_RUNTIME_VERSIONS["pi"]
-# Harbor 0.22's Codex ran at ``model_reasoning_effort=high``. Only GPT-5 and GPT-6, chosen by model
-# name, keep it; other models run at Codex's default, so their results differ from earlier releases.
+# Harbor 0.22's Codex ran at ``model_reasoning_effort=high``. Only GPT-5 and GPT-6 keep it, chosen by model
+# name or, for the ``SKILL_EVAL_LLM_MODEL`` deployment, by ``SKILL_EVAL_LLM_REASONING_MODEL``; other models
+# run at Codex's default, so their results differ from earlier releases.
 _HARBOR_AGENT_KWARGS: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
         "codex": MappingProxyType({"reasoning_effort": "high", "version": _CODEX_VERSION}),
@@ -1900,8 +1901,12 @@ def _harbor_agent_kwargs(agent: str, model: str | None, env_mode: str) -> dict[s
         kwargs.pop("version", None)
     if agent == "claude-code" and model and is_claude_5_5_or_later(model):
         kwargs["reasoning_effort"] = _CLAUDE_CODE_REASONING_EFFORT
-    if agent == "codex" and model and not is_openai_reasoning_model(reasoning_model_override(model) or model):
-        kwargs.pop("reasoning_effort", None)
+    if agent == "codex" and model:
+        identity = model
+        if os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip().lower() == "openai-compatible":
+            identity = reasoning_model_override(model) or model
+        if not is_openai_reasoning_model(identity):
+            kwargs.pop("reasoning_effort", None)
     return kwargs
 
 

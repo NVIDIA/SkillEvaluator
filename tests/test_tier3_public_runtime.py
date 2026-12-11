@@ -2832,21 +2832,31 @@ def test_write_task_toml_forwards_retry_and_pattern_limits_env(tmp_path: Path) -
     ],
 )
 @pytest.mark.parametrize(
-    ("model", "effort"),
+    ("provider", "model", "effort"),
     [
-        (None, {"reasoning_effort": "high"}),
-        ("gpt-5.4-mini", {"reasoning_effort": "high"}),
-        ("openai/openai/gpt-6.1-sol", {"reasoning_effort": "high"}),
-        ("eval-prod", {"reasoning_effort": "high"}),  # The deployment named by SKILL_EVAL_LLM_REASONING_MODEL
-        ("eval-staging", {}),
-        ("Qwen/Qwen3.8-27B", {}),
-        ("gpt-4.1", {}),
-        ("o4-mini", {}),
+        ("openai-compatible", None, {"reasoning_effort": "high"}),
+        ("openai-compatible", "gpt-5.4-mini", {"reasoning_effort": "high"}),
+        ("openai-compatible", "openai/openai/gpt-6.1-sol", {"reasoning_effort": "high"}),
+        # The deployment named by SKILL_EVAL_LLM_REASONING_MODEL, which only openai-compatible reads.
+        ("openai-compatible", "eval-prod", {"reasoning_effort": "high"}),
+        ("aimlapi", "eval-prod", {}),
+        ("openai-compatible", "eval-staging", {}),
+        ("openai-compatible", "Qwen/Qwen3.8-27B", {}),
+        ("openai-compatible", "gpt-4.1", {}),
+        ("openai-compatible", "o4-mini", {}),
+        ("openai-compatible", "ft:gpt-5-mini:org::id", {}),
+        ("openai-compatible", "qwen3-gpt-5-distill", {}),
     ],
 )
 def test_codex_runs_pin_harbor_022_reasoning_effort_and_cli_version(
-    monkeypatch: pytest.MonkeyPatch, env_mode: str, agent_import_path: str | None, model: str | None, effort: dict
+    monkeypatch: pytest.MonkeyPatch,
+    env_mode: str,
+    agent_import_path: str | None,
+    provider: str,
+    model: str | None,
+    effort: dict,
 ) -> None:
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
     monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "eval-prod")
     monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
     command = build_harbor_run_command(

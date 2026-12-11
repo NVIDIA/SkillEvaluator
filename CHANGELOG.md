@@ -6,6 +6,24 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
+  script-lint checks when skill files change. It polls mtimes and sizes (no
+  extra dependency), skips the same excluded directories as the pre-commit
+  hook, and checks only the skill folders that changed. It also prunes
+  `site-packages` folders and virtualenvs (folders holding `pyvenv.cfg`). It
+  does not follow a symlink, junction, or reparse point inside a skill, but
+  adding, removing, or retargeting one reruns that skill. `--interval` (default 0.5 seconds, up to 3600) debounces a burst of saves
+  into one run, separately for each skill, so a skill that keeps changing does
+  not hold back a settled edit in another. A skill that loses its `SKILL.md`
+  or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.
+  A missing path, or a file outside every skill, is a usage error (exit 2).
+- `draft-hook-waivers REPORT.json --output DRAFT.yaml` creates an unapproved
+  waiver draft from the packaged plugin's JSON security report. It preserves
+  the artifact, manifest, and payload hashes, leaves review fields blank,
+  and rejects incomplete hook coverage or an existing output file. The command
+  reads larger reports within limits specific to report parsing.
+  [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
+
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
@@ -183,6 +201,16 @@ All notable changes to SkillEvaluator are documented in this file.
   when the host MIME database maps `.ts` to `video/mp2t` or
   `video/vnd.dlna.mpeg-tts`, while still skipping binary files containing NUL
   bytes and 188-byte MPEG-TS transport streams.
+- BENCHMARK.md's Blocking Findings list ends with a count of the items its
+  five lines leave out, split into gate failures and findings, such as
+  `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
+  come first. Before, a skill with six dead local links and a PII finding,
+  such as a Social Security number, listed five of the links and said nothing
+  about the sixth or the finding.
+- Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
+  allow rules before checking dangerous interpreter and wrapper prefixes, so
+  rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
+  longer bypass broad-permission risk detection.
 - `validate --fail-fast` judges each check after the active policy's severity
   overrides, such as those in a `--policy` file, as the verdict does. A finding
   that the policy lowers no longer stops the run early with later checks, the

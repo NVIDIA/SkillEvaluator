@@ -638,9 +638,9 @@ All notable changes to SkillEvaluator are documented in this file.
   every cached token as uncached and overstated the efficiency tokens of the
   trial. A left-out count reads as 0 only for OpenCode, when another step of
   the trial counts cached tokens and the calls of the step show no cache
-  reads; otherwise, and for a resumed step, the total stays unknown. The fix
-  applies when a run is collected, so re-run a baseline stored by an earlier
-  release to compare its tokens like for like.
+  reads; otherwise, and for a resumed step or a step whose count was invalid,
+  the total stays unknown. The fix applies when a run is collected, so re-run
+  a baseline stored by an earlier release to compare its tokens like for like.
 - A policy overlay that lowers one Bandit finding, such as
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that

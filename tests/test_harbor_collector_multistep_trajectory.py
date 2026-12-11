@@ -1531,6 +1531,8 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
         ("opencode", (0, None), False, 0),
         ("opencode", (0, "cache used"), False, None),  # The step's own calls read 500 tokens from cache.
         ("opencode", (3000, None), True, None),  # A resumed session keeps a running total, which cannot drop to 0.
+        ("opencode", (3000, "invalid"), False, None),  # Validation drops "500", which was not left out.
+        ("opencode", ("invalid", 3000), False, None),
         ("codex", (0, None), False, None),  # Only OpenCode leaves out a cache count of zero.
         ("codex", (None, 3000), False, None),
     ],
@@ -1547,8 +1549,8 @@ def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
         )
         trajectory["agent"]["name"] = agent
         metrics = trajectory["final_metrics"]
-        metrics["total_cached_tokens"] = count
-        if not isinstance(count, int):
+        metrics["total_cached_tokens"] = "500" if count == "invalid" else count
+        if not isinstance(count, int) and count != "invalid":
             del metrics["total_cached_tokens"]
         if count == "no prompt count":
             del metrics["total_prompt_tokens"]

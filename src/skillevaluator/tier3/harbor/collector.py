@@ -2210,6 +2210,7 @@ class _TrajectoryReferenceState:
     reference_ordinals: dict[str, int] = dataclass_field(default_factory=dict)
     generated_continuation_fingerprints: dict[str, str] = dataclass_field(default_factory=dict)
     active: set[str] = dataclass_field(default_factory=set)
+    cache_count_files: set[str] = dataclass_field(default_factory=set)  # Raw final_metrics held a cache count.
     file_count: int = 0
     total_bytes: int = 0
 
@@ -2484,6 +2485,12 @@ def _read_referenced_trajectory(
         data = json.loads(raw)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise _TrajectoryMergeError("invalid trajectory JSON") from exc
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get("final_metrics"), dict)
+        and "total_cached_tokens" in data["final_metrics"]
+    ):
+        state.cache_count_files.add(cache_key)
     validated = _validated_trajectory_dict(data)
     state.raw_cache[cache_key] = validated
     return copy.deepcopy(validated), key
@@ -3152,6 +3159,11 @@ def _materialize_trajectory_file(
             )
             trajectory = _combine_continuation_trajectories(trajectory, continuation, state=state)
             combined_continuation = True
+            # The combined final metrics are the continuation's.
+            if _trajectory_reference_cache_key(agent_dir, _continuation_key) in state.cache_count_files:
+                state.cache_count_files.add(cache_key)
+            else:
+                state.cache_count_files.discard(cache_key)
         trajectory = _resolve_subagent_trajectory_refs(
             trajectory,
             agent_dir=agent_dir,
@@ -3236,13 +3248,18 @@ def _merged_step_trajectory(trial_root: Path) -> dict[str, Any] | None:
 
     try:
         trajectories: list[tuple[str, dict[str, Any]]] = []
+        raw_cache_counts: list[bool] = []
         reference_state = _TrajectoryReferenceState()
         for step_name, path in zip(expected_names, paths, strict=True):
-            trajectory, _reference_key = _materialize_trajectory_file(
+            trajectory, reference_key = _materialize_trajectory_file(
                 path.parent,
                 path.name,
                 state=reference_state,
                 count_against_reference_budget=False,
+            )
+            # Validation drops a cache count only when it is invalid, so a raw count means it was not left out.
+            raw_cache_counts.append(
+                _trajectory_reference_cache_key(path.parent, reference_key) in reference_state.cache_count_files
             )
             trajectories.append((step_name, trajectory))
         if not trajectories:
@@ -3338,6 +3355,7 @@ def _merged_step_trajectory(trial_root: Path) -> dict[str, Any] | None:
                 [trajectory for _, trajectory in trajectories],
                 continuation_flags=continuation_flags,
                 total_steps=len(merged_steps),
+                raw_cache_counts=raw_cache_counts,
             ),
             "extra": {
                 "harbor_multi_step": {
@@ -3372,6 +3390,7 @@ def _merge_trajectory_final_metrics(
     *,
     continuation_flags: list[bool],
     total_steps: int,
+    raw_cache_counts: list[bool] | None = None,
 ) -> dict[str, Any]:
     metrics: dict[str, Any] = {}
     for key in (
@@ -3384,6 +3403,7 @@ def _merge_trajectory_final_metrics(
             trajectories,
             continuation_flags=continuation_flags,
             key=key,
+            raw_cache_counts=raw_cache_counts,
         )
         if value is not None:
             metrics[key] = value
@@ -3430,6 +3450,7 @@ def _sum_trajectory_metric_segments(
     continuation_flags: list[bool],
     key: str,
     from_extra: bool = False,
+    raw_cache_counts: list[bool] | None = None,
 ) -> int | float | None:
     """Sum independent fragments while taking the latest cumulative value per resume chain."""
     total: int | float = 0
@@ -3456,7 +3477,14 @@ def _sum_trajectory_metric_segments(
         final_metrics = trajectory.get("final_metrics")
         source = final_metrics.get("extra") if from_extra and isinstance(final_metrics, dict) else final_metrics
         value = source.get(key) if isinstance(source, dict) else None
-        if cache_counted and value is None and not continuation_flags[index] and isinstance(source, dict):
+        raw_count = raw_cache_counts is not None and raw_cache_counts[index]
+        if (
+            cache_counted
+            and isinstance(source, dict)
+            and key not in source
+            and not raw_count
+            and not continuation_flags[index]
+        ):
             # A step whose own calls read from cache cannot have a cumulative count of zero.
             cache_used = any(
                 isinstance(step, dict)

@@ -10,6 +10,7 @@ Ported from SkillEvaluator SkillQualityAnalyzer scoring system. Provides:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from skillevaluator.constants import (
@@ -28,6 +29,8 @@ class QualityIssue:
     message: str
     suggestion: str | None = None
     deduction: float = 0.0
+    line_number: int | None = None  # line of SKILL.md the issue points at, when it has one
+    occurrence_lines: tuple[int, ...] = ()  # every line of SKILL.md it was found on, when on several
 
 
 @dataclass
@@ -47,7 +50,16 @@ class QualityDimension:
     def issues_count(self) -> int:
         return len(self.issues)
 
-    def deduct(self, amount: float, severity: str, message: str, suggestion: str | None = None) -> None:
+    def deduct(
+        self,
+        amount: float,
+        severity: str,
+        message: str,
+        suggestion: str | None = None,
+        *,
+        line_number: int | None = None,
+        occurrence_lines: Iterable[int] = (),
+    ) -> None:
         """Deduct from score and record the issue."""
         self.issues.append(
             QualityIssue(
@@ -56,6 +68,8 @@ class QualityDimension:
                 message=message,
                 suggestion=suggestion,
                 deduction=amount,
+                line_number=line_number,
+                occurrence_lines=tuple(occurrence_lines),
             )
         )
         self.score = max(0.0, self.score - amount)
@@ -71,6 +85,7 @@ class QualityDimension:
                     "message": i.message,
                     "suggestion": i.suggestion,
                     "deduction": i.deduction,
+                    **({"line_number": i.line_number} if i.line_number is not None else {}),
                 }
                 for i in self.issues
             ],

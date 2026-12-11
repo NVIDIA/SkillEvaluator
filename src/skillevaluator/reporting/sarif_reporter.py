@@ -27,6 +27,7 @@ from skillevaluator import __version__
 from skillevaluator.constants import SKILL_MANIFEST_VARIANTS
 from skillevaluator.reporting.base import ReporterBase
 from skillevaluator.reporting.harness_compatibility import harness_compatibility
+from skillevaluator.reporting.markdown import _markdown_inline_text
 from skillevaluator.reporting.run_status import resolve_run_status
 
 if TYPE_CHECKING:
@@ -365,7 +366,11 @@ def _result_from_finding(
         "message": {"text": message},
     }
     if finding.suggestion:
-        result["message"]["markdown"] = f"{message}\n\n**Suggestion:** {finding.suggestion}"
+        suggestion = finding.suggestion
+        if finding.check_name.startswith("quality_"):
+            message = _markdown_inline_text(message)
+            suggestion = _markdown_inline_text(suggestion)
+        result["message"]["markdown"] = f"{message}\n\n**Suggestion:** {suggestion}"
     if location is not None:
         result["locations"] = [location]
     properties: dict[str, Any] = {

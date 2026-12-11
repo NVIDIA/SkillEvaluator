@@ -53,6 +53,12 @@ from skillevaluator.utils.structured_data import (
 from skillevaluator.validators.base import ValidatorBase
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 from skillevaluator.validators.markdown import markdown_atx_sections, markdown_has_list, markdown_link_targets
+from skillevaluator.validators.unbounded_retry import (
+    UnboundedRetryPatterns,
+    describe_unbounded_retries,
+    find_unbounded_retries,
+    unbounded_retry_lines,
+)
 
 logger = get_logger(__name__)
 
@@ -214,6 +220,34 @@ def _contains_any_term(text: str, terms: Iterable[str], *, flexible_spacing: boo
     if not patterns:
         return False
     return re.search("|".join(patterns), normalize("NFC", text), re.IGNORECASE) is not None
+
+
+def _terms_regex(terms: Iterable[str]) -> re.Pattern[str]:
+    """Compile a word list into one pattern that matches any of its terms (whole word or phrase, any case).
+
+    It matches exactly what the alternation of each term's pattern matches. The terms are split by
+    whether their first character belongs to an unspaced script, which only one of the two groups can
+    match at any position, so the terms keep their order where it matters. A group is then tried only
+    where a term of it can start: the check that the text before is not a word is made once instead
+    of once for each term, and most positions of a long text try no term at all.
+    """
+    not_inside_a_word = f"(?<!{_SPACED_SCRIPT_WORD_CHAR})"
+    spaced: list[str] = []
+    unspaced: list[str] = []
+    for term in terms:
+        if term.strip():
+            # Match the apostrophe normalization applied to the retry prose.
+            pattern = _term_pattern(normalize("NFC", term).replace("\u2019", "'"))
+            if pattern.startswith(not_inside_a_word):
+                spaced.append(pattern.removeprefix(not_inside_a_word))
+            else:
+                unspaced.append(pattern)
+    groups = []
+    if spaced:
+        groups.append(f"{not_inside_a_word}(?![{_UNSPACED_SCRIPT_CHARS}])(?:{'|'.join(spaced)})")
+    if unspaced:
+        groups.append(f"(?=[{_UNSPACED_SCRIPT_CHARS}])(?:{'|'.join(unspaced)})")
+    return re.compile("|".join(groups), re.IGNORECASE)
 
 
 def _contains_canonical_heading(content: str, headings: list[str]) -> bool:
@@ -536,6 +570,11 @@ class QualityScoreValidator(ValidatorBase):
         # Convert quality issues into SkillEvaluator Findings
         for qi in qs.all_issues:
             sev_map = {"error": Severity.HIGH, "warning": Severity.MEDIUM, "info": Severity.LOW}
+            metadata: dict = {"dimension": qi.dimension, "deduction": qi.deduction}
+            if len(qi.occurrence_lines) > 1:
+                # The form in which the PII check lists the places of one finding: reports give
+                # each place its own occurrence id, and the finding id leaves all of them out.
+                metadata["occurrences"] = [{"file": str(manifest), "line": line} for line in qi.occurrence_lines]
             result.add_finding(
                 Finding(
                     category="QUALITY",
@@ -543,8 +582,9 @@ class QualityScoreValidator(ValidatorBase):
                     check_name=f"quality_{qi.dimension}",
                     message=qi.message,
                     file_path=str(manifest),
+                    line_number=qi.line_number,
                     suggestion=qi.suggestion,
-                    metadata={"dimension": qi.dimension, "deduction": qi.deduction},
+                    metadata=metadata,
                 )
             )
 
@@ -894,6 +934,24 @@ class QualityScoreValidator(ValidatorBase):
             accepted_headings = [expected["heading"], *expected["alternatives"]]
             if not _contains_canonical_heading(content, accepted_headings):
                 dim.deduct(expected["points"], "info", expected["message"], expected["suggestion"])
+
+        # Opt-in: the packaged points are 0, so the body is read only when a custom file turns the
+        # rule on. It is advisory: one info finding per skill, however many instructions it finds.
+        unbounded = error_handling["unbounded_retry"]
+        if unbounded["points"]:
+            patterns = UnboundedRetryPatterns(
+                *(_terms_regex(unbounded[setting]) for setting in ("actions", "terms", "bounds", "negations"))
+            )
+            found = find_unbounded_retries(content, patterns)
+            if found:
+                dim.deduct(
+                    unbounded["points"],
+                    "info",
+                    f"{unbounded['message']}: {describe_unbounded_retries(found)}",
+                    unbounded["suggestion"],
+                    line_number=found[0].line,
+                    occurrence_lines=unbounded_retry_lines(found),
+                )
 
     @staticmethod
     def _deduct_if_any_term(dim, text: str, rule: TermsRule, severity: str, *, flexible_spacing: bool = True) -> None:

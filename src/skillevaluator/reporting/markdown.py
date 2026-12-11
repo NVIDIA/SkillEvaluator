@@ -111,7 +111,11 @@ def _markdown_inline_text(value: object, *, limit: int | None = None) -> str:
     flattened = " ".join(_markdown_safe_characters(text).split())
     if limit is not None:
         flattened = flattened[:limit]
-    escaped = html.escape(flattened, quote=False)
+    return _markdown_inert(html.escape(flattened, quote=False))
+
+
+def _markdown_inert(escaped: str) -> str:
+    """Replace the characters that start Markdown syntax in HTML-escaped text."""
     for character, entity in (
         ("#", "&#35;"),
         ("\\", "&#92;"),
@@ -147,6 +151,20 @@ def _dict_items(value: object) -> list[dict]:
 def _markdown_untrusted_table_cell(value: object, *, limit: int | None = None) -> str:
     """Return one inert table cell without double-escaping HTML entities."""
     return _markdown_inline_text(value, limit=limit).replace("|", "&#124;")
+
+
+def _markdown_untrusted_multiline_cell(value: object) -> str:
+    """Return one inert table cell that keeps the line breaks of its text."""
+    if not isinstance(value, str):
+        return _markdown_untrusted_table_cell(value)
+    lines = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "<br>".join(_markdown_untrusted_table_cell(line) for line in lines)
+
+
+def _markdown_untrusted_path_cell(value: str) -> str:
+    """Return a source location as one inert table cell that keeps the spaces of its path."""
+    escaped = html.escape(_markdown_safe_characters(value), quote=False)
+    return _markdown_inert(escaped).replace("|", "&#124;")
 
 
 def _markdown_safe_url(value: object) -> str | None:
@@ -320,12 +338,27 @@ class MarkdownReporter(ReporterBase):
             lines.append("|------------|----------|---------|-------------|------------|")
             # The table is capped, so list the most severe findings first.
             shown_groups = groups_by_display_priority(finding_summary)[: self.max_findings_shown]
+            detailed_ids = {
+                finding.finding_id
+                for result in results
+                if not is_cleanly_skipped(result)
+                for finding in result.findings[: self.max_findings_shown]
+            }
             for group in shown_groups:
                 # Finding text and validator names are untrusted report input.
+                message = _markdown_untrusted_table_cell(group["message"])
+                if group["finding_id"] not in detailed_ids:
+                    # A finding in this table can be omitted by the separate per-validator cap.
+                    located = next(
+                        (item for item in group["occurrences"] if item["file_path"] and item["line_number"]), None
+                    )
+                    if located is not None:
+                        location = _markdown_untrusted_path_cell(f"{located['file_path']}:{located['line_number']}")
+                        message += f"<br><code>{location}</code>"
                 lines.append(
                     f"| `{group['finding_id']}` "
                     f"| {_markdown_untrusted_table_cell(str(group['severity']).upper())} "
-                    f"| {_markdown_untrusted_table_cell(group['message'])} "
+                    f"| {message} "
                     f"| {group['occurrence_count']} "
                     f"| {_markdown_untrusted_table_cell(', '.join(group['validators']))} |"
                 )
@@ -672,7 +705,7 @@ class MarkdownReporter(ReporterBase):
         for finding in shown_findings:
             emoji = finding.severity.emoji
             severity_upper = finding.severity.value.upper()
-            message = _markdown_table_cell(finding.message)
+            message = _markdown_untrusted_multiline_cell(finding.message)
             verification = finding_verification(finding)
             if verification:
                 label = f"{verification.verdict} ({verification.confidence} confidence)"
@@ -727,7 +760,7 @@ class MarkdownReporter(ReporterBase):
 
     def _render_finding_detail(self, index: int, finding: Finding, lines: list[str]) -> None:
         """Render detailed information for a single finding."""
-        lines.append(f"**{index}. {finding.message}**")
+        lines.append(f"**{index}. {_markdown_inline_text(finding.message)}**")
         lines.append(f"- File: `{finding.location}`")
         lines.append(f"- Check: `{finding.check_name}`")
         lines.append(f"- Finding ID: `{finding.finding_id}`")

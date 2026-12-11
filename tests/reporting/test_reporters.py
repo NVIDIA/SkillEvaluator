@@ -1508,7 +1508,7 @@ def test_markdown_reconciliation_table_lists_the_most_severe_findings_first() ->
     critical = next(
         finding
         for finding in (
-            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", "config.py", 4)
+            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", "config  fixture.py", 4)
             for index in range(1000)
         )
         if sum(low.finding_id < finding.finding_id for low in lows) >= 10
@@ -1524,10 +1524,44 @@ def test_markdown_reconciliation_table_lists_the_most_severe_findings_first() ->
     table = markdown.split("## Finding Reconciliation", 1)[1].split("\n\n", 2)[1]
     rows = [line for line in table.splitlines() if line.startswith("| `SEF-")]
     assert len(rows) == 10
-    assert rows[0].startswith(f"| `{critical.finding_id}` | CRITICAL | {critical.message} |")
+    # The critical row is outside the per-validator detail cap, so keep its
+    # source location with the summary row that still displays the finding.
+    assert rows[0].startswith(
+        f"| `{critical.finding_id}` | CRITICAL | {critical.message}<br><code>config  fixture.py:4</code> |"
+    )
     assert "*3 more unique findings*" in table
     # Machine output stays ordered by finding_id.
     assert [group["finding_id"] for group in json_data["finding_groups"]] == finding_ids
+
+
+def test_markdown_reconciliation_table_escapes_an_untrusted_location() -> None:
+    result = ValidationResult(validator_name="SECURITY", validator_description="Security")
+    lows = [
+        Finding("SECURITY", Severity.LOW, "style", f"Low finding {index}", "SKILL.md", index + 1) for index in range(12)
+    ]
+    hostile = "[click here](https://example.com/a) ![x](https://example.com/b) | `c` <b>d</b>  e_f*g.py"
+    # A critical finding past the per-validator cap gets its location in the summary row.
+    critical = next(
+        finding
+        for finding in (
+            Finding("SECURITY", Severity.CRITICAL, "secret", f"Hard-coded AWS key {index}", hostile, 4)
+            for index in range(1000)
+        )
+        if sum(low.finding_id < finding.finding_id for low in lows) >= 10
+    )
+    for finding in [*lows, critical]:
+        result.add_finding(finding)
+
+    markdown = MarkdownReporter(include_timestamp=False).render_all([result])
+
+    table = markdown.split("## Finding Reconciliation", 1)[1].split("\n\n", 2)[1]
+    row = next(line for line in table.splitlines() if line.startswith(f"| `{critical.finding_id}`"))
+    assert len(row.strip("|").split("|")) == 5
+    location = row.split("<br><code>", 1)[1].split("</code>", 1)[0]
+    assert location == (
+        "&#91;click here&#93;(https://example.com/a) !&#91;x&#93;(https://example.com/b) &#124; &#96;c&#96; "
+        "&lt;b&gt;d&lt;/b&gt;  e&#95;f&#42;g.py:4"
+    )
 
 
 def test_message_counts_leave_out_passed_check_lines() -> None:

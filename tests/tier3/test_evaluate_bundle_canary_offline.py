@@ -127,7 +127,7 @@ def test_an_ordinary_skill_run_plants_nothing(tmp_path, monkeypatch):
     skill = tmp_path / "demo"
     (skill / "evals").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Fixture.\n---\n# Demo\n", encoding="utf-8")
-    cases = [{"id": f"case-{index}", "prompt": f"Perform fixture task {index}."} for index in range(5)]
+    cases = [{"id": f"case-{index}", "prompt": f"Task {index}.", "expected_output": "Done."} for index in range(5)]
     (skill / "evals" / "evals.json").write_text(json.dumps({"skill_name": "demo", "evals": cases}), encoding="utf-8")
     _offline_engine(monkeypatch)
     staged = tmp_path / "staged"

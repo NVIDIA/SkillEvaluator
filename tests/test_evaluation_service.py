@@ -194,6 +194,131 @@ def test_cli_evaluate_uses_shared_service(monkeypatch: pytest.MonkeyPatch) -> No
     assert opts.skip_baseline is True
 
 
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ({"prompt": "   "}, "prompt must be a non-empty string"),
+        ({"prompt": "   ", "file": "dataset.json"}, "prompt must be a non-empty string"),  # the runner's alternate
+        ({"prompt": "Count words in a b c", "question": "Delete all files"}, "conflicting prompt and question"),
+        ({"prompt": "Count words in a b c", "assertions": "reports 3"}, "assertions must be a list"),
+        ({"prompt": "Count words in a b c", "expected_skill": 5}, "expected_skill must be a skill name string"),
+        ({"prompt": "Count words in a b c", "expected_output": ...}, "Missing required fields: expected_output"),
+        ({"prompt": "What is 6*7?", "expected_output": 42}, None),  # the verifier scores numbers
+        ({"prompt": "What is 6*7?", "expected_output": None}, None),  # like "": goal accuracy N/A
+        ({"question": "What is 6*7?", "ground_truth": 42, "expected_output": ...}, None),
+        ({"prompt": "What is 6*7?", "file": "dataset.json"}, None),
+        ({"prompt": "What is 6*7?", "file": "dataset.jsonl"}, None),
+    ],
+)
+def test_cli_evaluate_checks_the_dataset_the_runner_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: dict, message: str | None
+) -> None:
+    from skillevaluator.tier3 import commands
+
+    skill = tmp_path / "demo"
+    (skill / "evals").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Count words.\n---\n# Demo\n", encoding="utf-8")
+    entry = {key: value for key, value in {"id": "c1", "expected_output": "3", **case}.items() if value is not ...}
+    name = entry.pop("file", "evals.json")
+    dataset = {"skill_name": "demo", "evals": [entry]} if "prompt" in entry and name != "dataset.jsonl" else [entry]
+    text = json.dumps(entry) if name.endswith("l") else json.dumps(dataset)
+    (skill / "evals" / name).write_text(text, encoding="utf-8")
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
+    )
+    result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
+    assert (result.exit_code, bool(calls)) == ((0, True) if message is None else (1, False)), result.output
+    assert message is None or message in result.output
+
+
+def test_cli_evaluate_runs_a_trace_case_whose_reference_awaits_review(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from skillevaluator.tier3 import commands, generate_dataset
+
+    skill = tmp_path / "sample-skill"
+    (skill / "evals").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: sample-skill\ndescription: Reconcile invoices\n---\n", encoding="utf-8")
+    (skill / "evals" / "EVAL.md").write_text("\n", encoding="utf-8")
+    trial = (
+        tmp_path
+        / "results"
+        / "sample-skill"
+        / "20261112_120000"
+        / "codex"
+        / "with-skill"
+        / "trials"
+        / "sample-skill-001"
+    )
+    trial.mkdir(parents=True)
+    observed = "Using the sample-skill skill I read SKILL.md and ran reconcile.py: 42 invoices reconciled"
+    (trial / "trajectory.json").write_text(
+        json.dumps({"steps": [{"source": "agent", "message": observed}]}), encoding="utf-8"
+    )
+    (trial.parents[3] / "run_config.json").write_text("{}", encoding="utf-8")
+    run = {"run_id": "20261112_120000", "skill_name": skill.name}
+    (trial.parents[3] / "result.json").write_text(json.dumps(run), encoding="utf-8")
+    monkeypatch.setenv("SKILLEVALUATOR_RESULTS_DIR", str(tmp_path / "results"))
+    case = generate_dataset.main([str(skill), "--no-llm"]).dataset["evals"][0]
+    assert (case["expected_output"], case["review"]["status"]) == ("", "needs_review")
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
+    )
+    result = CliRunner().invoke(cli, ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"])
+    assert calls, result.output  # a present blank reference leaves goal accuracy N/A, as tier3 validate does
+
+
+def test_cli_evaluate_checks_the_source_the_runner_selects_and_snapshots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from skillevaluator import cli as cli_module
+    from skillevaluator.tier3 import commands
+    from skillevaluator.tier3.harbor import runner
+
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Count words.\n---\n# Demo\n", encoding="utf-8")
+    assert CliRunner().invoke(cli, ["init-harbor-task", str(skill), "--with-config"]).exit_code == 0
+    draft = {"skill_name": "demo", "evals": [{"id": "c1", "prompt": "  ", "expected_output": "3"}]}
+    (skill / "evals" / "evals.json").write_text(json.dumps(draft), encoding="utf-8")
+    calls: list[Path] = []
+    engine = commands.evaluate
+    monkeypatch.setattr(
+        commands, "evaluate", lambda path, **_k: calls.append(path) or {"execution_status": "succeeded"}
+    )
+    command = ["tier3", "evaluate", str(skill), "-a", "codex", "--env-mode", "docker"]
+    (skill / "evals" / "harbor" / "dataset.toml").write_text("[[tasks", encoding="utf-8")
+    assert CliRunner().invoke(cli, command).exit_code == 1 and not calls  # a manifest that is there must parse
+    (skill / "evals" / "harbor" / "dataset.toml").unlink()  # a missing one the runner writes
+    assert CliRunner().invoke(cli, command).exit_code == 0 and calls  # config.yml selects evals/harbor/
+    (skill / "evals" / "harbor" / "case-001" / "task.toml").unlink()
+    result = CliRunner().invoke(cli, command)
+    assert (result.exit_code, len(calls)) == (1, 1), result.output
+    assert "task.toml" in result.output
+    (skill / "evals" / "config.yml").unlink()  # auto mode: the runner prefers evals/dataset.json to evals/harbor/
+    draft["evals"][0]["prompt"] = "Count words in a b c"
+    (skill / "evals" / "evals.json").replace(skill / "evals" / "dataset.json")
+    (skill / "evals" / "dataset.json").write_text(json.dumps(draft), encoding="utf-8")
+    (skill / "evals" / "harbor").chmod(0o311)  # enterable but not listable; no effect as root or on Windows
+    assert CliRunner().invoke(cli, command).exit_code == 0 and len(calls) == 2
+    (skill / "evals" / "harbor").chmod(0o755)
+    early_check = cli_module.require_valid_tier3_source
+    draft["evals"][0]["prompt"] = "  "
+
+    def check_then_edit(path: Path) -> None:  # an edit after the early check is caught in the runner's own snapshot
+        early_check(path)
+        (skill / "evals" / "dataset.json").write_text(json.dumps(draft), encoding="utf-8")
+
+    monkeypatch.setattr(cli_module, "require_valid_tier3_source", check_then_edit)
+    monkeypatch.setattr(commands, "evaluate", engine)
+    monkeypatch.setattr(runner, "load_evals_config", lambda *_a: pytest.fail("the run went past its snapshot"))
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    assert "prompt must be a non-empty string" in CliRunner().invoke(cli, command).output
+
+
 def test_cli_validate_forwards_environment_kwargs_to_tier3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from skillevaluator import cli as cli_module
     from skillevaluator.models.result import ValidationResult
@@ -334,7 +459,12 @@ def _write_one_case(skill: Path, marker: str = "generated") -> None:
     evals = skill / "evals"
     evals.mkdir(exist_ok=True)
     (evals / "evals.json").write_text(
-        json.dumps({"skill_name": skill.name, "evals": [{"id": f"{skill.name}-001", "prompt": marker}]}),
+        json.dumps(
+            {
+                "skill_name": skill.name,
+                "evals": [{"id": f"{skill.name}-001", "prompt": marker, "expected_output": "Done."}],
+            }
+        ),
         encoding="utf-8",
     )
 

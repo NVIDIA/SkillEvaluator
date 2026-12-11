@@ -114,7 +114,6 @@ from skillevaluator.tier3.harbor.adapter import (
     build_eval_base_image,
     find_evals_file,
     generate_harbor_tasks,
-    private_evaluator_skill_snapshot,
     stage_native_harbor_tasks,
     validate_output_provenance_key_location,
     validate_results_root_location,
@@ -195,6 +194,7 @@ from skillevaluator.tier3.output_provenance import (
 )
 from skillevaluator.tier3.results_location import publish_latest_results
 from skillevaluator.tier3.version_comparison import compare_versions, select_prior_version
+from skillevaluator.tier3.workflow import checked_run_snapshot
 from skillevaluator.tier3_environments import (
     DEFAULT_ENV_MODE,
     ENV_MODE_LOCAL,
@@ -5946,7 +5946,7 @@ def _run_harbor_eval_impl(
         with ExitStack() as snapshot_stack:
             try:
                 snapshot_publication_target = publication_target_from_path(publication_source)
-                evaluator_skill_path = snapshot_stack.enter_context(private_evaluator_skill_snapshot(skill_path))
+                evaluator_skill_path = snapshot_stack.enter_context(checked_run_snapshot(skill_path))
                 snapshot_config, _ = load_evals_config(evaluator_skill_path)
                 snapshot_workspace = snapshot_config.get("skill_workspace", {})
                 if "decoy_manifest" in snapshot_workspace:

@@ -129,7 +129,7 @@ def _ensure_starter_evals_json(evals_dir: Path, skill_path: Path, case_id: str) 
     evals_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path) -> None:
+def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path, *, blank_ok: bool = False) -> None:
     """Validate authored dataset/config inputs before changing a private snapshot."""
 
     datasets = [evals_dir / f"evals{extension}" for extension in DATASET_EXTENSIONS]
@@ -138,6 +138,7 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path) -> No
         raise ValueError("multiple eval datasets found: " + ", ".join(str(path) for path in datasets))
     if datasets:
         entries, dataset_format = load_dataset_entries_with_format(datasets[0])
+        references = (str, int, float, bool, type(None)) if blank_ok else str  # any reference the verifier reads
         if not entries:
             raise ValueError(f"eval dataset is empty: {datasets[0]}")
         validate_case_ids(entry.get("id") for entry in entries)
@@ -145,7 +146,8 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path) -> No
             required_text = ("prompt", "expected_output") if dataset_format == "agentskills" else ("question",)
             for field_name in required_text:
                 value = entry.get(field_name)
-                if not isinstance(value, str) or not value.strip():
+                reference_ok = blank_ok and field_name == "expected_output" and isinstance(value, references)
+                if not (isinstance(value, str) and value.strip()) and not (reference_ok and field_name in entry):
                     raise ValueError(f"invalid eval dataset entry {index}: {field_name} must be a non-empty string")
             if dataset_format == "agentskills":
                 for authored_name, runtime_name in (
@@ -167,9 +169,7 @@ def _validate_existing_scaffold_state(private_root: Path, evals_dir: Path) -> No
             if not isinstance(question, str) or not question.strip():
                 raise ValueError(f"invalid eval dataset entry {index}: question must be a non-empty string")
             ground_truth = entry.get("ground_truth")
-            if ground_truth is not None and (
-                not isinstance(ground_truth, str) or (dataset_format == "agentskills" and not ground_truth.strip())
-            ):
+            if ground_truth is not None and not isinstance(ground_truth, references):
                 raise ValueError(f"invalid eval dataset entry {index}: ground_truth must be a non-empty string")
             expected_behavior = entry.get("expected_behavior")
             if expected_behavior is not None and (

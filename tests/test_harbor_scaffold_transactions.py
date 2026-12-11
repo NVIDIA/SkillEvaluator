@@ -209,6 +209,7 @@ def test_docs_limit_the_empty_expected_output_rejection_to_the_object_shape(tmp_
             ("evals.yml", yaml.safe_dump({"cases": [entry]}), True),
             ("evals.yaml", yaml.safe_dump([{**entry, "ground_truth": ""}]), True),
             ("evals.jsonl", json.dumps(entry) + "\n", True),
+            ("evals.json", json.dumps([{**entry, "ground_truth": 5}]), False),  # tier3 evaluate runs it
         )
     ):
         root = tmp_path / str(index)
@@ -222,7 +223,7 @@ def test_docs_limit_the_empty_expected_output_rejection_to_the_object_shape(tmp_
         if accepted:
             workflow._prepare_dataset(skill, source_path=skill)
         else:
-            with pytest.raises(ValueError, match="expected_output must be a non-empty string"):
+            with pytest.raises(ValueError, match=r"(expected_output|ground_truth) must be a non-empty string"):
                 workflow._prepare_dataset(skill, source_path=skill)
         assert sorted(path.name for path in evals.iterdir()) == [name]
 

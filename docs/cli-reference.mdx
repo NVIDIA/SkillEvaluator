@@ -734,7 +734,7 @@ skillevaluator tier3 evaluate ./my-skill --agents codex --env-mode docker
 ```
 
 <Note>
-Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing-source generation. `tier3 evaluate` retains explicit execution and opt-in `--autopilot`. The old top-level spelling `skillevaluator evaluate` still works for existing scripts but does not appear in `--help`.
+Use `skillevaluator tier3 PATH` for the complete workflow with automatic missing-source generation. `tier3 evaluate` retains explicit execution and opt-in `--autopilot`. Both refuse an existing dataset that fails the workflow's dataset checks before any task is generated; `tier3 evaluate` checks the source the run selects, before any prompt and again in the snapshot the Harbor runner builds tasks from, and still runs a case whose `expected_output` is blank, a number, a boolean or `null`; a blank or `null` one leaves goal accuracy unavailable. The old top-level spelling `skillevaluator evaluate` still works for existing scripts but does not appear in `--help`.
 </Note>
 
 | Flag | Default | Effect |

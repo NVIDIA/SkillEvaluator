@@ -283,7 +283,9 @@ def test_cli_evaluate_checks_the_selected_native_task_not_an_unused_dataset(
     assert "task.toml" in result.output
     (skill / "evals" / "config.yml").unlink()  # auto mode: the runner prefers evals/dataset.json to evals/harbor/
     (skill / "evals" / "evals.json").rename(skill / "evals" / "dataset.json")
+    (skill / "evals" / "harbor").chmod(0o311)  # enterable but not listable; no effect as root or on Windows
     assert CliRunner().invoke(cli, command).exit_code == 0 and len(calls) == 2
+    (skill / "evals" / "harbor").chmod(0o755)
 
 
 def test_cli_validate_forwards_environment_kwargs_to_tier3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

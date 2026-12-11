@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from copy import copy, deepcopy
 from pathlib import Path
 from typing import Any
@@ -393,18 +393,18 @@ def require_valid_tier3_source(source_path: Path) -> None:
     """
     from skillevaluator.tier3.commands import _validate_existing_scaffold_state
     from skillevaluator.tier3.dataset_utils import find_eval_file
-    from skillevaluator.tier3.evals_config import load_evals_config
+    from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
     from skillevaluator.tier3.evals_spec import validate_tier3_source
     from skillevaluator.tier3.harbor.adapter import find_evals_file
 
-    source, checks = validate_tier3_source(source_path)
     dataset, runner_dataset = find_eval_file(source_path), find_evals_file(source_path)
+    if runner_dataset is not None and runner_dataset != dataset:  # decided before evals/harbor/ is read
+        with suppress(EvalsConfigError):  # validate_tier3_source reports an invalid config
+            if (load_evals_config(source_path)[0].get("harbor") or {}).get("task_source") != "native_harbor":
+                return  # the runner reads that dataset, which these checks do not
+    source, checks = validate_tier3_source(source_path)
     if source == "evals_json" and (dataset is None or dataset != runner_dataset):
         return
-    if source == "native_harbor" and runner_dataset is not None:
-        harbor = load_evals_config(source_path)[0].get("harbor") or {}
-        if (harbor.get("task_source") or "auto") == "auto":
-            return  # in auto mode the runner prefers that dataset to evals/harbor/
     if source == "evals_json":
         _validate_existing_scaffold_state(source_path, source_path / "evals", blank_ok=True)
     if source != "missing":

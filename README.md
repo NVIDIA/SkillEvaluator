@@ -21,10 +21,9 @@
 SkillEvaluator checks AI agent skills and plugins, and measures a skill's effect
 on task results: start with quality checks, then compare runs with and without a skill.
 
-Catch skill issues before merge. Connect your repository to SkillEvaluator with a
+Catch skill issues before merge. Use the
 [CI template](https://docs.nvidia.com/skills/skillevaluator/repository-integration)
-for automated quality and security gates, without building or maintaining
-evaluation code.
+to automate quality and security checks without maintaining evaluation code.
 
 Agent skills are folders of instructions and supporting files defined by the
 [Agent Skills specification](https://agentskills.io/). SkillEvaluator is part of

@@ -1,3 +1,4 @@
+import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,6 +32,28 @@ def observe_wait(monkeypatch, budget):
 
     monkeypatch.setattr(budget._condition, "wait", wait)
     return waiting, woke
+
+
+@pytest.mark.parametrize(
+    "cap,rate,completed,requested,fits",
+    [(0.30, 10, 1, 2, True), (1.00, 1, 99, 1, True), (math.nextafter(0.30, 0.0), 10, 1, 2, False)],
+)
+def test_projected_cost_at_decimal_budget_boundary(cap, rate, completed, requested, fits):
+    budget = BudgetController(max_cost_usd=cap, price_book=PriceBook({"model": Price(rate, 0)}))
+    usage = {"input_tokens": 10_000, "output_tokens": 0}
+    for i in range(completed):
+        assert budget.admit_many(unit(str(i), 1))
+        budget.record_usage(usage, model="model")
+
+    attempts = unit("last", requested)
+    assert budget.admit_many(attempts) is fits
+    if fits:
+        for attempt in attempts:
+            budget.record_usage(usage, model="model", attempt=attempt)
+        assert budget.metadata()["used"]["cost_usd"] == cap
+        assert not budget.admit_many(unit("extra", 1))
+    else:
+        assert budget.metadata()["exhausted_basis"] == "estimate"
 
 
 @pytest.mark.parametrize("dimension", ["agent_tokens", "judge_calls", "cost_usd"])

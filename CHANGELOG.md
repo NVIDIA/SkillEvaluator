@@ -197,6 +197,9 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
+  Adding repeated decimal costs could previously stop a run early, for example
+  after 99 one-cent attempts on a one-dollar budget.
 - Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
   allow rules before checking dangerous interpreter and wrapper prefixes, so
   rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no

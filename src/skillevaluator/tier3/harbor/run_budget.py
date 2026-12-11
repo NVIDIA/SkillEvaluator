@@ -10,6 +10,7 @@ import json
 import math
 import threading
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +116,12 @@ def _usage_number(usage: dict[str, Any] | None, *keys: str) -> int | float | Non
     return max(values) if values else None
 
 
+def _cost_after(used: float | None, cost: float, count: int = 1) -> float:
+    # Add decimal amounts before converting back to the report's numeric type.
+    # A binary sum like 0.1 + 2 * 0.1 would otherwise exceed a 0.30 cap.
+    return float(Decimal(str(used or 0)) + count * Decimal(str(cost)))
+
+
 @dataclass
 class BudgetController:
     max_agent_tokens: int | None = None
@@ -193,6 +200,7 @@ class BudgetController:
                     self._calibration_waits += 1
                     self._condition.wait()
                     continue
+                outstanding = len(self._in_flight) + len(attempts)
                 projected_limit = next(
                     (
                         dimension
@@ -200,7 +208,12 @@ class BudgetController:
                         if (
                             cap is not None
                             and (estimate := self._estimates.get(dimension)) is not None
-                            and (used or 0) + (len(self._in_flight) + len(attempts)) * estimate > cap
+                            and (
+                                _cost_after(used, estimate, outstanding)
+                                if dimension == "cost_usd"
+                                else (used or 0) + outstanding * estimate
+                            )
+                            > cap
                         )
                     ),
                     None,
@@ -315,7 +328,7 @@ class BudgetController:
             if cost is None:
                 self.unmeasured_cost_attempts += 1
             else:
-                self.used_cost_usd = (self.used_cost_usd or 0.0) + float(cost)
+                self.used_cost_usd = _cost_after(self.used_cost_usd, cost)
                 self._cost_usage_seen = True
             self._cost_derivations[derivation] += 1
             for dimension, value in (("agent_tokens", tokens), ("judge_calls", judge_calls), ("cost_usd", cost)):

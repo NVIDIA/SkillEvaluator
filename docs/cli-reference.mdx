@@ -595,7 +595,9 @@ skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 
 Read-only comparison of two retained runs; no agent execution, credentials,
 or artifact writes. Without `--json`, prints the prior/current score table.
-Unavailable comparisons print reasons and exit nonzero.
+Unavailable comparisons print reasons and exit nonzero. Available comparisons
+exit 0 by default, or exit 1 after printing output when `--fail-on-regression`
+is set and any compared agent regresses.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
@@ -603,6 +605,7 @@ Unavailable comparisons print reasons and exit nonzero.
 | `--prior RUN` | required | Prior retained run id, or `latest` eligible different skill revision. |
 | `--results-dir DIRECTORY` | normal results-root resolution | External results root containing the per-skill directory. |
 | `--json` | off | Print the complete comparison block as JSON. |
+| `--fail-on-regression` | off | Exit with status 1 when the comparison reports a regression (`regression: true`), after printing output. |
 
 ## tier3 evaluate
 

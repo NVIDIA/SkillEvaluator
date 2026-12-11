@@ -898,7 +898,8 @@ evidence for any selected agent makes the whole comparison unavailable, with
 no regression flag. Reports show this
 comparison next to, never folded into, no-skill Skill Lift. The read-only
 `tier3 compare-versions` command recomputes the same comparison from retained
-rows without changing either run.
+rows without changing either run. Pass `--fail-on-regression` to exit with
+status 1 after printing output when the top-level `regression` flag is true.
 
 ### Lift history and retention
 

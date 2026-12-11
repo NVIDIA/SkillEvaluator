@@ -310,3 +310,163 @@ def test_with_skill_eligibility_reasons_name_the_with_skill_arm(evaluation):
 
 def test_malformed_display_scores_are_unavailable():
     assert "unavailable" in version_comparison_lines({"status": "available", "agents": {"agent": {}}})[0]
+
+
+def test_compare_versions_fail_on_regression_gates_regressions(evaluation):
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", 0.2)
+    root = Path(current["run_dir"]).parent
+    args = [
+        "tier3",
+        "compare-versions",
+        str(evaluation.skill),
+        "--current",
+        current["run_id"],
+        "--prior",
+        prior["run_id"],
+        "--results-dir",
+        str(root.parent),
+    ]
+    runner_cli = CliRunner()
+
+    # Default behavior without --fail-on-regression remains exit 0.
+    default_json = runner_cli.invoke(cli, [*args, "--json"])
+    assert default_json.exit_code == 0, default_json.output
+    default_payload = json.loads(default_json.output)
+    assert default_payload["status"] == "available"
+    assert default_payload["regression"] is True
+
+    default_table = runner_cli.invoke(cli, args)
+    assert default_table.exit_code == 0, default_table.output
+    assert "Regression" in default_table.output and "-0.6000" in default_table.output
+
+    # With --fail-on-regression, both JSON and human output are emitted unchanged and exit 1.
+    gated_json = runner_cli.invoke(cli, [*args, "--json", "--fail-on-regression"])
+    assert gated_json.exit_code == 1, gated_json.output
+    assert json.loads(gated_json.output) == default_payload
+
+    gated_table = runner_cli.invoke(cli, [*args, "--fail-on-regression"])
+    assert gated_table.exit_code == 1, gated_table.output
+    assert gated_table.output == default_table.output
+
+
+@pytest.mark.parametrize("current_score", [0.8, 0.9])
+def test_compare_versions_fail_on_regression_passes_without_regression(evaluation, current_score):
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", current_score)
+    root = Path(current["run_dir"]).parent
+    args = [
+        "tier3",
+        "compare-versions",
+        str(evaluation.skill),
+        "--current",
+        current["run_id"],
+        "--prior",
+        prior["run_id"],
+        "--results-dir",
+        str(root.parent),
+        "--fail-on-regression",
+    ]
+    runner_cli = CliRunner()
+
+    json_result = runner_cli.invoke(cli, [*args, "--json"])
+    assert json_result.exit_code == 0, json_result.output
+    payload = json.loads(json_result.output)
+    assert payload["status"] == "available"
+    assert payload["regression"] is False
+
+    table_result = runner_cli.invoke(cli, args)
+    assert table_result.exit_code == 0, table_result.output
+    assert "Regression" in table_result.output and "False" in table_result.output
+
+
+def test_compare_versions_fail_on_regression_unavailable_exits_one(evaluation):
+    prior = evaluation("a", 0.8)
+    current = evaluation("b", 0.9)
+    reward = next((Path(current["run_dir"]) / "opencode/with-skill/trials").glob("*/reward.json"))
+    reward.unlink()
+    root = Path(current["run_dir"]).parent
+    args = [
+        "tier3",
+        "compare-versions",
+        str(evaluation.skill),
+        "--current",
+        current["run_id"],
+        "--prior",
+        prior["run_id"],
+        "--results-dir",
+        str(root.parent),
+        "--fail-on-regression",
+    ]
+    runner_cli = CliRunner()
+
+    json_result = runner_cli.invoke(cli, [*args, "--json"])
+    assert json_result.exit_code == 1, json_result.output
+    payload = json.loads(json_result.output)
+    assert payload["status"] == "unavailable"
+    assert payload["reasons"]
+    assert "regression" not in payload
+
+    table_result = runner_cli.invoke(cli, args)
+    assert table_result.exit_code == 1, table_result.output
+    assert "unavailable" in table_result.output
+
+    # Unavailable via --prior latest with no prior different revision also emits full output and exits 1.
+    no_prior_result = runner_cli.invoke(
+        cli,
+        [
+            "tier3",
+            "compare-versions",
+            str(evaluation.skill),
+            "--current",
+            prior["run_id"],
+            "--prior",
+            "latest",
+            "--results-dir",
+            str(root.parent),
+            "--json",
+            "--fail-on-regression",
+        ],
+    )
+    assert no_prior_result.exit_code == 1, no_prior_result.output
+    no_prior_payload = json.loads(no_prior_result.output)
+    assert no_prior_payload["status"] == "unavailable"
+    assert "regression" not in no_prior_payload
+
+
+def test_compare_versions_fail_on_regression_multi_agent_partial_regression(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    from skillevaluator.tier3 import version_comparison
+
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    comparison = {
+        "status": "available",
+        "reasons": [],
+        "source_run_id": "run-prior",
+        "source_skill_identity": {"publication_target": {"skill_digest": "sha256:prior"}},
+        "identical_skill": False,
+        "regression": True,
+        "agents": {
+            "codex": {"prior_overall": 0.6, "current_overall": 0.8, "delta": 0.2, "regression": False},
+            "opencode": {"prior_overall": 0.8, "current_overall": 0.7, "delta": -0.1, "regression": True},
+        },
+    }
+    monkeypatch.setattr(version_comparison, "compare_retained_runs", lambda *_args: comparison)
+    args = ["tier3", "compare-versions", str(skill), "--current", "run-cur", "--prior", "run-prior"]
+    runner_cli = CliRunner()
+
+    default_res = runner_cli.invoke(cli, [*args, "--json"])
+    assert default_res.exit_code == 0, default_res.output
+    assert json.loads(default_res.output) == comparison
+
+    gated_res = runner_cli.invoke(cli, [*args, "--json", "--fail-on-regression"])
+    assert gated_res.exit_code == 1, gated_res.output
+    assert json.loads(gated_res.output) == comparison
+
+
+def test_compare_versions_help_documents_fail_on_regression():
+    result = CliRunner().invoke(cli, ["tier3", "compare-versions", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "--fail-on-regression" in result.output

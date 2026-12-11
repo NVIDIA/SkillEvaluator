@@ -4443,10 +4443,25 @@ def tier3_validate(skill_path: Path, as_json: bool, strict: bool, harbor_contrac
 @click.option("--prior", required=True, metavar="RUN", help="Prior retained run id or latest different revision.")
 @click.option("--results-dir", type=click.Path(file_okay=False, path_type=Path), default=None)
 @click.option("--json", "as_json", is_flag=True, help="Print the comparison as JSON.")
+@click.option(
+    "--fail-on-regression",
+    is_flag=True,
+    default=False,
+    help="Exit with code 1 when the comparison reports a regression (after printing output).",
+)
 def compare_versions_command(
-    skill_path: Path, current: str, prior: str, results_dir: Path | None, as_json: bool
+    skill_path: Path,
+    current: str,
+    prior: str,
+    results_dir: Path | None,
+    as_json: bool,
+    fail_on_regression: bool,
 ) -> None:
-    """Compare two retained skill versions without execution or writes."""
+    """Compare two retained skill versions without execution or writes.
+
+    Exits 1 when the comparison is unavailable, or when --fail-on-regression
+    is set and any compared agent regresses.
+    """
     from skillevaluator.tier3.results_location import resolve_results_root
     from skillevaluator.tier3.version_comparison import compare_retained_runs, version_comparison_lines
 
@@ -4471,6 +4486,8 @@ def compare_versions_command(
                 )
             console.print(table)
     if comparison.get("status") != "available":
+        raise click.exceptions.Exit(1)
+    if fail_on_regression and comparison.get("regression") is True:
         raise click.exceptions.Exit(1)
 
 

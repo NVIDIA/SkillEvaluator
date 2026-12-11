@@ -6,6 +6,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- `tier3 compare-versions --fail-on-regression` exits with status `1` after
+  printing the human table or `--json` output when the comparison reports
+  `regression: true`. Default behavior without `--fail-on-regression` remains
+  exit `0` for available comparisons, and unavailable comparisons continue to
+  exit `1`.
 - Canonical `comment-skill-checks.yml` reusable workflow and source template for
   the standard scored Tier 1 PR comment without hosted reports. It verifies the
   existing signed receipts and native evidence, reuses the shared report and

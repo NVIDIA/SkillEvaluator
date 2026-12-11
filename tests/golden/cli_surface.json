@@ -3005,6 +3005,16 @@
               ],
               "param_type": "option",
               "type": "boolean"
+            },
+            {
+              "default": "False",
+              "is_flag": true,
+              "name": "fail_on_regression",
+              "opts": [
+                "--fail-on-regression"
+              ],
+              "param_type": "option",
+              "type": "boolean"
             }
           ]
         },

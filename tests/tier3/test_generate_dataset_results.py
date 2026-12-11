@@ -490,8 +490,8 @@ def test_notes_heading_after_questions_starts_a_notes_section():
         ("## Questions\n    - Two\n\twords?\n", {"questions": ["Two words?"]}),
         (
             "## Questions\n- <!-- add\n  one -->\n- What? <!-- a\n  b -->\n## Behaviors\n* <!-- add -->\n1. <!-- todo -->\n"
-            "- Counts\n  <!-- c -->\n  words.\n",
-            {"questions": ["What?"], "behaviors": ["Counts words."]},
+            "- Counts\n  <!-- c -->\n  every\n  <!-- d --> <!-- e -->\n  word.\n",
+            {"questions": ["What?"], "behaviors": ["Counts every word."]},
         ),
         ("## Questions\n- A\n  <!--t--> b\n<!--n-->\xa0C\n  - D\n  <!--u--> E", {"questions": ["A b", "C", "D", "E"]}),
         (

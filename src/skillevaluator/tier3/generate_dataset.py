@@ -463,9 +463,9 @@ _SECTION_CUES = (
     r"(?:questions?|prompts?|quer(?:y|ies)|scenarios?|behaviou?rs?|expectations?|criteri(?:a|on)|negatives?|"
     r"off.skill|counterexamples?)\b"
 )
-# A comment spans lines only when `<!--` starts a line and `-->` ends one; a line keeps its indent; comment-only lines go.
+# A comment spans lines only on a line of comments that `-->` ends; a line keeps its indent; comment-only lines go.
 _EVAL_COMMENT = re.compile(
-    r"(?m)^[^\S\n]*+<!--(?s:(?!<!--|-->).)*-->[^\S\n]*$\n?|^([^\S\n]*+)(?:<!--(?:(?!<!--|-->).)*-->[^\S\n]*+)+"
+    r"(?m)^[^\S\n]*+(?:<!--(?s:(?!<!--|-->).)*-->[^\S\n]*+)+$\n?|^([^\S\n]*+)(?:<!--(?:(?!<!--|-->).)*-->[^\S\n]*+)+"
     r"|^[^\S\n]*+(?:[-*+]|\d+[.)])?(?:[^\S\n]*+<!--(?:(?!<!--|-->).)*-->)+[^\S\n]*$|<!--(?:(?!<!--|-->).)*-->"
 )
 _NOTES_HEADING = re.compile(

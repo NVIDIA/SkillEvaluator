@@ -238,6 +238,12 @@ All notable changes to SkillEvaluator are documented in this file.
   allow rules before checking dangerous interpreter and wrapper prefixes, so
   rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
   longer bypass broad-permission risk detection.
+- The Required checks passed, Goals met and Security clean rows in
+  `BENCHMARK.md` Results at a Glance now read baseline → with skill (difference),
+  like the Overall row and the column heading. They printed the with-skill count
+  first, so the two arms read backwards under the "Baseline → Skill Uplift"
+  heading. A zero difference is written `±0` (or `±0.0 pp`), as the Overall row
+  writes an exact zero, instead of `+0`.
 - The Pass@k sentence in Tier 3 reports and terminal summaries now states the
   rule for a passing attempt: it passes at the Overall threshold when no
   required goal or security check fails. It previously named only the Overall

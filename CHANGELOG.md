@@ -709,6 +709,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- Tier 3 runs Codex with `reasoning_effort=high` only for GPT-5 and GPT-6
+  models, chosen from the model name, or with the `openai-compatible` provider
+  from `SKILL_EVAL_LLM_REASONING_MODEL` for the deployment in
+  `SKILL_EVAL_LLM_MODEL`. Every other model, such as Qwen
+  behind an OpenAI-compatible gateway, runs at Codex's default effort, so its
+  Codex results are not comparable with earlier releases. A model that rejects
+  `high` failed every trial before the agent started, so no attempt was scored.
 - A policy overlay that lowers one Bandit finding, such as
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that

@@ -854,13 +854,9 @@ class QualityScoreValidator(ValidatorBase):
         name_short = self.quality_config["discoverability"]["name_too_short"]
         if name_short["points"] and len(sn) < name_short["min_chars"]:
             dim.deduct(name_short["points"], "warning", f"{name_short['message']}: '{sn}'", name_short["suggestion"])
-        if not re.match(r"^[a-z][a-z0-9_-]*$", sn):
-            dim.deduct(
-                10,
-                "warning",
-                f"Skill name not following convention: '{sn}'",
-                "Use lowercase with hyphens: my-skill-name",
-            )
+        convention = self.quality_config["discoverability"]["name_convention"]
+        if convention["points"] and not re.match(r"^[a-z][a-z0-9_-]*$", sn):
+            dim.deduct(convention["points"], "warning", f"{convention['message']}: '{sn}'", convention["suggestion"])
 
     # -----------------------------------------------------------------
     # Reliability dimension (weight: 0.25)

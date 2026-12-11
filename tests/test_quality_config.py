@@ -752,6 +752,36 @@ def test_custom_file_with_only_a_name_minimum_keeps_every_other_packaged_value(t
     }
 
 
+PACKAGED_NAME_CONVENTION = {
+    "points": 10,
+    "message": "Skill name not following convention",
+    "suggestion": "Use lowercase with hyphens: my-skill-name",
+}
+
+
+def test_packaged_name_convention_matches_former_hard_coded_values() -> None:
+    rule = load_quality_config()["discoverability"]["name_convention"]
+
+    assert rule == PACKAGED_NAME_CONVENTION
+    assert type(rule["points"]) is int
+
+
+def test_custom_file_with_only_name_convention_points_keeps_every_other_packaged_value(tmp_path: Path) -> None:
+    config_path = tmp_path / "quality.yaml"
+    config_path.write_text("discoverability:\n  name_convention:\n    points: 4\n", encoding="utf-8")
+    packaged = load_quality_config()
+
+    config = load_quality_config(config_path)
+
+    assert config["discoverability"] == {
+        **packaged["discoverability"],
+        "name_convention": {**PACKAGED_NAME_CONVENTION, "points": 4},
+    }
+    assert {key: value for key, value in config.items() if key != "discoverability"} == {
+        key: value for key, value in packaged.items() if key != "discoverability"
+    }
+
+
 def test_custom_file_with_only_a_description_maximum_keeps_every_other_packaged_value(tmp_path: Path) -> None:
     config_path = tmp_path / "quality.yaml"
     config_path.write_text("discoverability:\n  description_too_long:\n    max_chars: 300\n", encoding="utf-8")
@@ -818,6 +848,13 @@ def test_custom_file_with_only_a_description_minimum_keeps_every_other_packaged_
         ("discoverability:\n  name_too_short:\n    min_chars: 5.5\n", r"\.min_chars must be a positive integer"),
         ("discoverability:\n  name_too_short:\n    min_chars: true\n", r"\.min_chars must be a positive integer"),
         ("discoverability:\n  name_too_short:\n    points: -5\n", r"\.points must be a non-negative"),
+        ("discoverability:\n  name_convention: 10\n", r"discoverability\.name_convention must be a mapping"),
+        (
+            "discoverability:\n  name_convention:\n    pattern: '^[a-z]+$'\n",
+            r"unknown key\(s\) in discoverability\.name_convention: pattern "
+            r"\(allowed: message, points, suggestion\)",
+        ),
+        ("discoverability:\n  name_convention:\n    points: -5\n", r"\.points must be a non-negative"),
         (
             "discoverability:\n  description_too_short: 20\n",
             r"discoverability\.description_too_short must be a mapping",
@@ -1054,6 +1091,7 @@ def test_packaged_config_round_trips_through_the_loader_with_every_rule_key(tmp_
         "broad_description",
         "purpose_heading",
         "name_too_short",
+        "name_convention",
     }
     assert set(packaged["efficiency"]) == {"token_budget", "action_verbs", "buzzwords", "reference_names"}
     assert set(packaged["correctness"]) == {

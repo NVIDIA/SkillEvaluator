@@ -156,6 +156,14 @@ class NameTooShortRule(TypedDict):
     min_chars: int
 
 
+class NameConventionRule(TypedDict):
+    """Deduction when the skill's folder name breaks the naming pattern fixed in code."""
+
+    points: int | float
+    message: str
+    suggestion: str
+
+
 class DiscoverabilityConfig(TypedDict):
     """Discoverability rules; a rule with points 0 is skipped."""
 
@@ -167,6 +175,7 @@ class DiscoverabilityConfig(TypedDict):
     broad_description: BroadDescriptionRule
     purpose_heading: HeadingsRule
     name_too_short: NameTooShortRule
+    name_convention: NameConventionRule
 
 
 class ReservedNameRule(TypedDict):
@@ -357,6 +366,7 @@ _RULE_SECTIONS: dict[str, dict[str, _RuleSettings]] = {
         },
         "purpose_heading": {"headings": _validate_headings},
         "name_too_short": {"min_chars": _validate_positive_int},
+        "name_convention": {},
     },
     "correctness": {
         "reserved_name": {"terms": _validate_reserved_terms},

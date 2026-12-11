@@ -661,6 +661,19 @@ All notable changes to SkillEvaluator are documented in this file.
   `Error: number is outside the floating-point range` or
   `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
   instead, such as `inf celsius = inf fahrenheit`.
+- A Tier 3 run that the run budget stopped before all planned attempts ran is
+  incomplete, not passed, when both arms produced scores and it is stored as
+  passed. Markdown heads and counts it as incomplete, the HTML report no longer
+  counts it as passed, and its result `status` in the JSON report reads
+  `incomplete`. With `--block-on-agent-eval`, the run's `overall_status`, badge
+  and headlines read incomplete instead of failed; the exit code is still `1`.
+  The terminal table gives the budget reason, and when Tier 3 is advisory the
+  detailed Tier 3 block under the table is no longer printed. The `jq` check in
+  the CI guide that fails on an incomplete result now fails for such a run. A
+  failed run that the budget also stopped still reads as failed. JSON reports
+  written before this change still load and read the run as incomplete; earlier
+  versions reject a report written by this one, so update a separately pinned
+  evaluator image and CI tools together.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.

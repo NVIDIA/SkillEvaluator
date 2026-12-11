@@ -30,12 +30,12 @@ Agent skills are folders of instructions and supporting files defined by the
 [Agent Skills specification](https://agentskills.io/). SkillEvaluator is part of
 the [NVIDIA Verified Skills pipeline](https://github.com/NVIDIA/skills).
 
-## Watch the 90-second demo
+## Skill Validator Demo
 
 Follow Anthropic's `internal-comms` skill from a missing heading in `SKILL.md`
 to a passing schema check, then compare OpenCode's results with and without the skill.
 
-https://github.com/user-attachments/assets/826fc915-246b-41a9-ba92-9220b29e4fe0
+https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ## Get started
 

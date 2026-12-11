@@ -2210,7 +2210,7 @@ class _TrajectoryReferenceState:
     reference_ordinals: dict[str, int] = dataclass_field(default_factory=dict)
     generated_continuation_fingerprints: dict[str, str] = dataclass_field(default_factory=dict)
     active: set[str] = dataclass_field(default_factory=set)
-    cache_count_files: set[str] = dataclass_field(default_factory=set)  # Raw final_metrics held a cache count.
+    cache_count_files: set[str] = dataclass_field(default_factory=set)  # A raw final_metrics in the chain held one.
     file_count: int = 0
     total_bytes: int = 0
 
@@ -3159,11 +3159,9 @@ def _materialize_trajectory_file(
             )
             trajectory = _combine_continuation_trajectories(trajectory, continuation, state=state)
             combined_continuation = True
-            # The combined final metrics are the continuation's.
+            # A count in any file of the chain means a left-out final count is not zero: the total cannot drop.
             if _trajectory_reference_cache_key(agent_dir, _continuation_key) in state.cache_count_files:
                 state.cache_count_files.add(cache_key)
-            else:
-                state.cache_count_files.discard(cache_key)
         trajectory = _resolve_subagent_trajectory_refs(
             trajectory,
             agent_dir=agent_dir,

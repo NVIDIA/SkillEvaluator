@@ -1531,6 +1531,8 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
         ("opencode", (0, None), False, 0),
         ("opencode", (0, "cache used"), False, None),  # The step's own calls read 500 tokens from cache.
         ("opencode", (3000, None), True, None),  # A resumed session keeps a running total, which cannot drop to 0.
+        ("opencode", ((3000, None), 500), False, None),  # So does a step continued in a second file.
+        ("opencode", ((None, None), 500), False, 500),
         ("opencode", (3000, "invalid"), False, None),  # Validation drops "500", which was not left out.
         ("opencode", ("invalid", 3000), False, None),
         ("codex", (0, None), False, None),  # Only OpenCode leaves out a cache count of zero.
@@ -1540,8 +1542,9 @@ def test_merge_omits_unknown_independent_metrics_instead_of_reporting_partial_to
 def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
     tmp_path: Path, agent: str, cached: tuple, resumed: bool, expected: int | None
 ) -> None:
-    steps = []
+    steps, continuations = [], []
     for index, count in enumerate(cached):
+        head_count, count = count if isinstance(count, tuple) else (False, count)
         labels = ("one", "two", "three")[: index + 1] if resumed else (f"step-{index}",)
         session = "session-1" if resumed else f"session-{index}"
         trajectory = _trajectory(
@@ -1558,8 +1561,24 @@ def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
             trajectory["steps"][-1]["metrics"] = {"prompt_tokens": 4000, "cached_tokens": 500}
         for step in trajectory["steps"][:index] if resumed else ():
             step["is_copied_context"] = True
+        if head_count is not False:  # The step starts in a head file that continues in trajectory.cont-1.json.
+            continuations.append((f"step-{index}", trajectory))
+            trajectory["trajectory_id"] = f"continuation-{index}"
+            trajectory["steps"].insert(0, {**trajectory["steps"][0], "message": "head", "is_copied_context": True})
+            for number, step in enumerate(trajectory["steps"], start=1):
+                step["step_id"] = number
+            trajectory = _trajectory(
+                session, ("head",), prompt_tokens=10, completion_tokens=1, reasoning_tokens=0, cost_usd=0.01
+            )
+            trajectory["agent"]["name"] = agent
+            trajectory["final_metrics"]["total_cached_tokens"] = head_count
+            if head_count is None:
+                del trajectory["final_metrics"]["total_cached_tokens"]
+            trajectory["continued_trajectory_ref"] = "trajectory.cont-1.json"
         steps.append((f"step-{index}", trajectory))
     _write_multistep_trial(tmp_path, tuple(steps), resume_trajectory=resumed)
+    for step_name, continuation in continuations:
+        (tmp_path / "steps" / step_name / "agent" / "trajectory.cont-1.json").write_text(json.dumps(continuation))
 
     merged = _merged_step_trajectory(tmp_path)
 

@@ -388,16 +388,23 @@ def _raise_on_source_errors(checks: list[Any]) -> None:
 def require_valid_tier3_source(source_path: Path) -> None:
     """Apply the dataset checks of this workflow to an existing source, before any task is generated.
 
-    Only the source the runner selects is checked, so a native task leaves an unused dataset alone. A source the
-    checks cannot read is left to the engine, which also reads ``evals/dataset.json``.
+    Only the source the runner selects is checked, so a native task leaves an unused dataset alone. A dataset the
+    checks cannot read, such as ``evals/dataset.json``, is left to the engine, which finds it with ``find_evals_file``.
     """
     from skillevaluator.tier3.commands import _validate_existing_scaffold_state
     from skillevaluator.tier3.dataset_utils import find_eval_file
+    from skillevaluator.tier3.evals_config import load_evals_config
     from skillevaluator.tier3.evals_spec import validate_tier3_source
+    from skillevaluator.tier3.harbor.adapter import find_evals_file
 
     source, checks = validate_tier3_source(source_path)
-    if source == "evals_json" and find_eval_file(source_path) is None:
+    dataset, runner_dataset = find_eval_file(source_path), find_evals_file(source_path)
+    if source == "evals_json" and (dataset is None or dataset != runner_dataset):
         return
+    if source == "native_harbor" and runner_dataset is not None:
+        harbor = load_evals_config(source_path)[0].get("harbor") or {}
+        if (harbor.get("task_source") or "auto") == "auto":
+            return  # in auto mode the runner prefers that dataset to evals/harbor/
     if source == "evals_json":
         _validate_existing_scaffold_state(source_path, source_path / "evals", blank_ok=True)
     if source != "missing":

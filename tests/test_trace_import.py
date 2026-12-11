@@ -575,3 +575,141 @@ def test_read_and_open_tools_report_missing_inputs(tool):
         "sample",
     )
     assert "missing replay input: missing.txt" in doc["candidates"][0]["warnings"]
+
+
+def test_antigravity_agent_log_end_to_end_redaction_and_cli(workspace):
+    skill, export, review = workspace
+    sensitive = "sk-abcdefghijklmno person@real-domain.com /home/privateperson/report.csv"
+    antigravity_log = "\n".join(
+        json.dumps(step)
+        for step in (
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER", "content": f"Summarize {sensitive}"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "tool_calls": [
+                    {"id": "c1", "name": "read_file", "args": {"Path": "SKILL.md"}},
+                    {"id": "c2", "name": "read_file", "args": json.dumps({"Path": "/home/privateperson/report.csv"})},
+                ],
+            },
+            {"step_index": 2, "type": "GENERIC", "source": "MODEL", "status": "DONE", "content": "Instructions"},
+            {"step_index": 3, "type": "GENERIC", "source": "MODEL", "status": "DONE", "content": "col1,col2"},
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": f"Summary for {sensitive}",
+            },
+        )
+    )
+    write_export(
+        export,
+        [
+            {
+                "session_id": "antigravity-session-1",
+                "skill": "sample",
+                "agent": "antigravity",
+                "outcome": "success",
+                "agent_log": antigravity_log,
+                "files": [{"path": "input.txt", "content": f"Payload {sensitive}"}],
+            }
+        ],
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli, ["tier3", "import-traces", str(skill), str(export), "-o", str(review)])
+    assert result.exit_code == 0, result.output
+    assert "candidate: 1" in result.output
+
+    for written in review.rglob("*"):
+        if written.is_file():
+            content = written.read_text(encoding="utf-8")
+            for raw in ("sk-abcdefghijklmno", "person@real-domain.com", "privateperson"):
+                assert raw not in content
+
+    doc = json.loads((review / "candidates.json").read_text(encoding="utf-8"))
+    candidate = doc["candidates"][0]
+    assert candidate["observed"]["trajectory_source"] == "antigravity log"
+    assert "/home/<user>/report.csv" in candidate["prompt"]
+    assert candidate["observed"]["final_output"].startswith("Summary for ")
+    assert any("SKILL.md" in item for item in candidate["review"]["suggested_assertions"])
+    assert "missing replay input: /home/<user>/report.csv" in candidate["warnings"]
+    assert "missing replay input: SKILL.md" not in candidate["warnings"]
+    assert candidate["redactions"]["secrets"] >= 3
+    assert candidate["redactions"]["pii"] >= 6
+    assert redact(doc)[0] == doc
+
+    candidate["review"].update(decision="accept", expected_output="Redacted summary verified")
+    save_review(review, doc)
+    accepted = accept_traces(skill, review)
+    assert accepted["added"] == [candidate["id"]]
+
+
+def test_antigravity_empty_or_malformed_agent_log_emits_warning():
+    doc, _ = build_candidates(
+        json.dumps(session(agent="antigravity", agent_log="not valid jsonl\n")).encode(),
+        "export",
+        "sample",
+    )
+    assert "unsupported agent log format" in doc["candidates"][0]["warnings"]
+    assert doc["candidates"][0]["observed"]["tool_calls"] == []
+    assert doc["candidates"][0]["observed"]["trajectory_source"] is None
+
+
+def test_antigravity_build_candidates_handles_bom_view_file_inf_exit_code_and_errored_planner():
+    antigravity_log = (
+        "\ufeff"
+        + json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Analyze external CSV"})
+        + "\n"
+        + json.dumps(
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"id": "v1", "name": "view_file", "args": {"AbsolutePath": "/workspace/data/external.csv"}},
+                    {"id": "r1", "name": "run_command", "args": {"CommandLine": "wc -l /workspace/data/external.csv"}},
+                ],
+            }
+        )
+        + "\n"
+        + json.dumps({"step_index": 2, "type": "VIEW_FILE", "status": "DONE", "content": "a,b\n1,2"})
+        + "\n"
+        + '{"step_index": 3, "type": "RUN_COMMAND", "status": "DONE", "exit_code": 1e309, "content": "2"}\n'
+        + json.dumps({"step_index": 4, "type": "PLANNER_RESPONSE", "content": "Partial valid answer."})
+        + "\n"
+        + json.dumps(
+            {
+                "step_index": 5,
+                "type": "PLANNER_RESPONSE",
+                "status": "ERROR",
+                "content": (
+                    "Created At: 2026-01-01T10:00:00Z\n"
+                    "Completed At: 2026-01-01T10:00:01Z\n"
+                    "Encountered error in step execution: HTTP 503 Service Unavailable"
+                ),
+                "error": "HTTP 503 Service Unavailable",
+            }
+        )
+        + "\n"
+    )
+    raw = json.dumps(
+        {
+            "session_id": "antigravity-edge-1",
+            "skill": "sample",
+            "agent": "antigravity",
+            "outcome": "failure",
+            "agent_log": antigravity_log,
+        }
+    ).encode("utf-8")
+
+    doc, _ = build_candidates(raw, "export.jsonl", "sample")
+    assert doc["skipped"] == []
+    assert len(doc["candidates"]) == 1
+    candidate = doc["candidates"][0]
+    assert candidate["prompt"] == "Analyze external CSV"
+    assert candidate["observed"]["trajectory_source"] == "antigravity log"
+    assert candidate["observed"]["final_output"] == "Partial valid answer."
+    assert "missing replay input: /workspace/data/external.csv" in candidate["warnings"]
+    assert any(tc.startswith("read: ") for tc in candidate["observed"]["tool_calls"])
+    assert any(tc.startswith("bash: ") for tc in candidate["observed"]["tool_calls"])

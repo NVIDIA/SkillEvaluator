@@ -6,6 +6,11 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Native `antigravity` trace log conversion (`synthetic_trajectory_from_antigravity_jsonl`)
+  registered in `tier3 import-traces`, reconstructing ATIF trajectories from
+  Antigravity JSONL transcripts with canonical `read`/`bash` tool normalization,
+  parallel tool-call observation matching, JSON-stringified argument and path
+  normalization, and non-blaming handling of system and model `ERROR_MESSAGE` steps.
 - Canonical `comment-skill-checks.yml` reusable workflow and source template for
   the standard scored Tier 1 PR comment without hosted reports. It verifies the
   existing signed receipts and native evidence, reuses the shared report and

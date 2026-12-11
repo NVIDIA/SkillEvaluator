@@ -21,6 +21,7 @@ from skillevaluator.tier3.generate_dataset import _parse_skill
 from skillevaluator.utils.redaction import redact_sensitive_data, redact_sensitive_text
 
 _CONVERTERS = {
+    "antigravity": log_converters.synthetic_trajectory_from_antigravity_jsonl,
     "claude-code": log_converters.synthetic_trajectory_from_claude_stream_jsonl,
     "cursor-cli": log_converters.synthetic_trajectory_from_cursor_cli,
     "cline": log_converters.synthetic_trajectory_from_cline_cli,

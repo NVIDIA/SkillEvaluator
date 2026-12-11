@@ -501,6 +501,11 @@ All notable changes to SkillEvaluator are documented in this file.
 - The text-analyzer reference skill rejects `--file ""` with a usage error
   and exit code 2. An empty path fell through to the inline-text branch and
   stopped with an `AttributeError` traceback.
+- The text-analyzer reference skill ignores a UTF-8 byte order mark at the
+  start of a `--file`, as Windows editors and PowerShell 5 write it. The mark
+  was read as part of the first word, so `hello hello world` counted `hello`
+  twice as two top words, one with an invisible mark, and the character count
+  and average word length included it.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.

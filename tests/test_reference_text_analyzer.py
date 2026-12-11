@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -138,6 +139,19 @@ def test_file_argument_reports_a_missing_file(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == f"Error: file not found: {path}\n"
+
+
+def test_file_argument_ignores_a_utf8_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"\xef\xbb\xbfhello hello world\n")
+
+    result = _run_analyzer("--file", str(path), "--json")
+
+    stats = json.loads(result.stdout)
+    assert result.returncode == 0
+    assert stats == _load_analyzer().analyze("hello hello world\n")
+    assert stats["character_count"] == 18
+    assert stats["top_words"][0] == {"word": "hello", "count": 2}
 
 
 def test_file_argument_rejects_an_empty_path() -> None:

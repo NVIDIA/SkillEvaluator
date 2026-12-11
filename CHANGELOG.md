@@ -624,6 +624,16 @@ All notable changes to SkillEvaluator are documented in this file.
   property, or a property with a null `description`. It stopped with a
   traceback instead, so no operations were listed. A boolean schema is listed
   as `"schema": true` or `"schema": false`, as for parameters.
+- The `accuracy` and `goal_accuracy` judges get the most recent tool results
+  that fit their evidence budget. Their six and twelve most recent results went
+  in together or not at all, so with the default budgets the judge got none of
+  them once those results averaged more than about 1,320 characters for
+  `accuracy` or 990 for `goal_accuracy`, and at smaller sizes when a long final
+  response or file changes took part of the budget. The goal judge, which
+  decides the attempt, then graded the agent's final response alone, and the
+  `omitted` record said that older tool results were dropped. The most recent
+  results that fit now go in and older ones are dropped first. `truncated`
+  stays `true` and `incomplete_sections` lists `tool results`.
 - The api-caller reference skill's `parse_openapi.py` lists a spec whose
   `info` or `paths` is `null` or not an object, and an operation whose
   `parameters` is `null` or not a list, or whose `requestBody` or body

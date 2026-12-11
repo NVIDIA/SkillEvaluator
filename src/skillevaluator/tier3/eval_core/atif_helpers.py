@@ -940,8 +940,9 @@ _BUNDLE_BUDGETS = {
     "goal_accuracy": _DEFAULT_GOAL_ACCURACY_BUDGET,
     "behavior_check": _DEFAULT_BEHAVIOR_CHECK_BUDGET,
 }
-_BUNDLE_ACCURACY_MAX_OBS = 6  # newest observations fed to accuracy (<= ~6x1500 <= budget)
+_BUNDLE_ACCURACY_MAX_OBS = 6  # newest observations fed to accuracy, as many as fit its budget
 _BUNDLE_GOAL_MAX_OBS = 12  # newest observations fed to goal_accuracy (end-state)
+_BUNDLE_ITEM_SEPARATOR = "\n---\n"  # between the tool result excerpts of a section
 
 
 def _accuracy_budget() -> int:
@@ -1015,26 +1016,49 @@ def _late_observation_excerpts(
     return out
 
 
-def _assemble(sections: list[tuple[str, str]], budget: int, kept: list[str] | None = None) -> tuple[str, int, bool]:
+def _assemble(
+    sections: list[tuple[str, str | list[str]]], budget: int, kept: list[str] | None = None
+) -> tuple[str, int, bool]:
     """Join (title, body) sections under a char budget. Returns (text, dropped, truncated).
 
-    The titles of the sections that went in whole are appended to *kept*.
+    The titles of the sections that went in whole are appended to *kept*. A
+    body given as a list holds tool result excerpts, newest first. When they
+    do not all fit, the newest that fit go in whole and the section counts as
+    dropped. An excerpt is never cut here, and an older one never goes in
+    without every newer one.
     """
     parts: list[str] = []
     used = 0
     dropped = 0
     truncated = False
-    non_empty = [(title, str(body or "").strip()) for title, body in sections if str(body or "").strip()]
-    for idx, (title, body) in enumerate(non_empty):
+    non_empty: list[tuple[str, str, list[str]]] = []
+    for title, body in sections:
+        items = [str(item).strip() for item in body if str(item).strip()] if isinstance(body, list) else []
+        text = _BUNDLE_ITEM_SEPARATOR.join(items) if isinstance(body, list) else str(body or "").strip()
+        if text:
+            non_empty.append((title, text, items))
+    for idx, (title, body, items) in enumerate(non_empty):
         block = f"{title}\n{body}"
         if used + len(block) <= budget:
             parts.append(block)
             used += len(block) + 2
             if kept is not None:
                 kept.append(title)
+        elif items:
+            newest: list[str] = []
+            for item in items:
+                if used + len(f"{title}\n{_BUNDLE_ITEM_SEPARATOR.join([*newest, item])}") > budget:
+                    break
+                newest.append(item)
+            if newest:
+                block = f"{title}\n{_BUNDLE_ITEM_SEPARATOR.join(newest)}"
+                parts.append(block)
+                used += len(block) + 2
+            dropped += 1
+            truncated = True
         elif title == _SECTION_FINAL_RESPONSE and budget - used > 0:
             avail = budget - used
-            later_blocks = [len(f"{t}\n{b}") + 2 for t, b in non_empty[idx + 1 :]]
+            later_blocks = [len(f"{t}\n{b}") + 2 for t, b, _items in non_empty[idx + 1 :]]
             if later_blocks and avail >= 160:
                 reserve_later = min(avail // 2, *later_blocks)
                 if avail - reserve_later > len(title) + 16:
@@ -1514,7 +1538,7 @@ def _behavior_evidence_completeness(
 
 
 def _result_evidence_incomplete_sections(
-    sections: list[tuple[str, str]],
+    sections: list[tuple[str, str | list[str]]],
     kept: list[str],
     *,
     file_changes_shortened: bool,
@@ -1730,7 +1754,7 @@ def build_metric_evidence_bundles(
     acc_sections = [
         (_SECTION_FINAL_RESPONSE, final),
         ("PRODUCED FILES / WRITES", file_changes),
-        ("KEY OBSERVATIONS", "\n---\n".join(late_obs[:_BUNDLE_ACCURACY_MAX_OBS])),
+        ("KEY OBSERVATIONS", late_obs[:_BUNDLE_ACCURACY_MAX_OBS]),
     ]
     acc_kept: list[str] = []
     acc_text, acc_drop, acc_trunc = _assemble(acc_sections, budgets["accuracy"], acc_kept)
@@ -1757,7 +1781,7 @@ def build_metric_evidence_bundles(
     goal_sections = [
         (_SECTION_FINAL_RESPONSE, final),
         ("END-STATE FILE CHANGES", file_changes),
-        ("RECENT TOOL RESULTS (newest first)", "\n---\n".join(late_obs[:_BUNDLE_GOAL_MAX_OBS])),
+        ("RECENT TOOL RESULTS (newest first)", late_obs[:_BUNDLE_GOAL_MAX_OBS]),
     ]
     goal_kept: list[str] = []
     goal_text, goal_drop, goal_trunc = _assemble(goal_sections, budgets["goal_accuracy"], goal_kept)

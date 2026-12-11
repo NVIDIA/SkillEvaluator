@@ -131,6 +131,15 @@ def test_hook_still_detects_a_relative_interpreter_script(tmp_path, interpreter,
     assert "hook_without_plugin_root" in fired(score(root))
 
 
+def test_schema_and_score_report_a_plus_prefixed_interpreter_script(tmp_path):
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks(command="python3 +hooks/fmt.py")})
+    result = run_public_plugin_validation(root, checks="schema,quality")[0]
+
+    assert "hook_without_plugin_root" in fired(result.metadata["plugin_quality"])
+    outside = [finding for finding in result.findings if finding.check_name == "plugin_hook_outside_root"]
+    assert len(outside) == 1 and "+hooks/fmt.py" in outside[0].message
+
+
 @pytest.mark.parametrize(
     ("launcher", "script", "deducts"),
     [
@@ -346,7 +355,9 @@ def test_marketplace_entry_supplies_author_version_and_description(tmp_path):
         **{k: MANIFEST[k] for k in MANIFEST if k != "name"},
     }
     (market / ".claude-plugin").mkdir(parents=True)
-    (market / ".claude-plugin/marketplace.json").write_text(json.dumps({"name": "market", "plugins": [entry]}))
+    (market / ".claude-plugin/marketplace.json").write_text(
+        json.dumps({"name": "market", "plugins": [entry]}), encoding="utf-8"
+    )
     root = plugin(market / "plugins/demo-tools", **{CLAUDE: {"name": "demo-tools"}})
     assert fired(score(root, repo_root=market)) == {}
     (market / ".claude-plugin/marketplace.json").unlink()
@@ -453,7 +464,8 @@ def test_custom_config_overlays_the_packaged_rules(tmp_path):
     config = tmp_path / "plugin-quality.yaml"
     config.write_text(
         "discoverability:\n  readme_missing:\n    points: 0\n"
-        "correctness:\n  name_reserved:\n    points: 7\n    terms: [acme]\n"
+        "correctness:\n  name_reserved:\n    points: 7\n    terms: [acme]\n",
+        encoding="utf-8",
     )
     block = score(root, config)
     assert fired(block) == {"name_reserved": ("correctness", 7, "warning")}
@@ -483,7 +495,7 @@ def test_custom_config_overlays_the_packaged_rules(tmp_path):
 )
 def test_invalid_config_is_a_usage_error(tmp_path, text, problem):
     config = tmp_path / "plugin-quality.yaml"
-    config.write_text(text)
+    config.write_text(text, encoding="utf-8")
     with pytest.raises(QualityConfigError, match=re.escape(problem)):
         load_plugin_quality_config_with_provenance(config)
     result = CliRunner().invoke(
@@ -608,14 +620,14 @@ def test_score_is_shown_in_the_static_plugin_section_and_the_tier1_panel(tmp_pat
 def test_validate_exits_zero_for_a_low_scoring_plugin_and_reports_the_score(tmp_path):
     root, reports = low_scoring_plugin(tmp_path / "plugin"), tmp_path / "reports"
     config = tmp_path / "plugin-quality.yaml"
-    config.write_text("correctness:\n  hooks_file_unwrapped:\n    points: 100\n")
+    config.write_text("correctness:\n  hooks_file_unwrapped:\n    points: 100\n", encoding="utf-8")
     command = ["validate", str(root), "--tiers", "1", "--checks", "schema,quality", "-r", "json,markdown"]
     result = CliRunner().invoke(cli, [*command, "-o", str(reports), "--plugin-quality-config", str(config)])
     assert result.exit_code == 0, result.output
-    report = json.loads(next(reports.glob("*.json")).read_text())
+    report = json.loads(next(reports.glob("*.json")).read_text(encoding="utf-8"))
     assert report["overall_passed"] is True
     quality = report["plugin_quality"]
     assert quality["grade"] == "F" and quality["meets_min_score"] is False and quality["gating"] == "report_only"
     assert quality["dimensions"]["correctness"]["score"] == 0.0 and quality["config"]["source"] == "custom"
     assert "Plugin quality score (report-only)" in json.dumps(report["plugin_static"])
-    assert "### Plugin quality score (report-only)" in next(reports.glob("*.md")).read_text()
+    assert "### Plugin quality score (report-only)" in next(reports.glob("*.md")).read_text(encoding="utf-8")

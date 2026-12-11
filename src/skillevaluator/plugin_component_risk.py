@@ -1893,7 +1893,7 @@ def _relative_run_paths(
             if _relative_word(program, program=True):
                 found.setdefault(program)
             unwrapped = command_words != original
-            if interpreter and ignore_rooted_script_arguments:
+            if interpreter:
                 operand = _launcher_script_operand(program_name, arguments)
                 # A recognized script operand starting with "+" is also relative to the current directory.
                 if operand is not None and (

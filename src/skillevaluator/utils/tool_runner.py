@@ -28,6 +28,7 @@ from skillevaluator.models.result import Severity
 from skillevaluator.models.skill import SEMVER_RE
 from skillevaluator.utils.scanner_install import (
     GITLEAKS_VERSION,
+    SKILLSPECTOR_PYTHON,
     SKILLSPECTOR_UV_ENV,
     SKILLSPECTOR_VERSION,
     SKILLSPECTOR_WHEEL_URL,
@@ -351,7 +352,7 @@ class ExternalTool:
             "safety": "Optional secondary scanner; install separately with: uv tool install safety",
             "bandit": bundled_scanner_hint,
             "semgrep": semgrep_hint,
-            "skillspector": f"Install with: uv tool install --python 3.13 {SKILLSPECTOR_WHEEL_URL}",
+            "skillspector": f'Install with: uv tool install --python "{SKILLSPECTOR_PYTHON}" {SKILLSPECTOR_WHEEL_URL}',
             "skillevaluator": (
                 'Install with: uv tool install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator.git"'
             ),

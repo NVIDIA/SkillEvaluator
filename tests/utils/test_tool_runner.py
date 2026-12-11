@@ -414,7 +414,7 @@ class TestExternalTool:
             tool = ExternalTool("SkillSpector", "skillspector")
 
         assert (
-            tool.get_install_hint() == "Install with: uv tool install --python 3.13 "
+            tool.get_install_hint() == 'Install with: uv tool install --python ">=3.12,<3.14" '
             "https://github.com/NVIDIA/SkillSpector/releases/download/v2.13.7/skillspector-2.13.7-py3-none-any.whl"
         )
         assert "[security]" not in tool.get_install_hint()

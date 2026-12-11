@@ -550,7 +550,7 @@ def test_readiness_table_keeps_a_long_install_url() -> None:
     url = tool_runner.SKILLSPECTOR_WHEEL_URL
 
     readiness.print_readiness_table(
-        [("SkillSpector", "fail", f"Download failed. Install with: uv tool install --python 3.13 {url}")],
+        [("SkillSpector", "fail", f'Download failed. Install with: uv tool install --python ">=3.12,<3.14" {url}')],
         title="Doctor",
         output=Console(file=output, width=80, color_system=None),
     )

@@ -200,7 +200,7 @@ All notable changes to SkillEvaluator are documented in this file.
 - `doctor --tier 1`, `health-check --tier 1` and `validate` report the
   provisioning error and a manual install command when SkillEvaluator cannot
   download or save pinned SkillSpector or Gitleaks. The SkillSpector command
-  selects Python 3.13. Checksum and size rejections report the reason without
+  accepts Python 3.12 or 3.13. Checksum and size rejections report the reason without
   suggesting manual installation. Interrupted and invalid HTTP replies are
   reported as failed downloads.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its

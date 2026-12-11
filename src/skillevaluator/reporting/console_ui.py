@@ -30,7 +30,6 @@ import math
 import os
 import re
 import sys
-import textwrap
 import threading
 import time
 import unicodedata
@@ -54,7 +53,7 @@ from skillevaluator.reporting.base import (
     source_validation_preview,
 )
 from skillevaluator.reporting.plugin_static import plugin_quality_score
-from skillevaluator.reporting.presentation import result_execution_status
+from skillevaluator.reporting.presentation import FixItem, result_execution_status, traversal_stop_fixes
 from skillevaluator.reporting.run_status import Status, result_status
 from skillevaluator.reporting.terminal_styles import (
     AMBER,
@@ -72,7 +71,7 @@ from skillevaluator.reporting.terminal_styles import (
 from skillevaluator.reporting.tier2_views import tier2_scope_views
 from skillevaluator.skillspector_references import reference_summary_message
 from skillevaluator.subject_wording import bundle_run_wording, reword
-from skillevaluator.utils.rich_markup import strip_terminal_controls
+from skillevaluator.utils.rich_markup import strip_terminal_controls, wrap_cells
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -414,15 +413,6 @@ def tier3_case_rows(
 _FIX_ITEMS_SHOWN = 3
 
 
-@dataclass
-class FixItem:
-    """One "what to fix" entry: where it is, what is wrong, and the action(s) that fix it."""
-
-    where: str
-    problem: str
-    actions: list[str] = field(default_factory=list)
-
-
 def fix_section_rows(items: list[FixItem]) -> list[TierRow]:
     """The highlighted "what to fix" section closing a tier box; empty when nothing needs fixing."""
     if not items:
@@ -494,8 +484,8 @@ def _fit_row(row: TierRow, room: int) -> list[list[tuple[str, str]]]:
     if row.fit != "wrap" or not row.segments:
         return _wrap_segments(row.segments, room)
     *prefix, (text, style) = row.segments
-    indent = sum(len(chunk) for chunk, _ in prefix)
-    wrapped = textwrap.wrap(text, max(room - indent, 20), break_on_hyphens=False) or [""]
+    indent = sum(cell_len(chunk) for chunk, _ in prefix)
+    wrapped = wrap_cells(text, max(room - indent, 20)) or [""]
     return [[*prefix, (wrapped[0], style)]] + [[(" " * indent + line, style)] for line in wrapped[1:]]
 
 
@@ -1260,6 +1250,13 @@ def summarize_tier1(
     if user_skipped:
         names = ", ".join(dict.fromkeys(_short_name(r.validator_name) for r in user_skipped))
         rows.append(TierRow("skipped", [(names, MUTED), ("  with --skip, not checked", FAINT)]))
+    # The skills a failed check's folder walk did not reach, on rows the capped "what to fix" list cannot hide.
+    stops = [stop for r in broken for stop in traversal_stop_fixes(r, _short_name(r.validator_name))]
+    for problem in dict.fromkeys(stop.problem for stop in stops):  # checks that stopped alike share a row
+        text = f"{', '.join(dict.fromkeys(s.where for s in stops if s.problem == problem))} {problem}"
+        rows.append(TierRow("unchecked", [(_bounded_console_line(text, limit=_FIX_TEXT_LIMIT), TEXT)], fit="wrap"))
+    actions = dict.fromkeys(action for stop in stops for action in stop.actions)
+    rows += [TierRow("", [("→ ", AMBER), (action, MUTED)], fit="wrap") for action in actions]
     if not_applicable:
         # A check key names every member of that check, so use it only when no other member ran; otherwise
         # the row would list a check that the ticker marks as passed or failed.

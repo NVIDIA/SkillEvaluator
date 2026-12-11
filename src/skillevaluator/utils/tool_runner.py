@@ -13,13 +13,18 @@ import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from packaging.version import Version
 
@@ -132,6 +137,305 @@ def _captured_text(value: str | bytes | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value
+
+
+_PROCESS_TREE_KILL_TIMEOUT_SECONDS = 10
+_PROCESS_REAP_TIMEOUT_SECONDS = 5
+_PIPE_CLOSE_GRACE_SECONDS = 0.25
+
+
+def _windows_system_directory() -> Path:
+    """Return the Windows system directory without consulting ambient environment."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_system_directory = kernel32.GetSystemDirectoryW
+    get_system_directory.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    get_system_directory.restype = wintypes.UINT
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = get_system_directory(buffer, len(buffer))
+    if length == 0:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if length >= len(buffer):
+        raise OSError("Windows system directory path exceeded the supported length")
+    system_directory = Path(buffer.value)
+    if not system_directory.is_absolute():
+        raise OSError("Windows system directory was not absolute")
+    return system_directory
+
+
+def _verified_windows_taskkill_path(system_directory: Path | None = None) -> Path:
+    """Resolve a regular, non-reparse taskkill executable inside System32."""
+    if system_directory is None:
+        system_directory = _windows_system_directory()
+    if not system_directory.is_absolute():
+        raise OSError("Windows system directory was not absolute")
+    candidate = system_directory / "taskkill.exe"
+    try:
+        system_metadata = system_directory.lstat()
+        candidate_metadata = candidate.lstat()
+        resolved_system_directory = system_directory.resolve(strict=True)
+        resolved_candidate = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise OSError("Windows taskkill executable could not be verified") from exc
+
+    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    def is_reparse_point(metadata: os.stat_result) -> bool:
+        return bool(getattr(metadata, "st_file_attributes", 0) & reparse_attribute)
+
+    if (
+        not stat.S_ISDIR(system_metadata.st_mode)
+        or stat.S_ISLNK(system_metadata.st_mode)
+        or is_reparse_point(system_metadata)
+    ):
+        raise OSError("Windows system directory could not be verified")
+    if (
+        not stat.S_ISREG(candidate_metadata.st_mode)
+        or stat.S_ISLNK(candidate_metadata.st_mode)
+        or is_reparse_point(candidate_metadata)
+    ):
+        raise OSError("Windows taskkill executable could not be verified")
+    if resolved_candidate.parent != resolved_system_directory:
+        raise OSError("Windows taskkill executable escaped the system directory")
+    return resolved_candidate
+
+
+class _SignalInterruptScope:
+    """Coordinate signal deferral during process creation with immediate cleanup once started."""
+
+    def __init__(self, on_arm: Any = None) -> None:
+        self._defer = False
+        self.pending = False
+        self._on_arm = on_arm
+
+    def arm(self) -> None:
+        self._defer = False
+        if self._on_arm is not None:
+            on_arm = self._on_arm
+            self._on_arm = None
+            on_arm()
+        if self.pending:
+            self.pending = False
+            raise KeyboardInterrupt
+
+
+@contextmanager
+def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_creation: bool = False) -> Any:
+    """On main thread, turn default SIGTERM/SIGHUP into KeyboardInterrupt while a child runs."""
+    names = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    if threading.current_thread() is not threading.main_thread() or not names:
+        yield _SignalInterruptScope()
+        return
+    raised_signum: int | None = None
+    raised_immediate = False
+    sigint = getattr(signal, "SIGINT", None)
+    previous_sigint: Any = None
+
+    def _restore_sigint() -> None:
+        nonlocal previous_sigint
+        if sigint is not None and previous_sigint is not None:
+            signal.signal(sigint, previous_sigint)
+            previous_sigint = None
+
+    scope = _SignalInterruptScope(on_arm=_restore_sigint)
+    scope._defer = defer_creation
+
+    def _handler(signum: int, _frame: object) -> None:
+        nonlocal raised_signum, raised_immediate
+        if raised_signum is None:
+            raised_signum = signum
+        if scope._defer:
+            scope.pending = True
+            return
+        if not raised_immediate:
+            raised_immediate = True
+            raise KeyboardInterrupt
+
+    def _sigint_creation_handler(_signum: int, _frame: object) -> None:
+        if scope._defer:
+            scope.pending = True
+            return
+        _restore_sigint()
+        raise KeyboardInterrupt
+
+    previous: dict[int, Any] = {}
+    for name in names:
+        sig = getattr(signal, name)
+        if signal.getsignal(sig) is not signal.SIG_DFL:
+            continue
+        previous[sig] = signal.signal(sig, _handler)
+    if defer_creation and sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
+        previous_sigint = signal.signal(sigint, _sigint_creation_handler)
+    try:
+        yield scope
+    finally:
+        scope._defer = False
+        _restore_sigint()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if reraise_default and raised_signum is not None:
+            signal.raise_signal(raised_signum)
+
+
+def _close_stream_quietly(stream: Any) -> None:
+    with suppress(OSError, ValueError):
+        stream.close()
+
+
+def _close_process_pipes_bounded(process: subprocess.Popen[str], *, timeout: float) -> None:
+    """Detach and close active pipes without waiting past the timeout on Windows readers."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    for attr in ("stdin", "stdout", "stderr"):
+        stream = getattr(process, attr, None)
+        if stream is None:
+            continue
+        setattr(process, attr, None)
+        if os.name != "nt":
+            _close_stream_quietly(stream)
+            continue
+        closer = threading.Thread(target=_close_stream_quietly, args=(stream,), daemon=True)
+        closer.start()
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            closer.join(timeout=remaining)
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    """Stop the child process and any descendants it spawned while un-reaped."""
+    if process.returncode is not None:
+        return
+
+    if os.name == "posix":
+        # Signal the entire process group led by the child while its PID is still
+        # un-reaped, covering cases where the direct child exited but grandchildren remain.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=0.1)
+            if process.returncode is not None:
+                return
+            raise
+        if process.poll() is None:
+            process.kill()
+        return
+
+    if os.name == "nt":
+        taskkill: subprocess.Popen[bytes] | None = None
+        try:
+            taskkill_path = _verified_windows_taskkill_path()
+            taskkill = subprocess.Popen(
+                [str(taskkill_path), "/PID", str(process.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            taskkill.wait(timeout=_PROCESS_TREE_KILL_TIMEOUT_SECONDS)
+            if taskkill.returncode != 0:
+                logger.warning(
+                    "Windows taskkill exited with status %s for PID %s; falling back to direct child termination",
+                    taskkill.returncode,
+                    process.pid,
+                )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning(
+                "Windows taskkill failed for PID %s (%s); falling back to direct child termination",
+                process.pid,
+                exc,
+            )
+            if taskkill is not None and taskkill.poll() is None:
+                taskkill.kill()
+                with suppress(OSError, subprocess.SubprocessError):
+                    taskkill.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+
+    if process.poll() is None:
+        process.kill()
+
+
+def _run_subprocess(
+    cmd: list[str],
+    *,
+    timeout: float,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``cmd`` and clean up its process tree on timeouts or termination signals.
+
+    On POSIX, runs the child in its own session (``start_new_session=True``)
+    and converts ``SIGTERM``/``SIGHUP`` on the main thread into
+    ``KeyboardInterrupt`` so the scanner process group is cleaned up. ``SIGQUIT``
+    (Ctrl-\\) and descendants that leave the process group (``setsid``,
+    ``setpgid``, double-fork) or detached/orphaned descendants on Windows are
+    not stopped; if any surviving process keeps ``stdout``/``stderr`` open,
+    cleanup stops waiting after ``_PROCESS_REAP_TIMEOUT_SECONDS``.
+    """
+    launch_kwargs: dict[str, Any] = {}
+    if os.name == "posix":
+        launch_kwargs["start_new_session"] = True
+
+    with (
+        _signals_raise_keyboard_interrupt(reraise_default=True, defer_creation=True) as signal_scope,
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            cwd=cwd,
+            env=env,
+            **launch_kwargs,
+        ) as process,
+    ):
+        try:
+            signal_scope.arm()
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            try:
+                _terminate_process_tree(process)
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "Failed to terminate timed-out scanner process tree for PID %s: %s",
+                    process.pid,
+                    cleanup_exc,
+                )
+            drain_deadline = time.monotonic() + _PROCESS_REAP_TIMEOUT_SECONDS
+            try:
+                drained_out, drained_err = process.communicate(timeout=max(0.0, drain_deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                if process.poll() is None:
+                    process.kill()
+                    with suppress(subprocess.TimeoutExpired):
+                        process.wait(timeout=max(0.05, drain_deadline - time.monotonic()))
+                _close_process_pipes_bounded(
+                    process,
+                    timeout=min(_PIPE_CLOSE_GRACE_SECONDS, max(0.05, drain_deadline - time.monotonic())),
+                )
+                drained_out, drained_err = None, None
+            if drained_out is not None:
+                exc.stdout = drained_out
+            if drained_err is not None:
+                exc.stderr = drained_err
+            raise
+        except BaseException:
+            try:
+                _terminate_process_tree(process)
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "Failed to terminate interrupted scanner process tree for PID %s: %s",
+                    process.pid,
+                    cleanup_exc,
+                )
+            if process.poll() is None:
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+            _close_process_pipes_bounded(process, timeout=_PIPE_CLOSE_GRACE_SECONDS)
+            raise
+
+    return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
 
 
 def _skillspector_version(stdout: str, stderr: str) -> str | None:
@@ -296,9 +600,7 @@ class ExternalTool:
 
                 options["env"] = _skillspector_process_env()
             try:
-                proc = subprocess.run(
-                    argv, capture_output=True, text=True, errors="replace", timeout=30, check=False, **options
-                )
+                proc = _run_subprocess(argv, timeout=30, **options)
             except (OSError, subprocess.SubprocessError):
                 proc = None
             if self.command == "skillspector":
@@ -391,13 +693,9 @@ class ExternalTool:
             self._skillspector_candidate = None
             started = time.monotonic()
             try:
-                probe = subprocess.run(
+                probe = _run_subprocess(
                     [self._path, "--version"],
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
                     timeout=min(30, timeout),
-                    check=False,
                     env=_skillspector_process_env(child_env),
                 )
             except (OSError, subprocess.SubprocessError):
@@ -443,11 +741,8 @@ class ExternalTool:
             # with a CJK path, for example) raises UnicodeDecodeError in the
             # reader thread and leaves proc.stdout/stderr as None, so replace
             # undecodable bytes instead of failing.
-            proc = subprocess.run(
+            proc = _run_subprocess(
                 cmd,
-                capture_output=True,
-                text=True,
-                errors="replace",
                 timeout=timeout,
                 cwd=cwd,
                 env=child_env,

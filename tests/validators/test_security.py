@@ -49,9 +49,7 @@ from skillevaluator.validators.security import (
     _skillspector_unscanned_names,
 )
 
-_SKILLSPECTOR_2_9_6_NO_LLM_REPORT = (
-    Path(__file__).parents[1] / "fixtures" / "skillspector-2.9.6-no-llm.json"
-)
+_SKILLSPECTOR_2_9_6_NO_LLM_REPORT = Path(__file__).parents[1] / "fixtures" / "skillspector-2.9.6-no-llm.json"
 _SKILLSPECTOR_2_11_1_PE3_REPORT = Path(__file__).parents[1] / "fixtures" / "skillspector-2.11.1-pe3-no-llm.json"
 # build.sh as scanned for the captured 2.11.1 PE3 report: line 2 is a
 # read-only UID-map mount, line 3 a real credential-file read.
@@ -98,8 +96,7 @@ _SKILLSPECTOR_2_11_2_DOCS_ONLY_NOT_APPLICABLE_ANALYZERS = {
 _SKILLSPECTOR_UNIVERSAL_ANALYZERS = {
     analyzer_id
     for analyzer_id in _SKILLSPECTOR_2_10_REQUIRED_ANALYZERS
-    if analyzer_id in {"artifact_integrity", "static_yara"}
-    or analyzer_id.startswith("static_patterns_")
+    if analyzer_id in {"artifact_integrity", "static_yara"} or analyzer_id.startswith("static_patterns_")
 }
 
 
@@ -138,8 +135,7 @@ def _skillspector_json_report(
 ) -> dict:
     """Return the pinned SkillSpector JSON report shape used by contract tests."""
     normalized_issues = [
-        {"confidence": 1.0, "finding_id": f"finding-{index}", **issue}
-        for index, issue in enumerate(issues or [])
+        {"confidence": 1.0, "finding_id": f"finding-{index}", **issue} for index, issue in enumerate(issues or [])
     ]
     components_by_key: dict[tuple, dict] = {}
     for issue in normalized_issues:
@@ -154,9 +150,7 @@ def _skillspector_json_report(
         source_key = next(((key, source[key]) for key in source), ("", ""))
         components_by_key.setdefault((source_key, path), {"path": path, "executable": False, **source})
     components = list(components_by_key.values())
-    analyzer_ids = _SKILLSPECTOR_2_10_REQUIRED_ANALYZERS + (
-        _SKILLSPECTOR_SEMANTIC_ANALYZERS if llm_requested else ()
-    )
+    analyzer_ids = _SKILLSPECTOR_2_10_REQUIRED_ANALYZERS + (_SKILLSPECTOR_SEMANTIC_ANALYZERS if llm_requested else ())
     return {
         "skill": {
             "name": "test-skill",
@@ -1101,9 +1095,7 @@ Run the documented workflow.
         assert email_findings[0].line_content == "Contact contributor@contributors.company.com for private support."
 
     @pytest.mark.parametrize("newline", ["\n", "\r\n"])
-    def test_bom_prefixed_frontmatter_author_email_not_flagged_in_security_scan(
-        self, tmp_path: Path, newline: str
-    ):
+    def test_bom_prefixed_frontmatter_author_email_not_flagged_in_security_scan(self, tmp_path: Path, newline: str):
         """UTF-8 BOM must not turn a valid frontmatter author email into a PII finding."""
         skill_dir = tmp_path / "bom-public-author-skill"
         skill_dir.mkdir()
@@ -1371,7 +1363,16 @@ Call us at 555-123-4567 or +1-555-987-6543
 
     @pytest.mark.parametrize(
         "domain",
-        ["example.com", "example.net", "example.org", "test.com", "unit.test", "unit.example", "unit.invalid", "unit.localhost"],
+        [
+            "example.com",
+            "example.net",
+            "example.org",
+            "test.com",
+            "unit.test",
+            "unit.example",
+            "unit.invalid",
+            "unit.localhost",
+        ],
     )
     @pytest.mark.parametrize(
         "domain_format",
@@ -1407,9 +1408,17 @@ Call us at 555-123-4567 or +1-555-987-6543
     @pytest.mark.parametrize(
         "domain",
         [
-            "company.com", "notexample.net", "example.net.company.com", "example.invalid.company.com",
-            "example.com-extra.net", "test.company.com", "example.organic", "company.invalidity",
-            "company.examplecorp", "localhost.company.com", "test.com.company.com",
+            "company.com",
+            "notexample.net",
+            "example.net.company.com",
+            "example.invalid.company.com",
+            "example.com-extra.net",
+            "test.company.com",
+            "example.organic",
+            "company.invalidity",
+            "company.examplecorp",
+            "localhost.company.com",
+            "test.com.company.com",
         ],
     )
     def test_nonplaceholder_email_domains_remain_pii(self, tmp_path: Path, domain: str):
@@ -1587,7 +1596,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
 
         with (
             patch.object(Tools.skillspector, "_path", "/usr/bin/skillspector"),
-            patch("skillevaluator.utils.tool_runner.subprocess.run", side_effect=complete_scan),
+            patch("skillevaluator.utils.tool_runner._run_subprocess", side_effect=complete_scan),
         ):
             result = SecurityValidator(use_llm=use_llm).validate_security_only(sample_skill_dir)
 
@@ -1956,9 +1965,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         payload = _skillspector_json_report()
         payload["suppressed_count"] = 2
         payload["suppressed"] = [{"id": "one"}, {"id": "two"}]
-        payload["analysis_completeness"].update(
-            {"findings_before_filtering": 2, "findings_after_filtering": 2}
-        )
+        payload["analysis_completeness"].update({"findings_before_filtering": 2, "findings_after_filtering": 2})
         mock_tools.skillspector.run.return_value = ToolResult(
             success=True,
             stdout=json.dumps(payload),
@@ -2584,9 +2591,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
                 "is_complete": False,
                 "status": "partial",
                 "fully_inspected_files": 4,
-                "ledger_exceptions": [
-                    {"reason_code": "reference_unresolved", "fatal": False} for _ in range(12)
-                ],
+                "ledger_exceptions": [{"reason_code": "reference_unresolved", "fatal": False} for _ in range(12)],
             }
         )
         result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
@@ -2664,9 +2669,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
                 "partial": 1 if analyzer_state == "degraded" else 0,
             }
         )
-        payload["analysis_completeness"]["analyzer_statuses"].append(
-            {**analyzer_status, "message": limitations[0]}
-        )
+        payload["analysis_completeness"]["analyzer_statuses"].append({**analyzer_status, "message": limitations[0]})
         payload["analysis_completeness"].update(
             {
                 "is_complete": False,
@@ -3577,9 +3580,9 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         mock_tools.skillspector.is_available = True
         mock_tools.skillspector.run.return_value = ToolResult(
             success=True,
-            stdout=(
-                Path(__file__).parents[1] / "fixtures" / f"skillspector-{version}-no-llm.json"
-            ).read_text(encoding="utf-8"),
+            stdout=(Path(__file__).parents[1] / "fixtures" / f"skillspector-{version}-no-llm.json").read_text(
+                encoding="utf-8"
+            ),
             stderr="",
             exit_code=0,
         )
@@ -3593,14 +3596,20 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
     @pytest.mark.parametrize("version", ["2.10.0", "2.11.0", "2.11.1"])
     @patch("skillevaluator.validators.security.Tools")
     def test_skillspector_requires_bundled_execution_surface_since_2_11(
-        self, mock_tools, sample_skill_dir: Path, version: str,
+        self,
+        mock_tools,
+        sample_skill_dir: Path,
+        version: str,
     ) -> None:
-        payload = json.loads((
-            Path(__file__).parents[1] / "fixtures" / "skillspector-2.11.1-safe-no-llm.json"
-        ).read_text(encoding="utf-8"))
+        payload = json.loads(
+            (Path(__file__).parents[1] / "fixtures" / "skillspector-2.11.1-safe-no-llm.json").read_text(
+                encoding="utf-8"
+            )
+        )
         payload["metadata"]["skillspector_version"] = version
         payload["analysis_completeness"]["analyzer_statuses"] = [
-            item for item in payload["analysis_completeness"]["analyzer_statuses"]
+            item
+            for item in payload["analysis_completeness"]["analyzer_statuses"]
             if item["analyzer_id"] != "bundled_execution_surface"
         ]
         result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
@@ -3615,16 +3624,19 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
     )
     @patch("skillevaluator.validators.security.Tools")
     def test_skillspector_captured_classification_distinct_pe3(
-        self, mock_tools, sample_skill_dir: Path, mutation: str | None,
+        self,
+        mock_tools,
+        sample_skill_dir: Path,
+        mutation: str | None,
     ) -> None:
         # Captured from NVIDIA/SkillSpector v2.11.1 with --no-llm. build.sh:
         # docker run -v /etc/passwd:/etc/passwd:ro image
         # cat /etc/passwd
         # build.sh is not on disk here, so the tagged mount row cannot be
         # re-checked against its source and stays reported.
-        payload = json.loads((
-            Path(__file__).parents[1] / "fixtures" / "skillspector-2.11.1-pe3-no-llm.json"
-        ).read_text(encoding="utf-8"))
+        payload = json.loads(
+            (Path(__file__).parents[1] / "fixtures" / "skillspector-2.11.1-pe3-no-llm.json").read_text(encoding="utf-8")
+        )
         first, second = [issue for issue in payload["issues"] if issue["id"] == "PE3"]
         assert first["match_fingerprint"] == second["match_fingerprint"]
         assert first["finding_id"] != second["finding_id"]
@@ -4033,9 +4045,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
     ) -> None:
         payload = json.loads(_SKILLSPECTOR_2_9_6_NO_LLM_REPORT.read_text(encoding="utf-8"))
         disabled_status = next(
-            status
-            for status in payload["analysis_completeness"]["analyzer_statuses"]
-            if status["status"] == "disabled"
+            status for status in payload["analysis_completeness"]["analyzer_statuses"] if status["status"] == "disabled"
         )
         disabled_status.update({"status": "failed", "reason_code": "analyzer_failed"})
         result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
@@ -4177,11 +4187,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         section: str,
         field: str,
     ) -> None:
-        issues = (
-            [{"id": "M1", "severity": "MEDIUM", "finding": "advisory", field: []}]
-            if section == "issue"
-            else []
-        )
+        issues = [{"id": "M1", "severity": "MEDIUM", "finding": "advisory", field: []}] if section == "issue" else []
         payload = _skillspector_json_report(issues)
         if issues:
             payload["risk_assessment"] = {
@@ -4202,9 +4208,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         mock_tools,
         sample_skill_dir: Path,
     ) -> None:
-        payload = _skillspector_json_report(
-            [{"id": "M1", "severity": "MEDIUM", "finding": "advisory"}]
-        )
+        payload = _skillspector_json_report([{"id": "M1", "severity": "MEDIUM", "finding": "advisory"}])
         payload["issues"][0].pop("finding_id")
         payload["risk_assessment"] = {
             "score": 10,
@@ -4361,9 +4365,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
                 }
             ]
         )
-        payload["analysis_completeness"].update(
-            {"findings_before_filtering": 2, "findings_after_filtering": 2}
-        )
+        payload["analysis_completeness"].update({"findings_before_filtering": 2, "findings_after_filtering": 2})
         payload["risk_assessment"] = {
             "score": 7,
             "severity": "LOW",
@@ -4393,9 +4395,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
             for path, line in (("SKILL.md", 8), ("reference.md", 3))
         ]
         payload = _skillspector_json_report(issues)
-        payload["analysis_completeness"].update(
-            {"findings_before_filtering": 1, "findings_after_filtering": 1}
-        )
+        payload["analysis_completeness"].update({"findings_before_filtering": 1, "findings_after_filtering": 1})
         payload["risk_assessment"] = {
             "score": 25,
             "severity": "MEDIUM",
@@ -4529,9 +4529,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         ]
         payload = json.loads(_SKILLSPECTOR_2_9_6_NO_LLM_REPORT.read_text(encoding="utf-8"))
         payload["issues"] = issues
-        payload["components"] = [
-            {"path": file_name, "executable": False} for file_name in ("a.md", "b.md")
-        ]
+        payload["components"] = [{"path": file_name, "executable": False} for file_name in ("a.md", "b.md")]
         payload["analysis_completeness"].update(
             {
                 "total_components": 2,
@@ -4578,8 +4576,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         payload = json.loads(_SKILLSPECTOR_2_9_6_NO_LLM_REPORT.read_text(encoding="utf-8"))
         payload["issues"] = issues
         payload["components"] = [
-            {"path": f"file-{occurrence_index}.md", "executable": False}
-            for occurrence_index in range(3)
+            {"path": f"file-{occurrence_index}.md", "executable": False} for occurrence_index in range(3)
         ]
         payload["analysis_completeness"].update(
             {
@@ -4784,10 +4781,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
             "recommendation": "DO_NOT_INSTALL",
         }
         payload["components"] = [
-            *[
-                {"path": f"scripts/check_{index}.py", "executable": True}
-                for index in range(5)
-            ],
+            *[{"path": f"scripts/check_{index}.py", "executable": True} for index in range(5)],
             {"path": "BENCHMARK.md", "executable": False},
         ]
         payload["analysis_completeness"].update(
@@ -5209,9 +5203,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
         ]
         payload = _skillspector_json_report(issues)
         if case == "hidden":
-            payload["analysis_completeness"].update(
-                {"findings_before_filtering": 7, "findings_after_filtering": 7}
-            )
+            payload["analysis_completeness"].update({"findings_before_filtering": 7, "findings_after_filtering": 7})
         payload["risk_assessment"] = {
             "score": 0,
             "severity": "LOW",
@@ -5313,9 +5305,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
             ]
         )
         payload = _skillspector_json_report(issues)
-        payload["analysis_completeness"].update(
-            {"findings_before_filtering": 8, "findings_after_filtering": 8}
-        )
+        payload["analysis_completeness"].update({"findings_before_filtering": 8, "findings_after_filtering": 8})
         payload["risk_assessment"] = {
             "score": 88,
             "severity": "CRITICAL",
@@ -5637,9 +5627,7 @@ assert cap is not None and get_max_output_tokens(model) <= cap, (cap, get_max_ou
         else:
             assert "SKILLSPECTOR_MODEL_REGISTRY" not in child_env
 
-    def test_skillspector_header_routed_scan_uses_compat_adapter_for_openai_only_model(
-        self, monkeypatch
-    ) -> None:
+    def test_skillspector_header_routed_scan_uses_compat_adapter_for_openai_only_model(self, monkeypatch) -> None:
         """Pin P2-A: a model with only an `openai` registry entry still scans via `openai_compatible`."""
         monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "openai-compatible")
         monkeypatch.setenv("SKILL_EVAL_LLM_API_KEY", "compatible-test-key")
@@ -5735,9 +5723,7 @@ print(json.dumps({
         assert custom_env["SKILLSPECTOR_MODEL_REGISTRY"] == str(custom_registry)
         assert probe("OpenAICompatibleProvider", custom_env)["budgets"]["gpt-6.1-sol"] == [150_000, 20_000]
 
-    def test_skillspector_extra_headers_without_api_key_runs_without_headers(
-        self, monkeypatch, caplog
-    ) -> None:
+    def test_skillspector_extra_headers_without_api_key_runs_without_headers(self, monkeypatch, caplog) -> None:
         """Headers without a key are dropped with a debug log; the scan runs without them."""
         from skillevaluator.provider_config import ProviderConfig
 
@@ -9096,9 +9082,7 @@ class TestSpdxAndIpFalsePositiveHardening:
         result = SecurityValidator().validate_pii_only(skill_dir)
 
         assert [
-            finding.metadata.get("matched_value")
-            for finding in result.findings
-            if finding.check_name == "ip_addresses"
+            finding.metadata.get("matched_value") for finding in result.findings if finding.check_name == "ip_addresses"
         ] == ["8.8.8.8"]
 
     @pytest.mark.parametrize(
@@ -9285,7 +9269,13 @@ def test_complete_skillspector_scope_exclusion_requires_safe_path(
 ) -> None:
     payload = _skillspector_json_report()
     payload["analysis_completeness"]["scope_exclusions"] = [
-        {"outcome": "out_of_scope", "phase": "discovery", "reason_code": "not_regular_file", "path": path, "fatal": False}
+        {
+            "outcome": "out_of_scope",
+            "phase": "discovery",
+            "reason_code": "not_regular_file",
+            "path": path,
+            "fatal": False,
+        }
     ]
 
     result = _validate_skillspector_payload(mock_tools, sample_skill_dir, payload)
@@ -9586,9 +9576,7 @@ class TestSkillspectorReferencedImages:
 
         assert result.incomplete_scans == ["skillspector-llm"]
         assert len(result.findings) == 2
-        assert result.warnings.count(
-            "[SECURITY-MEDIUM] Prompt Injection: Ignore prior instructions in SKILL.md:8"
-        ) == 2
+        assert result.warnings.count("[SECURITY-MEDIUM] Prompt Injection: Ignore prior instructions in SKILL.md:8") == 2
         assert result.summary.warnings == len(result.warnings)
 
     @pytest.mark.parametrize(
@@ -10326,7 +10314,8 @@ class TestSkillspectorMissingReferences:
         assert result.incomplete_scans == ["skillspector"]
         assert result.errors == [
             "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
-            "SKILL.md:8 [reference_resolution; reference_unresolved]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "SKILL.md:8 [reference_resolution; reference_unresolved]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ]
         assert not result.warnings
 
@@ -10693,7 +10682,8 @@ class TestSkillspectorMissingReferences:
         assert result.errors == [
             "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
             "SKILL.md:8 [reference_resolution; reference_missing]; "
-            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ]
         assert not result.warnings
 
@@ -10794,7 +10784,8 @@ class TestSkillspectorMissingReferences:
         assert result.incomplete_scans == ["skillspector"]
         assert result.errors == [
             "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
-            "SKILL.md:8 [reference_resolution; reference_missing]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "SKILL.md:8 [reference_resolution; reference_missing]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ]
         assert not result.warnings
 
@@ -10852,7 +10843,8 @@ class TestSkillspectorMissingReferences:
         assert result.incomplete_scans == ["skillspector"]
         assert result.errors == [
             "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
-            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ]
         assert not result.warnings
 
@@ -11050,7 +11042,8 @@ class TestSkillspectorMissingReferences:
         assert rerun.incomplete_scans == ["skillspector"]
         assert rerun.errors == [
             "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
-            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ]
         assert not rerun.warnings
 
@@ -11074,7 +11067,8 @@ class TestSkillspectorMissingReferences:
         assert result.incomplete_scans == ["skillspector"]
         assert result.errors == [
             "[setup-helper] skillspector JSON field 'analysis_completeness' reports incomplete analysis "
-            "(status 'partial'): SKILL.md:8 [reference_resolution; reference_missing]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "(status 'partial'): SKILL.md:8 [reference_resolution; reference_missing]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ]
         assert _missing_reference_notes(payload, skill.resolve(), reference_root=root.resolve()) is None
         assert _missing_reference_notes(payload, skill.resolve(), reference_root=skill.resolve()) is not None
@@ -11118,7 +11112,8 @@ class TestSkillspectorMissingReferences:
         assert result.incomplete_scans == ["skillspector"]
         assert (
             "[setup-helper] skillspector JSON field 'analysis_completeness' reports incomplete analysis "
-            "(status 'partial'): SKILL.md:8 [reference_resolution; reference_missing]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "(status 'partial'): SKILL.md:8 [reference_resolution; reference_missing]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ) in result.errors
         assert not any("does not bundle" in warning for warning in result.warnings)
         # The folder is the reference root only while it is scanned; the skill on its own still passes.
@@ -11275,7 +11270,8 @@ class TestSkillspectorMissingReferences:
         assert result.incomplete_scans == ["skillspector"]
         assert result.errors == [
             "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
-            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete" + _REFERENCE_REJECTION_HELP
+            "SKILL.md:10 [reference_resolution; reference_missing]; security scan did not complete"
+            + _REFERENCE_REJECTION_HELP
         ]
         assert _missing_reference_notes(payload, skill, reference_root=None) is None
         assert validator.validate_security_only(skill).incomplete_scans == []
@@ -11826,7 +11822,9 @@ def _caveat_error(labels: str, *, description: str = "caveats that SkillEvaluato
         f"skillspector JSON field 'analysis_completeness' reports {description} "
         f"(status 'complete_with_caveats'): {labels}; security scan did not complete"
     )
-    return message + _REFERENCE_REJECTION_HELP if description == "caveats that SkillEvaluator does not accept" else message
+    return (
+        message + _REFERENCE_REJECTION_HELP if description == "caveats that SkillEvaluator does not accept" else message
+    )
 
 
 def _other_caveat_error(labels: str) -> str:
@@ -12618,8 +12616,10 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
                 "path": path,
                 "type": "python" if path == target else "markdown" if child else "json",
                 "executable": path == target,
-                "size_bytes": (view / path).stat().st_size + int(
-                    (child and case == "mismatched-source-size") or (path == target and case == "mismatched-target-size")
+                "size_bytes": (view / path).stat().st_size
+                + int(
+                    (child and case == "mismatched-source-size")
+                    or (path == target and case == "mismatched-target-size")
                 ),
                 "lines": len((view / path).read_text().splitlines()),
             }
@@ -12639,8 +12639,7 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
                     row.pop("message", None)
             if not child and case == "llm-owner-missing-analyzer":
                 ledger["analyzer_statuses"] = [
-                    row for row in ledger["analyzer_statuses"]
-                    if row["analyzer_id"] != "semantic_security_discovery"
+                    row for row in ledger["analyzer_statuses"] if row["analyzer_id"] != "semantic_security_discovery"
                 ]
         for field in ("total_components", "scanned_components", "fully_inspected_files"):
             ledger[field] = len(paths)
@@ -12655,7 +12654,9 @@ def test_plugin_cross_unit_only_accepts_verified_root_references(
                 sources.append((output, "quoted_or_code", output.index("output") + 1))
             for text, kind, column in sources:
                 line = markdown.splitlines().index(text) + 1
-                ledger["references"].append(dict(reference, line=line, reference_kind=kind, column=column, evidence=text))
+                ledger["references"].append(
+                    dict(reference, line=line, reference_kind=kind, column=column, evidence=text)
+                )
                 ledger["ledger_exceptions"].append(dict(caveat, start_line=line, end_line=line))
             if case == "invalid-component-row":
                 payload["components"].insert(0, None)

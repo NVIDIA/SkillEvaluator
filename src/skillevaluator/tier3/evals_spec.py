@@ -15,6 +15,7 @@ Every file and directory that the SkillEvaluator toolchain recognises inside a s
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import os
 import re
@@ -1077,16 +1078,31 @@ def _dataset_field_type_errors(entry: Mapping[str, Any]) -> list[str]:
     return errors
 
 
-def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:
-    """Report a case that sets ``prompt`` and ``question`` to different values.
+def _same_authored_value(left: Any, right: Any) -> bool:
+    """Compare as ``migrate-dataset`` does, so ``true`` and ``1`` differ at any depth."""
+    try:
+        return json.dumps(left, sort_keys=True, default=repr) == json.dumps(right, sort_keys=True, default=repr)
+    except (TypeError, ValueError, RecursionError):
+        return type(left) is type(right) and left == right
 
-    The run reads ``question`` and ignores ``prompt``, so the task the author
-    wrote in ``prompt`` would never reach the agent. ``migrate-dataset`` and
-    ``init-harbor-task`` already refuse such a case.
+
+def _dataset_alias_conflict_errors(entry: Mapping[str, Any]) -> list[str]:
+    """Report a case that gives both names of a field different values.
+
+    The agent and the built-in grader get the legacy name (``question``,
+    ``ground_truth``, ``expected_behavior``), while the report and a custom
+    grader read the agentskills.io one, so one of the two values is silently
+    lost. Values are compared as authored, as ``migrate-dataset`` compares them.
     """
-    if "prompt" in entry and "question" in entry and entry["prompt"] != entry["question"]:
-        return ["conflicting prompt and question; choose one authored value. The run uses question."]
-    return []
+    return [
+        f"conflicting {authored} and {runtime}; choose one authored value. The run uses {runtime}."
+        for authored, runtime in (
+            ("prompt", "question"),
+            ("expected_output", "ground_truth"),
+            ("assertions", "expected_behavior"),
+        )
+        if authored in entry and runtime in entry and not _same_authored_value(entry[authored], entry[runtime])
+    ]
 
 
 def _validate_dataset_contents(path: Path, results: list[CheckResult], *, skill_path: Path | None = None) -> None:

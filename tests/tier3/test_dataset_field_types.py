@@ -116,22 +116,60 @@ def test_validate_reports_both_behavior_fields_as_authored(tmp_path: Path) -> No
     assert _errors(skill) == [
         "assertions must contain only strings; found int.",
         "expected_behavior must contain only strings; found bool.",
+        "conflicting assertions and expected_behavior; choose one authored value. The run uses expected_behavior.",
     ]
 
 
-@SHAPES
-@pytest.mark.parametrize("prompt", ["Summarize notes.md", "", 5, None])
-def test_validate_rejects_a_prompt_that_differs_from_question(tmp_path: Path, shape: str, prompt: object) -> None:
-    errors = _errors(_write_skill(tmp_path, shape, prompt=prompt, question="Summarize notes.txt"))
-
-    assert "conflicting prompt and question; choose one authored value. The run uses question." in errors
+def _conflict(authored: str, runtime: str) -> str:
+    return f"conflicting {authored} and {runtime}; choose one authored value. The run uses {runtime}."
 
 
 @SHAPES
-def test_validate_accepts_prompt_and_question_with_the_same_text(tmp_path: Path, shape: str) -> None:
-    skill = _write_skill(tmp_path, shape, prompt="Summarize notes.txt", question="Summarize notes.txt")
+@pytest.mark.parametrize(
+    ("authored", "runtime", "value", "other", "conflict"),
+    [
+        ("prompt", "question", "Summarize notes.md", "Summarize notes.txt", True),
+        ("prompt", "question", "Summarize notes.txt", "Summarize notes.txt", False),
+        ("expected_output", "ground_truth", _LEAKED, "A three line summary", True),
+        ("expected_output", "ground_truth", True, 1, True),
+        ("expected_output", "ground_truth", {"lines": True}, {"lines": 1}, True),
+        ("expected_output", "ground_truth", "A three line summary", "A three line summary", False),
+        ("assertions", "expected_behavior", ["Lists the key points"], ["Names the file"], True),
+        ("assertions", "expected_behavior", ["Lists the key points"], ["Lists the key points", "n/a"], True),
+        ("assertions", "expected_behavior", ["Lists the key points"], ["Lists the key points"], False),
+    ],
+    ids=str,
+)
+def test_validate_compares_both_names_of_a_field(
+    tmp_path: Path, shape: str, authored: str, runtime: str, value: object, other: object, conflict: bool
+) -> None:
+    errors = _errors(_write_skill(tmp_path, shape, **{authored: value, runtime: other}))
 
-    assert _errors(skill) == []
+    assert errors == ([_conflict(authored, runtime)] if conflict else [])
+
+
+@SHAPES
+@pytest.mark.parametrize(
+    ("prompt", "question"),
+    [("", "Summarize notes.txt"), (5, "Summarize notes.txt"), (None, "Summarize notes.txt"), (True, 1)],
+)
+def test_validate_reports_a_conflict_next_to_an_invalid_prompt(
+    tmp_path: Path, shape: str, prompt: object, question: object
+) -> None:
+    # The prompt's own field check may report these values as well.
+    assert _conflict("prompt", "question") in _errors(_write_skill(tmp_path, shape, prompt=prompt, question=question))
+
+
+def test_validate_compares_yaml_mappings_with_mixed_key_types(tmp_path: Path) -> None:
+    skill = _write_skill(tmp_path, "agentskills")
+    (skill / "evals" / "evals.json").unlink()
+    (skill / "evals" / "evals.yaml").write_text(
+        "skill_name: summarizer\nevals:\n  - id: case-1\n    prompt: Summarize notes.txt\n"
+        "    expected_output: {1: one, two: 2}\n    ground_truth: {1: one, two: 3}\n",
+        encoding="utf-8",
+    )
+
+    assert _errors(skill) == [_conflict("expected_output", "ground_truth")]
 
 
 def test_validate_error_names_the_entry_and_never_echoes_the_value(tmp_path: Path) -> None:

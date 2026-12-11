@@ -197,12 +197,21 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
-- `tier3 validate` reports an error for a case that sets both `prompt` and
-  `question` to different values. The run uses `question` and ignores
-  `prompt`, so the case passed while the agent never saw the task written in
-  `prompt`; `migrate-dataset` and `init-harbor-task` already refused it. The
-  Tier 3 step of `validate PATH`, the CI dataset preflight and
-  `tier3 accept-traces` use the same check and stop on such a case too.
+- `tier3 validate` reports an error for a case that gives both names of a
+  field different values: `prompt` and `question`, `expected_output` and
+  `ground_truth`, or `assertions` and `expected_behavior`. The agent and the
+  built-in grader get the legacy name, while the report and a custom grader
+  read the other, so such a case passed although one of its two values was
+  silently lost. Values are compared as authored, as `migrate-dataset`
+  compares them before it refuses such a case, so `true` and `1` differ.
+  `init-harbor-task`, `tier3 PATH` and `tier3 interact` already refused most
+  such cases in an agentskills.io dataset. The same check runs in the Tier 3
+  step of `validate PATH`, in CI's strict dataset preflight, in `tier3 PATH`
+  and `tier3 interact` for a legacy dataset, and in `tier3 accept-traces`, so
+  these now stop on such a case too: `validate PATH` no longer starts the
+  Tier 3 run, the CI Tier 3 row becomes `incomplete`, and `accept-traces`
+  exits 1 when it adds a case. A repository with such a case committed sees
+  this after upgrading.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its
   five lines leave out, split into gate failures and findings, such as
   `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still

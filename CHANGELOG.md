@@ -430,6 +430,11 @@ All notable changes to SkillEvaluator are documented in this file.
   non-ASCII character was reported as a failure with a decode error and no
   body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
   decoded as UTF-8 whatever charset it declares.
+- The api-caller reference skill reads a JSON response or OpenAPI spec that
+  starts with a UTF-8 byte order mark. `json.loads` rejects the mark, so
+  `call_api.py` returned such a JSON body as a string and reported
+  `Failed to fetch OpenAPI spec` for such a spec, and `parse_openapi.py`
+  failed with `Unexpected UTF-8 BOM`.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.

@@ -21,7 +21,7 @@ def fetch_spec(url: str) -> tuple[dict, str]:
         req = urllib.request.Request(validate_http_url(url), headers={"User-Agent": "api-caller/1.0"})
         # validate_http_url() rejects non-HTTP schemes before this request.
         with urllib.request.urlopen(req, timeout=30) as response:  # nosec B310
-            content = response.read().decode("utf-8")
+            content = response.read().decode("utf-8-sig")
             return json.loads(content), getattr(response, "url", None) or url
     except Exception as e:
         return {"error": f"Failed to fetch spec: {e!s}"}, url

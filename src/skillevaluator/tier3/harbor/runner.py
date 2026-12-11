@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from queue import Empty, SimpleQueue
+from queue import SimpleQueue
 from types import MappingProxyType
 from typing import Any, NoReturn
 from urllib.parse import urlparse
@@ -7171,12 +7171,12 @@ def _run_harbor_eval_impl(
             )
         )
     errors: list[str] = []
-    started_agents: SimpleQueue[str] = SimpleQueue()
+    # Workers queue each start, then its finish, keyed by submission index: the queue keeps the order they happened in.
+    agent_steps: SimpleQueue[tuple[int, str, bool]] = SimpleQueue()
     # Ctrl+C reaches only this thread; workers observe it through this object.
     cancellation = _HarborRunCancellation()
 
     def _execute_agent(agent: str) -> list[str]:
-        started_agents.put(agent)
         return _run_agent_pair(
             skill_name=skill_path.name,
             agent=agent,
@@ -7215,19 +7215,14 @@ def _run_harbor_eval_impl(
 
     active_agents: set[str] = set()
     unexpected_worker_error: Exception | None = None
+    running_detail = "baseline only" if skip_with_skill else "with-skill" if skip_baseline else "with-skill + baseline"
 
-    def _emit_started_agents() -> None:
-        while True:
-            try:
-                agent = started_agents.get_nowait()
-            except Empty:
-                return
-            active_agents.add(agent)
-            if skip_with_skill:
-                variants = "baseline only"
-            else:
-                variants = "with-skill" if skip_baseline else "with-skill + baseline"
-            reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=variants))
+    def _execute_queued(index: int, agent: str) -> list[str]:
+        agent_steps.put((index, agent, False))
+        try:
+            return _execute_agent(agent)
+        finally:
+            agent_steps.put((index, agent, True))
 
     futures: dict[Future[list[str]], str] = {}
 
@@ -7260,16 +7255,21 @@ def _run_harbor_eval_impl(
 
     with ThreadPoolExecutor(max_workers=min(max_agents, len(agents))) as executor:
         try:
-            futures = {executor.submit(_execute_agent, agent): agent for agent in agents}
+            futures = {executor.submit(_execute_queued, index, agent): agent for index, agent in enumerate(agents)}
+            submitted = list(futures)
             pending = set(futures)
             while pending:
-                _emit_started_agents()
-                done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                _emit_started_agents()
-                for future in done:
-                    agent = futures[future]
+                wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                for index, agent, finished in [agent_steps.get() for _ in range(agent_steps.qsize())]:
+                    if not finished:
+                        active_agents.add(agent)
+                        reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=running_detail))
+                        continue
+                    future = submitted[index]
+                    pending.discard(future)
                     active_agents.discard(agent)
                     try:
+                        # The worker queued its finish as it returned, so this waits at most for the result to be set.
                         agent_errors = future.result()
                     except Exception as exc:
                         reporter.emit(

@@ -118,7 +118,9 @@ def result_status(result: ValidationResult) -> Status:
         verdicts = {str(payload.get("verdict") or "").lower(), str(summary.get("verdict") or "").lower()}
         if metadata.get("tier3_gate_failures") or "fail" in verdicts:
             return Status.FAILED
-        if "inconclusive" in verdicts:
+        # The run budget can leave planned attempts not run after a completed
+        # run; a run that failed keeps its failure.
+        if "inconclusive" in verdicts or ("incomplete" in verdicts and result.passed):
             return Status.INCOMPLETE
     if result.is_incomplete:
         return Status.INCOMPLETE

@@ -35,6 +35,8 @@ the [NVIDIA Verified Skills pipeline](https://github.com/NVIDIA/skills).
 Follow Anthropic's `internal-comms` skill from a missing heading in `SKILL.md`
 to a passing schema check, then compare OpenCode's results with and without the skill.
 
+https://github.com/user-attachments/assets/826fc915-246b-41a9-ba92-9220b29e4fe0
+
 ## Get started
 
 Install the CLI in a Python 3.12–3.14 environment:

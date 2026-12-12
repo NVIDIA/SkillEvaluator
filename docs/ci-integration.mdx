@@ -649,6 +649,9 @@ quality score fail the gate. For Tier 3 payloads and the full results-on-disk la
     `validate` exits non-zero and the report stays non-green until every
     required scanner runs and returns valid evidence. See the workflow above or
     [Installation: System tools](/skills/skillevaluator/installation-options#system-tools).
+    With `--block-on-agent-eval`, a Tier 3 run is also incomplete when the run
+    budget stopped it before all planned attempts ran; the Tier 3 reason in the
+    report names the budget.
   </Accordion>
   <Accordion title="Claude answers HTTP 400 'is not a valid fallback target'">
     The reusable SkillEvaluator workflows pass only their documented inputs

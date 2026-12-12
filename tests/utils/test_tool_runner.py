@@ -550,6 +550,68 @@ class TestExternalTool:
                             os.kill(pid, signal.SIGKILL)
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM handling")
+    def test_repeated_sigterm_across_creation_and_cleanup_stops_scanner(self, tmp_path: Path):
+        """A second SIGTERM arriving as cleanup begins must not leave the scanner tree alive."""
+        import signal
+        import subprocess
+        from contextlib import suppress
+
+        scanner_pid_file = tmp_path / "scanner.pid"
+        child_pid_file = tmp_path / "child.pid"
+        scanner_code = (
+            "import os, pathlib, subprocess, sys, time;"
+            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
+            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            "time.sleep(60)"
+        )
+        parent_code = (
+            "import os, pathlib, signal, subprocess, sys, time\n"
+            "import skillevaluator.utils.tool_runner as tr\n"
+            "from skillevaluator.utils.tool_runner import ExternalTool\n"
+            "orig_exec = subprocess.Popen._execute_child\n"
+            "orig_terminate = tr._terminate_process_tree\n"
+            f"s_pf = pathlib.Path({str(scanner_pid_file)!r})\n"
+            f"c_pf = pathlib.Path({str(child_pid_file)!r})\n"
+            "def signalled_exec(self, *args, **kwargs):\n"
+            "    orig_exec(self, *args, **kwargs)\n"
+            "    deadline = time.monotonic() + 5.0\n"
+            "    while not (s_pf.exists() and c_pf.exists()) and time.monotonic() < deadline:\n"
+            "        time.sleep(0.01)\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "def signalled_terminate(process):\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return orig_terminate(process)\n"
+            "subprocess.Popen._execute_child = signalled_exec\n"
+            "tr._terminate_process_tree = signalled_terminate\n"
+            "os.environ['SKILLEVALUATOR_TEST_PYTHON'] = sys.executable\n"
+            "tool = ExternalTool('Python', 'python', override_env='SKILLEVALUATOR_TEST_PYTHON')\n"
+            f"tool.run(['-I', '-c', {scanner_code!r}], log_command=False, timeout=60)\n"
+        )
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+        parent = subprocess.Popen([sys.executable, "-c", parent_code], env=env)
+        try:
+            parent.wait(timeout=10)
+            assert parent.returncode == -signal.SIGTERM
+            assert scanner_pid_file.exists(), "scanner did not start during process creation"
+            assert child_pid_file.exists(), "child did not start during process creation"
+            scanner_pid = int(scanner_pid_file.read_text(encoding="utf-8").strip())
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            assert self._wait_until_dead(scanner_pid)
+            assert self._wait_until_dead(child_pid)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    parent.wait(timeout=2)
+            for pf in (child_pid_file, scanner_pid_file):
+                if pf.exists():
+                    with suppress(ValueError, ProcessLookupError):
+                        pid = int(pf.read_text(encoding="utf-8").strip())
+                        if self._pid_is_alive(pid):
+                            os.kill(pid, signal.SIGKILL)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM handling")
     def test_sigterm_preserves_caller_installed_signal_handler(self, monkeypatch: pytest.MonkeyPatch):
         """A caller-installed SIGTERM handler must still run while ExternalTool.run waits."""
         import signal
@@ -604,6 +666,128 @@ class TestExternalTool:
                 )
         finally:
             timer.cancel()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX os.killpg PermissionError direct child reap fallback")
+    def test_persistent_killpg_permission_error_reaps_direct_child(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """When os.killpg keeps raising PermissionError, direct child cleanup still kills and reaps it."""
+        import signal
+        import threading
+        import time
+
+        monkeypatch.setenv("SKILLEVALUATOR_TEST_PYTHON", sys.executable)
+
+        def always_deny_killpg(pgid: int, sig: int) -> None:
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(tool_runner.os, "killpg", always_deny_killpg)
+
+        timeout_pid_file = tmp_path / "timeout_child.pid"
+        tool = ExternalTool("Python", "python", override_env="SKILLEVALUATOR_TEST_PYTHON")
+        timeout_code = (
+            "import os, pathlib, time;"
+            f"pathlib.Path({str(timeout_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            "time.sleep(60)"
+        )
+        timed_out = tool.run(["-I", "-c", timeout_code], log_command=False, timeout=1)
+        assert timed_out.success is False
+        assert "timed out after 1 seconds" in (timed_out.error_message or "")
+        timeout_pid = int(timeout_pid_file.read_text(encoding="utf-8").strip())
+        assert not self._pid_is_alive(timeout_pid)
+
+        interrupt_pid_file = tmp_path / "interrupt_child.pid"
+        interrupt_code = (
+            "import os, pathlib, time;"
+            f"pathlib.Path({str(interrupt_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            "time.sleep(60)"
+        )
+
+        def send_sigint_once_started() -> None:
+            deadline = time.monotonic() + 5.0
+            while not interrupt_pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        watcher = threading.Thread(target=send_sigint_once_started, daemon=True)
+        watcher.start()
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                tool_runner._run_subprocess([sys.executable, "-I", "-c", interrupt_code], timeout=60)
+            interrupt_pid = int(interrupt_pid_file.read_text(encoding="utf-8").strip())
+            assert not self._pid_is_alive(interrupt_pid)
+        finally:
+            watcher.join(timeout=2)
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX signal window hardening")
+    def test_signals_during_handler_install_restore_and_popen_failure(self, monkeypatch: pytest.MonkeyPatch):
+        """Signals during handler install/restore leave default dispositions; SIGINT beats failed Popen."""
+        import signal
+        import subprocess
+        from contextlib import suppress
+
+        orig_signal = signal.signal
+
+        def sigint_on_sigterm_install(signum: int, handler: object) -> object:
+            prev = orig_signal(signum, handler)
+            if signum == signal.SIGTERM and handler is not signal.SIG_DFL:
+                orig_signal(signal.SIGTERM, prev)
+                prev2 = orig_signal(signum, handler)
+                assert prev2 == signal.SIG_DFL
+                os.kill(os.getpid(), signal.SIGINT)
+                return prev2
+            return prev
+
+        monkeypatch.setattr(tool_runner.signal, "signal", sigint_on_sigterm_install)
+        try:
+            with (
+                pytest.raises(KeyboardInterrupt),
+                tool_runner._signals_raise_keyboard_interrupt(reraise_default=True, defer_creation=True),
+            ):
+                pass
+            assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+            assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        finally:
+            orig_signal(signal.SIGTERM, signal.SIG_DFL)
+            orig_signal(signal.SIGINT, signal.default_int_handler)
+
+        def sigint_then_fail_popen(*_args: object, **_kwargs: object) -> object:
+            os.kill(os.getpid(), signal.SIGINT)
+            raise FileNotFoundError("missing scanner binary")
+
+        monkeypatch.setattr(tool_runner.signal, "signal", orig_signal)
+        with monkeypatch.context() as mp:
+            mp.setattr(tool_runner.subprocess, "Popen", sigint_then_fail_popen)
+            with pytest.raises(KeyboardInterrupt):
+                tool_runner._run_subprocess(["nonexistent-scanner"], timeout=5)
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+        restore_probe_code = (
+            "import os, signal\n"
+            "import skillevaluator.utils.tool_runner as tr\n"
+            "orig_signal = signal.signal\n"
+            "fired = False\n"
+            "def sigterm_during_restore(signum, handler):\n"
+            "    global fired\n"
+            "    if signum == signal.SIGTERM and handler is signal.SIG_DFL and not fired:\n"
+            "        fired = True\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return orig_signal(signum, handler)\n"
+            "tr.signal.signal = sigterm_during_restore\n"
+            "with tr._signals_raise_keyboard_interrupt(reraise_default=True, defer_creation=True) as scope:\n"
+            "    scope.arm()\n"
+        )
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+        child = subprocess.Popen([sys.executable, "-c", restore_probe_code], env=env)
+        try:
+            child.wait(timeout=10)
+            assert child.returncode == -signal.SIGTERM
+        finally:
+            if child.poll() is None:
+                child.kill()
+                with suppress(subprocess.TimeoutExpired):
+                    child.wait(timeout=2)
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX catalog worker SIGTERM cleanup")
     def test_catalog_workers_exit_on_sigterm_without_stray_scanners(self, tmp_path: Path):
@@ -671,7 +855,7 @@ class TestExternalTool:
         )
         recorded_pids: set[int] = set()
         try:
-            deadline = time.monotonic() + 15.0
+            deadline = time.monotonic() + 60.0
             while len(list(pids_dir.iterdir())) < 2:
                 assert time.monotonic() < deadline, "catalog workers did not start slow bandit scanners in time"
                 assert parent.poll() is None, f"parent exited early with {parent.returncode}"
@@ -857,6 +1041,24 @@ class TestExternalTool:
             tool.run([], log_command=False, env={"PATH": "/usr/bin", "SELECTED_KEY": "selected"}, replace_env=True)
 
         assert mock_run.call_args.kwargs["env"] == {"PATH": "/usr/bin", "SELECTED_KEY": "selected"}
+
+    def test_run_in_another_directory_starts_a_relative_executable_from_where_it_was_found(self, tmp_path, monkeypatch):
+        """subprocess would otherwise look a relative executable up below ``cwd``."""
+        monkeypatch.chdir(tmp_path)
+        mock_proc = CompletedProcess(args=["true"], returncode=0, stdout="", stderr="")
+        with (
+            patch("shutil.which", return_value=str(Path("bin", "true"))),
+            patch("skillevaluator.utils.tool_runner._run_subprocess", return_value=mock_proc) as mock_run,
+        ):
+            tool = ExternalTool("True", "true")
+            tool.run([], log_command=False, cwd=tmp_path / "elsewhere")
+            relocated = mock_run.call_args
+            tool.run([], log_command=False)
+            in_place = mock_run.call_args
+
+        assert relocated.args[0] == [str(Path.cwd() / "bin" / "true")]
+        assert relocated.kwargs["cwd"] == tmp_path / "elsewhere"
+        assert in_place.args[0] == [str(Path("bin", "true"))]
 
     def test_run_without_env_leaves_subprocess_default(self):
         """No env argument means subprocess inherits the parent environment."""

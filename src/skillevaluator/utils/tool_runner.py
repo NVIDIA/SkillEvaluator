@@ -205,20 +205,29 @@ def _verified_windows_taskkill_path(system_directory: Path | None = None) -> Pat
 class _SignalInterruptScope:
     """Coordinate signal deferral during process creation with immediate cleanup once started."""
 
-    def __init__(self, on_arm: Any = None) -> None:
+    def __init__(self, on_arm: Any = None, on_consume: Any = None) -> None:
         self._defer = False
         self.pending = False
         self._on_arm = on_arm
+        self._on_consume = on_consume
+
+    def _raise_deferred(self) -> Any:
+        if self._on_consume is not None:
+            self._on_consume()
+        self._defer = False
+        self.pending = False
+        raise KeyboardInterrupt
 
     def arm(self) -> None:
-        self._defer = False
         if self._on_arm is not None:
             on_arm = self._on_arm
             self._on_arm = None
             on_arm()
         if self.pending:
-            self.pending = False
-            raise KeyboardInterrupt
+            self._raise_deferred()
+        self._defer = False
+        if self.pending:
+            self._raise_deferred()
 
 
 @contextmanager
@@ -231,6 +240,7 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_cr
     raised_signum: int | None = None
     raised_immediate = False
     sigint = getattr(signal, "SIGINT", None)
+    previous: dict[int, Any] = {}
     previous_sigint: Any = None
 
     def _restore_sigint() -> None:
@@ -239,7 +249,11 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_cr
             signal.signal(sigint, previous_sigint)
             previous_sigint = None
 
-    scope = _SignalInterruptScope(on_arm=_restore_sigint)
+    def _mark_interrupt_raised() -> None:
+        nonlocal raised_immediate
+        raised_immediate = True
+
+    scope = _SignalInterruptScope(on_arm=_restore_sigint, on_consume=_mark_interrupt_raised)
     scope._defer = defer_creation
 
     def _handler(signum: int, _frame: object) -> None:
@@ -260,23 +274,27 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_cr
         _restore_sigint()
         raise KeyboardInterrupt
 
-    previous: dict[int, Any] = {}
-    for name in names:
-        sig = getattr(signal, name)
-        if signal.getsignal(sig) is not signal.SIG_DFL:
-            continue
-        previous[sig] = signal.signal(sig, _handler)
-    if defer_creation and sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
-        previous_sigint = signal.signal(sigint, _sigint_creation_handler)
     try:
+        for name in names:
+            sig = getattr(signal, name)
+            orig = signal.getsignal(sig)
+            if orig is not signal.SIG_DFL:
+                continue
+            previous[sig] = orig
+            signal.signal(sig, _handler)
+        if defer_creation and sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
+            previous_sigint = signal.default_int_handler
+            signal.signal(sigint, _sigint_creation_handler)
         yield scope
     finally:
-        scope._defer = False
-        _restore_sigint()
+        scope._defer = True
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+        _restore_sigint()
         if reraise_default and raised_signum is not None:
             signal.raise_signal(raised_signum)
+        elif scope.pending:
+            raise KeyboardInterrupt
 
 
 def _close_stream_quietly(stream: Any) -> None:
@@ -319,9 +337,18 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
                 process.wait(timeout=0.1)
             if process.returncode is not None:
                 return
-            raise
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                if process.poll() is None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                raise
         if process.poll() is None:
-            process.kill()
+            with suppress(ProcessLookupError):
+                process.kill()
         return
 
     if os.name == "nt":
@@ -430,6 +457,11 @@ def _run_subprocess(
                     cleanup_exc,
                 )
             if process.poll() is None:
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
+            if process.poll() is None:
+                with suppress(OSError):
+                    process.kill()
                 with suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=_PROCESS_REAP_TIMEOUT_SECONDS)
             _close_process_pipes_bounded(process, timeout=_PIPE_CLOSE_GRACE_SECONDS)
@@ -727,7 +759,12 @@ class ExternalTool:
         if self._ensure is not None and self._path == self._ensure[0] and (error := self._ensure[1]()):
             return ToolResult(success=False, stdout="", stderr="", exit_code=-1, error_message=error)
 
-        cmd = [self._path, *launch_args, *args]
+        executable = self._path
+        if cwd is not None and not Path(executable).is_absolute():
+            # A relative executable would otherwise be looked up below *cwd*
+            # instead of the directory it was found from.
+            executable = str(Path.cwd() / executable)
+        cmd = [executable, *launch_args, *args]
         if launch_args:
             child_env = {**(os.environ if child_env is None else child_env), **SKILLSPECTOR_UV_ENV}
 

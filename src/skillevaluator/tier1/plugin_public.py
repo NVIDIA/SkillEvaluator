@@ -282,6 +282,14 @@ def run_public_plugin_validation(
         inspected_root_components: set[str] = set()
 
         class SnapshotSecurityValidator(public.SecurityValidator):
+            def _scanned_roots(self, scan_root: Path, original_root: Path | None) -> list[Path]:
+                roots = super()._scanned_roots(scan_root, original_root)
+                # The scan receives staged paths, but CLI lookup must also exclude
+                # the source plugin that supplied those files.
+                if plugin_root not in roots:
+                    roots.append(plugin_root)
+                return roots
+
             def _skillspector_issue_scopes(self, issues, components, *, source_root, report_truncated):
                 # Scanner inputs are partitioned, but reachability must include
                 # references from every component in the immutable full tree.

@@ -116,12 +116,6 @@ def _usage_number(usage: dict[str, Any] | None, *keys: str) -> int | float | Non
     return max(values) if values else None
 
 
-def _cost_after(used: float | None, cost: float, count: int = 1) -> float:
-    # Add decimal amounts before converting back to the report's numeric type.
-    # A binary sum like 0.1 + 2 * 0.1 would otherwise exceed a 0.30 cap.
-    return float(Decimal(str(used or 0)) + count * Decimal(str(cost)))
-
-
 @dataclass
 class BudgetController:
     max_agent_tokens: int | None = None
@@ -132,7 +126,7 @@ class BudgetController:
     planned: int = 0
     used_agent_tokens: int | None = None
     used_judge_calls: int | None = None
-    used_cost_usd: float | None = None
+    used_cost_usd: Decimal | float | None = None
     exhausted_limit: str | None = None
     not_run: list[dict[str, Any]] = field(default_factory=list)
     _started: int = 0
@@ -150,7 +144,7 @@ class BudgetController:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _condition: threading.Condition = field(init=False, repr=False)
     _in_flight: dict[tuple[Any, ...], None] = field(default_factory=dict, repr=False)
-    _estimates: dict[str, int | float] = field(default_factory=dict, repr=False)
+    _estimates: dict[str, int | float | Decimal] = field(default_factory=dict, repr=False)
     _waits: int = 0
     _unestimated_admissions: int = 0
     _calibration: set[tuple[Any, ...]] = field(default_factory=set, repr=False)
@@ -170,6 +164,12 @@ class BudgetController:
                 raise BudgetConfigurationError("max_cost_usd must be finite and non-negative")
             if self.price_book is None:
                 raise BudgetConfigurationError("max_cost_usd requires a user-supplied price file")
+        if self.used_cost_usd is not None:
+            self.used_cost_usd = Decimal(str(self.used_cost_usd))
+
+    @property
+    def _cost_cap(self) -> Decimal | None:
+        return Decimal(str(self.max_cost_usd)) if self.max_cost_usd is not None else None
 
     def admit(self, *, agent: str, arm: str, case_id: str, attempt: int) -> bool:
         return self.admit_many([{"agent": agent, "arm": arm, "case_id": case_id, "attempt": attempt}])
@@ -192,7 +192,7 @@ class BudgetController:
                 bounded = (
                     ("agent_tokens", self.max_agent_tokens, self.used_agent_tokens),
                     ("judge_calls", self.max_judge_calls, self.used_judge_calls),
-                    ("cost_usd", self.max_cost_usd, self.used_cost_usd),
+                    ("cost_usd", self._cost_cap, self.used_cost_usd),
                 )
                 unestimated = any(cap is not None and dimension not in self._estimates for dimension, cap, _ in bounded)
                 if self._calibration or (unestimated and self._in_flight):
@@ -208,12 +208,7 @@ class BudgetController:
                         if (
                             cap is not None
                             and (estimate := self._estimates.get(dimension)) is not None
-                            and (
-                                _cost_after(used, estimate, outstanding)
-                                if dimension == "cost_usd"
-                                else (used or 0) + outstanding * estimate
-                            )
-                            > cap
+                            and (used or 0) + outstanding * estimate > cap
                         )
                     ),
                     None,
@@ -256,7 +251,7 @@ class BudgetController:
         dimensions = (
             ("agent_tokens", self.max_agent_tokens, self.used_agent_tokens, self.unmeasured_agent_attempts),
             ("judge_calls", self.max_judge_calls, self.used_judge_calls, self.unmeasured_judge_attempts),
-            ("cost", self.max_cost_usd, self.used_cost_usd, self.unmeasured_cost_attempts),
+            ("cost", self._cost_cap, self.used_cost_usd, self.unmeasured_cost_attempts),
         )
         for check in (
             lambda cap, _used, _unmeasured: cap == 0,
@@ -304,16 +299,18 @@ class BudgetController:
                 if cached_price is None:
                     cached_price = price.input_per_mtok
                 uncached_tokens = int(input_tokens) - cached_tokens
+                # Keep rates, charges and reservations decimal until report serialization.
                 cost = (
-                    uncached_tokens * price.input_per_mtok
-                    + cached_tokens * cached_price
-                    + output_tokens * price.output_per_mtok
+                    uncached_tokens * Decimal(str(price.input_per_mtok))
+                    + cached_tokens * Decimal(str(cached_price))
+                    + Decimal(str(output_tokens)) * Decimal(str(price.output_per_mtok))
                 ) / 1_000_000
                 self._applied_prices[model] = Price(price.input_per_mtok, price.output_per_mtok, cached_price)
                 derivation = "price_file"
             if cost is None:
-                cost = _usage_number(usage, "cost_usd", "total_cost_usd")
-                if cost is not None:
+                reported = _usage_number(usage, "cost_usd", "total_cost_usd")
+                if reported is not None:
+                    cost = Decimal(str(reported))
                     derivation = "provider_reported"
             if tokens is None:
                 self.unmeasured_agent_attempts += 1
@@ -328,7 +325,7 @@ class BudgetController:
             if cost is None:
                 self.unmeasured_cost_attempts += 1
             else:
-                self.used_cost_usd = _cost_after(self.used_cost_usd, cost)
+                self.used_cost_usd = (self.used_cost_usd or 0) + cost
                 self._cost_usage_seen = True
             self._cost_derivations[derivation] += 1
             for dimension, value in (("agent_tokens", tokens), ("judge_calls", judge_calls), ("cost_usd", cost)):
@@ -347,6 +344,10 @@ class BudgetController:
 
     def metadata(self) -> dict[str, Any]:
         with self._lock:
+            estimates = {
+                dimension: float(value) if isinstance(value, Decimal) else value
+                for dimension, value in self._estimates.items()
+            }
             metadata = {
                 "limits": {
                     "max_agent_tokens": self.max_agent_tokens,
@@ -365,7 +366,7 @@ class BudgetController:
                 "used": {
                     "agent_tokens": self.used_agent_tokens if self.used_agent_tokens is not None else "not measured",
                     "judge_calls": self.used_judge_calls if self.used_judge_calls is not None else "not measured",
-                    "cost_usd": self.used_cost_usd if self.used_cost_usd is not None else "not measured",
+                    "cost_usd": float(self.used_cost_usd) if self.used_cost_usd is not None else "not measured",
                 },
                 "status": "exhausted" if self.exhausted_limit else "ok",
                 "partial": bool(self.not_run),
@@ -386,7 +387,7 @@ class BudgetController:
                 "reservation": {
                     "policy": "largest_measured_attempt",
                     "estimate_per_attempt": {
-                        dimension: self._estimates.get(dimension, "not measured")
+                        dimension: estimates.get(dimension, "not measured")
                         for dimension in ("agent_tokens", "judge_calls", "cost_usd")
                     },
                     "in_flight_attempts": len(self._in_flight),

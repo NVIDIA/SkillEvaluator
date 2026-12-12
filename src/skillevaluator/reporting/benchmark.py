@@ -683,19 +683,19 @@ class BenchmarkReporter(ReporterBase):
                 if valid_with and valid_without:
                     if comparison.get("difference_unit") == "percentage_points":
                         delta = (
-                            f"{difference:+.1f} pp"
+                            re.sub(r"^[+-]0\.0 ", "±0.0 ", f"{difference:+.1f} pp")  # a zero has no direction
                             if isinstance(difference, int | float) and not isinstance(difference, bool)
                             else "N/A"
                         )
                     else:
                         delta = (
-                            f"{difference:+d}"
+                            f"{difference:+d}".replace("+0", "±0")
                             if isinstance(difference, int) and not isinstance(difference, bool)
                             else "N/A"
                         )
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | {without_counts[0]}/{without_counts[1]} | {delta}")
+                    row.append(f"{without_counts[0]}/{without_counts[1]} → {with_counts[0]}/{with_counts[1]} ({delta})")
                 elif valid_with:
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | N/A | N/A")
+                    row.append(f"{with_counts[0]}/{with_counts[1]} — baseline count unavailable")
                 else:
                     row.append("N/A")
             lines.append("| " + " | ".join(_md_cell(value, private_labels) for value in row) + " |")

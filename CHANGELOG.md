@@ -228,6 +228,9 @@ All notable changes to SkillEvaluator are documented in this file.
   previous agent's result when the agents run one at a time
   (`max_agents: 1`), or an agent's result before the start of another agent
   that was already running alongside it.
+- Tier 3 now admits attempts whose projected cost exactly fits `--max-cost-usd`.
+  Adding repeated decimal costs could previously stop a run early, for example
+  after 99 one-cent attempts on a one-dollar budget.
 - BENCHMARK.md's Blocking Findings list ends with a count of the items its
   five lines leave out, split into gate failures and findings, such as
   `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still

@@ -103,14 +103,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   input, and the Stable wrapper does not forward it until the next release.
 
 - JSON reports list `pip-audit` under a check's `scanners` once it has returned
-  a report. Bandit, Semgrep and Gitleaks are now listed only after their report
-  could be read, not after a crash. A check also lists under
-  `reported_incomplete_scans` each incomplete scan whose gaps all come from the
-  scanner's own validated report; the field is omitted when there is none.
-  The CI `summary.json` adds `incomplete_coverage`, the number of skills with
-  an incomplete scan, and records `incomplete` and `incomplete_reported` under
-  `enforcement`. A pinned requirement that pip-audit skips is now warned about
-  once instead of twice.
+  a report. A check also lists under `reported_incomplete_scans` each
+  incomplete scan whose gaps all come from the scanner's own validated report;
+  the field is omitted when there is none. The CI `summary.json` adds
+  `incomplete_coverage`, the number of skills with an incomplete scan, and
+  records `incomplete` and `incomplete_reported` under `enforcement`.
 
 - The `--llm` security analysis can run on a local agent CLI login: set
   `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`. The provider is
@@ -272,6 +269,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   Anthropic prompt caching on the native endpoint. When the repeated text
   meets the model's minimum cacheable length, later turns can read it from
   the provider's five-minute cache.
+
+- JSON reports list Bandit, Semgrep and Gitleaks under a check's `scanners`
+  only after their report could be read. Before, a run that crashed without
+  a readable report could be listed too.
 
 ### Fixed
 
@@ -786,6 +787,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   it. Each Bandit finding records Bandit's confidence as `bandit_confidence`
   in its metadata, and a MEDIUM finding with MEDIUM or HIGH confidence also
   records `fail_on_medium: true`.
+
+- A pinned requirement that pip-audit skips is warned about once instead of
+  twice: the "did not return evidence for every requested pin" warning no
+  longer repeats the "pip-audit skipped" warning.
 
 ### Documentation
 

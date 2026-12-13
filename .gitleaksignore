@@ -1,3 +1,5 @@
 08b38a1d499d894b009a761a5db04b818ef1af70:tests/reporting/test_tier3_failure_reasons.py:curl-auth-user:581
 # Synthetic escaped-quote curl fixture from the preserved author commit.
 ccd7363b0ea3377781bc391f788a4f614deebc9b:tests/tier3/test_security_finding_evidence.py:curl-auth-user:1274
+# Synthetic planted redaction value from an earlier commit of the Tier 1 CI tests.
+fa290b247f83f4298b6aad84ddefcce44a1eadc6:tests/ci/test_run_tier1.py:generic-api-key:976

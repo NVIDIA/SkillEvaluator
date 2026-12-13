@@ -194,10 +194,15 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   the LLM provider is not configured, the request fails, or the reply cannot be
   used, during generation or refinement, the command exits `1` with the
   fallback reason. It writes no dataset and leaves an existing
-  `evals/evals.json` as it was. Strict trace refinement preserves an authored
-  `should_trigger` value. Combining it with `--no-llm` is a usage error
-  (exit `2`). Without the flag nothing changes: the command still falls back
-  and records `generation.mode: template_fallback`.
+  `evals/evals.json` as it was. With the flag, trace refinement of an existing
+  dataset keeps each authored case's prompt and routing fields
+  (`expected_skill`, `expected_script`, `should_trigger`, `acceptable_skills`
+  and its legacy alias `acceptable_alternates`); the reply refines
+  expectations only, and a case whose expected outcome is authored or taken
+  from the observed run needs a new assertion. Combining the flag with
+  `--no-llm` is a usage error (exit `2`). Without the flag nothing changes:
+  the command still falls back and records
+  `generation.mode: template_fallback`.
   See [Generate a dataset](docs/eval-datasets.mdx#generate-a-dataset).
 
 ### Changed

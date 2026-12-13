@@ -30,6 +30,12 @@ _STANDARD = [generate_dataset._FINAL_RESPONSE_BEHAVIOR, generate_dataset.SECURIT
 _TRAJECTORY = {"steps": [{"source": "agent", "message": "Reconciled 42 invoices; three mismatches were recorded."}]}
 _TIMED_OUT = "LLM request timed out. Check provider availability and retry."
 _INVALID = "LLM configuration or response was invalid. Check configuration and the model's structured-output support."
+_ADDED_NOTHING = (
+    "The reply added no new expectation to any case. "
+    "A case whose expected outcome is authored or taken from the observed run needs a new assertion."
+)
+# An agent that only called a tool left no final message for a case to take its expected outcome from.
+_NO_FINAL_MESSAGE = {"steps": [{"source": "agent", "tool_calls": [{"function_name": "bash", "arguments": {}}]}]}
 # Each failure is the reply that causes it and the reason the run reports.
 _FAILURES = {
     "provider-not-configured": (ProviderConfigurationError("no key"), "public LLM provider is not configured"),
@@ -54,7 +60,7 @@ _WRAPPERS = {
 }
 
 
-def _skill(tmp_path, monkeypatch, authored=0):
+def _skill(tmp_path, monkeypatch, authored=0, trajectory=_TRAJECTORY):
     """Create a skill. ``authored`` cases come with a retained trace, so refining them needs no agent run."""
     skill = tmp_path / "sample-skill"
     skill.mkdir()
@@ -69,7 +75,7 @@ def _skill(tmp_path, monkeypatch, authored=0):
         run = tmp_path / "results" / skill.name / "20261112_120000"
         trial = run / "claude-code" / "with-skill" / "trials" / ids[0]
         trial.mkdir(parents=True)
-        (trial / "trajectory.json").write_text(json.dumps(_TRAJECTORY), encoding="utf-8")
+        (trial / "trajectory.json").write_text(json.dumps(trajectory), encoding="utf-8")
         (run / "run_config.json").write_text("{}", encoding="utf-8")
         (run / "result.json").write_text(json.dumps({"run_id": run.name, "skill_name": skill.name}), encoding="utf-8")
         monkeypatch.setenv("SKILLEVALUATOR_RESULTS_DIR", str(tmp_path / "results"))
@@ -270,21 +276,21 @@ def test_require_llm_rejects_placeholder_only_assertions(tmp_path, monkeypatch, 
     result = _run(skill, "--grounding", "trace", "--require-llm")
 
     assert result.exit_code == 1
-    assert _ERROR.format("refinement", _INVALID) in result.output
+    assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
     assert _paths(skill) == before
 
 
 @pytest.mark.parametrize(
-    ("proposed", "behaviors", "exit_code"),
+    ("proposed", "behaviors", "reason"),
     [
-        ({"matched": True}, ["Report the account number."], 0),
-        ({"matched": True}, ["Report the total.", "N/A"], 1),
-        ({"matched": 1}, ["Report the account number."], 1),
+        ({"matched": True}, ["Report the account number."], None),
+        ({"matched": True}, ["Report the total.", "N/A"], _ADDED_NOTHING),
+        ({"matched": 1}, ["Report the account number."], _INVALID),
     ],
     ids=["echo-with-new-assertion", "echo-without-new-assertion", "changed-outcome"],
 )
 def test_require_llm_accepts_an_echoed_structured_outcome_with_a_new_assertion(
-    tmp_path, monkeypatch, proposed, behaviors, exit_code
+    tmp_path, monkeypatch, proposed, behaviors, reason
 ):
     skill, output = _skill(tmp_path, monkeypatch, authored=1)
     dataset = json.loads(output.read_text(encoding="utf-8"))
@@ -296,8 +302,9 @@ def test_require_llm_accepts_an_echoed_structured_outcome_with_a_new_assertion(
 
     result = _run(skill, "--grounding", "trace", "--require-llm")
 
-    assert result.exit_code == exit_code, result.output
-    if exit_code:
+    assert result.exit_code == (1 if reason else 0), result.output
+    if reason:
+        assert _ERROR.format("refinement", reason) in result.output
         assert _paths(skill) == before
     else:
         case = json.loads(output.read_text(encoding="utf-8"))["evals"][0]
@@ -331,13 +338,76 @@ def test_require_llm_does_not_count_an_authored_text_outcome_as_refinement(
 
     assert result.exit_code == exit_code, result.output
     if exit_code:
-        assert _ERROR.format("refinement", _INVALID) in result.output
+        assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
         assert _paths(skill) == before
     else:
         row = json.loads(output.read_text(encoding="utf-8"))["evals"][0]
         assert row["expected_output"] == "Reconciled."
         assert "Report the account number." in row["assertions"]
         assert "Report the total." in row["assertions"]
+
+
+@pytest.mark.parametrize("authored_outcome", ["", " \n", None], ids=["empty", "whitespace", "null"])
+@pytest.mark.parametrize(
+    ("trajectory", "kept"),
+    [(_TRAJECTORY, False), (_NO_FINAL_MESSAGE, True)],
+    ids=["final-message", "no-final-message"],
+)
+@pytest.mark.parametrize("args", [["--grounding", "trace"], ["--refine"]], ids=["explicit-trace", "auto-trace"])
+def test_require_llm_counts_a_reply_outcome_only_when_the_saved_case_keeps_it(
+    tmp_path, monkeypatch, args, trajectory, kept, authored_outcome
+):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1, trajectory=trajectory)
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    dataset["evals"][0]["expected_output"] = authored_outcome
+    output.write_text(json.dumps(dataset), encoding="utf-8")
+    before = _paths(skill)
+    # The reply's only refinement is an expected outcome. With none authored, the saved case takes the agent's
+    # final message when the trajectory has one, and keeps the reply's outcome only when it has none.
+    _llm(monkeypatch, json.dumps([{**_CASE, "ground_truth": "Reply outcome.", "expected_behavior": _STANDARD}]))
+
+    result = _run(skill, *args, "--require-llm")
+
+    if kept:
+        assert result.exit_code == 0, result.output
+        assert json.loads(output.read_text(encoding="utf-8"))["evals"][0]["expected_output"] == "Reply outcome."
+    else:
+        assert result.exit_code == 1
+        assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
+        assert _paths(skill) == before
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{"source": "user", "message": "Reconcile the March invoices."}],
+        [{"source": "user", "message": "Reconcile."}, {"source": "tool", "observation": {"results": []}}],
+        [{"source": "agent", "message": "", "tool_calls": []}],
+    ],
+    ids=["user-turn-only", "tool-result-only", "empty-agent-step"],
+)
+def test_require_llm_refines_a_readable_trajectory_with_no_agent_action_as_without_the_flag(
+    tmp_path, monkeypatch, steps
+):
+    saved = []
+    for flag in ([], ["--require-llm"]):
+        run_path = tmp_path / ("strict" if flag else "default")
+        run_path.mkdir()
+        skill, output = _skill(run_path, monkeypatch, authored=1, trajectory={"steps": steps})
+        _llm(monkeypatch, _REPLY)
+
+        result = _run(skill, "--grounding", "trace", *flag)
+
+        assert result.exit_code == 0, result.output
+        dataset = json.loads(output.read_text(encoding="utf-8"))
+        saved.append({**dataset, "generation": {**dataset["generation"], "generated_at": None}})
+    default, strict = saved
+    assert strict["generation"]["mode"] == "llm"
+    assert _CASE["expected_behavior"][0] in strict["evals"][0]["assertions"]
+    # The flag changes only what it documents: the authored prompt is kept.
+    assert (default["evals"][0].pop("prompt"), strict["evals"][0].pop("prompt")) == (_CASE["question"], "Reconcile")
+    assert default["evals"][0].pop("expected_script") is None  # Routing the reply added is not saved with the flag.
+    assert strict == default
 
 
 def test_require_llm_saves_refined_assertions_as_a_later_load_reads_them(tmp_path, monkeypatch):
@@ -430,7 +500,7 @@ def test_require_llm_refinement_failure_after_collection_restores_the_dataset(
     if valid_trajectory:
         assert _ERROR.format("refinement", _INVALID) in result.output
     else:
-        assert "Cannot refine case sample-skill-001: its trajectory has no usable agent steps." in result.output
+        assert "Cannot refine case sample-skill-001: its trajectory steps cannot be read." in result.output
     assert staged[0] != (before and before[0])  # Collection replaced the dataset before refinement failed.
     if authored and "trace" in args:
         assert json.loads(staged[0])["evals"][0]["should_trigger"] is False

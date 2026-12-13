@@ -761,6 +761,19 @@ def _llm_required_error(step: str, reason: str) -> DatasetGenerationError:
     )
 
 
+class _ReplyAddedNothing(ValueError):
+    """A refinement reply whose well-formed cases add no expectation.
+
+    Raised only under --require-llm, which reports this reason in place of an invalid-response diagnostic.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The reply added no new expectation to any case. "
+            "A case whose expected outcome is authored or taken from the observed run needs a new assertion."
+        )
+
+
 async def _generate_with_llm(
     skill: dict[str, Any],
     full: bool = False,
@@ -1374,6 +1387,17 @@ def _has_authored_ground_truth(value: Any) -> bool:
     return value is not None and (not isinstance(value, str) or bool(value.strip()))
 
 
+def _refined_outcome_source(authored_outcome: Any, final_message: str) -> str:
+    """Name the expected outcome LLM refinement saves for a case.
+
+    An authored outcome is kept. Without one the case takes the agent's final message from its trajectory, and
+    only when there is neither does it keep the outcome the reply proposed.
+    """
+    if _has_authored_ground_truth(authored_outcome):
+        return "authored"
+    return "observed" if final_message else "reply"
+
+
 async def _refine_with_llm(
     skill: dict[str, Any],
     cases: list[dict[str, Any]],
@@ -1390,10 +1414,10 @@ async def _refine_with_llm(
     for case in cases:
         traj = trajectories.get(case["id"])
         if traj:
-            if require_llm and not _usable_auto_trajectory(traj):
-                raise DatasetGenerationError(
-                    f"Cannot refine case {case['id']}: its trajectory has no usable agent steps."
-                )
+            # A trajectory with no agent action is refined as it is without the flag; one whose steps the
+            # summary below cannot read would raise there, after collection has replaced the dataset.
+            if require_llm and not _has_readable_steps(traj):
+                raise DatasetGenerationError(f"Cannot refine case {case['id']}: its trajectory steps cannot be read.")
             summary = _summarize_trajectory(traj)
             traj_sections.append(f'--- Case "{case["id"]}": "{case["question"][:100]}" ---\n{summary}')
         else:
@@ -1482,6 +1506,8 @@ Return ONLY the refined JSON array. No other text."""
             prompt,
         )
         input_by_id = {case["id"]: case for case in cases}
+        # One entry for each well-formed case the reply returned: whether it adds an expectation.
+        added: list[bool] = []
 
         def has_usable_case_fields(case: dict[str, Any]) -> bool:
             question = case.get("question")
@@ -1506,11 +1532,23 @@ Return ONLY the refined JSON array. No other text."""
                     return False
                 if json.dumps(outcome, sort_keys=True) != json.dumps(authored_outcome, sort_keys=True):
                     return False
-            # The saved case keeps an authored outcome, so a proposed replacement cannot qualify on its own.
+            # A proposed outcome qualifies on its own only when the merge below saves it: the saved case keeps an
+            # authored outcome, and without one takes the agent's final message.
+            trajectory = trajectories.get(case_id)
+            final_message = _extract_agent_final_message(trajectory) if trajectory is not None else ""
             new_outcome = (
-                isinstance(outcome, str) and bool(outcome.strip()) and not _has_authored_ground_truth(authored_outcome)
+                isinstance(outcome, str)
+                and bool(outcome.strip())
+                and _refined_outcome_source(authored_outcome, final_message) == "reply"
             )
-            return new_outcome or any(step not in ignored_behaviors for step in normalize_expected_behaviors(behaviors))
+            added.append(
+                new_outcome or any(step not in ignored_behaviors for step in normalize_expected_behaviors(behaviors))
+            )
+            return added[-1]
+
+        def unusable_reply(message: str) -> ValueError:
+            # Well-formed cases that all add nothing are a valid response with nothing to save, not an invalid one.
+            return _ReplyAddedNothing() if added and not any(added) else ValueError(message)
 
         def is_usable_refinement(value: list[dict[str, Any]]) -> bool:
             if not require_llm:
@@ -1530,7 +1568,7 @@ Return ONLY the refined JSON array. No other text."""
 
         refined = _parse_reply_json(text, is_usable_refinement)
         if not isinstance(refined, list) or any(not isinstance(case, dict) for case in refined):
-            raise ValueError("refinement output must be a list of case objects")
+            raise unusable_reply("refinement output must be a list of case objects")
 
         refined_by_id: dict[str, dict[str, Any]] = {}
         duplicate_ids: set[str] = set()
@@ -1547,7 +1585,7 @@ Return ONLY the refined JSON array. No other text."""
         if require_llm:
             refined_by_id = {case_id: case for case_id, case in refined_by_id.items() if has_usable_case_fields(case)}
             if not refined_by_id:
-                raise ValueError("refinement output returned no usable matching cases")
+                raise unusable_reply("refinement output returned no usable matching cases")
         for case in refined_by_id.values() if require_llm else refined:
             case.pop("should_trigger", None)
             case.pop("bucket", None)
@@ -1592,11 +1630,12 @@ Return ONLY the refined JSON array. No other text."""
             ground_truth = authored.get("ground_truth") if is_authored else None
             proposed = case.get("ground_truth")
             final_message = _extract_agent_final_message(trajectory) if trajectory is not None else ""
-            if _has_authored_ground_truth(ground_truth):
+            outcome_source = _refined_outcome_source(ground_truth, final_message)
+            if outcome_source == "authored":
                 if trajectory is not None and proposed != ground_truth:
                     _mark_case_for_review(case, "agent answer differs from authored ground truth")
                 case["ground_truth"] = ground_truth
-            elif final_message:
+            elif outcome_source == "observed":
                 case["ground_truth"] = final_message[:400]
                 _mark_case_for_review(case, "expected outcome taken from an observed run; confirm it is correct")
             refined_cases.append(case)
@@ -1607,7 +1646,8 @@ Return ONLY the refined JSON array. No other text."""
         if require_llm:
             from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
-            raise _llm_required_error("refinement", llm_failure_diagnostic(e)) from e
+            reason = str(e) if isinstance(e, _ReplyAddedNothing) else llm_failure_diagnostic(e)
+            raise _llm_required_error("refinement", reason) from e
         if skill.get("_generation_auto_trace"):
             from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
@@ -1882,12 +1922,11 @@ def _discover_auto_trace_evidence(
     return matching, matching_sources
 
 
-def _usable_auto_trajectory(trajectory: dict[str, Any]) -> bool:
-    """Require real agent text/actions and the shape consumed by refinement."""
-    steps = trajectory.get("steps")
+def _has_readable_steps(trajectory: Any) -> bool:
+    """Whether a trajectory has the shape that summarising it and refining from it read."""
+    steps = trajectory.get("steps", []) if isinstance(trajectory, dict) else None
     if not isinstance(steps, list):
         return False
-    meaningful = False
     for step in steps:
         if not isinstance(step, dict):
             return False
@@ -1896,8 +1935,18 @@ def _usable_auto_trajectory(trajectory: dict[str, Any]) -> bool:
             not isinstance(call, dict) or not isinstance(call.get("arguments", {}), dict) for call in calls
         ):
             return False
+    return True
+
+
+def _usable_auto_trajectory(trajectory: dict[str, Any]) -> bool:
+    """Require real agent text/actions and the shape consumed by refinement."""
+    if not _has_readable_steps(trajectory):
+        return False
+    meaningful = False
+    for step in trajectory.get("steps", []):
         if step.get("source") != "agent":
             continue
+        calls = step.get("tool_calls", [])
         message = step.get("message")
         if isinstance(message, str | list) and atif_content_has_text(message):
             meaningful = True

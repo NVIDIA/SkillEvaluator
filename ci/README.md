@@ -103,6 +103,11 @@ dependencies are unsupported, and dependencies that apply to the scanner
 platform must have exact version pins. A report covering the other dependencies
 does not account for these gaps. Diagnostic text never decides this.
 
+With `llm: true`, SkillSpector's LLM analysis runs only after its static scan
+completes. A skill whose static scan is reported as `partial` gets no
+SkillSpector LLM analysis in that run, and its report does not record that the
+analysis was skipped. The job can still be green.
+
 With `upload-sarif` enabled, an incomplete full scan is never published to Code
 Scanning. When the run reported the incomplete scan, the upload is skipped with
 a workflow warning and a line in the step summary, and the job stays green, so

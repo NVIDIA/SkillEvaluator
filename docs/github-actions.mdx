@@ -288,6 +288,11 @@ error, 10 warning, and 10 notice annotations per step; see
 
     The adapter makes this decision from the structured result fields.
 
+    With `llm: true`, SkillSpector's LLM analysis runs only after its static
+    scan completes. A skill whose static scan is reported as `partial` gets no
+    SkillSpector LLM analysis in that run, and its report does not record that
+    the analysis was skipped. The job can still be green.
+
     With `upload-sarif: true`, an incomplete full scan is never published to
     Code Scanning. When the run reported the incomplete scan, the upload is
     skipped with a workflow warning and a line in the step summary, and the

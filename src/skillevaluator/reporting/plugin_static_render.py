@@ -113,6 +113,9 @@ def _augment(
 ) -> str:
     if reporter.name == "json":
         data = json.loads(document)
+        # The score of a plugin's own parts stays apart from its bundled skills' scores in quality_summary.
+        if (quality := projection.quality_score()) is not None:
+            data["plugin_quality"] = quality
         data["plugin_static"] = payload
         return json.dumps(data, indent=reporter.indent, ensure_ascii=True, allow_nan=False)
     if reporter.name == "sarif":
@@ -125,7 +128,7 @@ def _augment(
             if component is not None:
                 row.setdefault("properties", {})["pluginComponent"] = component
         return json.dumps(data, indent=reporter.indent, ensure_ascii=True, allow_nan=False)
-    if reporter.name in {"junit", "github"}:
+    if reporter.name in {"junit", "github", "badge"}:
         return document
     if reporter.name == "html":
         return reporter.render_all(results, plugin_static=payload)

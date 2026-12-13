@@ -79,7 +79,18 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     version_args = ["version"] if tool.command == "gitleaks" else ["--version"]
     result = tool.run(version_args, timeout=timeout, log_command=False, **_probe_run_options(tool.command))
     if result.error_message:
-        return (label, "fail", result.error_message)
+        detail = result.error_message
+        if result.managed_install_failed:
+            from skillevaluator.utils.scanner_install import is_rejected_scanner_download
+
+            if is_rejected_scanner_download(detail):
+                # A manual install does not check what it fetches against the pin.
+                detail = (
+                    f"{detail}. No manual install is suggested for a download that fails this check. Try again later"
+                )
+            else:
+                detail = f"{detail}. {tool.get_install_hint()}"
+        return (label, "fail", detail)
     location = tool.path
     if tool.resolution_source.startswith("override:"):
         location += f" (from {tool.override_env})"
@@ -103,6 +114,49 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     return (label, "pass", f"{match.group(0)} at {location}")
 
 
+def _skillspector_cli_provider_row() -> Row | None:
+    """Report a local CLI provider selected for the ``--llm`` security stage.
+
+    Only the CLI binary is located. It is not started, so a pass claims
+    neither a verified login nor a CLI version that SkillSpector accepts. The
+    static scan does not use the provider, so a CLI that cannot run here is a
+    warning, not a failure.
+    """
+    from skillevaluator.validators.security import _skillspector_cli_provider_status
+
+    cli = _skillspector_cli_provider_status()
+    if cli is None:
+        return None
+    label = "SkillSpector LLM provider"
+    if cli.ci_marker is not None:
+        return (
+            label,
+            "warn",
+            f"{cli.provider} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set); "
+            "--llm needs an API-key provider here",
+        )
+    if cli.binary_issue is not None:
+        # No scan is known here, so only a CLI that resolves relative to this directory is caught.
+        return (
+            label,
+            "warn",
+            f"{cli.provider}: the {cli.binary} on PATH {cli.binary_issue} and is not used; "
+            "--llm security analysis cannot run",
+        )
+    if cli.binary_path is None:
+        return (label, "warn", f"{cli.provider}: {cli.binary} not found on PATH; --llm security analysis cannot run")
+    unchecked = "not checked here"
+    if cli.provider == "opencode_cli":
+        # SkillSpector checks the OpenCode version itself when the stage runs.
+        unchecked = "login and OpenCode version not checked here; SkillSpector accepts only releases it has verified"
+    return (
+        label,
+        "pass",
+        f"{cli.provider}: {cli.binary} at {cli.binary_path}; uses that CLI's own login ({unchecked}), "
+        "no API key is forwarded by SkillEvaluator",
+    )
+
+
 def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
     from skillevaluator.tier1.commands import RECOGNIZED_CHECKS, enabled_check_lineup
     from skillevaluator.utils.tool_runner import Tools
@@ -114,7 +168,10 @@ def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
     names = dict.fromkeys(name for check in lineup for name in _SCANNERS_BY_CHECK.get(check, ()))
     if not names:
         return [("Tier 1 scanners", "pass", "the selected checks run no external scanner")]
-    return [_scanner_row(getattr(Tools, name), timeout) for name in names]
+    rows = [_scanner_row(getattr(Tools, name), timeout) for name in names]
+    if "skillspector" in names and (cli_row := _skillspector_cli_provider_row()) is not None:
+        rows.append(cli_row)
+    return rows
 
 
 def _module_available(module: str) -> bool:
@@ -254,7 +311,7 @@ def print_readiness_table(rows: Sequence[Row], *, title: str, output: Console | 
     table = Table(title=title, box=SIMPLE, show_edge=False)
     table.add_column("Check", style="bold")
     table.add_column("Status")
-    table.add_column("Details")
+    table.add_column("Details", overflow="fold")
     status_styles = {"pass": "green", "warn": "yellow", "fail": "red"}
     for name, status, detail in rows:
         style = status_styles[status]

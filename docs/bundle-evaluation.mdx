@@ -298,7 +298,7 @@ skillevaluator tier3 evaluate-plugin ./my-bundle \
 ### Cost
 
 Planned trials are cases x attempts x arms for each agent (the cases after
-`--max-cases` or `harbor.max_cases`, and fewer trials when `--stop-on-pass` ends a case early). `both`
+`--case` / `harbor.cases`, `--rerun-failed`, or `--max-cases` / `harbor.max_cases`, and fewer trials when `--stop-on-pass` ends a case early). `both`
 therefore runs about one and a half times the trials of an `effectiveness` run,
 and `ladder` about twice for an agent that runs the loose-parts arm and one and a
 half times for any other. Those two modes fall back to the two arms of
@@ -316,16 +316,17 @@ Every arm runs every case and attempt, and --max-attempts-total counts all of th
 ```
 
 `--max-attempts-total` and the other budget limits count the trials of every arm
-together, and `--max-cases` gives every arm the same first cases. See
+together, and `--case`, `--rerun-failed`, or `--max-cases` gives every arm the same selected cases. See
 [Cost limits](/skills/skillevaluator/tier3-run-reference#cost-limits).
 
 ### Dataset readiness
 
 The run checks the cases it will run before any agent starts. They come from the
 dataset the wrapper will stage, which is the combined member datasets or the root
-`evals/` dataset that replaces them (see [Add a dataset](#add-a-dataset)), cut to the
-first `--max-cases` cases (else `harbor.max_cases`) when either is set, so a
-cross-component case after the cut does not count:
+`evals/` dataset that replaces them (see [Add a dataset](#add-a-dataset)), cut to
+`--case` or `harbor.cases`, to `--rerun-failed`, or to the first `--max-cases` cases
+(else `harbor.max_cases`) when one of those selectors is set, so a
+cross-component case outside the selection does not count:
 
 - `integration` needs a [cross-component case](/skills/skillevaluator/eval-datasets#bundle-cases).
   Without one, the run is refused and says why. `both` and `ladder` fall back to
@@ -730,7 +731,7 @@ skillevaluator validate ./my-bundle --tiers 1,3 --lift-mode both \
 ```
 
 **This is a paid run.** It launches the arms and trials that `tier3 evaluate-plugin`
-would, under the same cost controls (`--max-cases`, `--n-attempts`,
+would, under the same cost controls (`--case`, `--rerun-failed`, `--max-cases`, `--n-attempts`,
 `--max-attempts-total`, and `--max-cost-usd` with `--price-file`), and prints the
 arms, a loading mode other than `wrapper` and any setup retries before the first
 trial, as the command does.
@@ -894,7 +895,7 @@ no cases becomes the dataset-needed result described in
   running the staged verifier on its own. It has not been run with a live agent, a
   container image or a provider, so check the first result you get from a real
   agent before relying on a clean one.
-- A run that skips cases with `--max-cases` is not publication evidence.
+- A run that skips cases with `--case`, `--rerun-failed`, or `--max-cases` is not publication evidence.
 - The combined path of `validate` is exercised by offline tests only: the real bundle
   workflow with the Harbor launch, the provider and the prerequisites faked, and a faked
   engine for the failure cases. It has not been run with a live agent, a container image

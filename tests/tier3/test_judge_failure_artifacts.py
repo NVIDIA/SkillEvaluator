@@ -365,7 +365,7 @@ def test_required_judge_deadline_interrupts_a_stalled_response_body(
         def __exit__(self, *_args):
             return False
 
-        def read(self):
+        def read(self, _size=-1):
             time.sleep(0.5)
             return b"late success"
 

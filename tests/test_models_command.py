@@ -81,7 +81,7 @@ def test_models_requires_explicit_provider_when_credentials_are_ambiguous(monkey
     assert result.stdout == ""
     assert "SKILL_EVAL_LLM_PROVIDER is required" in result.output
     assert "multiple public provider credentials" in result.stderr.lower()
-    assert "Accepted values:\n  anthropic, bedrock, nv_build, openai, openai-compatible" in result.stderr
+    assert "Accepted values:\n  aimlapi, anthropic, bedrock, nv_build, openai, openai-compatible" in result.stderr
     assert "export SKILL_EVAL_LLM_PROVIDER=nv_build" in result.stderr
     assert "nvidia-secret" not in result.output
     assert "openai-secret" not in result.output

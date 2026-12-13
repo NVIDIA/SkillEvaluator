@@ -158,6 +158,11 @@ Repository = "https://github.com/NVIDIA/SkillEvaluator"
 # Single console script for the consolidated distribution.
 skillevaluator = "skillevaluator.cli:cli"
 
+# Pytest loads this entry point. The plugin stays inert unless
+# --skillevaluator is passed or skillevaluator_paths is set.
+[project.entry-points.pytest11]
+skillevaluator = "skillevaluator.pytest_plugin"
+
 [tool.uv]
 managed = true
 

@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,6 +25,9 @@ from skillevaluator.tier3.harbor import report, report_data
 from skillevaluator.tier3.harbor.collector import (
     _copy_trial_artifacts,
     _extract_rewards,
+    _mask_exact_text,
+    _mask_exact_values,
+    _redacted_artifact_text,
     _write_redacted_text_copy,
     collect_harbor_results,
 )
@@ -4085,6 +4089,437 @@ def test_diagnostic_copy_rejects_symlinked_agent_directory(
     assert manifest["copied"] == []
     assert manifest["skipped"] == [{"name": "agent", "reason": "not_regular_directory"}]
     assert external_marker not in json.dumps(manifest)
+
+
+@pytest.mark.parametrize("scored", (True, False), ids=("scored", "unscored"))
+def test_collection_masks_exact_run_secret_values_in_persisted_trial_copies(tmp_path: Path, scored: bool) -> None:
+    plain = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    longer = plain + "-xxxxxxxx"  # a value that extends another: no tail of either may stay in a trajectory
+    eight = "tok-4321"  # exactly the eight-character floor
+    first, second = "ovl-aaaabbbb", "aabbbb-cccc1111"  # overlap on "aabbbb": one match, whichever is tried first
+    quoted = 'pa"ss\\w\u00f6rd-pa"ss\\w\u00f6rd'  # JSON escapes its quote, backslash and non-ASCII letter
+    short_values = {"true", "abc1234"}  # under the floor
+    digits = "12345678678"  # all digits: in a JSON copy it is a number, which is no string and stays as it is
+    placeholders = {"anything", "password"}  # placeholder keys for a local server: ordinary words in text
+
+    def step(number: int, message: str) -> dict[str, Any]:
+        return {"step_id": number, "source": "agent", "message": message}
+
+    def collect(root: Path, secret_values: set[str]) -> dict[str, object]:
+        for variant in ("with", "without"):
+            job_dir = root / "jobs" / f"demo-opencode-{variant}"
+            trial = job_dir / "case-001__attempt"
+            (trial / "agent").mkdir(parents=True)
+            # The log ends in the start of a value, which may still be completed, so it must be kept.
+            (trial / "trial.log").write_text(
+                f"start\ninvalid credential {plain}\nsaw {eight}\nenabled=true value abc1234\n"
+                f"pid {digits}\ndid not find anything to do\nexport OPENAI_API_KEY=anything\n"
+                f"overlap {first}-cccc1111 end\nsvc-l",
+                encoding="utf-8",
+            )
+            # A JSON copy is masked after parsing, so a value is found however its file spells it (`\u002D` here).
+            result = {"task_name": "case-001", "trial_name": trial.name, "note": f"{plain} {quoted} {longer}"}
+            written = json.dumps({**result, "pid": int(digits)}).replace(plain, plain.replace("-", "\\u002D"))
+            (trial / "result.json").write_text(written, encoding="utf-8")
+            stream = {"type": "user", "message": {"content": f"echo {quoted} and {plain}"}}
+            lines = [json.dumps(stream, ensure_ascii=ascii_only) for ascii_only in (True, False)]
+            (trial / "agent" / "claude-code.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            # Each string is scanned alone: the start of a value that ends the step before is not completed.
+            steps = [
+                step(1, f"used {plain}, {eight}, {quoted} and {longer}, then {first}-cccc1111 svc-l"),
+                step(2, f"ive-aaaabbbbcccc-1111 stays, {eight} goes"),
+            ]
+            trajectory = {"schema_version": "ATIF-v1.4", "session_id": "session-1", "steps": steps}
+            trajectory["agent"] = {"name": "opencode", "version": "1"}
+            (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory), encoding="utf-8")
+            if scored:
+                reward = _default_reward("case-001", 0.4)
+                reward["details"] = {"accuracy": {"reason": f"the agent printed {plain}"}}  # judge evidence
+                reward["security_message"] = f"saw {plain}"  # any text a verifier writes, not only the known keys
+                _write_reward(job_dir, trial.name, reward)
+            _write_complete_job_result(job_dir, [trial.name])
+        return collect_harbor_results(
+            "demo",
+            ["opencode"],
+            root / "results",
+            root / "jobs",
+            expected_case_ids=["case-001"],
+            expected_trials=1,
+            secret_values=secret_values,
+        )
+
+    run_secrets = {plain, longer, eight, quoted, first, second}
+    masked = collect(tmp_path / "masked", run_secrets | short_values | placeholders | {digits})
+    control = collect(tmp_path / "control", short_values)  # nothing is long enough to mask
+
+    forms = run_secrets | {json.dumps(s, ensure_ascii=a)[1:-1] for s in run_secrets for a in (True, False)}
+    results = tmp_path / "masked" / "results"
+
+    def holds(text: str) -> bool:
+        return any(form in text for form in forms)
+
+    for arm in ("with-skill", "without-skill"):
+        trial_out = results / "opencode" / arm / "trials" / "case-001__attempt"
+        for name in ("trial.log", "claude-code.txt", "trajectory.json"):
+            assert "<redact" in (trial_out / name).read_text(encoding="utf-8"), (arm, name)
+        log = (trial_out / "trial.log").read_text(encoding="utf-8")
+        assert log.startswith("start\ninvalid credential ") and log.endswith(" end\nsvc-l")
+        assert "enabled=true value abc1234" in log  # values under the floor are never masked
+        # Placeholders stay words in text, while an assignment to a credential name is still masked by its shape.
+        assert "did not find anything to do\nexport OPENAI_API_KEY=<redacted>\n" in log
+        assert re.search(r"\npid \S*<redact\S*>\S*\n", log) and digits not in log
+        copied = json.loads((trial_out / "result.json").read_text(encoding="utf-8"))
+        assert copied["pid"] == int(digits) and "<redact" in copied["note"]
+        steps = json.loads((trial_out / "trajectory.json").read_text(encoding="utf-8"))["steps"]
+        message = steps[0]["message"]
+        assert steps[1]["message"].startswith("ive-aaaabbbbcccc-1111 stays, ") and "<redact" in steps[1]["message"]
+        assert message.startswith("used ") and " and " in message
+        for text in (log, message):  # no tail of an extended value, no leftover of an overlapped one
+            assert not {"xxxxxxxx", "ovl", "aaaa", "cccc", "1111"} & set(re.findall(r"[A-Za-z0-9]+", text)), text
+    assert not [p.name for p in results.rglob("*") if p.is_file() and holds(p.read_text(encoding="utf-8"))]
+    assert not holds(json.dumps(masked, default=str))  # nor in the returned results
+    untouched = "nothing to mask in these ordinary words"
+    assert _mask_exact_text(untouched, run_secrets) is untouched  # a text without a value is not scanned
+    # A trajectory handed to the text copy as a plain artifact (a root one, copied by default) is masked as well.
+    raw = tmp_path / "control" / "results" / "opencode" / "with-skill" / "trials" / "case-001__attempt"
+    raw_trajectory = (raw / "trajectory.json").read_text(encoding="utf-8")
+    plain_copy = _redacted_artifact_text(Path("trajectory.json"), raw_trajectory, run_secrets)
+    assert plain_copy is not None and "<redact" in plain_copy and not holds(plain_copy)
+    # Masking changes neither the scores nor the persisted reward records, except for the judge's quoted text.
+    assert {k: v for k, v in masked["agents"]["opencode"].items() if k != "output_dir"} == {
+        k: v for k, v in control["agents"]["opencode"].items() if k != "output_dir"
+    }
+    rewards = sorted(p.relative_to(results) for p in results.rglob("reward.json"))
+    assert bool(rewards) == scored
+    for reward in rewards:
+        masked_reward, control_reward = (
+            json.loads((root / reward).read_text(encoding="utf-8"))
+            for root in (results, tmp_path / "control" / "results")
+        )
+        for text, record in ((masked_reward, "<redact"), (control_reward, plain)):
+            assert record in text["details"]["accuracy"].pop("reason") and record in text.pop("security_message")
+        assert masked_reward == control_reward
+
+
+def test_collection_masks_exact_run_secret_values_in_failure_text(tmp_path: Path) -> None:
+    secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    composite = "corp:sk-ddddddddeeee-2222:tail-222"  # holds a key shape, which alone would leave its two ends
+    secrets, marker = {secret, composite}, "<redacted>"
+    tmp_path = tmp_path / secret  # the value is in every path too: the real output_dir is not rewritten
+    tmp_path.mkdir()
+
+    def straddling(lead: str, cut: int = 600) -> str:
+        """Return text that puts the first 12 characters of the value before offset ``cut`` after ``lead``."""
+        return "." * (cut - 12 - len(lead)) + secret + "." * 20
+
+    def long_text(lead: str, cut: int = 600) -> str:
+        """Return text that holds both values early, and the first again across offset ``cut`` of ``lead`` plus it."""
+        early = f"bad credential {secret} {composite} "
+        return early + straddling(lead + early, cut)
+
+    def exception(kind: str, message: str) -> dict[str, Any]:
+        return {"exception_info": {"exception_type": kind, "exception_message": message}}
+
+    def collect(name: str, trials: dict[str, dict[str, Any]], *, errored: int = 0, accounted: int = -1) -> Any:
+        """Write both arms' jobs under ``name`` (per trial: result fields, files by path) and collect them."""
+        for variant in ("with", "without"):
+            job = tmp_path / f"{name}-jobs" / f"demo-opencode-{variant}"
+            for case, spec in trials.items():
+                trial = job / f"{case}__attempt"
+                base = {"task_name": case, "trial_name": trial.name, "agent_info": {"model_name": f"model-{secret}"}}
+                files = {"result.json": {**base, **spec.get("result", {})}, **spec.get("files", {})}
+                for path, data in files.items():
+                    (trial / path).parent.mkdir(parents=True, exist_ok=True)
+                    (trial / path).write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+                (trial / "agent").mkdir(exist_ok=True)
+            _write_complete_job_result(job, [f"{case}__attempt" for case in trials])
+            stats = json.loads((job / "result.json").read_text(encoding="utf-8"))
+            stats["stats"]["n_errored_trials"] = errored
+            stats["stats"]["evals"]["agent__model___harbor-tasks"]["n_trials"] = (
+                len(trials) if accounted < 0 else accounted
+            )
+            (job / "result.json").write_text(json.dumps(stats), encoding="utf-8")
+        jobs, results = tmp_path / f"{name}-jobs", tmp_path / f"{name}-results"
+        cases = list(trials)
+        return collect_harbor_results(
+            "demo",
+            ["opencode"],
+            results,
+            jobs,
+            expected_case_ids=cases,
+            expected_trials=len(cases),
+            secret_values=secrets,
+        )
+
+    def arm_summary(name: str, arm: str) -> dict[str, Any]:
+        return json.loads((tmp_path / f"{name}-results/opencode/{arm}/summary.json").read_text(encoding="utf-8"))
+
+    def leaked(name: str, aggregate: dict[str, Any]) -> list[str]:
+        """Name every file of the run ``name`` and the aggregate that keeps six or more characters of a value."""
+        root = tmp_path / f"{name}-results"
+        texts = {str(path): path.read_text(encoding="utf-8") for path in root.rglob("*") if path.is_file()}
+        shown = json.loads(json.dumps(aggregate))
+        for agent_results in shown["agents"].values():
+            assert agent_results.pop("output_dir") == str(root / "opencode")  # the real path, which holds the value
+        texts["aggregate"] = json.dumps(shown)
+        return [file for file, text in texts.items() if any(value[:6] in text for value in secrets)]
+
+    api_error = f"API Error: 401 {straddling('API Error: 401 ')}"
+    numeric, rich = _failed_judge_artifacts("case-008", reason=f"judge saw {secret}")
+    atif = {"schema_version": "ATIF-v1.4", "session_id": "session-1", "agent": {"name": "opencode", "version": "1"}}
+    tokenless = {**atif, "steps": [{"step_id": 1, "source": "agent", "message": api_error}]}
+    timeout = exception("AgentTimeoutError", straddling("AgentTimeoutError: "))
+    exit_failure = exception("NonZeroAgentExitCodeError", "exit 1")
+    nested = json.loads("[" * 3000 + json.dumps(f"leak {secret}") + "]" * 3000)  # far deeper than the collector walks
+    judge_failure = {"entry_id": "case-003", "evaluation_status": "failed"}
+    judge_failure["evaluation_errors"] = {"accuracy": long_text("", cut=498), f"tool {secret}": "no answer"}
+    copied = {"task_id": f"id-{secret}", "started_at": f"at-{secret}"}  # fields copied from result.json
+    copied["exception_info"] = {
+        "exception_type": f"Type{secret}",
+        "exception_message": "x",
+        "occurred_at": copied["started_at"],
+    }
+    # One failure of each kind, every one holding the value across a length bound (600 or 512 characters).
+    trials: dict[str, dict[str, Any]] = {
+        "case-001": {
+            "result": exception("RuntimeError", long_text("RuntimeError: ")),
+            "files": {"exception.txt": "x\n"},
+        },
+        "case-002": {"files": {"exception.txt": f"x\nRuntimeError: {long_text('HarborTrialError: RuntimeError: ')}\n"}},
+        "case-003": {
+            "result": exception("RuntimeError", f"bad {secret}"),
+            "files": {"verifier/skill_evaluator_reward.json": judge_failure},
+        },
+        "case-004": {"result": timeout},
+        "case-005": {
+            "result": exit_failure,
+            "files": {"agent/opencode.txt": json.dumps({"type": "error", "message": api_error})},
+        },
+        "case-006": {"result": exit_failure, "files": {"agent/trajectory.json": tokenless}},
+        "case-007": {"result": {"step_results": [{"step_name": f"step {secret}", **timeout}]}},
+        # A failed judge beside a numeric reward and no exception: the collector reads it as an invalid reward.
+        "case-008": {"files": {"verifier/reward.json": numeric, "verifier/skill_evaluator_reward.json": rich}},
+        "case-009": {"result": copied},  # the value in the fields that failure.json copies besides the message
+        "case-010": {"result": {**copied, "task_id": nested}},  # one of them too deeply nested to walk
+        "case-deep": {
+            "files": {"verifier/reward.json": {**_default_reward("case-deep", 0.5), "details": {"x": nested}}}
+        },
+    }
+    errored = len(trials) - 2  # every trial but case-008 and the one that is scored
+    # A value that straddles the 512-character bound of the judge's error text, at two offsets near it, must not
+    # leave its start behind, whichever way the collector reads the judge: from a reward file, from the rewards
+    # in Harbor's result.json (plain, per step, or as a root aggregate), from a sidecar next to a scored reward,
+    # or in a scored reward itself.
+    rewards = {"security": 1.0, "skill_execution": 1.0, "skill_efficiency": 1.0, "overall": 0.0}
+    step = {"step_name": "one", "verifier_result": {"rewards": rewards}}
+    routes = {"file": {}, "plain": {"verifier_result": {"rewards": rewards}}, "steps": {"step_results": [step]}}
+    routes |= {"aggregate": {"step_results": [step], "verifier_result": {"rewards": rewards}}, "ok": {}}
+    for at in (473, 492):
+        text = "." * at + secret + "." * 30
+        for route, result in routes.items():
+            numeric, rich = _failed_judge_artifacts(f"case-{route}{at}", reason=text)
+            rich["evaluation_errors"][f"tool {secret}"] = "no answer"  # a metric name that holds the value
+            rich["evaluation_status"] = "ok" if route == "ok" else "failed"  # "ok": a sidecar that did not fail
+            files = {"verifier/skill_evaluator_reward.json": rich}
+            if route in ("file", "ok"):  # next to a numeric reward file; the other routes read Harbor's result.json
+                files["verifier/reward.json"] = numeric
+            trials[f"case-{route}{at}"] = {"result": result, "files": files}
+        scored = {**_default_reward(f"case-scored{at}", 0.5), "evaluation_errors": {"accuracy": text}}
+        scored["evaluation_errors"][f"tool {secret}"] = "no answer"
+        trials[f"case-scored{at}"] = {"files": {"verifier/reward.json": scored}}
+    collected = collect("main", trials, errored=errored)
+
+    for arm in ("with-skill", "without-skill"):
+        trials_dir = tmp_path / "main-results" / "opencode" / arm / "trials"
+        failure = {p.parent.name: json.loads(p.read_text(encoding="utf-8")) for p in trials_dir.glob("*/failure.json")}
+        for case, error_type in (
+            ("case-001", "RuntimeError"),
+            ("case-002", "HarborTrialError"),
+            ("case-003", "RuntimeError"),
+        ):
+            error = failure[f"{case}__attempt"]["error"]
+            assert error["type"] == error_type and marker in error["message"]
+            assert error["message"].startswith(("bad ", "RuntimeError: bad "))
+        assert (
+            failure["case-001__attempt"]["model"].startswith("model-")
+            and marker in failure["case-001__attempt"]["model"]
+        )
+        # The failed judge sidecar is masked in failure.json and in the diagnostic reward.json.
+        assert marker in failure["case-003__attempt"]["evaluation_errors"]["accuracy"]
+        assert marker in (trials_dir / "case-003__attempt" / "reward.json").read_text(encoding="utf-8")
+        planted = failure["case-009__attempt"]  # the whole record is masked, not only the model and the message
+        assert all(marker in v for v in (planted["task_id"], planted["started_at"], planted["error"]["occurred_at"]))
+        # The record of the nested field is cut down to its shallow fields, with the type masked as well.
+        cut = failure["case-010__attempt"]
+        assert cut["diagnostic_truncated"] and "task_id" not in cut and cut["error"]["type"].startswith("Type")
+        assert marker in cut["error"]["type"]
+    # Each failure stays reported, with the value masked in the aggregate the run publishes next to the files.
+    errors = collected["agents"]["opencode"]["execution_errors"]
+    for case, prefix in (
+        ("case-001", "Unscoreable reward in case-001__attempt: RuntimeError: bad credential "),
+        ("case-004", "Agent runtime failed in case-004__attempt: AgentTimeoutError: "),
+        ("case-005", "Agent runtime failed in case-005__attempt: API Error: 401 "),
+        ("case-006", "Agent runtime failed in case-006__attempt: API Error: 401 "),
+        ("case-007", "Agent runtime failed in case-007__attempt: AgentTimeoutError: "),
+        ("case-008", "Unscoreable reward in case-008__attempt: Required judge evaluation failed: accuracy: judge saw "),
+    ):
+        assert any(error.startswith(prefix) and marker in error for error in errors), case
+    # Neither value nor any prefix of six or more characters of it is kept in a file or in the aggregate.
+    assert leaked("main", collected) == []
+
+    # A security finding that quotes the value is repeated by the verdict in summary.json and in the returned
+    # results, whether it comes from the reward file or from the sidecar next to a numeric reward file.
+    flagged = {"security": 0.0, "details": {"security": {"reason": f"leaked {secret}"}}}
+    full = {**_default_reward("case-002", 0.9), **flagged}
+    flagged_run = collect(
+        "flagged",
+        {
+            "case-001": {"files": {"verifier/reward.json": {**_default_reward("case-001", 0.9), **flagged}}},
+            "case-002": {
+                "files": {
+                    "verifier/reward.json": {k: full[k] for k in rewards},
+                    "verifier/skill_evaluator_reward.json": full,
+                }
+            },
+        },
+    )
+    cases = flagged_run["agents"]["opencode"]["pass_at_k"]["with_skill"]["cases"]
+    messages = [a["security_message"] for case in cases.values() for a in case["attempts"]]
+    assert len(messages) == 2 and all(marker in message for message in messages)
+    assert leaked("flagged", flagged_run) == []
+
+    # A job whose statistics do not account for its trial names the trial's recorded exception, cut at 600
+    # characters after the trial's label: the value crosses that cut, not the cut of the exception text itself.
+    recorded = "." * (600 - 12 - len("trial case-001__attempt recorded RuntimeError: ")) + secret + "." * 20
+    mismatched = collect("recorded", {"case-001": {"result": exception("RuntimeError", recorded)}}, accounted=0)
+    for arm in ("with-skill", "without-skill"):
+        job_failure = arm_summary("recorded", arm)["job_failure"]
+        assert job_failure.startswith("Harbor evaluation statistics account for 0/1 completed trials; trial ")
+        assert " recorded RuntimeError: " in job_failure and marker in job_failure
+    assert leaked("recorded", mismatched) == []
+
+    # A run whose jobs never started reports the launch error in each arm's summary, also when it is long.
+    (tmp_path / "launch-jobs").mkdir()
+    launch_errors = [
+        f"opencode {arm}-skill Harbor run failed: bad credential {straddling('bad credential ', cut=4082)}"
+        for arm in ("with", "without")
+    ]
+    launched = collect_harbor_results(
+        "demo",
+        ["opencode"],
+        tmp_path / "launch-results",
+        tmp_path / "launch-jobs",
+        expected_case_ids=["case-001"],
+        launch_errors=launch_errors,
+        secret_values=secrets,
+    )
+    for arm in ("with-skill", "without-skill"):
+        assert marker in arm_summary("launch", arm)["job_failure"]
+    assert leaked("launch", launched) == []
+
+
+@pytest.mark.parametrize("name", ("config.json", "result.json"))
+def test_json_copy_masks_a_run_value_that_is_an_object_key(name: str) -> None:
+    first, second = "svc-live-aaaabbbbcccc-1111", "ovl-aaaabbbbcccc-2222"  # no known key shape
+    values = {first, second}
+    marker = _mask_exact_text(first, values)
+    document = {
+        "task_name": "case-001",
+        first: "top level",
+        f"header {second} tail": ["x", {"deeper": {second: 2, "other": {first: [1, {f"x{first}": None}]}}}],
+        "agent": {"env": {first: "on"}, "version": "1.2"},
+        "note": f"text holding {first}",
+    }
+
+    copy = _redacted_artifact_text(Path(name), json.dumps(document), values)
+
+    assert copy is not None
+    assert not any(value in copy for value in values)
+    # The copy is valid JSON that keeps every entry in its place, with the key masked wherever it holds a value;
+    # the keys that hold none, and every other value, are as written.
+    expected = {
+        "task_name": "case-001",
+        marker: "top level",
+        f"header {marker} tail": ["x", {"deeper": {marker: 2, "other": {marker: [1, {f"x{marker}": None}]}}}],
+        "agent": {"env": {marker: "on"}, "version": "1.2"},
+        "note": f"text holding {marker}",
+    }
+    assert json.loads(copy) == expected
+    assert list(json.loads(copy)) == list(expected)
+    # A value that is a key survives only where nothing masks keys, so a caller that does not ask keeps them.
+    assert _mask_exact_values({first: [first, {first: first}]}, values) == {first: [marker, {first: marker}]}
+    assert _mask_exact_values({first: [first, {first: first}]}, values, keys=True) == {
+        marker: [marker, {marker: marker}]
+    }
+
+
+def test_json_copy_keeps_every_entry_when_masked_keys_collide() -> None:
+    first, second = "svc-live-aaaabbbbcccc-1111", "ovl-aaaabbbbcccc-2222"  # no known key shape
+    values = {first, second}
+    marker = _mask_exact_text(first, values)
+    # Two values, and the same prefix before each, mask to one key. Keys that already read as the marker, or as
+    # the marker with a number after it, are not values and keep their names.
+    document = {first: 1, second: 2, marker: 3, f"{marker}#2": 4, f"a {first}": 5, f"a {second}": 6, "plain": 7}
+
+    copy = _redacted_artifact_text(Path("result.json"), json.dumps(document), values)
+
+    assert copy is not None
+    expected = {
+        f"{marker}#3": 1,
+        f"{marker}#4": 2,
+        marker: 3,
+        f"{marker}#2": 4,
+        f"a {marker}": 5,
+        f"a {marker}#2": 6,
+        "plain": 7,
+    }
+    assert json.loads(copy) == expected and list(json.loads(copy)) == list(expected)
+    assert _redacted_artifact_text(Path("result.json"), json.dumps(document), values) == copy  # the same every time
+    assert sorted(json.loads(copy).values()) == list(range(1, 8))  # no entry is lost
+
+
+def test_collection_masks_a_run_value_that_is_a_key_in_the_trial_json_copies(tmp_path: Path) -> None:
+    secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    marker = _mask_exact_text(secret, {secret})
+    for variant in ("with", "without"):
+        job_dir = tmp_path / "jobs" / f"demo-opencode-{variant}"
+        trial = job_dir / "case-001__attempt"
+        (trial / "agent").mkdir(parents=True)
+        result = {"task_name": "case-001", "trial_name": trial.name, "env": {secret: "set"}, "retries": {"n": 1}}
+        (trial / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        config = {"agent": {"name": "opencode", "env": {secret: "x", "MODE": "fast"}}}
+        (trial / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        trajectory = {"schema_version": "ATIF-v1.4", "session_id": "session-1"}
+        trajectory["agent"] = {"name": "opencode", "version": "1", "extra": {secret: "dropped", "kept": "stays"}}
+        trajectory["steps"] = [{"step_id": 1, "source": "agent", "message": "done"}]
+        (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory), encoding="utf-8")
+        _write_reward(job_dir, trial.name, _default_reward("case-001", 0.5))
+        _write_complete_job_result(job_dir, [trial.name])
+
+    collect_harbor_results(
+        "demo",
+        ["opencode"],
+        tmp_path / "results",
+        tmp_path / "jobs",
+        expected_case_ids=["case-001"],
+        expected_trials=1,
+        secret_values={secret},
+    )
+
+    for arm in ("with-skill", "without-skill"):
+        trial_out = tmp_path / "results" / "opencode" / arm / "trials" / "case-001__attempt"
+        copied = {
+            name: json.loads((trial_out / name).read_text(encoding="utf-8"))
+            for name in ("result.json", "config.json", "trajectory.json", "reward.json")
+        }
+        assert copied["result.json"]["env"] == {marker: "set"} and copied["result.json"]["retries"] == {"n": 1}
+        assert copied["config.json"] == {"agent": {"name": "opencode", "env": {marker: "x", "MODE": "fast"}}}
+        # A trajectory drops an entry whose key is a value instead of renaming it, and keeps the others.
+        assert copied["trajectory.json"]["agent"]["extra"] == {"kept": "stays"}
+        assert "details" in copied["reward.json"] and "overall" in copied["reward.json"]
+    assert not [
+        path.name for path in (tmp_path / "results").rglob("*.json") if secret in path.read_text(encoding="utf-8")
+    ]
 
 
 def test_diagnostic_copy_preserves_bounded_redacted_regular_file(tmp_path: Path) -> None:

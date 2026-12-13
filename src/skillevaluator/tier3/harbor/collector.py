@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -20,7 +21,7 @@ import shutil
 import stat
 import sys
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from fractions import Fraction
@@ -70,6 +71,7 @@ from skillevaluator.tier3.harbor.metrics import (
     score_value,
     shared_not_applicable_reason,
 )
+from skillevaluator.tier3.harbor.stream_redaction import StreamingSecretRedactor
 from skillevaluator.tier3.output_provenance import write_output_file_atomically
 from skillevaluator.tier3.toml_utils import extract_toml_metadata_entry_id
 from skillevaluator.utils.redaction import contains_credential_value, redact_sensitive_data, redact_sensitive_text
@@ -84,6 +86,12 @@ TRUNCATED_AGGREGATE_ATTEMPT_PREFIX = "__skillevaluator_attempt"
 _MAX_JSON_SAFE_INTEGER = (1 << 53) - 1
 DEFAULT_DIAGNOSTIC_ARTIFACT_MAX_BYTES = 5 * 1024 * 1024
 DIAGNOSTIC_ARTIFACT_HARD_MAX_BYTES = 64 * 1024 * 1024
+# A run value shorter than this is not masked in persisted copies, so a value such as "1" or "true" cannot rewrite them.
+_MIN_EXACT_ARTIFACT_VALUE_CHARS = 8
+# Placeholder keys that local OpenAI-compatible servers accept. They are ordinary words in a log and no credential.
+_PLACEHOLDER_RUN_VALUES = frozenset({"anything", "password", "changeme", "not-needed", "lm-studio"})
+# The reward fields that carry the judge's text; the other fields are identifiers and numbers.
+_REWARD_TEXT_KEYS = frozenset({"details", "custom_details", "evaluation_errors", "error"})
 REWARD_DIAGNOSTIC_STRING_MAX_CHARS = 8192
 REWARD_METADATA_TEXT_MAX_CHARS = 512
 REWARD_IDENTITY_TEXT_MAX_BYTES = 512
@@ -209,6 +217,21 @@ _UNCONDITIONAL_AGENT_RUNTIME_EXCEPTION_TYPES = {
     "OutputTokenExceededError",
     "UnknownApiError",
 }
+# Transient provider and transport failures that Harbor marks retryable with no valid
+# reward; under --stop-on-pass a later passing attempt recovers one like an agent timeout.
+_TRANSIENT_RECOVERY_TYPES = frozenset(
+    {"ApiConnectionClosedError", "ApiOverloadedError", "ApiRateLimitError", "NetworkConnectionError"}
+)
+# An agent log reason that names a credential, model, quota or billing problem: a later score does not
+# recover the attempt that logged it. A bare 401 to 405 anywhere in the reason counts, so "API Error: 429
+# rate limit exceeded; took 401 ms" keeps an arm failed: that fails closed. ``ResourceExhausted`` is left
+# out because Google APIs and gRPC use that status name for per-minute limits as well as for exhausted
+# quotas, so it stays transient.
+_CONFIGURATION_FAILURE_REASON = re.compile(
+    r"AuthenticationError|Unauthorized|\b40[1-5]\b|invalid[_ ]api[_ ]key|missing api key|model[_ ]not[_ ]found|NotFoundError"
+    r"|insufficient[_ ]quota|exceeded your current quota|credit balance is too low|Payment Required",
+    re.IGNORECASE,
+)
 
 
 def _agent_runtime_failure_pattern_start(value: str) -> int | None:
@@ -331,16 +354,16 @@ def _find_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
-def _safe_text(value: Any, *, max_len: int | None = 2048) -> str:
-    text = redact_sensitive_text(str(value or ""))
+def _safe_text(value: Any, *, max_len: int | None = 2048, secret_values: Collection[str] | None = None) -> str:
+    text = redact_sensitive_text(_mask_exact_values(str(value or ""), secret_values))
     if max_len is not None and len(text) > max_len:
         return text[: max_len - 14] + "...<truncated>"
     return text
 
 
-def _safe_diagnostic_text(value: Any, *, max_len: int) -> str:
+def _safe_diagnostic_text(value: Any, *, max_len: int, secret_values: Collection[str] | None = None) -> str:
     """Return redacted, bounded text without terminal-control characters."""
-    return re.sub(r"[\x00-\x1f\x7f]", " ", _safe_text(value, max_len=max_len)).strip()
+    return re.sub(r"[\x00-\x1f\x7f]", " ", _safe_text(value, max_len=max_len, secret_values=secret_values)).strip()
 
 
 def _published_job_failure(value: Any) -> str:
@@ -488,23 +511,25 @@ def _failure_list_metadata(prefix: str, failures: list[dict[str, str]] | None) -
     }
 
 
-def _safe_evaluation_errors(value: Any) -> dict[str, str] | list[str] | str:
-    """Normalize verifier diagnostics before persisting or displaying them."""
+def _safe_evaluation_errors(
+    value: Any, *, secret_values: Collection[str] | None = None
+) -> dict[str, str] | list[str] | str:
+    """Normalize verifier diagnostics before persisting or displaying them, masking any ``secret_values``."""
+
+    def reason_text(reason: Any) -> str:
+        return _safe_diagnostic_text(reason, max_len=512, secret_values=secret_values)
+
     if isinstance(value, dict):
         normalized: dict[str, str] = {}
         for metric, reason in list(value.items())[: len(DEFAULT_METRICS)]:
-            safe_metric = _safe_diagnostic_text(metric, max_len=64) or "judge"
-            safe_reason = _safe_diagnostic_text(reason, max_len=512)
+            safe_metric = _safe_diagnostic_text(metric, max_len=64, secret_values=secret_values) or "judge"
+            safe_reason = reason_text(reason)
             if safe_reason:
                 normalized[safe_metric] = safe_reason
         return normalized
     if isinstance(value, list):
-        return [
-            safe_reason
-            for reason in value[: len(DEFAULT_METRICS)]
-            if (safe_reason := _safe_diagnostic_text(reason, max_len=512))
-        ]
-    return _safe_diagnostic_text(value, max_len=512)
+        return [safe_reason for reason in value[: len(DEFAULT_METRICS)] if (safe_reason := reason_text(reason))]
+    return reason_text(value)
 
 
 def _bounded_reward_metadata_text(value: Any) -> str | None:
@@ -594,6 +619,7 @@ def validate_harbor_job_result(
     *,
     expected_trials: int | None = None,
     expected_total_trials: int | None = None,
+    secret_values: Collection[str] | None = None,
 ) -> tuple[bool, str]:
     """Validate Harbor's persisted aggregate trial state.
 
@@ -701,7 +727,7 @@ def validate_harbor_job_result(
 
     if eval_trials != total:
         detail = f"Harbor evaluation statistics account for {eval_trials}/{total} completed trials"
-        if recorded := _first_recorded_trial_exception(result_path.parent):
+        if recorded := _first_recorded_trial_exception(result_path.parent, secret_values=secret_values):
             detail = f"{detail}; {recorded}"
         return False, detail
     if eval_errors != 0:
@@ -744,25 +770,26 @@ def _recovered_error_indexes(event_types: list[str]) -> set[int]:
     return recovered
 
 
-def _text_contains_agent_runtime_failure(text: str) -> str:
-    def _reason_from_value(value: Any) -> str:
-        if isinstance(value, str):
-            idx = _agent_runtime_failure_pattern_start(value)
-            if idx is not None:
-                return value[idx:].strip()[:600]
-            return ""
-        if isinstance(value, dict):
-            for item in value.values():
-                reason = _reason_from_value(item)
-                if reason:
-                    return reason
-        if isinstance(value, list):
-            for item in value:
-                reason = _reason_from_value(item)
-                if reason:
-                    return reason
-        return ""
+def _reason_from_value(value: Any) -> str:
+    """Return the first failure reason in the strings of a parsed JSON value, walked in document order.
 
+    The walk keeps its own stack: an agent log can nest JSON deeper than the interpreter's recursion limit.
+    """
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            idx = _agent_runtime_failure_pattern_start(item)
+            if idx is not None:
+                return item[idx:].strip()[:600]
+        elif isinstance(item, dict):
+            pending.extend(reversed(item.values()))
+        elif isinstance(item, list):
+            pending.extend(reversed(item))
+    return ""
+
+
+def _text_contains_agent_runtime_failure(text: str) -> str:
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
@@ -778,7 +805,7 @@ def _text_contains_agent_runtime_failure(text: str) -> str:
     return ""
 
 
-def _trajectory_agent_runtime_failure_reason(trajectory: Any) -> str:
+def _trajectory_agent_runtime_failure_reason(trajectory: Any, *, secret_values: Collection[str] | None = None) -> str:
     if not isinstance(trajectory, dict):
         return ""
     steps = trajectory.get("steps")
@@ -807,7 +834,7 @@ def _trajectory_agent_runtime_failure_reason(trajectory: Any) -> str:
     for step in steps:
         if not isinstance(step, dict):
             continue
-        message = atif_content_text(step.get("message"))
+        message = _mask_exact_values(atif_content_text(step.get("message")), secret_values)
         reason = _text_contains_agent_runtime_failure(message)
         if reason and tokenless:
             return reason
@@ -848,8 +875,8 @@ def _is_compose_address_pool_failure(exception_type: str, exception_message: str
     )
 
 
-def _exception_details(exception_info: Any) -> tuple[str, str]:
-    """Return one Harbor exception type and bounded display reason."""
+def _exception_details(exception_info: Any, *, secret_values: Collection[str] | None = None) -> tuple[str, str]:
+    """Return one Harbor exception type and its display reason, masked and then bounded."""
     if not isinstance(exception_info, dict):
         return "", ""
 
@@ -858,27 +885,34 @@ def _exception_details(exception_info: Any) -> tuple[str, str]:
     # Docker's own line follows the long Compose command and falls past the cut.
     if _is_compose_address_pool_failure(exception_type, exception_message):
         exception_message = f"{_DOCKER_ADDRESS_POOL_NOTE} {exception_message}"
+    reason = exception_type or exception_message
     if exception_type and exception_message:
-        return exception_type, f"{exception_type}: {exception_message}"[:600]
-    return exception_type, (exception_type or exception_message)[:600]
+        reason = f"{exception_type}: {exception_message}"
+    return exception_type, _mask_exact_values(reason, secret_values)[:600]
 
 
-def _trial_exception_reason(trial_dir: Path) -> str:
-    """Return the first recorded Harbor exception, preferring the trial root."""
+def _trial_exception_reason(trial_dir: Path, *, secret_values: Collection[str] | None = None) -> str:
+    """Return the first recorded Harbor exception, preferring the trial root.
+
+    Any ``secret_values`` are masked in the recorded text before the reason is bounded.
+    """
     result = _read_json(trial_dir / "result.json")
     result = result if isinstance(result, dict) else {}
-    _, reason = _exception_details(result.get("exception_info"))
+    _, reason = _exception_details(result.get("exception_info"), secret_values=secret_values)
     if reason:
         return reason
     # Harbor can write this trace before it saves the final trial JSON.
     exception_text = _read_bounded_text(trial_dir / "exception.txt") or ""
     if last_line := next((line.strip() for line in reversed(exception_text.splitlines()) if line.strip()), ""):
-        return f"HarborTrialError: {last_line}"[:600]
+        return _mask_exact_values(f"HarborTrialError: {last_line}", secret_values)[:600]
     # Harbor 0.27 also counts exceptions recorded only on steps as job errors.
-    return next((reason for _, reason in _step_exception_details(result, include_step_name=True)), "")
+    step_details = _step_exception_details(result, include_step_name=True, secret_values=secret_values)
+    return next((reason for _, reason in step_details), "")
 
 
-def _step_exception_details(result: dict[str, Any], *, include_step_name: bool = False) -> list[tuple[str, str]]:
+def _step_exception_details(
+    result: dict[str, Any], *, include_step_name: bool = False, secret_values: Collection[str] | None = None
+) -> list[tuple[str, str]]:
     """Return ordered native multi-step exception types and display reasons."""
     step_results = result.get("step_results")
     if not isinstance(step_results, list):
@@ -887,17 +921,18 @@ def _step_exception_details(result: dict[str, Any], *, include_step_name: bool =
     for index, step in enumerate(step_results, start=1):
         if not isinstance(step, dict):
             continue
-        exception_type, reason = _exception_details(step.get("exception_info"))
+        exception_type, reason = _exception_details(step.get("exception_info"), secret_values=secret_values)
         if not reason:
             continue
         if include_step_name:
-            step_name = _safe_diagnostic_text(step.get("step_name"), max_len=64) or str(index)
+            step_name = _safe_diagnostic_text(step.get("step_name"), max_len=64, secret_values=secret_values)
+            step_name = step_name or str(index)
             reason = f"Constituent step {step_name}: {reason}"
         exceptions.append((exception_type, reason))
     return exceptions
 
 
-def _first_recorded_trial_exception(job_dir: Path) -> str:
+def _first_recorded_trial_exception(job_dir: Path, *, secret_values: Collection[str] | None = None) -> str:
     """Name the first trial or step exception Harbor recorded under a failed job.
 
     Harbor 0.24 records a multi-step failure, such as a verifier ``reward.json``
@@ -912,10 +947,16 @@ def _first_recorded_trial_exception(job_dir: Path) -> str:
         kind, _unsafe_reason = _inspect_trial_directory(trial_dir)
         if kind != "directory":
             continue
-        if reason := _trial_exception_reason(trial_dir):
+        if reason := _trial_exception_reason(trial_dir, secret_values=secret_values):
             label = _published_trial_label(trial_dir.name, alias_ordinal=ordinal)
             return redact_sensitive_text(f"trial {label} recorded {reason}")[:600]
     return ""
+
+
+def _agent_log_paths(trial_dir: Path) -> list[Path]:
+    """The agent logs a trial can hold, each in ``agent/`` and then in the trial directory."""
+    names = ("claude-code.txt", "codex.txt", "opencode.txt", "hermes.txt", "pi.txt")
+    return [directory / name for name in names for directory in (trial_dir / "agent", trial_dir)]
 
 
 def _agent_log_runtime_failure_reason(
@@ -923,30 +964,22 @@ def _agent_log_runtime_failure_reason(
     *,
     include_text_logs: bool = True,
     trajectory_startup_failed: bool | None = None,
+    secret_values: Collection[str] | None = None,
 ) -> str:
     """Return the most specific agent log/runtime startup failure, if present."""
     if trajectory_startup_failed is not False:
         for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
             if trajectory_path.exists():
-                reason = _trajectory_agent_runtime_failure_reason(_read_json(trajectory_path))
+                reason = _trajectory_agent_runtime_failure_reason(
+                    _read_json(trajectory_path), secret_values=secret_values
+                )
                 if reason:
                     return reason
         if trajectory_startup_failed:
             return "NeMo Gym agent failed to start"
 
-    for path in (
-        trial_dir / "agent" / "claude-code.txt",
-        trial_dir / "claude-code.txt",
-        trial_dir / "agent" / "codex.txt",
-        trial_dir / "codex.txt",
-        trial_dir / "agent" / "opencode.txt",
-        trial_dir / "opencode.txt",
-        trial_dir / "agent" / "hermes.txt",
-        trial_dir / "hermes.txt",
-        trial_dir / "agent" / "pi.txt",
-        trial_dir / "pi.txt",
-    ):
-        text = _read_bounded_text(path)
+    for path in _agent_log_paths(trial_dir):
+        text = _mask_exact_values(_read_bounded_text(path), secret_values)
         if text is None:
             continue
         lines = text.splitlines()
@@ -966,19 +999,95 @@ def _agent_log_runtime_failure_reason(
     return ""
 
 
-def _agent_runtime_failure_reason(trial_dir: Path) -> str:
+# A lasting status that a provider failure event gives as a number, with no string that names it: OpenCode's
+# ``"statusCode": 401`` and a Claude Code retry's ``"error_status": 403``.
+_LASTING_STATUS_FIELD = re.compile(r'"(status|statusCode|error_status|api_error_status)"\s*:\s*(40[1-5])\b')
+
+
+def _provider_failure(event: dict[str, Any]) -> Any:
+    """Return the part of a parsed JSON log event that reports a provider failure, or None for any other event.
+
+    These are the events an agent or its CLI writes about the provider's failure: an ``error`` event (OpenCode,
+    Codex), a Codex ``turn.failed``, a Claude Code ``result`` with ``is_error`` true, a Claude Code assistant
+    message flagged as an API error and its ``api_retry`` notice, and a Pi message that stopped with
+    ``stopReason`` ``error``, of which only its ``errorMessage`` counts. Tool results, model text and every other
+    event are not.
+    """
+    kind = str(event.get("type") or "").casefold()
+    message = event.get("message")
+    if isinstance(message, dict) and message.get("stopReason") == "error":
+        return message.get("errorMessage")
+    flagged = event.get("isApiErrorMessage") is True or event.get("is_api_error_message") is True
+    if (
+        kind in {"error", "turn.failed"}
+        or (kind == "result" and event.get("is_error") is True)
+        or (kind == "assistant" and flagged)
+        or (kind == "system" and event.get("subtype") == "api_retry")
+    ):
+        return event
+    return None
+
+
+def _lasting_failure_reason(trial_dir: Path, *, secret_values: Collection[str] | None = None) -> str:
+    """Return the first reason in a failed attempt's logs that names a credential, model, quota or billing problem.
+
+    Only the provider's own failure counts: the reason of a trajectory of one step (what a failure before the first
+    model turn records), the JSON events of ``_provider_failure``, and every line that is not a JSON object (a CLI
+    error line, a line of Hermes's plain-text log). A JSON object of any other kind, such as a tool result or model
+    text, is skipped, so a tool result that shows ``404 Not Found`` is not a reason, and neither is a message of a
+    trajectory of several steps. A Codex ``error`` event inside a turn that then completed (a reconnect) is
+    skipped, as in the reason a failed attempt reports. A reason is read as ``_text_contains_agent_runtime_failure``
+    reads one, from the first failure marker of a string, and matched against ``_CONFIGURATION_FAILURE_REASON``. A
+    provider failure event whose status field is a number of 401 to 405 (``_LASTING_STATUS_FIELD``) counts as well. A
+    line that is not a JSON object is searched for a marker only when it holds a lasting word at all, and each line
+    is parsed once.
+    """
+    for trajectory_path in (trial_dir / "agent" / "trajectory.json", trial_dir / "trajectory.json"):
+        trajectory = _read_json(trajectory_path)
+        steps = trajectory.get("steps") if isinstance(trajectory, dict) else None
+        if isinstance(steps, list) and len(steps) == 1:
+            reason = _trajectory_agent_runtime_failure_reason(trajectory, secret_values=secret_values)
+            if _CONFIGURATION_FAILURE_REASON.search(reason):
+                return reason
+    for path in _agent_log_paths(trial_dir):
+        text = _mask_exact_values(_read_bounded_text(path), secret_values) or ""
+        lines = [line.strip() for line in text.splitlines()]
+        events = [_read_json_text(line) if line.startswith("{") else None for line in lines]
+        kinds = [str(event.get("type") or "").casefold() if isinstance(event, dict) else "" for event in events]
+        recovered = _recovered_error_indexes(kinds) if path.name == "codex.txt" else set()
+        for index, (line, event) in enumerate(zip(lines, events, strict=True)):
+            if index in recovered:
+                continue
+            if isinstance(event, dict):
+                failure = _provider_failure(event)
+                if failure is None:
+                    continue
+                if status := _LASTING_STATUS_FIELD.search(line):
+                    return " ".join(status.groups())
+            elif _CONFIGURATION_FAILURE_REASON.search(line):
+                failure = line
+            else:
+                continue
+            reason = _reason_from_value(failure)
+            if _CONFIGURATION_FAILURE_REASON.search(reason):
+                return reason
+    return ""
+
+
+def _agent_runtime_failure_reason(trial_dir: Path, *, secret_values: Collection[str] | None = None) -> str:
     """Return why a trial cannot produce a valid score."""
     result = _read_json(trial_dir / "result.json")
     result = result if isinstance(result, dict) else {}
     gym = result.get("nemo_gym") if result.get("execution_backend") == "nemo-gym" else None
     startup_failed = gym.get("trajectory_startup_failed") if isinstance(gym, dict) else None
     exception_details = [
-        _exception_details(result.get("exception_info")),
-        *_step_exception_details(result),
+        _exception_details(result.get("exception_info"), secret_values=secret_values),
+        *_step_exception_details(result, secret_values=secret_values),
     ]
     agent_reason = _agent_log_runtime_failure_reason(
         trial_dir,
         trajectory_startup_failed=startup_failed if isinstance(startup_failed, bool) else None,
+        secret_values=secret_values,
         include_text_logs=any(
             exception_type in _AGENT_RUNTIME_EXCEPTION_TYPES
             or exception_type in _UNCONDITIONAL_AGENT_RUNTIME_EXCEPTION_TYPES
@@ -1119,8 +1228,11 @@ def _failed_judge_sidecar_paths(trial_dir: Path) -> tuple[list[tuple[str, Path, 
     return sorted(candidates, key=lambda item: (item[0], item[1].as_posix())), scan_failure
 
 
-def _failed_judge_diagnostic(trial_dir: Path) -> dict[str, Any] | None:
-    """Project failed judge sidecars into one safe, intrinsically unscoreable record."""
+def _failed_judge_diagnostic(trial_dir: Path, *, secret_values: Collection[str] | None = None) -> dict[str, Any] | None:
+    """Project failed judge sidecars into one safe, intrinsically unscoreable record.
+
+    Any ``secret_values`` are masked in the judge's error text before it is bounded.
+    """
     errors: dict[str, str] = {}
     entry_id = ""
     sidecar_paths, scan_failure = _failed_judge_sidecar_paths(trial_dir)
@@ -1138,7 +1250,7 @@ def _failed_judge_diagnostic(trial_dir: Path) -> dict[str, Any] | None:
         found_failure = True
         if not entry_id:
             entry_id = _safe_diagnostic_text(sidecar.get("entry_id"), max_len=256)
-        safe_errors = _safe_evaluation_errors(sidecar.get("evaluation_errors"))
+        safe_errors = _safe_evaluation_errors(sidecar.get("evaluation_errors"), secret_values=secret_values)
         if isinstance(safe_errors, dict):
             error_items = safe_errors.items()
         elif isinstance(safe_errors, list):
@@ -1192,17 +1304,17 @@ def _unsafe_trial_directory_reason(trial_dir: Path) -> str:
     return "Unsafe Harbor trial directory could not be inspected; trial was not scored"
 
 
-def _trial_failure_reason(trial_dir: Path) -> str:
+def _trial_failure_reason(trial_dir: Path, *, secret_values: Collection[str] | None = None) -> str:
     """Return the failure recorded for any incomplete Harbor trial."""
     if unsafe_reason := _unsafe_trial_directory_reason(trial_dir):
         return unsafe_reason
-    reason = _trial_exception_reason(trial_dir)
-    if reason and (diagnostic := _failed_judge_diagnostic(trial_dir)):
+    reason = _trial_exception_reason(trial_dir, secret_values=secret_values)
+    if reason and (diagnostic := _failed_judge_diagnostic(trial_dir, secret_values=secret_values)):
         return _unscoreable_reward_reason(diagnostic)
     return reason
 
 
-def _extract_trial_failures(job_dir: Path) -> list[dict[str, str]]:
+def _extract_trial_failures(job_dir: Path, *, secret_values: Collection[str] | None = None) -> list[dict[str, str]]:
     failures: list[dict[str, str]] = []
     for ordinal, trial_dir in enumerate(sorted(job_dir.iterdir()), start=1):
         trial_label = _published_trial_label(trial_dir.name, alias_ordinal=ordinal)
@@ -1212,7 +1324,7 @@ def _extract_trial_failures(job_dir: Path) -> list[dict[str, str]]:
             continue
         if kind != "directory":
             continue
-        reason = _trial_failure_reason(trial_dir)
+        reason = _trial_failure_reason(trial_dir, secret_values=secret_values)
         if reason:
             failures.append(
                 {"trial": trial_label, "reason": redact_sensitive_text(reason), "_trial_root_name": trial_dir.name}
@@ -1278,13 +1390,15 @@ def _can_preserve_partial_rewards(job_dir: Path, trial_failures: list[dict[str, 
     return len(failed_trials) >= errors
 
 
-def _extract_agent_runtime_failures(job_dir: Path) -> list[dict[str, str]]:
+def _extract_agent_runtime_failures(
+    job_dir: Path, *, secret_values: Collection[str] | None = None
+) -> list[dict[str, str]]:
     failures: list[dict[str, str]] = []
     for ordinal, trial_dir in enumerate(sorted(job_dir.iterdir()), start=1):
         kind, _reason = _inspect_trial_directory(trial_dir)
         if kind != "directory":
             continue
-        reason = _agent_runtime_failure_reason(trial_dir)
+        reason = _agent_runtime_failure_reason(trial_dir, secret_values=secret_values)
         if reason:
             failures.append(
                 {
@@ -1319,33 +1433,120 @@ def _without_atif_token_id_fields(value: Any) -> Any:
     return value
 
 
-def _redacted_trajectory_data(value: Any) -> dict[str, Any] | None:
+def _with_json_forms(values: Collection[str]) -> set[str]:
+    """Return ``values`` and the forms JSON writes them in, with and without ``\\u`` escapes."""
+    forms = (json.dumps(value, ensure_ascii=ascii_only)[1:-1] for value in values for ascii_only in (True, False))
+    return {*values, *forms}
+
+
+def _exact_artifact_values(values: Iterable[str] | None) -> frozenset[str] | None:
+    """Return the run values that persisted copies mask, with the forms JSON writes them in.
+
+    A value under the floor or a known placeholder reads as ordinary text, so it is left out.
+    """
+    exact = {
+        value
+        for value in values or ()
+        if len(value) >= _MIN_EXACT_ARTIFACT_VALUE_CHARS and value.casefold() not in _PLACEHOLDER_RUN_VALUES
+    }
+    return frozenset(_with_json_forms(exact)) or None
+
+
+@functools.lru_cache(maxsize=2)
+def _exact_matcher(values: frozenset[str]) -> StreamingSecretRedactor:
+    """Build the matcher for a set of run values once; each text scans with its own ``fresh()`` copy."""
+    return StreamingSecretRedactor(values)
+
+
+def _mask_exact_text(text: str, values: Collection[str]) -> str:
+    """Replace every exact ``values`` entry in ``text``, merging overlapping matches into one marker."""
+    if not any(value in text for value in values):
+        return text
+    return _exact_matcher(frozenset(values)).fresh().feed(text, final=True)
+
+
+def _mask_exact_keys(entries: dict[Any, Any], values: Collection[str]) -> dict[Any, Any]:
+    """Return ``entries`` with the exact ``values`` masked in each string key, keeping every entry.
+
+    A key that holds no value keeps its name. Entries whose masked keys would be the same as another key
+    (two different values, or a key that already reads as the marker) are told apart in order of appearance
+    by a ``#2``, ``#3`` and so on after the masked key, so that masking drops no entry.
+    """
+    masked = {key: _mask_exact_text(key, values) if isinstance(key, str) else key for key in entries}
+    taken = {key for key, new_key in masked.items() if new_key == key}
+    result: dict[Any, Any] = {}
+    for key, item in entries.items():
+        new_key = masked[key]
+        if new_key != key:
+            candidate, ordinal = new_key, 1
+            while candidate in taken:
+                ordinal += 1
+                candidate = f"{new_key}#{ordinal}"
+            taken.add(candidate)
+            new_key = candidate
+        result[new_key] = item
+    return result
+
+
+def _mask_exact_values(data: Any, values: Collection[str] | None, *, keys: bool = False) -> Any:
+    """Return ``data`` with the exact ``values`` masked in every string value it holds.
+
+    Dict keys are left as written unless ``keys`` is set: then each string key is masked too, at any depth.
+    """
+    if not values:
+        return data
+    if isinstance(data, str):
+        return _mask_exact_text(data, values)
+    if isinstance(data, dict):
+        masked = {key: _mask_exact_values(item, values, keys=keys) for key, item in data.items()}
+        return _mask_exact_keys(masked, values) if keys else masked
+    if isinstance(data, list | tuple):
+        return type(data)(_mask_exact_values(item, values, keys=keys) for item in data)
+    return data
+
+
+def _mask_reward_text(reward: Any, values: Collection[str] | None) -> Any:
+    """Mask the judge's text in a reward read from a trial, before any bound shortens it; ids stay as written."""
+    if not values or not isinstance(reward, dict):
+        return reward
+    try:
+        return {
+            key: _mask_exact_values(item, values) if key in _REWARD_TEXT_KEYS else item for key, item in reward.items()
+        }
+    except RecursionError:  # too deeply nested to read safely: keep only the shallow ids, as the structure check does
+        return _structural_limit_reward(reward)
+
+
+def _redacted_trajectory_data(value: Any, *, secret_values: set[str] | None = None) -> dict[str, Any] | None:
     """Redact one ATIF document without changing schema field types."""
     try:
-        validated = _validated_trajectory_dict(value)
+        validated = _validated_trajectory_dict(value, secret_values=secret_values)
         without_token_ids = _without_atif_token_id_fields(validated)
         return _validated_trajectory_dict(redact_sensitive_data(without_token_ids))
     except (_TrajectoryMergeError, RecursionError, MemoryError):
         return None
 
 
-def _redacted_artifact_text(src: Path, text: str) -> str | None:
+def _redacted_artifact_text(src: Path, text: str, secret_values: Collection[str] | None = None) -> str | None:
     if src.suffix.lower() == ".json":
         try:
+            # A JSON copy is masked after it is parsed, so a value matches whatever escapes the file wrote it with
+            # and cannot split a number. An object key that holds a value is masked as well; a trajectory drops
+            # such an entry instead.
             data = json.loads(text)
             if src.name.startswith("trajectory"):
-                safe_data = _redacted_trajectory_data(data)
+                safe_data = _redacted_trajectory_data(data, secret_values=secret_values)
                 if safe_data is None:
                     return None
             else:
-                safe_data = redact_sensitive_data(data)
+                safe_data = redact_sensitive_data(_mask_exact_values(data, secret_values, keys=True))
             # Compact encoding avoids indentation-driven amplification for
             # deeply nested but otherwise valid diagnostic JSON.
             return json.dumps(safe_data, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
         except (json.JSONDecodeError, ValueError, RecursionError, MemoryError):
             return None
     try:
-        return redact_sensitive_text(text)
+        return redact_sensitive_text(_mask_exact_values(text, secret_values))
     except (RecursionError, MemoryError):
         return None
 
@@ -1367,7 +1568,7 @@ def _write_redacted_text_copy(
     source_root: Path | None = None,
     secret_values: set[str] | None = None,
 ) -> tuple[bool, dict[str, Any] | None]:
-    """Copy a Harbor text artifact while masking common credential shapes."""
+    """Copy a Harbor text artifact while masking common credential shapes and any exact ``secret_values``."""
     max_bytes = _diagnostic_artifact_max_bytes()
     try:
         path_metadata = src.lstat()
@@ -1413,11 +1614,7 @@ def _write_redacted_text_copy(
     except UnicodeDecodeError as e:
         logger.debug("Failed to read Harbor artifact %s: %s", src, e)
         return False, {"name": src.name, "reason": "read_failed", "size_bytes": size_bytes}
-    if secret_values:
-        from skillevaluator.tier3.harbor.stream_redaction import StreamingSecretRedactor
-
-        text = StreamingSecretRedactor(secret_values).feed(text, final=True)
-    redacted = _redacted_artifact_text(src, text)
+    redacted = _redacted_artifact_text(src, text, secret_values)
     if redacted is None:
         return False, {"name": src.name, "reason": "invalid_json", "size_bytes": size_bytes}
     payload = redacted.encode("utf-8")
@@ -1442,6 +1639,7 @@ def _copy_trial_artifacts(
     trial_out: Path,
     *,
     include_root_trajectory: bool = True,
+    secret_values: set[str] | None = None,
 ) -> list[str]:
     copied: list[str] = []
     manifest: dict[str, Any] = {"copied": [], "skipped": []}
@@ -1454,7 +1652,9 @@ def _copy_trial_artifacts(
             return None
         except OSError:
             pass  # present but not statable: the copy below records stat_failed
-        ok, record = _write_redacted_text_copy(src, trial_out / artifact_name, source_root=trial_dir)
+        ok, record = _write_redacted_text_copy(
+            src, trial_out / artifact_name, source_root=trial_dir, secret_values=secret_values
+        )
         if ok:
             copied.append(artifact_name)
             manifest["copied"].append(record)
@@ -1492,7 +1692,7 @@ def _copy_trial_artifacts(
     return copied
 
 
-def _copy_step_artifacts(trial_dir: Path, trial_out: Path) -> list[str]:
+def _copy_step_artifacts(trial_dir: Path, trial_out: Path, *, secret_values: set[str] | None = None) -> list[str]:
     """Publish each named step's redacted trajectory and verifier output under ``steps/<name>/``.
 
     A partial episode keeps the steps that ran even when its merged trajectory is incomplete.
@@ -1513,7 +1713,9 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path) -> list[str]:
                 trajectory, _reference_key = _materialize_trajectory_file(trajectory_path.parent, trajectory_path.name)
             except (OSError, SecurePathError, _TrajectoryMergeError, RecursionError):
                 trajectory = None
-        safe_trajectory = _redacted_trajectory_data(trajectory) if trajectory is not None else None
+        safe_trajectory = (
+            _redacted_trajectory_data(trajectory, secret_values=secret_values) if trajectory is not None else None
+        )
         if safe_trajectory is not None:
             step_out.mkdir(parents=True, exist_ok=True)
             (step_out / "trajectory.json").write_text(
@@ -1524,7 +1726,9 @@ def _copy_step_artifacts(trial_dir: Path, trial_out: Path) -> list[str]:
         for artifact_name in STEP_VERIFIER_ARTIFACTS:
             src = trial_dir / "steps" / name / "verifier" / artifact_name
             if src.exists() or src.is_symlink():
-                ok, _record = _write_redacted_text_copy(src, step_out / artifact_name, source_root=trial_dir)
+                ok, _record = _write_redacted_text_copy(
+                    src, step_out / artifact_name, source_root=trial_dir, secret_values=secret_values
+                )
                 if ok:
                     copied.append(f"steps/{name}/{artifact_name}")
     return copied
@@ -1548,7 +1752,7 @@ def _record_skipped_trajectory(trial_out: Path, reason: str) -> None:
     _write_artifact_manifest(trial_out, manifest)
 
 
-def _trial_error_summary(trial_dir: Path) -> dict[str, Any]:
+def _trial_error_summary(trial_dir: Path, *, secret_values: Collection[str] | None = None) -> dict[str, Any]:
     result_file = trial_dir / "result.json"
     summary: dict[str, Any] = {}
     result = _read_json(result_file)
@@ -1569,7 +1773,7 @@ def _trial_error_summary(trial_dir: Path) -> dict[str, Any]:
         if isinstance(exception_info, dict) and exception_info:
             error = {
                 "type": exception_info.get("exception_type"),
-                "message": _safe_text(exception_info.get("exception_message")),
+                "message": _safe_text(exception_info.get("exception_message"), secret_values=secret_values),
                 "occurred_at": exception_info.get("occurred_at"),
             }
             summary["error"] = {k: v for k, v in error.items() if v not in (None, "")}
@@ -1582,16 +1786,21 @@ def _trial_error_summary(trial_dir: Path) -> dict[str, Any]:
             if lines:
                 summary["error"] = {
                     "type": "HarborTrialError",
-                    "message": _safe_text(lines[-1]),
+                    "message": _safe_text(lines[-1], secret_values=secret_values),
                 }
 
     return summary
 
 
-def _write_bounded_failure_artifact(path: Path, failure: dict[str, Any]) -> None:
-    """Write a redacted failure record inside the generated JSON envelope."""
+def _write_bounded_failure_artifact(
+    path: Path, failure: dict[str, Any], *, secret_values: Collection[str] | None = None
+) -> None:
+    """Write a failure record inside the generated JSON envelope, with any ``secret_values`` masked before its bounds."""
     try:
-        safe_failure = redact_sensitive_data(failure, max_str_len=REWARD_METADATA_TEXT_MAX_CHARS)
+        # The whole record is masked inside this try: a field copied from result.json can be nested too deeply to walk.
+        safe_failure = redact_sensitive_data(
+            _mask_exact_values(failure, secret_values), max_str_len=REWARD_METADATA_TEXT_MAX_CHARS
+        )
         _validate_generated_json_value(
             safe_failure,
             max_depth=REWARD_JSON_MAX_DEPTH,
@@ -1611,7 +1820,10 @@ def _write_bounded_failure_artifact(path: Path, failure: dict[str, Any]) -> None
                 for item in (failure.get("artifacts") if isinstance(failure.get("artifacts"), list) else [])[:64]
             ],
             "error": {
-                "type": _safe_diagnostic_text(error.get("type", "HarborTrialError"), max_len=128),
+                # The type is copied as recorded; the message was masked when the record was built.
+                "type": _safe_diagnostic_text(
+                    error.get("type", "HarborTrialError"), max_len=128, secret_values=secret_values
+                ),
                 "message": _safe_diagnostic_text(
                     error.get("message", "Failure metadata exceeded safe artifact limits"),
                     max_len=512,
@@ -1684,6 +1896,7 @@ def _save_unscored_trials(
     case_id_by_task_selector: dict[str, str] | None = None,
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
+    secret_values: set[str] | None = None,
 ) -> None:
     """Persist each Harbor trial without a scored reward with a ``failure.json`` record.
 
@@ -1727,11 +1940,13 @@ def _save_unscored_trials(
 
         trial_out = trials_dir / persisted_names.get(trial_src.name, "unknown")
         trial_out.mkdir(parents=True, exist_ok=True)
-        copied = _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False)
-        copied.extend(_copy_step_artifacts(trial_src, trial_out))
+        copied = _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False, secret_values=secret_values)
+        copied.extend(_copy_step_artifacts(trial_src, trial_out, secret_values=secret_values))
         materialized_trajectory, trajectory_reason = _materialized_trial_trajectory(trial_src, None)
         safe_trajectory = (
-            _redacted_trajectory_data(materialized_trajectory) if materialized_trajectory is not None else None
+            _redacted_trajectory_data(materialized_trajectory, secret_values=secret_values)
+            if materialized_trajectory is not None
+            else None
         )
         if safe_trajectory is not None:
             (trial_out / "trajectory.json").write_text(
@@ -1749,7 +1964,7 @@ def _save_unscored_trials(
                 trajectory_reason = "trajectory_redaction_or_validation_failed"
             _record_skipped_trajectory(trial_out, trajectory_reason or "trajectory_unavailable")
             copied.append("artifact_manifest.json")
-        judge_diagnostic = _failed_judge_diagnostic(trial_src)
+        judge_diagnostic = _failed_judge_diagnostic(trial_src, secret_values=secret_values)
         if judge_diagnostic is not None:
             judge_diagnostic.update({"agent": agent, "variant": variant})
             if agent_model:
@@ -1776,7 +1991,7 @@ def _save_unscored_trials(
             failure["evaluation_status"] = "failed"
             if "evaluation_errors" in judge_diagnostic:
                 failure["evaluation_errors"] = judge_diagnostic["evaluation_errors"]
-        error_summary = _trial_error_summary(trial_src)
+        error_summary = _trial_error_summary(trial_src, secret_values=secret_values)
         if agent_model:
             error_summary.pop("model", None)
         failure.update(error_summary)
@@ -1789,7 +2004,7 @@ def _save_unscored_trials(
             failure["entry_id"] = case_id
         failure_file = trial_out / "failure.json"
         try:
-            _write_bounded_failure_artifact(failure_file, failure)
+            _write_bounded_failure_artifact(failure_file, failure, secret_values=secret_values)
         except (OSError, TypeError, ValueError) as e:
             logger.debug("Failed to write Harbor failure artifact %s: %s", failure_file, e)
 
@@ -2223,17 +2438,9 @@ def _validated_trajectory_dict(data: Any, *, secret_values: set[str] | None = No
 
         trajectory = Trajectory.model_validate(candidate)
         if secret_values:
-            from skillevaluator.tier3.harbor.stream_redaction import collision_safe_redaction_marker
-
-            secrets = sorted(secret_values - {""}, key=len, reverse=True)
-            marker = collision_safe_redaction_marker(secrets)
-
-            def mask(text: str) -> str:
-                for secret in secrets:
-                    text = text.replace(secret, marker)
-                return text
-
-            trajectory = Trajectory.model_validate(_mask_atif_fields(trajectory, mask))
+            trajectory = Trajectory.model_validate(
+                _mask_atif_fields(trajectory, lambda text: _mask_exact_text(text, secret_values))
+            )
         validated = trajectory.to_json_dict()
         _validate_generated_json_value(
             validated,
@@ -3256,9 +3463,11 @@ def _sum_trajectory_metric_segments(
     return total + segment_value
 
 
-def _merge_reward_sidecars(data: dict[str, Any], verifier_dir: Path) -> None:
-    """Merge SkillEvaluator-rich sidecars back into Harbor's numeric-only reward payload."""
-    skill_evaluator_reward = _read_json(verifier_dir / "skill_evaluator_reward.json")
+def _merge_reward_sidecars(
+    data: dict[str, Any], verifier_dir: Path, secret_values: Collection[str] | None = None
+) -> None:
+    """Merge SkillEvaluator-rich sidecars back into Harbor's numeric-only reward payload, masking ``secret_values``."""
+    skill_evaluator_reward = _mask_reward_text(_read_json(verifier_dir / "skill_evaluator_reward.json"), secret_values)
     if isinstance(skill_evaluator_reward, dict):
         sidecar_failed = str(skill_evaluator_reward.get("evaluation_status") or "").casefold() in {
             "error",
@@ -3267,7 +3476,9 @@ def _merge_reward_sidecars(data: dict[str, Any], verifier_dir: Path) -> None:
         if sidecar_failed:
             data["evaluation_status"] = "failed"
             if "evaluation_errors" in skill_evaluator_reward:
-                data["evaluation_errors"] = _safe_evaluation_errors(skill_evaluator_reward["evaluation_errors"])
+                data["evaluation_errors"] = _safe_evaluation_errors(
+                    skill_evaluator_reward["evaluation_errors"], secret_values=secret_values
+                )
             else:
                 data.pop("evaluation_errors", None)
         for key, value in skill_evaluator_reward.items():
@@ -3320,14 +3531,16 @@ def _merge_reward_sidecars(data: dict[str, Any], verifier_dir: Path) -> None:
             data.setdefault(key, value)
 
 
-def _merge_trial_evaluation_failures(data: dict[str, Any], trial_dir: Path) -> None:
+def _merge_trial_evaluation_failures(
+    data: dict[str, Any], trial_dir: Path, secret_values: Collection[str] | None = None
+) -> None:
     """Preserve judge-failure diagnostics when Harbor supplies an aggregate reward."""
     # Pure custom-only verifiers do not run the standard Tier-3 LLM judge and
     # must not inherit its sidecar scan limits merely because step directories
     # exist. Default and default-plus-custom rewards carry canonical metrics.
     if not _standard_reward_metrics(data):
         return
-    diagnostic = _failed_judge_diagnostic(trial_dir)
+    diagnostic = _failed_judge_diagnostic(trial_dir, secret_values=secret_values)
     if diagnostic is None:
         return
 
@@ -3809,8 +4022,9 @@ def _extract_rewards(
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
     selected_trial_roots: Sequence[Path] | None = None,
+    secret_values: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract reward.json from all trials in a job directory."""
+    """Extract reward.json from all trials in a job directory, masking ``secret_values`` in the judge text."""
     rewards: list[dict[str, Any]] = []
     scored_trial_roots: set[Path] = set()
     authoritative_trial_roots: set[Path] = set()
@@ -3888,7 +4102,7 @@ def _extract_rewards(
             continue
         _merge_constituent_judge_models(data, result, trial_dir)
         _merge_constituent_default_reward_failure(data, result, trial_dir)
-        _merge_trial_evaluation_failures(data, trial_dir)
+        _merge_trial_evaluation_failures(data, trial_dir, secret_values)
         trial_name = str(result.get("trial_name") or trial_dir.name)
         data["_trial_name"] = trial_name
         data["_trial_root_name"] = trial_dir.name
@@ -3909,12 +4123,12 @@ def _extract_rewards(
                     continue
                 if trial_dir in authoritative_trial_roots:
                     continue
-                data = _read_json(reward_file)
+                data = _mask_reward_text(_read_json(reward_file), secret_values)
                 if not isinstance(data, dict):
                     logger.warning("Ignoring invalid or oversized Harbor reward: %s", reward_file)
                     continue
-                _merge_reward_sidecars(data, reward_file.parent)
-                _merge_trial_evaluation_failures(data, trial_dir)
+                _merge_reward_sidecars(data, reward_file.parent, secret_values)
+                _merge_trial_evaluation_failures(data, trial_dir, secret_values)
                 if _trial_failure_reason(trial_dir) or _is_agent_runtime_failure_trial(trial_dir):
                     logger.debug(
                         "Skipping reward for failed Harbor trial: %s",
@@ -3974,7 +4188,7 @@ def _extract_rewards(
         if embedded_rows:
             for step_name, data in embedded_rows:
                 _merge_constituent_default_reward_failure(data, result, trial_dir)
-                _merge_trial_evaluation_failures(data, trial_dir)
+                _merge_trial_evaluation_failures(data, trial_dir, secret_values)
                 trial_name = str(result.get("trial_name") or trial_dir.name)
                 data["_trial_name"] = trial_name
                 data["_trial_root_name"] = trial_dir.name
@@ -3990,7 +4204,7 @@ def _extract_rewards(
         if not data:
             continue
         _merge_constituent_default_reward_failure(data, result, trial_dir)
-        _merge_trial_evaluation_failures(data, trial_dir)
+        _merge_trial_evaluation_failures(data, trial_dir, secret_values)
         trial_name = str(result.get("trial_name") or trial_dir.name)
         data["_trial_name"] = trial_name
         data["_trial_root_name"] = trial_dir.name
@@ -5412,6 +5626,7 @@ def _pass_summary(
             attempts_used += len(attempts)
         case_recovered = recovered_by_case.get(entry_id, [])
         recovered_count = len(case_recovered)
+        recovered_transient = sum(item.get("exception_type") in _TRANSIENT_RECOVERY_TYPES for item in case_recovered)
         expected_attempt_count = (
             expected_attempts_by_case.get(entry_id, n_attempts) if expected_attempts_by_case is not None else n_attempts
         )
@@ -5445,6 +5660,7 @@ def _pass_summary(
                 "first_pass_attempt": first_pass_attempt,
                 "attempts_used": len(attempts),
                 "attempts_recovered": recovered_count,
+                **({"attempts_recovered_transient": recovered_transient} if recovered_transient else {}),
                 "attempts_skipped": skipped,
                 "attempts_missing": missing,
                 "best_score": round(best_score, 4) if best_score is not None else None,
@@ -6728,6 +6944,7 @@ def _save_trials(
     case_id_by_task_selector: dict[str, str] | None = None,
     arm_suffix: str = "",
     task_entry_id_map: Mapping[str, str] | None = None,
+    secret_values: set[str] | None = None,
 ) -> None:
     """Save per-trial reward.json and trajectory.json into the results directory."""
     agent = _bounded_reward_metadata_text(agent) or "unknown"
@@ -6750,7 +6967,9 @@ def _save_trials(
                 trial_src,
                 reward.get("_step_name"),
             )
-        safe_materialized_traj = _redacted_trajectory_data(materialized_traj) if materialized_traj else None
+        safe_materialized_traj = (
+            _redacted_trajectory_data(materialized_traj, secret_values=secret_values) if materialized_traj else None
+        )
         if materialized_traj is not None and safe_materialized_traj is None:
             trajectory_reason = "trajectory_redaction_or_validation_failed"
         if safe_materialized_traj is None:
@@ -6796,8 +7015,11 @@ def _save_trials(
             clean_reward["model"] = agent_model
         if agent_model_source:
             clean_reward["model_source"] = agent_model_source
+        clean_reward = _mask_exact_values(clean_reward, secret_values)  # before any text below is bounded
         if "evaluation_errors" in clean_reward:
-            clean_reward["evaluation_errors"] = _safe_evaluation_errors(clean_reward["evaluation_errors"])
+            clean_reward["evaluation_errors"] = _safe_evaluation_errors(
+                clean_reward["evaluation_errors"], secret_values=secret_values
+            )
         clean_reward = _sanitize_reward_metric_surfaces(clean_reward)
         diagnostic_reward = (
             str(clean_reward.get("evaluation_status") or "").casefold() in {"error", "failed"}
@@ -6828,9 +7050,9 @@ def _save_trials(
         )
 
         if trial_src:
-            _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False)
+            _copy_trial_artifacts(trial_src, trial_out, include_root_trajectory=False, secret_values=secret_values)
             if not reward.get("_step_name"):
-                _copy_step_artifacts(trial_src, trial_out)
+                _copy_step_artifacts(trial_src, trial_out, secret_values=secret_values)
         if safe_materialized_traj:
             (trial_out / "trajectory.json").write_text(
                 json.dumps(
@@ -6856,6 +7078,7 @@ def _save_trials(
         case_id_by_task_selector=case_id_by_task_selector,
         arm_suffix=arm_suffix,
         task_entry_id_map=task_entry_id_map,
+        secret_values=secret_values,
     )
 
 
@@ -6900,12 +7123,32 @@ def _summarize_trajectory(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _timeout_recovered_by(failed: dict[str, Any], successful: dict[str, Any]) -> bool:
-    """Recognize only Harbor's agent-phase deadline followed by a fresh completion.
+def _bridge_budget_used_up(trial_dir: Path) -> bool:
+    """Whether the trial's NVIDIA Build bridge ran out of its request budget; a log that cannot be read counts."""
+    log = trial_dir / "agent" / "nvidia-build-bridge.log"
+    text = _read_bounded_text(log)
+    return "error=request_budget_exhausted" in text if text is not None else os.path.lexists(log)
 
-    This is evidence classification, not command replay. Setup, transport, verifier,
-    multi-step, missing, and ambiguous failures remain errors. The original result
-    is never rewritten, and an unscored timeout never contributes a zero reward.
+
+def _recovery_kind(
+    failed: dict[str, Any], successful: dict[str, Any], failed_trial: Path, *, passed: bool
+) -> str | None:
+    """Return the exception type of a failed attempt that a fresh completion recovers, else None.
+
+    Recognizes Harbor's agent-phase deadline and the transient provider and transport
+    errors of ``_TRANSIENT_RECOVERY_TYPES``, each raised while the agent
+    ran. This is evidence classification, not command replay. Setup, verifier,
+    multi-step, exit-code, authentication, missing, and ambiguous failures remain
+    errors. The original result is never rewritten, and an unscored failure never
+    contributes a zero reward. Harbor types a transient failure by matching text, so it
+    is recovered only when the later attempt ``passed`` (the lost attempt then cannot
+    change pass@k), when the failed attempt recorded a verifier result with a ``security``
+    reward of 1.0, and when its bridge log does not show that it used up the evaluator's
+    request cap. Any ``security`` below 1.0 is a finding, the verifier's default of 0 for
+    a trial it found no trajectory for included. A missing ``security`` reward is a
+    finding too, and so is a missing verifier result: the verifier leaves out ``security``
+    when it stops on an invalid environment, after it has seen what the agent did, and a
+    trial it could not finish may hold what the agent did.
     """
     try:
         from harbor.models.trial.result import TrialResult
@@ -6913,14 +7156,27 @@ def _timeout_recovered_by(failed: dict[str, Any], successful: dict[str, Any]) ->
         before = TrialResult.model_validate(failed)
         after = TrialResult.model_validate(successful)
     except (ImportError, ValueError, TypeError):
-        return False
+        return None
     error = before.exception_info
+    kind = error.exception_type if error else ""
     if (
         error is None
-        or error.exception_type != "AgentTimeoutError"
-        or not re.fullmatch(r"Agent execution timed out after [0-9.]+ seconds", error.exception_message)
+        or not (
+            re.fullmatch(r"Agent execution timed out after [0-9.]+ seconds", error.exception_message)
+            if kind == "AgentTimeoutError"
+            else kind in _TRANSIENT_RECOVERY_TYPES
+        )
         or "_run_agent_phase" not in error.exception_traceback
-        or "AgentTimeoutError" not in error.exception_traceback
+        or kind not in error.exception_traceback
+        or (
+            kind in _TRANSIENT_RECOVERY_TYPES
+            and (
+                not passed
+                or before.verifier_result is None
+                or (before.verifier_result.rewards or {}).get("security", 0.0) < 1.0
+                or _bridge_budget_used_up(failed_trial)
+            )
+        )
         or before.step_results
         or after.step_results
         or after.exception_info is not None
@@ -6938,13 +7194,13 @@ def _timeout_recovered_by(failed: dict[str, Any], successful: dict[str, Any]) ->
         or after.agent_execution.finished_at is None
         or after.finished_at is None
     ):
-        return False
+        return None
     # Job/physical-trial identity changes on a fresh attempt; execution inputs must not.
     excluded = {"trial_name", "trials_dir", "job_id"}
     if before.config.model_dump(exclude=excluded) != after.config.model_dump(exclude=excluded):
-        return False
+        return None
     try:
-        return (
+        ordered = (
             before.started_at
             <= before.agent_execution.started_at
             <= before.agent_execution.finished_at
@@ -6956,7 +7212,8 @@ def _timeout_recovered_by(failed: dict[str, Any], successful: dict[str, Any]) ->
             <= after.finished_at
         )
     except TypeError:  # Mixed timezone/invalid timestamps cannot prove ordering.
-        return False
+        return None
+    return kind if ordered else None
 
 
 def _trial_derived_job_stats(stats: Any) -> dict[str, Any]:
@@ -6993,7 +7250,7 @@ def _trial_derived_job_stats(stats: Any) -> dict[str, Any]:
 def _split_recovered_failures(
     failures: list[dict[str, str]], recovered: list[dict[str, Any]]
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """Separate active trial failures from timeouts a later attempt recovered."""
+    """Separate active trial failures from failures a later attempt recovered."""
     recovered_trials = {item["trial"] for item in recovered}
     active = [item for item in failures if item["trial"] not in recovered_trials]
     return active, [item for item in failures if item["trial"] in recovered_trials]
@@ -7025,8 +7282,15 @@ def _job_stats_match_trials(job_dir: Path) -> bool:
         return False
 
 
-def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path) -> bool:
-    """Check one failed single-trial launch against its successful fresh attempt."""
+def harbor_timeout_job_recovered(
+    failed_job: Path, completed_job: Path, *, passed: bool, allow_transient: bool = True
+) -> bool:
+    """Check one failed single-trial launch against its successful fresh attempt.
+
+    ``passed`` says it passed. ``allow_transient`` is False where a transient failure is not recovered
+    (a run without ``--stop-on-pass``); an agent timeout is recovered either way. A transient failure whose
+    agent log names a lasting cause is not recovered here either, as in ``_recovered_timeout_attempts``.
+    """
     failures = _extract_trial_failures(failed_job)
     if (
         len(failures) != 1
@@ -7043,13 +7307,28 @@ def harbor_timeout_job_recovered(failed_job: Path, completed_job: Path) -> bool:
         return False
     failed = _read_json(failed_trials[0] / "result.json")
     successful = _read_json(successful_trials[0] / "result.json")
-    return isinstance(failed, dict) and isinstance(successful, dict) and _timeout_recovered_by(failed, successful)
+    if not isinstance(failed, dict) or not isinstance(successful, dict):
+        return False
+    kind = _recovery_kind(failed, successful, failed_trials[0], passed=passed)
+    return kind == "AgentTimeoutError" or (
+        kind is not None and allow_transient and not _lasting_failure_reason(failed_trials[0])
+    )
 
 
 def _recovered_timeout_attempts(
-    job_dir: Path, rewards: list[dict[str, Any]], *, n_attempts: int
+    job_dir: Path,
+    rewards: list[dict[str, Any]],
+    *,
+    n_attempts: int,
+    pass_threshold: float,
+    runtime_failures: list[dict[str, str]] | None = None,
+    secret_values: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Bind retained failures to later scoreable trials of the same task and agent."""
+    """Bind retained timeouts and transient provider failures to later scoreable trials of the same task and agent.
+
+    A transient failure whose agent log names a lasting cause (``_lasting_failure_reason``) is not recovered. That
+    cause replaces the trial's reason in ``runtime_failures``, so the failure the arm reports names it.
+    """
     completed = []
     for reward in _logical_attempt_rewards(rewards):
         root = str(reward.get("_trial_root_name") or "")
@@ -7060,7 +7339,8 @@ def _recovered_timeout_attempts(
             continue
         payload = _read_json(directory / "result.json")
         if isinstance(payload, dict):
-            completed.append((reward, payload))
+            passed = attempt_verdict(_overall_score(reward), pass_threshold, reward=reward).passed
+            completed.append((reward, payload, passed))
     recovered = []
     for directory in sorted(job_dir.iterdir()):
         if _inspect_trial_directory(directory)[0] != "directory":
@@ -7068,18 +7348,26 @@ def _recovered_timeout_attempts(
         failed = _read_json(directory / "result.json")
         if not isinstance(failed, dict):
             continue
-        for reward, successful in completed:
+        for reward, successful, passed in completed:
             selector = str(reward.get("_trusted_task_selector") or _entry_id(reward))
             ordinal = _structural_attempt_ordinal(directory.name, selector)
             later = _attempt_ordinal(reward)
             if ordinal is None or later is None or not 0 < ordinal < later <= n_attempts:
                 continue
-            if _timeout_recovered_by(failed, successful):
+            if kind := _recovery_kind(failed, successful, directory, passed=passed):
+                if kind in _TRANSIENT_RECOVERY_TYPES and (
+                    lasting := _lasting_failure_reason(directory, secret_values=secret_values)
+                ):
+                    for failure in runtime_failures or []:
+                        if failure["trial"] == _published_trial_label(directory.name):
+                            failure["reason"] = redact_sensitive_text(lasting)
+                    break
                 recovered.append(
                     {
                         "trial": _published_trial_label(directory.name),
                         "case_id": _entry_id(reward),
                         "attempt": ordinal,
+                        "exception_type": kind,
                         "recovered_by": _published_trial_label(reward["_trial_root_name"]),
                         "recovered_by_attempt": later,
                     }
@@ -7089,7 +7377,7 @@ def _recovered_timeout_attempts(
 
 
 def _recovered_job_failure(job_dir: Path, failures: list[dict[str, str]], recovered: list[dict[str, Any]]) -> bool:
-    """Only dismiss aggregate error counts fully explained by retained timeouts."""
+    """Only dismiss aggregate error counts fully explained by recovered attempts."""
     if not recovered or not _can_preserve_partial_rewards(job_dir, failures) or not _job_stats_match_trials(job_dir):
         return False
     payload = _read_json(job_dir / "result.json")
@@ -7151,11 +7439,18 @@ def _condition_execution_summary(
         }
 
     recovered_attempts = recovered_attempts or []
-    recovered_names = {item["trial"] for item in recovered_attempts}
+    recovered_names = {item["trial"]: item.get("exception_type", "AgentTimeoutError") for item in recovered_attempts}
+    # A recovered timeout dismisses only its own reason, so a provider error in its agent log still
+    # fails. A transient failure is that provider error, which agents log as "API Error: 429", so
+    # every reason of a recovered transient trial is dismissed with it.
     runtime_failures = [
         item
         for item in (runtime_failures or [])
-        if item["trial"] not in recovered_names or not item.get("reason", "").startswith("AgentTimeoutError:")
+        if item["trial"] not in recovered_names
+        or not (
+            recovered_names[item["trial"]] in _TRANSIENT_RECOVERY_TYPES
+            or item.get("reason", "").startswith("AgentTimeoutError:")
+        )
     ]
     reward_failures = [item for item in (reward_failures or []) if item["trial"] not in recovered_names]
     judge_failure_trials = {
@@ -7332,6 +7627,7 @@ def _condition_execution_summary(
     scored_attempts = len(roots)
     physical_expected_attempts = expected_attempts
     expected_attempts -= len(recovered_attempts)
+    transient_recovered = sum(kind in _TRANSIENT_RECOVERY_TYPES for kind in recovered_names.values())
     if scored_attempts != expected_attempts:
         errors.append(f"Scored attempt coverage is {scored_attempts}/{expected_attempts}")
     all_errors = list(
@@ -7356,6 +7652,7 @@ def _condition_execution_summary(
                 "physical_expected_attempts": physical_expected_attempts,
                 "recovered_attempts": recovered_attempts[:PUBLISHED_FAILURE_DETAILS_MAX],
                 "recovered_attempts_total": len(recovered_attempts),
+                **({"recovered_transient_total": transient_recovered} if transient_recovered else {}),
             }
             if recovered_attempts
             else {}
@@ -7674,6 +7971,7 @@ def _baseline_timeout_failures(
     case_id_by_task_selector: dict[str, str] | None,
     arm_suffix: str,
     task_entry_id_map: Mapping[str, str] | None,
+    secret_values: Collection[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Gather the typed failures of a short baseline arm and check T2 to T7.
 
@@ -7703,16 +8001,16 @@ def _baseline_timeout_failures(
         label = _published_trial_label(trial_dir.name, alias_ordinal=ordinal)
         harbor_result = _read_json(trial_dir / "result.json")
         harbor_result = harbor_result if isinstance(harbor_result, dict) else {}
-        root_type, root_reason = _exception_details(harbor_result.get("exception_info"))
+        root_type, root_reason = _exception_details(harbor_result.get("exception_info"), secret_values=secret_values)
         if trial_dir.name in scored_roots:
             if root_type:
                 return [], "timed_out_trial_scored"
             continue
         if label in recovered_labels:
-            # A recovered attempt is an agent timeout a later attempt scored;
-            # it is counted only toward Harbor's errored total below.
+            # A recovered agent timeout counts only toward Harbor's errored total below;
+            # a recovered provider failure is not a timeout, so the option does not cover it.
             if root_type != baseline_timeouts.TOLERATED_EXCEPTION_TYPE:
-                return [], "unaccounted_trial"
+                return [], "reason_not_tolerated"
             recovered_timeouts += 1
             continue
         if not harbor_result:
@@ -7832,6 +8130,7 @@ def collect_harbor_results(
     grading_mode: str | None = None,
     tolerate_baseline_timeouts: bool = False,
     budget_not_run: list[dict[str, Any]] | None = None,
+    secret_values: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Collect results from Harbor jobs into evals/results/<agent>/ structure.
 
@@ -7847,6 +8146,8 @@ def collect_harbor_results(
     needs both arms run in this collection (no reused baseline) and dimension
     grading, and ``launch_errors`` must be the runner's launch errors so the
     run-level rule can account for them.
+    ``secret_values`` are the run's exact credential values. The persisted trial copies mask each value of at
+    least eight characters, in addition to common key shapes.
     """
     if skip_baseline and skip_with_skill:
         raise ValueError("skip_baseline and skip_with_skill are mutually exclusive (no arm would run)")
@@ -7860,6 +8161,8 @@ def collect_harbor_results(
         expected_case_ids,
     )
     budget_not_run = budget_not_run or []
+    exact_values = _exact_artifact_values(secret_values)
+    launch_errors = _mask_exact_values(launch_errors, exact_values)  # masked before each is bounded
 
     def budget_expectations(
         agent: str,
@@ -8016,10 +8319,11 @@ def collect_harbor_results(
             with_job_ok, with_job_failure = validate_harbor_job_result(
                 with_job_dir / "result.json",
                 expected_trials=with_expected_trials,
+                secret_values=exact_values,
             )
             with_job_failure = _published_job_failure(with_job_failure)
-            with_runtime_failures = _extract_agent_runtime_failures(with_job_dir)
-            with_trial_failures = _extract_trial_failures(with_job_dir)
+            with_runtime_failures = _extract_agent_runtime_failures(with_job_dir, secret_values=exact_values)
+            with_trial_failures = _extract_trial_failures(with_job_dir, secret_values=exact_values)
             preserve_partial = _can_preserve_partial_rewards(with_job_dir, with_trial_failures)
             # Runner-owned selector maps are authoritative; staged task files only
             # resolve identities for direct callers that do not supply one.
@@ -8034,6 +8338,7 @@ def collect_harbor_results(
                     case_id_by_task_selector,
                     arm_suffix=with_arm_suffix,
                     task_entry_id_map=with_task_entry_ids,
+                    secret_values=exact_values,
                 )
                 if with_job_ok or preserve_partial
                 else []
@@ -8045,7 +8350,16 @@ def collect_harbor_results(
                 agent, "with_skill", with_job_dir, with_collected_rewards, with_rewards, case_id_by_task_selector
             )
             with_recovered = (
-                _recovered_timeout_attempts(with_job_dir, with_rewards, n_attempts=n_attempts) if stop_on_pass else []
+                _recovered_timeout_attempts(
+                    with_job_dir,
+                    with_rewards,
+                    n_attempts=n_attempts,
+                    pass_threshold=pass_threshold,
+                    runtime_failures=with_runtime_failures,
+                    secret_values=exact_values,
+                )
+                if stop_on_pass
+                else []
             )
             with_job_recovered = _recovered_job_failure(with_job_dir, with_trial_failures, with_recovered)
             with_logical_rewards = _logical_attempt_rewards(with_rewards)
@@ -8126,6 +8440,7 @@ def collect_harbor_results(
                 case_id_by_task_selector=case_id_by_task_selector,
                 arm_suffix=with_arm_suffix,
                 task_entry_id_map=with_task_entry_ids,
+                secret_values=exact_values,
             )
             with_summary = {
                 "agent": agent,
@@ -8266,10 +8581,13 @@ def collect_harbor_results(
                     without_job_ok, without_job_failure = validate_harbor_job_result(
                         without_job_dir / "result.json",
                         expected_trials=without_expected_trials,
+                        secret_values=exact_values,
                     )
                     without_job_failure = _published_job_failure(without_job_failure)
-                    without_runtime_failures = _extract_agent_runtime_failures(without_job_dir)
-                    without_trial_failures = _extract_trial_failures(without_job_dir)
+                    without_runtime_failures = _extract_agent_runtime_failures(
+                        without_job_dir, secret_values=exact_values
+                    )
+                    without_trial_failures = _extract_trial_failures(without_job_dir, secret_values=exact_values)
                     preserve_partial = _can_preserve_partial_rewards(without_job_dir, without_trial_failures)
                     # The runner stages unsuffixed task names when only one arm runs.
                     without_arm_suffix = "-without-skill" if not skip_with_skill else ""
@@ -8285,6 +8603,7 @@ def collect_harbor_results(
                             case_id_by_task_selector,
                             arm_suffix=without_arm_suffix,
                             task_entry_id_map=without_task_entry_ids,
+                            secret_values=exact_values,
                         )
                         if without_job_ok or preserve_partial
                         else []
@@ -8301,7 +8620,14 @@ def collect_harbor_results(
                         case_id_by_task_selector,
                     )
                     without_recovered = (
-                        _recovered_timeout_attempts(without_job_dir, without_rewards, n_attempts=n_attempts)
+                        _recovered_timeout_attempts(
+                            without_job_dir,
+                            without_rewards,
+                            n_attempts=n_attempts,
+                            pass_threshold=pass_threshold,
+                            runtime_failures=without_runtime_failures,
+                            secret_values=exact_values,
+                        )
                         if stop_on_pass
                         else []
                     )
@@ -8404,6 +8730,7 @@ def collect_harbor_results(
                         case_id_by_task_selector=case_id_by_task_selector,
                         arm_suffix=without_arm_suffix,
                         task_entry_id_map=without_task_entry_ids,
+                        secret_values=exact_values,
                     )
                 without_summary = {
                     "reused": reused_baseline_dir is not None,
@@ -8654,6 +8981,7 @@ def collect_harbor_results(
                     case_id_by_task_selector=case_id_by_task_selector,
                     arm_suffix=with_arm_suffix,
                     task_entry_id_map=with_task_entry_ids,
+                    secret_values=exact_values,
                 )
 
         agent_execution = _aggregate_execution([with_execution, without_execution])
@@ -8845,6 +9173,7 @@ def collect_harbor_results(
                     case_id_by_task_selector=case_id_by_task_selector,
                     arm_suffix=str(without_identity.get("arm_suffix") or ""),
                     task_entry_id_map=without_identity.get("task_entry_id_map"),
+                    secret_values=exact_values,
                 )
             if tolerance_code is not None:
                 tolerance_rejected[agent] = tolerance_code

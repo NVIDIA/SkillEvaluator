@@ -9,6 +9,7 @@ Based on SkillEvaluator HOW_TO_CONTRIBUTE_SKILLS.md and HOW_TO_CONTRIBUTE_WORKFL
 from __future__ import annotations
 
 import importlib.util
+import io
 import ipaddress
 import json
 import ssl
@@ -20,6 +21,9 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+
+# The pytest plugin tests drive a nested pytest session through the pytester fixture.
+pytest_plugins = ["pytester"]
 
 
 @pytest.fixture
@@ -651,13 +655,15 @@ class MockUrllibResponse:
             self._body = payload.encode("utf-8")
         else:
             self._body = json.dumps(payload).encode("utf-8")
+        self._stream = io.BytesIO(self._body)
 
-    def read(self) -> bytes:
-        """Return the response body bytes."""
-        return self._body
+    def read(self, size: int = -1) -> bytes:
+        """Return the next ``size`` body bytes, then ``b""`` once the body is used up."""
+        return self._stream.read(size)
 
     def __enter__(self) -> MockUrllibResponse:
-        """Enter the response context manager."""
+        """Enter the response context manager; each ``with`` reads the body from the start."""
+        self._stream = io.BytesIO(self._body)
         return self
 
     def __exit__(self, *args: object) -> bool:

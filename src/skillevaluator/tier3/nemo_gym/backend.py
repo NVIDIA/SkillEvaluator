@@ -181,6 +181,9 @@ _UNSUPPORTED_RUN_OPTIONS = (
     ("max_cost_usd", "--max-cost-usd"),
     ("price_file", "--price-file"),
 )
+# Case selection by id or from a prior run is Harbor-only. ``harbor.cases`` is the config form of
+# ``--case``; a CLI selector overrides it, so only the flag is reported when both are given.
+_CASE_SELECTION_FLAGS = (("case_ids", "--case"), ("rerun_failed", "--rerun-failed"))
 _UNSUPPORTED_BUDGET_CONFIG = ("max_agent_tokens", "max_judge_calls", "max_attempts_total", "max_cost_usd", "price_file")
 # Off is Gym's own behavior, so only an enabled option is rejected.
 _UNSUPPORTED_ENABLED_OPTIONS = (("tolerate_baseline_timeouts", "--tolerate-baseline-timeouts"),)
@@ -236,7 +239,7 @@ def nemo_gym_capability_errors(
 
 
 def nemo_gym_harbor_only_option_errors(options: Mapping[str, object], *, from_config: bool = False) -> list[str]:
-    """Reject baseline reuse, version comparison, budgets and baseline-timeout tolerance until Gym can honor them."""
+    """Reject baseline reuse, comparison, budgets, case selection and timeout tolerance until Gym can honor them."""
     errors: list[str] = []
     for name, flag in _UNSUPPORTED_RUN_OPTIONS:
         # Zero is an explicit limit, not an unset option.
@@ -247,6 +250,15 @@ def nemo_gym_harbor_only_option_errors(options: Mapping[str, object], *, from_co
         if options.get(name):
             label = f"harbor.{name}" if from_config else flag
             errors.append(f"{label} is not supported with --backend nemo-gym yet")
+    if from_config:
+        if options.get("cases") is not None:
+            errors.append("harbor.cases is not supported with --backend nemo-gym yet")
+    else:
+        errors.extend(
+            f"{flag} is not supported with --backend nemo-gym yet"
+            for name, flag in _CASE_SELECTION_FLAGS
+            if options.get(name)
+        )
     return errors
 
 
@@ -374,6 +386,11 @@ def nemo_gym_config_errors(
         for name in (*_UNSUPPORTED_BUDGET_CONFIG, *(name for name, _flag in _UNSUPPORTED_ENABLED_OPTIONS))
         if (run_options or {}).get(name) is None
     }
+    # Any CLI case selector, --max-cases included, overrides harbor.cases.
+    if not any((run_options or {}).get(name) for name, _flag in _CASE_SELECTION_FLAGS) and (
+        (run_options or {}).get("max_cases") is None
+    ):
+        unsupported_config["cases"] = harbor.get("cases")
     errors = nemo_gym_harbor_only_option_errors(unsupported_config, from_config=True)
     if stop_on_pass is None and harbor.get("stop_on_pass"):
         errors.append("harbor.stop_on_pass is not supported with --backend nemo-gym yet")

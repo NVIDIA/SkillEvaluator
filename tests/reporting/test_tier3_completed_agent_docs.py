@@ -191,22 +191,30 @@ def test_recovered_count_is_the_shown_agents_own() -> None:
     raw = HTMLReporter(report_scope="tier3").render(result)
     scoped = _plain(BenchmarkReporter(report_scope="tier3").render(result))
 
-    assert "Timeouts that other agents recovered are not counted" in _section()
+    assert "Timeouts and transient failures that other agents recovered are not counted" in _section()
     assert "Completed agent: opencode" in scoped
     assert "Recovered timeout attempts" not in scoped
     assert "timeout attempt(s) recovered" not in _plain(raw)
 
 
-def test_recovered_count_when_every_agent_finished() -> None:
+@pytest.mark.parametrize(
+    ("transient", "kind"),
+    [(None, "timeout"), (0, "timeout"), (True, "timeout"), (-1, "timeout"), ("1", "timeout"), (1, "failed")],
+)
+def test_recovered_count_when_every_agent_finished(transient, kind) -> None:
     result = result_with_completed_peer(peer_failed=False)
     payload = result.metadata["agent_eval"]
-    payload["agents"]["opencode"]["conditions"]["with_skill"]["recovered_attempts_total"] = 1
+    condition = payload["agents"]["opencode"]["conditions"]["with_skill"]
+    condition["recovered_attempts_total"] = 1
+    if transient is not None:
+        # A recovered transient failure makes the count one of failed attempts; an invalid count reads as none.
+        condition["recovered_transient_total"] = transient
     raw = HTMLReporter(report_scope="tier3").render(result)
 
     assert payload["execution_status"] == "succeeded"
     assert "also give this count when every agent finished" in _section()
-    assert "1 timeout attempt(s) recovered" in _run_details(raw)
-    assert "Recovered timeout attempts: 1" in _plain(BenchmarkReporter(report_scope="tier3").render(result))
+    assert f"1 {kind} attempt(s) recovered" in _run_details(raw)
+    assert f"Recovered {kind} attempts: 1" in _plain(BenchmarkReporter(report_scope="tier3").render(result))
     # A validate card shows the completed-agent lines only when the run failed.
     assert "Recovered timeout attempts" not in _plain(BenchmarkReporter().render(result))
 

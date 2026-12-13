@@ -81,7 +81,7 @@ def test_unreadable_member_keeps_healthy_quality_results(tmp_path, monkeypatch, 
         )
     else:
         assert any("[broken]" in reason and str(manifest) in reason for reason in result.gate_failures)
-    assert result.metadata["quality_scores_all"] == [expected]
+    assert result.metadata["quality_scores_all"] == [{**expected, "collection_skill_path": "healthy"}]
     assert result.metadata["quality_scores"]["skill_count"] == 1
     assert result.metadata["quality_scores"]["overall_score"] == expected["overall_score"]
 

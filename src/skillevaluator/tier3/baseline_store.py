@@ -32,6 +32,8 @@ _NON_COMPARISON_FIELDS = frozenset(
         "prior_version_comparison",
         "budget",
         "tolerate_baseline_timeouts",
+        "case_selection",
+        "max_cases",
     }
 )
 _ARM_TASK_NAME_SUFFIX = re.compile(r"(?m)^(\s*name\s*=\s*['\"][^'\"\r\n]*)-(?:with|without)-skill(['\"]\s*(?:#.*)?)$")

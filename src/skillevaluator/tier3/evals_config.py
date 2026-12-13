@@ -21,6 +21,7 @@ from typing import Any
 import yaml
 
 from skillevaluator.quality_config import _yaml_error_detail
+from skillevaluator.tier3.case_selection import normalize_case_patterns
 from skillevaluator.tier3.harbor import canonical_agent_name
 from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
 from skillevaluator.utils.structured_data import (
@@ -57,6 +58,7 @@ _HARBOR_KEYS = {
     "n_concurrent",
     "max_agents",
     "max_cases",
+    "cases",
     "timeout_multiplier",
     "agent_runtime_preflight",
     "tolerate_baseline_timeouts",
@@ -314,6 +316,8 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
             harbor["max_agents"] = _int_at_least(harbor_raw["max_agents"], 1, config_path, "harbor.max_agents")
         if "max_cases" in harbor_raw:
             harbor["max_cases"] = _int_at_least(harbor_raw["max_cases"], 1, config_path, "harbor.max_cases")
+        if "cases" in harbor_raw:
+            harbor["cases"] = _case_patterns(harbor_raw["cases"], config_path)
         if "timeout_multiplier" in harbor_raw:
             harbor["timeout_multiplier"] = _float_greater_than(
                 harbor_raw["timeout_multiplier"],
@@ -371,6 +375,8 @@ def _validate_config(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
             harbor["price_file"] = _non_empty_string(harbor_raw["price_file"], config_path, "harbor.price_file")
         if "max_cost_usd" in harbor and "price_file" not in harbor:
             raise EvalsConfigError(f"{config_path}: harbor.max_cost_usd requires harbor.price_file")
+        if "cases" in harbor and "max_cases" in harbor:
+            raise EvalsConfigError(f"{config_path}: harbor.cases and harbor.max_cases are mutually exclusive")
 
         out["harbor"] = harbor
 
@@ -836,6 +842,20 @@ def _pre_agent_setup(value: Any, config_path: Path) -> list[str]:
             raise EvalsConfigError(f"{config_path}: {field}[{idx}] must be a non-empty string")
         commands.append(item.strip())
     return commands
+
+
+def _case_patterns(value: Any, config_path: Path) -> list[str]:
+    """Normalize ``harbor.cases`` into non-empty id or glob patterns."""
+    field = "harbor.cases"
+    if not isinstance(value, list):
+        raise EvalsConfigError(f"{config_path}: {field} must be a list")
+    try:
+        patterns = normalize_case_patterns(value)
+    except ValueError as exc:
+        raise EvalsConfigError(f"{config_path}: {field}: {exc}") from exc
+    if patterns is None:
+        raise EvalsConfigError(f"{config_path}: {field} must list at least one case id pattern")
+    return patterns
 
 
 def _string_list(value: Any, config_path: Path, field: str) -> list[str]:

@@ -122,6 +122,16 @@ def _public_source_files(repo_root: Path) -> list[Path]:
     )
 
 
+def test_pytest_plugin_entry_point_is_declared_without_a_pytest_dependency() -> None:
+    project = _project()["project"]
+    base = {canonicalize_name(Requirement(value).name) for value in project["dependencies"]}
+
+    assert "pytest" not in base
+    assert project["entry-points"] == {"pytest11": {"skillevaluator": "skillevaluator.pytest_plugin"}}
+    ini = _project().get("tool", {}).get("pytest", {}).get("ini_options", {})
+    assert "skillevaluator_paths" not in ini
+
+
 def test_public_package_has_no_private_package_indexes() -> None:
     project = _project()
 
@@ -614,6 +624,8 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
         wheel_members = set(archive.namelist())
         metadata_member = next(member for member in wheel_members if member.endswith(".dist-info/METADATA"))
         wheel_metadata = archive.read(metadata_member).decode("utf-8")
+        entry_points_member = next(member for member in wheel_members if member.endswith(".dist-info/entry_points.txt"))
+        wheel_entry_points = archive.read(entry_points_member).decode("utf-8")
     missing_from_wheel = runtime_files - wheel_members
     assert not missing_from_wheel, f"wheel is missing runtime bridge files: {sorted(missing_from_wheel)}"
     assert wheel_members >= PACKAGED_CHART_FILES
@@ -621,6 +633,14 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
     assert "Provides-Extra: telemetry" not in wheel_metadata
     assert "Requires-Dist: protobuf" not in wheel_metadata
     assert "Requires-Dist: opentelemetry-" not in wheel_metadata
+    # Pytest stays in the dev extra. The base install must not require it.
+    assert not any(
+        line.startswith("Requires-Dist: pytest") and "extra ==" not in line for line in wheel_metadata.splitlines()
+    )
+    assert "[pytest11]" in wheel_entry_points
+    assert "skillevaluator = skillevaluator.pytest_plugin" in wheel_entry_points
+    assert "skillevaluator/pytest_plugin.py" in wheel_members
+    assert "skillevaluator/testing.py" in wheel_members
 
     with tarfile.open(sdists[0], "r:gz") as archive:
         sdist_members = {member.name.partition("/")[2] for member in archive.getmembers()}
@@ -628,6 +648,8 @@ def test_public_distributions_include_nvidia_build_runtime_bridges(tmp_path: Pat
     missing_from_sdist = expected_sdist_members - sdist_members
     assert not missing_from_sdist, f"sdist is missing runtime bridge files: {sorted(missing_from_sdist)}"
     assert {f"src/{path}" for path in PACKAGED_CHART_FILES} <= sdist_members
+    assert "src/skillevaluator/pytest_plugin.py" in sdist_members
+    assert "src/skillevaluator/testing.py" in sdist_members
     assert not any(member.startswith("src/skillevaluator/telemetry/") for member in sdist_members)
 
 
@@ -842,6 +864,18 @@ def test_public_docs_show_tier_two_collection_and_catalog_workflows() -> None:
     assert f"{encoding}, stops the catalog with the same reason and is named the same way" in " ".join(guide.split())
     assert f"{encoding}, stops the catalog with the same reason and is named the same way" in catalog_entries[0]
     assert "NVI" + "DIA" + "_INFERENCE_KEY" not in public_docs  # oss-boundary-anchor: docs-retired-credential
+
+
+def test_public_docs_name_every_bundle_match_verdict() -> None:
+    from skillevaluator.deduplication.plugin.llm_analyzer import VALID_VERDICTS
+
+    reference = (REPO_ROOT / "docs" / "tier2-reference.mdx").read_text(encoding="utf-8")
+    section = reference.split("### Bundle match names and severities", 1)[1].split("\n## ", 1)[0]
+
+    # Every verdict the model may return, and the names a bundle match takes without one
+    # (DISTINCT needs a `similarity-check --threshold` below 0.50).
+    for name in (*sorted(VALID_VERDICTS), "DISTINCT", "MEMBER_OVERLAP", "NAME_COLLISION"):
+        assert f"| `{name}` |" in section, name
 
 
 def test_public_docs_show_external_nvidia_build_harness_paths_only() -> None:

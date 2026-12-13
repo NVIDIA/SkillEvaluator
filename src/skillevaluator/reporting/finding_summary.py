@@ -81,6 +81,29 @@ def _finding_occurrences(finding: Finding, validator: str) -> list[dict[str, Any
     return entries
 
 
+def _occurrence_validators(item: Mapping[str, Any]) -> set[str]:
+    """Return every non-empty validator name recorded on an occurrence."""
+    validators: set[str] = set()
+    raw_list = item.get("validators")
+    if isinstance(raw_list, list):
+        for name in raw_list:
+            if isinstance(name, str) and name:
+                validators.add(name)
+    raw_validator = item.get("validator")
+    if isinstance(raw_validator, str) and raw_validator:
+        validators.add(raw_validator)
+    return validators
+
+
+def _merge_occurrence_validators(existing: dict[str, Any], incoming: Mapping[str, Any]) -> None:
+    """Keep every contributing validator when one location is reported more than once."""
+    validators = _occurrence_validators(existing) | _occurrence_validators(incoming)
+    if not existing.get("validator") and validators:
+        existing["validator"] = sorted(validators)[0]
+    if len(validators) > 1:
+        existing["validators"] = sorted(validators)
+
+
 def _finalize_summary(
     groups: dict[str, dict[str, Any]], raw_by_severity: dict[str, int], reported_occurrences: int
 ) -> dict[str, Any]:
@@ -95,6 +118,9 @@ def _finalize_summary(
         unique_by_severity.setdefault(group["severity"], 0)
         unique_by_severity[group["severity"]] += 1
         group["validators"].sort()
+        for item in group["occurrences"]:
+            if isinstance(item.get("validators"), list):
+                item["validators"] = sorted(_occurrence_validators(item))
         group["occurrences"].sort(key=_occurrence_sort_key)
         group["occurrence_count"] = len(group["occurrences"])
 
@@ -116,7 +142,7 @@ def _finalize_summary(
 def summarize_findings(results: list[ValidationResult]) -> dict[str, Any]:
     """Group raw findings by stable identity and retain every occurrence."""
     groups: dict[str, dict[str, Any]] = {}
-    seen_occurrences: dict[str, set[str]] = {}
+    seen_occurrences: dict[str, dict[str, dict[str, Any]]] = {}
     raw_by_severity = dict.fromkeys(_SEVERITY_ORDER, 0)
     reported_occurrences = 0
 
@@ -142,17 +168,21 @@ def summarize_findings(results: list[ValidationResult]) -> dict[str, Any]:
                     "occurrences": [],
                 }
                 groups[finding_id] = group
-                seen_occurrences[finding_id] = set()
+                seen_occurrences[finding_id] = {}
             elif _SEVERITY_ORDER.get(severity, 0) > _SEVERITY_ORDER.get(group["severity"], 0):
                 group["severity"] = severity
 
             if result.validator_name not in group["validators"]:
                 group["validators"].append(result.validator_name)
+            existing_occurrences = seen_occurrences[finding_id]
             for occurrence in _finding_occurrences(finding, result.validator_name):
                 reported_occurrences += 1
-                if occurrence["occurrence_id"] not in seen_occurrences[finding_id]:
-                    seen_occurrences[finding_id].add(occurrence["occurrence_id"])
+                existing = existing_occurrences.get(occurrence["occurrence_id"])
+                if existing is None:
+                    existing_occurrences[occurrence["occurrence_id"]] = occurrence
                     group["occurrences"].append(occurrence)
+                else:
+                    _merge_occurrence_validators(existing, occurrence)
 
     return _finalize_summary(groups, raw_by_severity, reported_occurrences)
 
@@ -160,7 +190,7 @@ def summarize_findings(results: list[ValidationResult]) -> dict[str, Any]:
 def merge_finding_summaries(summaries: list[dict[str, Any]]) -> dict[str, Any]:
     """Merge per-result summaries without hashing the same findings again."""
     groups: dict[str, dict[str, Any]] = {}
-    seen_occurrences: dict[str, set[str]] = {}
+    seen_occurrences: dict[str, dict[str, dict[str, Any]]] = {}
     raw_by_severity = dict.fromkeys(_SEVERITY_ORDER, 0)
     reported_occurrences = 0
     for summary in summaries:
@@ -172,17 +202,22 @@ def merge_finding_summaries(summaries: list[dict[str, Any]]) -> dict[str, Any]:
             finding_id = incoming["finding_id"]
             group = groups.get(finding_id)
             if group is None:
-                groups[finding_id] = deepcopy(incoming)
-                seen_occurrences[finding_id] = {item["occurrence_id"] for item in incoming["occurrences"]}
+                copied = deepcopy(incoming)
+                groups[finding_id] = copied
+                seen_occurrences[finding_id] = {item["occurrence_id"]: item for item in copied["occurrences"]}
                 continue
             if _SEVERITY_ORDER.get(incoming["severity"], 0) > _SEVERITY_ORDER.get(group["severity"], 0):
                 group["severity"] = incoming["severity"]
             group["validators"] = sorted(set(group["validators"]) | set(incoming["validators"]))
             existing_occurrences = seen_occurrences[finding_id]
             for item in incoming["occurrences"]:
-                if item["occurrence_id"] not in existing_occurrences:
-                    existing_occurrences.add(item["occurrence_id"])
-                    group["occurrences"].append(deepcopy(item))
+                existing = existing_occurrences.get(item["occurrence_id"])
+                if existing is None:
+                    copied_item = deepcopy(item)
+                    existing_occurrences[copied_item["occurrence_id"]] = copied_item
+                    group["occurrences"].append(copied_item)
+                else:
+                    _merge_occurrence_validators(existing, item)
 
     return _finalize_summary(groups, raw_by_severity, reported_occurrences)
 

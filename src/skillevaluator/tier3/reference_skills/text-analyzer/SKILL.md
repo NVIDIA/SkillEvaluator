@@ -54,6 +54,9 @@ The script prints a structured report with:
   Markdown `*` / `_` emphasis and numeric citations or footnotes such as `[1]`
   or `[^1]` may sit between the terminator and that whitespace. Abbreviations
   followed by a space (e.g., "Dr. Smith") still split.
+- Top words ignore surrounding punctuation, quotes and matching `*` / `**`
+  emphasis, so `**yes**` counts as `yes` while `*args` and `char*` keep their
+  asterisk. Underscore emphasis (`_yes_`) and backticks are not stripped.
 - Non-UTF-8 files will be read with errors replaced.
 
 ## Troubleshooting

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 from __future__ import annotations
 
+import copy
 import json
 import re
 
@@ -85,31 +86,77 @@ def test_report_surfaces_share_failure_precedence():
     assert sarif["runs"][0]["properties"]["status"] == "failed"
 
 
+_REFERENCES = {"skillspector_reference_summary": {"affected_artifacts": 2, "reference_occurrences": 3}}
+
+
 @pytest.mark.parametrize(
-    ("name", "metadata", "heading", "failed", "incomplete"),
+    ("name", "metadata", "blocking", "details", "heading", "failed", "incomplete"),
     [
-        ("AGENT_EVAL", {"agent_eval": {"verdict": "fail", "summary": {"verdict": "fail"}}}, "### ❌ AGENT_EVAL", 1, 0),
+        (
+            "AGENT_EVAL",
+            {"agent_eval": {"verdict": "fail", "summary": {"verdict": "fail"}}},
+            False,
+            True,
+            "### ❌ AGENT_EVAL",
+            1,
+            0,
+        ),
         (
             "AGENT_EVAL",
             {"agent_eval": {"verdict": "inconclusive", "summary": {"verdict": "inconclusive"}}},
+            False,
+            True,
             "### ⚠️ INCOMPLETE AGENT_EVAL",
             0,
             1,
         ),
-        ("QUALITY", {"quality_scores": {"grade": "B"}, "confirmed_failure": True}, "### ❌ B QUALITY", 1, 0),
+        (
+            "AGENT_EVAL",
+            {"agent_eval": {"verdict": "incomplete", "summary": {"verdict": "incomplete"}}},
+            False,
+            True,
+            "### ⚠️ INCOMPLETE AGENT_EVAL",
+            0,
+            1,
+        ),
+        (
+            "QUALITY",
+            {"quality_scores": {"grade": "B"}, "confirmed_failure": True},
+            False,
+            True,
+            "### ❌ B QUALITY",
+            1,
+            0,
+        ),
+        ("SECURITY", _REFERENCES, True, True, "### ❌ SECURITY", 1, 0),
+        ("SECURITY", _REFERENCES, True, False, "### ❌ SECURITY", 1, 0),
     ],
-    ids=["tier3-fail", "tier3-inconclusive", "graded-confirmed-failure"],
+    ids=[
+        "tier3-fail",
+        "tier3-inconclusive",
+        "tier3-budget-incomplete",
+        "graded-confirmed-failure",
+        "blocking-finding",
+        "blocking-no-details",
+    ],
 )
-def test_markdown_counts_a_result_stored_as_passed_by_its_status(name, metadata, heading, failed, incomplete):
+def test_markdown_reports_a_result_stored_as_passed_by_its_status(
+    name, metadata, blocking, details, heading, failed, incomplete
+):
     from skillevaluator.reporting.html import HTMLReporter
     from skillevaluator.reporting.markdown import MarkdownReporter
 
     schema = ValidationResult(validator_name="SCHEMA")
     schema.add_success("schema", "Schema passed")
-    # Stored as passed: a completed Tier 3 run whatever its verdict, and a graded result with a confirmed failure.
+    # Stored as passed: a completed Tier 3 run whatever its verdict, a graded result with a confirmed failure,
+    # and a result with a blocking finding.
     result = ValidationResult(validator_name=name)
-    result.add_success(name.lower(), f"{name} complete")
+    if details:
+        result.add_success(name.lower(), f"{name} complete")
     result.metadata.update(metadata)
+    if blocking:
+        result.add_finding(failure_and_missing().findings[0])
+        result.passed = True
 
     markdown = MarkdownReporter().render_all([schema, result])
     html = HTMLReporter().render_all([schema, result])
@@ -119,7 +166,116 @@ def test_markdown_counts_a_result_stored_as_passed_by_its_status(name, metadata,
     assert "| ✅ Passed | 1 |" in markdown
     assert f"| ❌ Failed | {failed} |" in markdown
     assert f"| ⚠️ Incomplete | {incomplete} |" in markdown
-    assert heading in markdown.splitlines()
+    lines = markdown.splitlines()
+    assert heading in lines
+    # The body follows the status too: no [OK] mark, no "All checks passed", no non-blocking label, and no
+    # error and warning counts stored while the result passed. A blocking finding is listed after a blank line.
+    assert (f"- **{name.lower()}**: {name} complete" in lines) is details
+    assert "- All checks passed" not in lines
+    assert "Non-blocking findings" not in markdown
+    assert not any(re.fullmatch(r"\*\*\d+ errors, \d+ warnings\*\*", line) for line in lines)
+    table = "| Severity | Issue | Location |"
+    assert (table in lines) is blocking
+    assert not blocking or lines[lines.index(table) - 1] == ""
+    referenced = any(line.startswith("- skillspector could not completely inspect 2 referenced") for line in lines)
+    assert referenced is (metadata is _REFERENCES)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "heading", "mark"),
+    [
+        ("fail", "### ❌ AGENT_EVAL", ""),
+        ("inconclusive", "### ⚠️ INCOMPLETE AGENT_EVAL", ""),
+        ("incomplete", "### ⚠️ INCOMPLETE AGENT_EVAL", ""),
+        ("pass", "### ✅ AGENT_EVAL", "[OK] "),
+    ],
+)
+def test_markdown_marks_a_retained_tier3_message_by_its_status(verdict, heading, mark):
+    from skillevaluator.reporting.json_reporter import JSONReporter
+    from skillevaluator.reporting.markdown import MarkdownReporter
+    from skillevaluator.reporting.retained import retained_results
+
+    result = ValidationResult(validator_name="AGENT_EVAL")
+    result.metadata["agent_eval"] = {"execution_status": "succeeded", "verdict": verdict}
+    result.add_success("agent_eval", f"Tier 3 evaluation complete: verdict {verdict.upper()}")
+    payload = json.loads(JSONReporter().render_all([result]))
+    # A retained report that keeps the legacy messages and no success details.
+    payload["results"][0]["success_details"] = []
+    [retained] = retained_results(payload)
+    assert retained.messages == [f"[OK] agent_eval: Tier 3 evaluation complete: verdict {verdict.upper()}"]
+
+    lines = MarkdownReporter().render_all([retained]).splitlines()
+    assert heading in lines
+    assert f"- {mark}agent_eval: Tier 3 evaluation complete: verdict {verdict.upper()}" in lines
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_load(blocking, monkeypatch):
+    from skillevaluator.evaluation.tier3_report import _validation_result_from_payload, build_agent_eval_payload
+    from skillevaluator.reporting.cli import CLIReporter
+    from skillevaluator.reporting.json_reporter import JSONReporter
+    from skillevaluator.reporting.retained import RetainedReportError, retained_results
+    from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
+    from skillevaluator.tier3.harbor.run_budget import BudgetController
+
+    budget = BudgetController(max_agent_tokens=10, planned=4)
+    budget.admit(agent="agent", arm="with", case_id="case", attempt=1)
+    budget.record_usage({"total_tokens": 20})
+    budget.admit(agent="agent", arm="with", case_id="case", attempt=2)
+    scores, baseline = dict.fromkeys(DEFAULT_METRICS, 1.0), dict.fromkeys(DEFAULT_METRICS, 0.5)
+    condition = {"execution_status": "succeeded", "expected_attempts": 1, "scored_attempts": 1}
+    agent = {
+        "model": "test-model",
+        "execution_status": "succeeded",
+        "expected_attempts": 2,
+        "scored_attempts": 2,
+        "with_skill": scores,
+        "without_skill": baseline,
+        "rewards": [{**scores, "entry_id": "case", "trial_id": "case__attempt1"}],
+        "rewards_baseline": [{**baseline, "entry_id": "case", "trial_id": "case__attempt1"}],
+        "conditions": {"with_skill": dict(condition), "without_skill": dict(condition)},
+    }
+    payload = build_agent_eval_payload(
+        "demo", {"agent": agent}, run_config={"budget": budget.metadata()}, use_llm_judge=False
+    )
+    result = _validation_result_from_payload(payload)
+    result.metadata["gating"] = {"tier": 3, "blocking": blocking}
+    assert (payload["execution_status"], payload["verdict"], result.passed) == ("succeeded", "incomplete", True)
+    assert resolve_run_status([result]).of(result) == Status.INCOMPLETE
+    # Wide enough that Rich keeps the budget reason on one line in any terminal.
+    monkeypatch.setenv("COLUMNS", "200")
+    cli = re.sub(r"\x1b\[[0-9;]*m", "", CLIReporter().render_all([result]))
+    assert "planned attempts not run" in " ".join(cli.split())
+
+    report = json.loads(JSONReporter().render_all([result]))
+    assert report["results"][0]["status"] == "incomplete"
+    assert report["overall_status"] == ("incomplete" if blocking else "passed")
+    assert retained_results(copy.deepcopy(report))
+    # A report written before this change recorded the run as passed, and the
+    # run as failed when Tier 3 blocks. It still loads, and reads incomplete.
+    report["results"][0]["status"] = "passed"
+    report["overall_status"] = "failed" if blocking else "passed"
+    [retained] = retained_results(copy.deepcopy(report))
+    assert resolve_run_status([retained]).of(retained) == Status.INCOMPLETE
+    report["results"][0]["status"] = "failed"
+    with pytest.raises(RetainedReportError, match="Result status contradicts evidence"):
+        retained_results(report)
+    # The allowance stays narrow: an inconclusive run recorded as passed is still rejected.
+    inconclusive = copy.deepcopy(report)
+    inconclusive["results"][0]["status"] = "passed"
+    tier3 = inconclusive["results"][0]["tier3"]
+    tier3["verdict"] = tier3["summary"]["verdict"] = "inconclusive"
+    with pytest.raises(RetainedReportError, match="Result status contradicts evidence"):
+        retained_results(inconclusive)
+    if blocking:
+        # So is an overall status edited to passed in an older report, or to failed in a new one.
+        older = copy.deepcopy(report)
+        older["results"][0]["status"] = older["overall_status"] = "passed"
+        current = json.loads(JSONReporter().render_all([result]))
+        current["overall_status"] = "failed"
+        for edited in (older, current):
+            with pytest.raises(RetainedReportError, match="Overall status contradicts retained results"):
+                retained_results(edited)
 
 
 def test_inconclusive_tier3_cannot_hide_a_confirmed_security_failure():

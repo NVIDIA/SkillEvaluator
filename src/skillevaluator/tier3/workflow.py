@@ -128,11 +128,25 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
         raise ValueError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
     if params.get("reuse_baseline") and (params.get("skip_baseline") or params.get("skip_with_skill")):
         raise ValueError("--reuse-baseline is mutually exclusive with --skip-baseline and --skip-with-skill")
+    from skillevaluator.tier3.case_selection import active_case_selection
+
+    # Reject conflicting selectors before any paid dataset generation.
+    _patterns, _rerun, _limit, conflict = active_case_selection(
+        case_ids=params.get("case_ids"),
+        rerun_failed=params.get("rerun_failed"),
+        max_cases=params.get("max_cases"),
+    )
+    if conflict:
+        raise ValueError(conflict)
     provider = resolve_llm_provider()
     config, config_path = load_evals_config(skill_path)
     effective = deepcopy(config)
     effective.setdefault("schema_version", 1)
     harbor = effective.setdefault("harbor", {})
+    if params.get("case_ids") or params.get("rerun_failed") or params.get("max_cases") is not None:
+        # A CLI case selector overrides both config selectors, as the runner does.
+        harbor.pop("cases", None)
+        harbor.pop("max_cases", None)
     for name in (
         "n_attempts",
         "pass_threshold",
@@ -190,7 +204,7 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
     else:
         _workspace_skills(params["skill_path"].resolve(), include_values)
 
-    agents = resolve_agents(params["agents"], provider=provider.provider)
+    agents = resolve_agents(params["agents"], provider=provider.provider, harbor_runtime=harbor_runtime)
     if not agents:
         raise ValueError("Select at least one agent with --agents.")
     # The cloned expert callback receives an explicit, canonical selection so

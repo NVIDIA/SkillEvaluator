@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -439,10 +440,10 @@ def test_active_failed_trials_count_as_started_and_make_usage_unavailable(monkey
     _job(jobs / "demo-codex-without", 0.25)
     extract = collector._extract_trial_failures
 
-    def extract_with_crash(job_dir: Path):
+    def extract_with_crash(job_dir: Path, **kwargs: Any):
         if job_dir.name == "demo-codex-with":
             return [{"trial": "case-002__attempt", "reason": "RuntimeError"}]
-        return extract(job_dir)
+        return extract(job_dir, **kwargs)
 
     monkeypatch.setattr(collector, "_extract_trial_failures", extract_with_crash)
     result = collector.collect_harbor_results(

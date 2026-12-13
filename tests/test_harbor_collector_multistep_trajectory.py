@@ -2192,6 +2192,32 @@ def test_unscored_multistep_trial_persists_materialized_trajectory(tmp_path: Pat
     assert "trajectory.json" in failure["artifacts"]
 
 
+@pytest.mark.parametrize("scored", (True, False), ids=("scored", "unscored"))
+def test_persisted_multistep_copies_mask_exact_run_secret_values(tmp_path: Path, scored: bool) -> None:
+    secret = "svc-live-aaaabbbbcccc-1111"  # no known key shape: only its exact value identifies it
+    names = ("one", "two")
+    usage = {"prompt_tokens": 1, "completion_tokens": 1, "reasoning_tokens": 0, "cost_usd": 0}
+    steps = tuple((name, _trajectory(f"session-{name}", (f"{name} {secret}",), **usage)) for name in names)
+    trial_root = tmp_path / "jobs" / "trial-1"
+    _write_multistep_trial(trial_root, steps, resume_trajectory=False)
+    (trial_root / "trial.log").write_text(f"invalid credential {secret}\n", encoding="utf-8")
+    for name in names:
+        (trial_root / "steps" / name / "verifier").mkdir()
+        (trial_root / "steps" / name / "verifier" / "test-stdout.txt").write_text(f"saw {secret}\n", encoding="utf-8")
+    trials_dir, run = tmp_path / "results", {"agent": "opencode", "secret_values": {secret}}
+    if scored:
+        reward = {"entry_id": "case-001", "metric_set": DEFAULT_METRIC_SET, **dict.fromkeys(DEFAULT_METRICS, 1.0)}
+        reward |= {"_trial_name": "trial-1", "_trial_root_name": "trial-1"}
+        _save_trials([reward], trials_dir, tmp_path / "jobs", skill_name="demo", variant="with_skill", **run)
+    else:
+        _save_unscored_trials([], trials_dir, tmp_path / "jobs", variant="with", **run)
+
+    step_files = (f"steps/{name}/{file}" for name in names for file in ("trajectory.json", "test-stdout.txt"))
+    for name in ("trial.log", "trajectory.json", *step_files):
+        copied = (trials_dir / "trial-1" / name).read_text(encoding="utf-8")
+        assert secret not in copied and "<redacted>" in copied, name
+
+
 def test_trajectory_redaction_omits_token_id_arrays_and_remains_atif_valid(tmp_path: Path) -> None:
     trajectory = _trajectory(
         "session-1",

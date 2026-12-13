@@ -586,6 +586,35 @@ def test_emit_reports_prints_github_and_writes_sarif(tmp_path: Path, capsys: pyt
     assert not list(output_dir.glob("*github*"))
 
 
+def test_emit_reports_github_with_badge_keeps_rerun_guidance(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = ValidationResult(validator_name="SCHEMA")
+    for line in range(1, 12):
+        result.add_finding(
+            Finding(
+                category="SCHEMA",
+                severity=Severity.HIGH,
+                check_name="frontmatter",
+                message="missing name",
+                file_path="SKILL.md",
+                line_number=line,
+            )
+        )
+    output_dir = tmp_path / "reports"
+    emit_reports(
+        [result],
+        report_formats=("github", "badge"),
+        output_dir=output_dir,
+        basename="skillevaluator-quality",
+        announce_paths=False,
+    )
+    summary = _summary(capsys.readouterr().out)
+    assert "See the requested file reports" not in summary
+    assert "Rerun with a file report such as -r github,json" in summary
+    assert (output_dir / "skillevaluator-quality.badge.json").is_file()
+
+
 def test_emit_reports_github_only_writes_no_report_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     result = ValidationResult(validator_name="SCHEMA")
     result.add_success("ok", "ok")

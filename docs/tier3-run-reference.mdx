@@ -231,11 +231,20 @@ For multi-attempt runs, `--stop-on-pass` can avoid remaining attempts after a
 pass; it is rejected with `--n-attempts 1`. To try a large dataset before
 paying for every case, `--max-cases N` (or `harbor.max_cases`) runs only the
 first N cases in staged order: eval dataset order, or task-directory name
-order for native Harbor tasks. The run records the selection in
-`run_config.json`, its dataset snapshot covers only the cases that ran, and
-reports mark it publication-incomplete when cases were skipped. By contrast,
+order for native Harbor tasks. `--case ID` (repeatable; shell-style globs such
+as `api-*`, or `harbor.cases` in config) runs only the matching case ids, and
+`--rerun-failed RUN` reruns the with-skill cases that the selected agents failed,
+errored on, or left unscored in a retained run id, path, or `latest`. The three flags are
+mutually exclusive, and any of them overrides both `harbor.cases` and `harbor.max_cases`. For a plugin bundle, case ids are the ids the wrapper stages and the reports show: `{member}-{id}` for a member dataset case and `case-NNN` for a case without an id. The run records the selection in `run_config.json` (`policy`
+`first_n`, `by_id`, or `rerun_failed`, plus `selected_ids` and `source_run`
+when a prior run was used), its dataset snapshot covers only the cases that
+ran, and reports mark it publication-incomplete when cases were skipped. By contrast,
 `--n-concurrent` and `--max-agents` control parallelism and elapsed time; they
 do not reduce the total planned trials or model work.
+
+When `--rerun-failed` needs to reconstruct missing case outcomes from a
+retained run, it stops if a selected agent's with-skill trial directory has
+more than 4,096 entries. It needs the complete trial groups to recover verdicts.
 
 With `--stop-on-pass`, an attempt that hits Harbor's agent execution timeout
 does not end the case: the next attempt runs, and when a later attempt of the
@@ -247,8 +256,175 @@ reports count it on its own: the HTML **Attempt Details** row shows it as
 report did not keep its attempt number, and keeps it in the attempt total. A
 case that timed out on attempt 1 and passed on attempt 2 of 3 reads
 `1 of 3 scored` and `passed on attempt 2`, and `tier3 evaluate` prints one
-line for each agent with recovered timeouts. Without `--stop-on-pass` there is
+line for each agent with recovered failed attempts. Without `--stop-on-pass` there is
 no recovery: a timed-out attempt leaves the arm's attempt coverage incomplete.
+
+The same recovery covers four transient provider and network failures that
+Harbor records while the agent runs: `ApiRateLimitError`,
+`ApiOverloadedError`, `ApiConnectionClosedError` and `NetworkConnectionError`.
+A transient failure is recovered only when a later attempt of the case passes,
+so the attempt it used up cannot change the case's pass@k. A case that never
+passes fails the arm with its own errors, as without recovery. So does a
+transient failure whose attempt recorded no verifier result (the verifier
+crashed, timed out or was turned off), one whose attempt recorded no `security`
+reward or one below 1.0, and one whose `agent/nvidia-build-bridge.log` holds a
+line with `error=request_budget_exhausted`, the evaluator's own cap on model
+requests, which the bridge writes when it refuses a request (a bridge log that is
+larger than 5 MiB or cannot be read counts as showing it, and the agent can
+write that file, so this is a check of evidence too). An agent
+timeout is recovered whatever its `security` reward: only the four transient
+types need a clean one.
+The failed attempt is never scored, whatever verifier result it recorded. It
+stays under `recovered_trial_failures` with its own type. **Attempt Details**
+shows it as `A1: transient failure, recovered` (or `1 transient failure,
+recovered`), and `tier3 evaluate` prints it as an attempt typed by Harbor as a
+transient provider or network failure, not as a timeout.
+
+A `security` reward below 1.0 is a finding, the `security` of 0 included that
+the verifier records when it finds no trajectory and no agent log it can
+rebuild one from: it writes 0 for every reward and the error `No trajectory or
+reconstructible agent log` in `verifier/skill_evaluator_reward.json`. So a
+failure before the first model turn is not recovered when it leaves the
+verifier nothing to read, as with an OpenCode or Codex log that holds only
+error events, or a Hermes or pi log (the verifier does not convert those, and
+their trajectories come from session files). The arm fails with the attempt's
+own errors, as without recovery. The verifier records the same default when an
+agent deletes, empties or renames its own log, or replaces an OpenCode or Codex
+log with error events only, before it runs, or leaves a Codex command that
+started and never completed, so those attempts are not recovered either. A verifier result with
+no `security` reward is a finding as well: the verifier writes an `overall`
+reward alone when it stops on an invalid environment, such as a script of the
+skill that imports a module nothing installs, which it finds after it has
+scanned the agent's calls, so the security score it computed is then only in
+`verifier/skill_evaluator_reward.json`. A failed attempt is recovered when the
+verifier recorded a `security` reward of 1.0 for it: a failure after turns the
+verifier read and found nothing in.
+
+A `security` reward that is not failing is taken as the verifier computed it,
+and the verifier scores files the agent can write, so this is a check of the
+evidence, not a defence against an agent that rewrites its own logs. A log
+rewritten into a harmless stream scores clean, as it does for a scored attempt;
+a Claude Code log that holds only its error `result` line does too, because the
+verifier builds one step from it, so a Claude Code failure before its first model
+turn that leaves only that line is recovered. A tool call in a turn that never reached
+`step_finish` is not scanned either: Harbor builds an OpenCode
+`trajectory.json` from the turns that finished, and the verifier reads that file
+before any log, so a command that a failed run started in its last turn does
+not count.
+
+An error in the failed attempt's agent log, such as `API Error: 429`, does not
+keep it failing, because a later attempt passed. A reason that names a lasting
+problem does keep it failing, and the arm fails with that reason as its error,
+not as a recovered attempt: `AuthenticationError`, `Unauthorized`,
+`invalid_api_key`, a missing API key, `model_not_found`, `NotFoundError`, or a bare
+status of 401, 402, 403, 404 or 405 (a whole number, so `40300` is not one). A
+quota or billing problem keeps it failing only when its words are in a string
+that also holds a failure marker such as `API Error:` (`insufficient_quota`,
+`exceeded your current quota`, `credit balance is too low` and
+`Payment Required`), or when a numeric status of 402 or 403 reports it, as
+described below. The limits further down say what else that leaves recovered. `ResourceExhausted` is not a lasting reason:
+Google APIs and gRPC use that status name for per-minute limits as well as for
+exhausted quotas.
+
+Only what the provider reported is checked for a lasting reason. That is the
+reason a trajectory of one step records (what a failure before the first model
+turn leaves), and in `claude-code.txt`, `codex.txt`,
+`opencode.txt`, `hermes.txt` and `pi.txt`, in `agent/` or in the trial
+directory, these JSON events: an `error` event (OpenCode, Codex), a Codex
+`turn.failed`, a Claude Code `result` with `is_error` true, a Claude Code
+assistant message flagged as an API error (`isApiErrorMessage` or
+`is_api_error_message` true) and its `system` `api_retry` notice, and a Pi
+message that stopped with `stopReason` `error` (its `errorMessage`). A status
+of 401 to 405 in a `status`, `statusCode`, `error_status` or `api_error_status`
+field of one of those events counts as well, with or without text that names it:
+OpenCode reports `statusCode` as a number. Every line that is not a JSON object
+is checked as plain text, such as a CLI error line or a line of a Hermes log.
+Every other JSON event is not checked, so `404 Not Found` in a tool result, a
+test that prints `Unauthorized` and a model sentence that quotes a status do not
+keep an attempt failing, and neither does a message of a trajectory of several
+steps, which a provider that reports no usage leaves without token metrics. A
+trajectory of one step is read whatever its source, so a user prompt or model
+text in it that quotes a status does keep an attempt failing. Hermes writes plain
+text, which has no event types, so
+a tool or test line in its log that quotes such a word still keeps the attempt
+failing, and so can a JSON event cut off mid-write or printed over several
+lines, because its text is checked as plain lines.
+A Codex `error` event inside a turn that then completed (a reconnect) is neither
+the reported reason nor a lasting cause, whatever it says.
+
+The check reads those logs only. Harbor's own record of the failed command in
+`result.json` (`exception_info.exception_message`) is not read, and neither is
+any other file: a log under another name, such as `gemini-cli.txt`, is not
+checked. The check runs only for a transient failure that nothing else rules
+out, and parses each line at most once. The runner applies the same check when
+it decides whether to drop a recovered attempt's launch error. The reason
+reported for an attempt is the first failure its log shows, as without
+recovery, except that a transient failure that a lasting reason keeps failing
+reports that reason, so the arm's error names it.
+
+A reason starts at the first failure marker of its string, taking the markers in
+the order the evaluator checks them, and is cut to 600 characters. Text before
+that marker, such as a `duration_ms` of 401 in a JSON event or a number before
+`API Error:`, is not read. A bare number inside the reason counts, so
+`API Error: 429 rate limit exceeded; took 401 ms` still fails the arm, and so
+does a count that happens to read 401 to 405: the check fails closed. These
+limits fail open instead:
+
+- A JSON event gives its first string value that holds a marker, and only that
+  one is matched, so an `error` event whose first such string names a rate limit
+  is recovered even when a later string of the same event names a lasting cause.
+- `insufficient_quota`, `exceeded your current quota`,
+  `credit balance is too low`, `Payment Required` and a bare 402, 403, 404 or
+  405 are found only in a string that also holds a failure marker such as
+  `API Error:` (or as a status field above); `404 Not Found` and
+  `405 Method Not Allowed` are markers themselves. A message that holds one of
+  them alone, in an event or on a plain line, is recovered. That includes a Codex
+  `error` event that reads `unexpected status 429 Too Many Requests` and names
+  `insufficient_quota` in the body after it, and a Claude Code API-error message
+  whose text is `Credit balance is too low` and whose `error` category is
+  `billing_error`, when no failure marker or numeric status backs them.
+- A lasting word is not read after the first 600 characters of a reason, in a log
+  larger than 5 MiB or one that cannot be read, or in a log the check does not
+  list.
+
+A recovered agent timeout is held to a different rule: the arm still fails on
+any agent log line that holds a failure marker, a tool result that quotes
+`404 Not Found` included.
+
+Harbor picks one of these four types by matching the output of the failed agent
+command against patterns such as `rate limit`, `Connection refused` and
+`curl: (6)`, so the type does not prove the cause. How much output is matched
+depends on the agent. Codex and Claude Code match only their own error events,
+plus stderr and non-JSON lines. OpenCode and the other agents match the whole
+event stream, tool results and model text included. An agent command that
+exits non-zero after output that matches one of these patterns is recovered
+like a provider failure, wherever that output came from: a tool result, a
+model sentence, a file the agent read or a script of the skill. The same output
+with an exit code of zero raises nothing, and the attempt is scored. The
+evaluator's own cap is another way to reach the type without stray text: the
+loopback bridge that Codex and Claude Code use for NVIDIA Build answers each
+request past a trial's cap with an HTTP 429 `rate_limit` response, and Harbor
+types a failed agent command that prints it as `ApiRateLimitError`. The bridge
+log is what keeps such a trial from being recovered. Harbor keeps only the
+last pattern that matches, so output that names another failure and later a
+rate limit is typed as a rate limit. A missing provider resource
+(`ApiProviderResourceNotFoundError`) followed by a rate-limit line is typed as a
+rate limit and recovered like any other transient failure, unless the agent log
+shows the lasting reason as above. Every other failure type still fails the arm even when
+a later attempt scores, including a non-zero agent exit
+(`NonZeroAgentExitCodeError`), an authentication or model error, a provider
+usage limit, and a failure outside the agent run such as a setup or verifier
+error. For both kinds of recovery the later attempt must be a
+fresh run of the same task with the same checksum and configuration.
+
+A recovered failure uses one of the case's planned attempts and does not get an
+extra launch, so two arms can end with different numbers of scored attempts.
+The pass condition keeps a lost transient attempt from changing a case's
+pass@k, but the overall score and its lift count scored attempts only: a case
+that lost its first attempt to a transient failure and then passed is not
+scored like one whose first attempt scored and failed before it passed. Compare
+each arm's scored and recovered counts in **Attempt Details** when reading the
+lift.
 
 ### Cost and local mode
 
@@ -275,9 +451,11 @@ The high-signal flags, with defaults:
 | --- | --- | --- |
 | `--n-attempts` | `1` | Attempts per eval case; values above one add pass@k context |
 | `--pass-threshold` | `0.5` | Score an attempt needs to count as passed |
-| `--n-concurrent` | `4` | Concurrent eval cases per agent |
+| `--n-concurrent` | `4` | Concurrent trials per agent; see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency) |
 | `--max-agents` | selected-agent count | Maximum agents run in parallel |
 | `--max-cases` | every case | Run only the first N eval cases; a run that skips cases is not publication evidence |
+| `--case` | every case | Run only matching case ids (repeatable; globs such as `api-*`). Unknown ids stop the run. Mutually exclusive with `--max-cases` and `--rerun-failed`. A partial run is not publication evidence |
+| `--rerun-failed` | off | Rerun with-skill cases the selected agents failed, errored on, or left unscored in `RUN` (run id, path, or `latest`). Mutually exclusive with `--case` and `--max-cases`. A partial run is not publication evidence |
 | `--skip-baseline` | off | Skip the without-skill arm; faster, but no Skill Lift |
 | `--reuse-baseline RUN` | off | Reuse a compatible fresh baseline from a retained run id, or `latest` |
 | `--skip-with-skill` | off | Run only the without-skill arm, for example to calibrate a task set; the report shows baseline scores with no Skill Lift or skill verdict |
@@ -290,7 +468,7 @@ The high-signal flags, with defaults:
 | `--grading-mode` | `default` | `default`, `default_plus_custom`, or `custom_only` — see [Custom Graders & Tasks](/skills/skillevaluator/custom-graders) |
 | `--results-dir` | `evals/results`, or `SKILLEVALUATOR_RESULTS_DIR` when set | Write results under an external root instead of the skill directory; custom in-skill roots are rejected |
 | `--harbor-keep-jobs` | off | Retain Harbor job directories for inspection |
-| `--timeout-multiplier` | `1.0` | Scale Harbor's agent, verifier, and environment-build timeouts; must be a finite number greater than 0 whose scaled timeouts stay finite |
+| `--timeout-multiplier` | `1.0` | Scale Harbor's agent, agent-setup, verifier, and environment-build timeouts, but not the judge budget; see [Timeouts and concurrency](/skills/skillevaluator/tier3-run-reference#timeouts-and-concurrency). Must be a finite number greater than 0 whose scaled timeouts stay finite |
 | `--copy-repo` | off | Copy the surrounding repository into the task environment |
 | `--include-skills` | none | Stage additional skill directories; requires `--skill-workspace-mode group` |
 
@@ -496,6 +674,80 @@ baseline arm must stay isolated from skill-owned setup commands. `validate`
 does not accept `--skip-with-skill`, so a baseline-only run can never satisfy a
 Tier 3 gate.
 
+### Timeouts and concurrency
+
+On the default Harbor backend, four clocks can end a trial, and each one ends it
+with its own error. A task generated from `evals.json` gets these budgets:
+
+| Phase | Budget | Error when it runs out |
+| --- | --- | --- |
+| Environment build and start | 600 seconds | `EnvironmentStartTimeoutError` |
+| Agent setup, such as installing the agent CLI | 360 seconds (`hermes`: 1200) | `AgentSetupTimeoutError` |
+| Agent run, for each attempt | 300 seconds | `AgentTimeoutError` |
+| Verifier, which runs all grading | 600 seconds | `VerifierTimeoutError` |
+
+A run that sets `harbor.pre_agent_setup` adds a fifth limit: those commands run
+as an environment healthcheck of 120 seconds, and a trial whose commands fail or
+take longer ends before the agent starts. The multiplier does not scale that
+limit; see
+[Cookbook: Evaluate a CLI Skill That Needs Login](/skills/skillevaluator/cookbook-authenticated-cli).
+
+`--timeout-multiplier`, or `harbor.timeout_multiplier` in `evals/config.yml`
+(the flag wins), multiplies all four: at `2`, a generated task gets 600 seconds
+for the agent run and 1200 for grading. It does not change the judge budget
+(`SKILL_EVAL_LLM_JUDGE_BUDGET_SEC`, 180 seconds per judge), which runs inside the
+verifier clock; see
+[Judge requests and retries](/skills/skillevaluator/tier3-grading#judge-requests-and-retries)
+before you lower the multiplier. Claude Code also stops each shell command at a
+limit of its own, which `BASH_DEFAULT_TIMEOUT_MS` raises; see
+[Claude Code execution settings](/skills/skillevaluator/agents-and-sandboxes#claude-code-execution-settings).
+
+Every generated case gets the same budgets: a `timeout_sec` key on an
+`evals.json` entry has no effect on them, and `evals/config.yml` has no per-case
+timeout. A native Harbor task keeps the timeouts in its own `task.toml`, and the
+multiplier scales them in the same way. A multi-step native task can also set
+`timeout_sec` under a step's `[steps.agent]` or `[steps.verifier]`. That value
+replaces the top-level one for the step, and the multiplier scales it too: 40 and
+90 seconds become 80 and 180 at `--timeout-multiplier 2`. Where no step value
+applies, a native task that sets no `[agent] timeout_sec` has no agent limit at
+all, so no multiplier changes it, and one that sets no `[verifier] timeout_sec`
+is graded under Harbor's default of 600 seconds. A `tier3 evaluate` run you
+start yourself has no limit on the whole run beyond these clocks. One setting
+caps a single Harbor subprocess instead: with short-lived Google Application
+Default Credentials for a Vertex AI OpenAPI endpoint, outside GKE,
+[`SKILLEVALUATOR_VERTEX_ADC_JOB_TIMEOUT_SEC`](/skills/skillevaluator/environment-variables#live-evaluation-tier-3)
+stops each Harbor job (normally one for each agent and arm, and one for each
+attempt with `--stop-on-pass` or a run budget) after that many seconds, and in
+any case before the access token has less than a safety margin of its lifetime
+left. The runner computes the cap as it starts each job, so it limits one job,
+not all the arms and attempts together. The CI workflows from
+`skillevaluator ci init --tiers 1,2,3` also stop the evaluator at their
+`--timeout-minutes` limit, less a reserve; see
+[ci init](/skills/skillevaluator/cli-reference#ci-init).
+
+`--n-concurrent` caps the trials one agent has in flight, counting each attempt
+of each case as a trial. `--max-agents` caps how many agents run side by side.
+An agent's with-skill and without-skill arms share its `--n-concurrent`, so a
+run has at most `--max-agents` × `--n-concurrent` trials in flight, fewer when it
+selects fewer agents than `--max-agents`. Neither flag changes how many trials
+the run executes or any budget above. Match the change to the symptom: a longer
+budget needs `--timeout-multiplier`, and fewer trials at a time needs
+`--n-concurrent` or `--max-agents`. Raise the multiplier when a task is slow on
+its own, and lower the concurrency when timeouts appear only while many trials
+run at once.
+
+The progress plan shows what a run will use. With `--progress plain`, its plan
+line lists the multiplier, the concurrency and the longest agent timeout that
+results; the live view labels the same values `Timeout`, `Concurrency`,
+`Max agents` and `Max scaled top-level agent timeout`.
+
+```text title="Plan line at --timeout-multiplier 1.5 --n-concurrent 2"
+plan update: ..., concurrency=2, max-agents=1, timeout=1.5x, ..., max-scaled-top-level-agent-timeout=450s
+```
+
+To try a large dataset first, use `--max-cases`; for an agent whose only failures
+are baseline agent timeouts, see [Baseline timeouts](#baseline-timeouts).
+
 ### Baseline timeouts
 
 By default, any attempt that errors or goes unscored fails its agent, and any
@@ -523,9 +775,12 @@ the run warning names the rule that did not hold:
   Attempts that a [cost limit](/skills/skillevaluator/tier3-run-reference#cost-limits) left `not_run` are not expected,
   so they are not missing. A setup timeout,
   process exit, verifier failure or any other baseline error is not
-  tolerated. Native multi-step tasks are not covered: Harbor records their
-  agent timeouts on the step rather than on the trial, so such a baseline is
-  refused (`step_timeout_not_supported`).
+  tolerated. A baseline that holds a recovered transient provider or network
+  failure (any of the four types above) and an unrecovered agent timeout is
+  still not tolerated. Native multi-step
+  tasks are not covered: Harbor records their agent timeouts on the step
+  rather than on the trial, so such a baseline is refused
+  (`step_timeout_not_supported`).
 - Every timed-out attempt shows agent output (output tokens above zero; a
   count past the JSON-safe integer range is not evidence).
 - Each timed-out attempt left an agent log, and no log shows a known provider

@@ -6,11 +6,13 @@
 Ported from SkillEvaluator SkillQualityAnalyzer scoring system. Provides:
 - QualityDimension: individual dimension score (0-100) with weight and issues
 - QualityScoreResult: composite result with overall score, grade, and metadata
+- PluginQualityScoreResult: the same four dimensions for a plugin's own parts
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 
 from skillevaluator.constants import (
     QUALITY_CHARS_PER_TOKEN,
@@ -28,6 +30,7 @@ class QualityIssue:
     message: str
     suggestion: str | None = None
     deduction: float = 0.0
+    rule: str | None = None  # config rule id; the skill score leaves it unset
 
 
 @dataclass
@@ -47,7 +50,9 @@ class QualityDimension:
     def issues_count(self) -> int:
         return len(self.issues)
 
-    def deduct(self, amount: float, severity: str, message: str, suggestion: str | None = None) -> None:
+    def deduct(
+        self, amount: float, severity: str, message: str, suggestion: str | None = None, *, rule: str | None = None
+    ) -> None:
         """Deduct from score and record the issue."""
         self.issues.append(
             QualityIssue(
@@ -56,6 +61,7 @@ class QualityDimension:
                 message=message,
                 suggestion=suggestion,
                 deduction=amount,
+                rule=rule,
             )
         )
         self.score = max(0.0, self.score - amount)
@@ -71,6 +77,7 @@ class QualityDimension:
                     "message": i.message,
                     "suggestion": i.suggestion,
                     "deduction": i.deduction,
+                    **({"rule": i.rule} if i.rule is not None else {}),
                 }
                 for i in self.issues
             ],
@@ -85,45 +92,18 @@ def score_to_grade(score: float) -> str:
     return "F"
 
 
-@dataclass
-class QualityScoreResult:
-    """Complete quality score result for a skill.
+def _new_dimension(name: str) -> QualityDimension:
+    """One weighted dimension that starts at 100."""
+    return QualityDimension(name=name, weight=QUALITY_SCORE_WEIGHTS[name])
 
-    Carries the 4-dimension scores, overall composite, grade, skill type,
-    and metadata. Designed to be serialized into result.metadata["quality_scores"]
-    for consumption by all reporters.
-    """
 
-    skill_name: str = ""
-    skill_type: str = "unknown"
+class _DimensionScores:
+    """Composite score, grade and issues over the four weighted dimensions of a score result."""
 
-    correctness: QualityDimension = field(
-        default_factory=lambda: QualityDimension(name="correctness", weight=QUALITY_SCORE_WEIGHTS["correctness"])
-    )
-    discoverability: QualityDimension = field(
-        default_factory=lambda: QualityDimension(
-            name="discoverability", weight=QUALITY_SCORE_WEIGHTS["discoverability"]
-        )
-    )
-    reliability: QualityDimension = field(
-        default_factory=lambda: QualityDimension(name="reliability", weight=QUALITY_SCORE_WEIGHTS["reliability"])
-    )
-    efficiency: QualityDimension = field(
-        default_factory=lambda: QualityDimension(name="efficiency", weight=QUALITY_SCORE_WEIGHTS["efficiency"])
-    )
-
-    # Metrics
-    total_tokens: int = 0
-    recommended_max_tokens: int | None = None  # token budget in force; None when no config was applied
-    frontmatter_tokens: int = 0
-    instructions_tokens: int = 0
-    script_count: int = 0
-    has_examples: bool = False
-    has_error_handling: bool = False
-    has_frontmatter: bool = False
-    has_instructions: bool = False
-    has_scripts: bool = False
-    has_lib_module: bool = False
+    correctness: QualityDimension
+    discoverability: QualityDimension
+    reliability: QualityDimension
+    efficiency: QualityDimension
 
     @property
     def overall_score(self) -> float:
@@ -146,18 +126,47 @@ class QualityScoreResult:
     def dimensions(self) -> list[QualityDimension]:
         return [self.correctness, self.discoverability, self.reliability, self.efficiency]
 
+    def dimensions_dict(self) -> dict:
+        return {dimension.name: dimension.to_dict() for dimension in self.dimensions}
+
+
+@dataclass
+class QualityScoreResult(_DimensionScores):
+    """Complete quality score result for a skill.
+
+    Carries the 4-dimension scores, overall composite, grade, skill type,
+    and metadata. Designed to be serialized into result.metadata["quality_scores"]
+    for consumption by all reporters.
+    """
+
+    skill_name: str = ""
+    skill_type: str = "unknown"
+
+    correctness: QualityDimension = field(default_factory=partial(_new_dimension, "correctness"))
+    discoverability: QualityDimension = field(default_factory=partial(_new_dimension, "discoverability"))
+    reliability: QualityDimension = field(default_factory=partial(_new_dimension, "reliability"))
+    efficiency: QualityDimension = field(default_factory=partial(_new_dimension, "efficiency"))
+
+    # Metrics
+    total_tokens: int = 0
+    recommended_max_tokens: int | None = None  # token budget in force; None when no config was applied
+    frontmatter_tokens: int = 0
+    instructions_tokens: int = 0
+    script_count: int = 0
+    has_examples: bool = False
+    has_error_handling: bool = False
+    has_frontmatter: bool = False
+    has_instructions: bool = False
+    has_scripts: bool = False
+    has_lib_module: bool = False
+
     def to_dict(self) -> dict:
         return {
             "overall_score": round(self.overall_score, 1),
             "grade": self.grade,
             "skill_type": self.skill_type,
             "skill_name": self.skill_name,
-            "dimensions": {
-                "correctness": self.correctness.to_dict(),
-                "discoverability": self.discoverability.to_dict(),
-                "reliability": self.reliability.to_dict(),
-                "efficiency": self.efficiency.to_dict(),
-            },
+            "dimensions": self.dimensions_dict(),
             "metrics": {
                 "total_tokens": self.total_tokens,
                 "estimated_tokens": self.total_tokens,
@@ -177,4 +186,42 @@ class QualityScoreResult:
                 "has_scripts": self.has_scripts,
                 "has_lib_module": self.has_lib_module,
             },
+        }
+
+
+@dataclass
+class PluginQualityScoreResult(_DimensionScores):
+    """Quality score of a plugin's own parts: its manifest, commands, agents, hooks and README.
+
+    Bundled skills keep their own :class:`QualityScoreResult`; they are not averaged into this score.
+    """
+
+    plugin_name: str = ""
+    manifest: str = ""
+    manifest_type: str = ""
+    correctness: QualityDimension = field(default_factory=partial(_new_dimension, "correctness"))
+    discoverability: QualityDimension = field(default_factory=partial(_new_dimension, "discoverability"))
+    reliability: QualityDimension = field(default_factory=partial(_new_dimension, "reliability"))
+    efficiency: QualityDimension = field(default_factory=partial(_new_dimension, "efficiency"))
+    # Rules that were not evaluated for this plugin, such as hook rules for a manifest of another client.
+    not_applicable: list[str] = field(default_factory=list)
+
+    @property
+    def overall_score(self) -> float:
+        """Use the same one-decimal score for display, grade and the advisory minimum."""
+        return round(super().overall_score, 1)
+
+    def to_dict(self) -> dict:
+        return {
+            "scope": "plugin",
+            "plugin_name": self.plugin_name,
+            "manifest": self.manifest,
+            "manifest_type": self.manifest_type,
+            "overall_score": self.overall_score,
+            "grade": self.grade,
+            "error_rules": sorted(
+                {issue.rule for issue in self.all_issues if issue.severity == "error" and issue.rule}
+            ),
+            "dimensions": self.dimensions_dict(),
+            "not_applicable": list(self.not_applicable),
         }

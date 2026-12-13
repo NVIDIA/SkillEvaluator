@@ -186,7 +186,12 @@ class EmbeddingClient:
             client_kwargs["http_client"] = self._http_client
         if self._timeout is not None:
             client_kwargs["timeout"] = self._timeout
-        self._client = OpenAI(**client_kwargs)
+        if config.provider == "aimlapi":
+            from skillevaluator.utils.aimlapi_client import AIMLAPIOpenAI
+
+            self._client = AIMLAPIOpenAI(**client_kwargs)
+        else:
+            self._client = OpenAI(**client_kwargs)
         return self._client
 
     def embed(self, texts: list[str]) -> list[list[float]]:

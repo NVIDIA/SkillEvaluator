@@ -28,6 +28,7 @@ OPERATOR_OWNED_AGENT_ENV = frozenset(
     }
 )
 _OPERATOR_SECRET_PREFIXES = (
+    "AIMLAPI_",
     "ANTHROPIC_",
     "AWS_",
     "AZURE_OPENAI_",

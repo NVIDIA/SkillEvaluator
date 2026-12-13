@@ -652,7 +652,11 @@ def test_collection_quality_distinguishes_duplicate_skill_basenames(tmp_path: Pa
     for label, path in (("first/skills/demo", first), ("second/skills/demo", second), ("unique", unique)):
         singleton = QualityScoreValidator().validate(path).metadata["quality_scores"]
         assert singleton["skill_name"] == path.name
-        expected[label] = {**singleton, "skill_name": label}
+        expected[label] = {
+            **singleton,
+            "skill_name": label,
+            "collection_skill_path": path.relative_to(root).as_posix(),
+        }
     assert expected["first/skills/demo"]["dimensions"] != expected["second/skills/demo"]["dimensions"]
     scope = SkillMemberScope([first, second, unique]) if scoped else None
     result = member_validator(QualityScoreValidator, scope).validate(root)

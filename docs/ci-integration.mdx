@@ -236,7 +236,7 @@ To require a complete scanner set before `validate`, without scraping the readin
 skillevaluator health-check --tier 1 --checks security,code-integrity,dependency --json > readiness.json
 ```
 
-`--checks` names the checks whose scanners are probed; `dependency` is opt-in in `validate`, so it is listed here to include pip-audit with SkillSpector, Bandit, Semgrep and Gitleaks. The command exits `1` when any scanner is missing, misconfigured, or older than the supported release. The JSON names each failing check. Guided installation is not part of this command.
+`--checks` names the checks whose scanners are probed; `dependency` is opt-in in `validate`, so it is listed here to include pip-audit with SkillSpector, Bandit, Semgrep and Gitleaks. SkillSpector and, on Linux and macOS, Gitleaks are downloaded for the probe when they are missing, as on the first Tier 1 run. The command exits `1` when a scanner is still unavailable, misconfigured, or older than the supported release. The JSON names each failing check. Download and save failures include a manual install command. A checksum or size rejection gives the reason for rejecting the download. The command never prompts.
 
 ## Validating collections
 

@@ -200,6 +200,8 @@ class TestBinarySkip:
         null_file.write_bytes(b"some text\x00binary data")
         result = UnicodeSmuggleValidator().validate(skill_dir)
         assert result.passed
+        assert result.summary.files_scanned == 2
+        assert result.success_details[-1].message == "No invisible Unicode characters detected in 2 file(s)"
 
     @pytest.mark.parametrize("mime_type", ["video/mp2t", "video/vnd.dlna.mpeg-tts"])
     def test_typescript_file_scanned_despite_video_mime_type(
@@ -234,6 +236,82 @@ class TestBinarySkip:
         result = UnicodeSmuggleValidator().validate(skill_dir)
         assert result.passed
         assert not result.findings
+        assert result.summary.files_scanned == 2
+        assert result.success_details[-1].message == "No invisible Unicode characters detected in 2 file(s)"
+
+    @pytest.mark.parametrize(
+        ("filename", "payload"),
+        [
+            pytest.param(
+                "aligned.ts",
+                (
+                    b"G"
+                    + b"a" * 186
+                    + b"\n"
+                    + (b"G// " + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()).ljust(187, b"b")
+                    + b"\n"
+                    + b"G"
+                    + b"c" * 186
+                    + b"\n"
+                ),
+                id="aligned-valid-utf8",
+            ),
+            pytest.param(
+                "crafted.ts",
+                (
+                    b"G// caf\xe9 "
+                    + b"a" * 178
+                    + b"\n"
+                    + (b"G// " + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()).ljust(187, b"b")
+                    + b"\n"
+                    + b"G"
+                    + b"c" * 186
+                    + b"\n"
+                ),
+                id="stray-non-utf8-byte",
+            ),
+            pytest.param(
+                "boundary.ts",
+                (
+                    (b"G// " + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()).ljust(187, b"a")
+                    + b"\n"
+                    + (b"G" + b"b" * 186 + b"\n") * 42
+                    # 43 * 188 = 8084; pad 106 bytes so a 3-byte UTF-8 char straddles 8192
+                    + b"G"
+                    + b"c" * 105
+                    + "€".encode()
+                    + b"\n"
+                ),
+                id="split-multibyte-at-probe-end",
+            ),
+            pytest.param(
+                "short_latin1.ts",
+                (
+                    b"G// "
+                    + b"\xe9" * 60
+                    + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()
+                    + b"x" * 120
+                    + b"\n"
+                ),
+                id="single-188-byte-packet",
+            ),
+        ],
+    )
+    def test_typescript_mpeg_ts_probe_boundaries_still_scanned(
+        self,
+        tmp_path: Path,
+        filename: str,
+        payload: bytes,
+    ) -> None:
+        skill_dir = _make_skill(tmp_path, "clean.md", "# Clean\n")
+        ts_file = skill_dir / filename
+        ts_file.write_bytes(payload)
+
+        assert not UnicodeSmuggleValidator._is_binary(ts_file)
+        result = UnicodeSmuggleValidator().validate(skill_dir)
+        assert not result.passed
+        assert any(f.severity == Severity.CRITICAL and f.file_path == filename for f in result.findings)
+        assert result.summary.files_scanned == 3
 
 
 class TestFolderValidation:

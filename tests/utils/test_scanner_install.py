@@ -245,6 +245,42 @@ def test_isolated_scan_env_keeps_python_range(monkeypatch):
     assert run.call_args.kwargs["env"] == {"PATH": "/bin", "UV_PYTHON": ">=3.12,<3.14"}
 
 
+def test_uv_directories_are_pinned_to_what_uv_reports_for_the_given_environment(tmp_path):
+    answers = {("python", "dir"): f"{tmp_path / 'uv' / 'python'}\n", ("tool", "dir"): f"{tmp_path / 'uv' / 'tools'}\n"}
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return CompletedProcess(argv, 0, answers[tuple(argv[1:])], "")
+
+    with patch("subprocess.run", side_effect=run):
+        pinned = scanner_install.skillspector_uv_directory_env("/opt/uv", {"HOME": "/home/author"}, tmp_path)
+
+    assert pinned == {
+        "UV_PYTHON_INSTALL_DIR": str(tmp_path / "uv" / "python"),
+        "UV_TOOL_DIR": str(tmp_path / "uv" / "tools"),
+    }
+    assert [argv for argv, _ in calls] == [["/opt/uv", "python", "dir"], ["/opt/uv", "tool", "dir"]]
+    # uv is asked in the given environment and directory, not the caller's.
+    assert all(kwargs["env"] == {"HOME": "/home/author"} and kwargs["cwd"] == tmp_path for _, kwargs in calls)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        CompletedProcess([], 2, "", "error: unrecognized subcommand"),
+        CompletedProcess([], 0, "relative/dir\n", ""),
+        OSError(),
+    ],
+    ids=["uv-fails", "not-absolute", "uv-does-not-start"],
+)
+def test_uv_directory_that_uv_does_not_report_is_left_unpinned(tmp_path, answer):
+    with patch("subprocess.run", side_effect=[answer, CompletedProcess([], 0, f"{tmp_path / 'tools'}\n", "")]):
+        pinned = scanner_install.skillspector_uv_directory_env("/opt/uv", {}, tmp_path)
+
+    assert pinned == {"UV_TOOL_DIR": str(tmp_path / "tools")}
+
+
 def test_managed_python_range_excludes_wheelless_314():
     spec = SpecifierSet(scanner_install.SKILLSPECTOR_PYTHON)
     assert "3.12.0" in spec and "3.13.9" in spec

@@ -11,6 +11,7 @@ Ported from SkillEvaluator SkillQualityAnalyzer scoring system. Provides:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -30,6 +31,8 @@ class QualityIssue:
     message: str
     suggestion: str | None = None
     deduction: float = 0.0
+    line_number: int | None = None  # line of SKILL.md the issue points at, when it has one
+    occurrence_lines: tuple[int, ...] = ()  # every line of SKILL.md it was found on, when on several
     rule: str | None = None  # config rule id; the skill score leaves it unset
 
 
@@ -51,7 +54,15 @@ class QualityDimension:
         return len(self.issues)
 
     def deduct(
-        self, amount: float, severity: str, message: str, suggestion: str | None = None, *, rule: str | None = None
+        self,
+        amount: float,
+        severity: str,
+        message: str,
+        suggestion: str | None = None,
+        *,
+        line_number: int | None = None,
+        occurrence_lines: Iterable[int] = (),
+        rule: str | None = None,
     ) -> None:
         """Deduct from score and record the issue."""
         self.issues.append(
@@ -61,6 +72,8 @@ class QualityDimension:
                 message=message,
                 suggestion=suggestion,
                 deduction=amount,
+                line_number=line_number,
+                occurrence_lines=tuple(occurrence_lines),
                 rule=rule,
             )
         )
@@ -77,6 +90,7 @@ class QualityDimension:
                     "message": i.message,
                     "suggestion": i.suggestion,
                     "deduction": i.deduction,
+                    **({"line_number": i.line_number} if i.line_number is not None else {}),
                     **({"rule": i.rule} if i.rule is not None else {}),
                 }
                 for i in self.issues

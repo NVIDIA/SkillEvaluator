@@ -205,7 +205,39 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   `generation.mode: template_fallback`.
   See [Generate a dataset](docs/eval-datasets.mdx#generate-a-dataset).
 
+- Add an opt-in `error_handling.unbounded_retry` rule to the `--quality-config`
+  file. With points, the quality check reports an instruction in the `SKILL.md`
+  body that repeats an action without a bound, such as `Retry until success.`
+  or `Continue indefinitely until the task is complete.`, and suggests a retry
+  count, a time budget or a stop condition. The rule compares wording only: it
+  skips frontmatter, headings, code and quoted text, prohibitions such as
+  `Do not retry until success`, descriptions such as
+  `The event loop runs forever`, and an instruction whose sentence or next
+  sentence states a bound. In a table, a bound counts only in the cell right
+  after its instruction, in the same row. It gives one LOW finding
+  per skill with the source lines of distinct instructions and makes no model call.
+  The packaged rule has `points: 0`, so
+  scores, findings and `finding_id`s do not change until a custom file turns
+  it on. The packaged `quality_config` digest changes once. A custom file keeps
+  its digest.
+  [Tier 1 reference](docs/tier1-reference.mdx#the-checks)
+
 ### Changed
+
+- The Markdown report's Finding Reconciliation table shows the source location
+  (`file:line`) under a finding that the per-check tables leave out because of
+  their ten-row limit.
+
+- The Markdown report writes a finding's message as plain text in the per-check
+  tables and the detail list, as the Finding Reconciliation table already did.
+  Characters that start Markdown syntax, such as `#`, `*`, `_`, `[` and
+  backticks, are written as character references, so the raw Markdown of
+  existing reports changes. The rendered text is the same, except that
+  backticks in a message now show as backticks instead of code formatting and
+  a name such as `__init__.py` is no longer shown in bold.
+
+- SARIF's formatted quality messages show excerpts and suggestions as plain
+  text. The plain-text message and source location fields keep their format.
 
 - The `--llm` security analysis starts SkillSpector in a new, empty temporary
   directory instead of the directory the command is run from, for every

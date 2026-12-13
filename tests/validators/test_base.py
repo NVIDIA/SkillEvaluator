@@ -3,12 +3,16 @@
 
 """Tests for the refactored ValidatorBase class."""
 
+import contextlib
+import copy
 import os
 from pathlib import Path
 
 import pytest
+from rich.cells import cell_len
 
 from skillevaluator.reporting import HTMLReporter
+from skillevaluator.reporting.console_ui import _fit_row, summarize_tier1
 from skillevaluator.validators.base import (
     Finding,
     Severity,
@@ -19,6 +23,12 @@ from skillevaluator.validators.base import (
     iter_scannable_files,
     path_resolves_inside,
 )
+from skillevaluator.validators.policy import ValidationPolicy, apply_policy
+
+# A folder name long enough that five of them overflow the 300-character "unchecked" row.
+_LONG = "-".join(["long-skill-folder-name"] * 3)
+# A folder name of wide characters: 42 terminal cells in 21 characters.
+_WIDE = "技能目录名称很长的例子一二三四五六七八九十"
 
 
 class TestValidationResult:
@@ -334,6 +344,8 @@ class TestValidatorBase:
         ("check_name", "continue_on_failure", "critical_member", "visited"),
         [
             ("configuration", False, "skill-a", ["skill-a"]),
+            # No scope: the command, such as pii-scan, has no --continue-on-failure to suggest.
+            ("configuration", None, "skill-a", ["skill-a"]),
             ("configuration", False, "skill-b", ["skill-a", "skill-b"]),
             ("configuration", True, "skill-a", ["skill-a", "skill-b"]),
             ("per-skill", False, "skill-a", ["skill-a", "skill-b"]),
@@ -367,12 +379,123 @@ class TestValidatorBase:
         class PerSkillValidator(ConcreteValidator):
             _FAIL_FAST_EXEMPT_CHECKS = frozenset({"per-skill"})
 
-        with continue_on_failure_scope(continue_on_failure):
+        with contextlib.ExitStack() as stack:
+            if continue_on_failure is not None:
+                stack.enter_context(continue_on_failure_scope(continue_on_failure))
             result = PerSkillValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
 
         assert seen == visited
         assert not result.passed
-        assert result.incomplete_scans == (["catalog traversal"] if visited == ["skill-a"] else [])
+        stopped = visited == ["skill-a"]
+        stop = (
+            "Catalog traversal stopped at a finding the check raised as CRITICAL in skill-a; "
+            "1 more skill(s) not checked: skill-b."
+        )
+        if continue_on_failure is False:
+            stop += " Use --continue-on-failure to check every skill."
+        assert result.independent_errors() == ([stop] if stopped else [])
+        assert result.incomplete_scans == (["catalog traversal"] if stopped else [])
+        assert result.gate_failures == []
+        # The default console names the unchecked skill on one row for checks that stopped alike, and gives the
+        # flag once, only where it exists.
+        pii, unicode = copy.deepcopy(result), copy.deepcopy(result)
+        pii.validator_name, unicode.validator_name = "PII Scan", "Unicode Smuggling Detection"
+        shown = ["".join(text for text, _ in row.segments) for row in summarize_tier1([pii, unicode])[1]]
+        assert shown.count("pii, unicode stopped in skill-a; 1 more skill(s) not checked: skill-b.") == stopped
+        assert shown.count("→ check every skill: --continue-on-failure") == (stopped and continue_on_failure is False)
+        # A policy that lowers the CRITICAL leaves the unchecked skill failing the result, and names it.
+        (overlaid,) = apply_policy([result], ValidationPolicy(severity_overrides={"SECURITY.*": Severity.LOW}))
+        assert overlaid.passed is not stopped
+        assert overlaid.status == ("incomplete" if stopped else "passed")
+        assert overlaid.errors == ([stop] if stopped else [])
+        # Its "incomplete" item then quotes the whole error, so the row is not repeated.
+        assert all(row.label != "unchecked" for row in summarize_tier1([overlaid])[1])
+
+    @pytest.mark.parametrize(
+        ("members", "critical", "stop"),
+        [
+            pytest.param(
+                [f"skill-{n}" for n in range(1, 9)],
+                "skill-1",
+                "Catalog traversal stopped at a finding the check raised as CRITICAL in skill-1; 7 more skill(s) "
+                "not checked: skill-2, skill-3, skill-4, skill-5, skill-6 and 2 more.",
+                id="five-names-and-the-rest-counted",
+            ),
+            pytest.param(
+                [f"skill-{n}" for n in range(1, 7)],
+                "skill-1",
+                "Catalog traversal stopped at a finding the check raised as CRITICAL in skill-1; 5 more skill(s) "
+                "not checked: skill-2, skill-3, skill-4, skill-5, skill-6.",
+                id="five-names-and-no-count",
+            ),
+            pytest.param(["skill-a", "skill-b", "skill-c"], "skill-c", None, id="stop-at-the-last-skill"),
+            pytest.param(
+                ["one/skill", "two/skill"],
+                "one/skill",
+                "Catalog traversal stopped at a finding the check raised as CRITICAL in one/skill; "
+                "1 more skill(s) not checked: two/skill.",
+                id="same-folder-name",
+            ),
+            pytest.param(
+                [f"{letter}-{_LONG}" for letter in "abcdefg"],
+                f"a-{_LONG}",
+                f"Catalog traversal stopped at a finding the check raised as CRITICAL in a-{_LONG}; 6 more skill(s) "
+                f"not checked: {', '.join(f'{letter}-{_LONG}' for letter in 'bcdef')} and 1 more.",
+                id="long-names",
+            ),
+            pytest.param(
+                [f"{letter}-{_WIDE}" for letter in "abcd"],
+                f"a-{_WIDE}",
+                f"Catalog traversal stopped at a finding the check raised as CRITICAL in a-{_WIDE}; 3 more skill(s) "
+                f"not checked: b-{_WIDE}, c-{_WIDE}, d-{_WIDE}.",
+                id="wide-names",
+            ),
+        ],
+    )
+    def test_validate_folder_or_skill_names_the_skills_a_stop_leaves_unchecked(self, tmp_path, members, critical, stop):
+        """The stop names at most five unchecked skills by their collision-safe labels, and only when one is left."""
+        root = tmp_path / "skills"
+        for member in members:
+            (root / member).mkdir(parents=True)
+            (root / member / "SKILL.md").write_text(f"---\nname: {Path(member).name}\n---", encoding="utf-8")
+
+        def validate_single(path):
+            result = ValidationResult()
+            if path.relative_to(root).as_posix() == critical:
+                result.add_structured_finding(
+                    Finding(
+                        category="SECURITY",
+                        severity=Severity.CRITICAL,
+                        check_name="configuration",
+                        message="Critical",
+                        file_path="SKILL.md",
+                    )
+                )
+            return result
+
+        result = ConcreteValidator()._validate_folder_or_skill(root, validate_single, action_description="Testing")
+
+        assert not result.passed
+        assert result.independent_errors() == ([stop] if stop else [])
+        assert result.incomplete_scans == (["catalog traversal"] if stop else [])
+        # The default console names them on their own row, even when an earlier check fills "what to fix".
+        busy = ValidationResult(validator_name="Security Scan")
+        for number in (1, 2, 3):
+            busy.add_finding(Finding("SECURITY", Severity.HIGH, "busy", str(number), file_path="SKILL.md"))
+        result.validator_name = "Unicode Smuggling Detection"
+        result.add_error("Another error")
+        rows = summarize_tier1([busy, result])[1]
+        unchecked = [row for row in rows if row.label == "unchecked"]
+        named = "unicode stopped in " + stop.split(" in ", 1)[1] if stop else ""
+        # The row is cut at 300 characters and wraps inside the box, never under its label column.
+        cut = named if len(named) <= 300 else named[:299] + "…"
+        assert ["".join(text for text, _ in row.segments) for row in unchecked] == ([cut] if stop else [])
+        for room in (40, 60):  # 60: the value column of an 80-column box
+            assert all(
+                cell_len("".join(c for c, _ in line)) <= room for row in unchecked for line in _fit_row(row, room)
+            )
+        labels = [row.label for row in rows]
+        assert not stop or labels.index("unchecked") < labels.index("what to fix")
 
     @pytest.mark.parametrize("failing_neighbor", [False, True])
     def test_validate_folder_or_skill_keeps_advisories_of_passing_skills(self, tmp_path, failing_neighbor):

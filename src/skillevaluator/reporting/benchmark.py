@@ -683,19 +683,19 @@ class BenchmarkReporter(ReporterBase):
                 if valid_with and valid_without:
                     if comparison.get("difference_unit") == "percentage_points":
                         delta = (
-                            f"{difference:+.1f} pp"
+                            re.sub(r"^[+-]0\.0 ", "±0.0 ", f"{difference:+.1f} pp")  # a zero has no direction
                             if isinstance(difference, int | float) and not isinstance(difference, bool)
                             else "N/A"
                         )
                     else:
                         delta = (
-                            f"{difference:+d}"
+                            f"{difference:+d}".replace("+0", "±0")
                             if isinstance(difference, int) and not isinstance(difference, bool)
                             else "N/A"
                         )
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | {without_counts[0]}/{without_counts[1]} | {delta}")
+                    row.append(f"{without_counts[0]}/{without_counts[1]} → {with_counts[0]}/{with_counts[1]} ({delta})")
                 elif valid_with:
-                    row.append(f"{with_counts[0]}/{with_counts[1]} | N/A | N/A")
+                    row.append(f"{with_counts[0]}/{with_counts[1]} — baseline count unavailable")
                 else:
                     row.append("N/A")
             lines.append("| " + " | ".join(_md_cell(value, private_labels) for value in row) + " |")
@@ -909,16 +909,16 @@ class BenchmarkReporter(ReporterBase):
         ]
 
         if gate_failures or blocking:
-            lines.extend(["## Blocking Findings", ""])
-            shown_gates = gate_failures[: max(0, self.max_findings_shown)]
-            for validator, message in shown_gates:
-                lines.append(
-                    f"- **GATE** {_publication_safe_inline(validator, private_labels)}: "
-                    f"{_publication_safe_inline(message, private_labels)}"
-                )
-            remaining_slots = max(0, self.max_findings_shown - len(shown_gates))
-            for finding in _top_findings(blocking, limit=remaining_slots):
-                lines.append(_finding_line(finding, private_labels))
+            limit = max(0, self.max_findings_shown)
+            entries = [
+                f"- **GATE** {_publication_safe_inline(validator, private_labels)}: "
+                f"{_publication_safe_inline(message, private_labels)}"
+                for validator, message in gate_failures[:limit]
+            ] + [_finding_line(finding, private_labels) for finding in _top_findings(blocking, limit=limit)]
+            lines.extend(["## Blocking Findings", "", *entries[:limit]])
+            if hidden := len(gate_failures) + len(blocking) - len(entries[:limit]):
+                gates = max(0, len(gate_failures) - limit)
+                lines.append(f"- {hidden} more not listed: {gates} gate failure(s), {hidden - gates} finding(s).")
             lines.append("")
 
         static_test_limitations = list(

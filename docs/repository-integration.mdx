@@ -230,6 +230,10 @@ does, pass the same config file, with a path relative to the repository root:
         args: ["--min-score", "80", "--quality-config", "quality.yaml"]
 ```
 
+[`skillevaluator watch`](/skills/skillevaluator/cli-reference#watch) takes the
+same two options, so `skillevaluator watch --min-score 80 --quality-config
+quality.yaml` scores skills the way this hook does while you edit.
+
 ### What each hook checks
 
 | Hook id | Check | Needs |

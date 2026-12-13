@@ -391,6 +391,24 @@ class TestExternalTool:
 
         assert mock_run.call_args.kwargs["env"] == {"PATH": "/usr/bin", "SELECTED_KEY": "selected"}
 
+    def test_run_in_another_directory_starts_a_relative_executable_from_where_it_was_found(self, tmp_path, monkeypatch):
+        """subprocess would otherwise look a relative executable up below ``cwd``."""
+        monkeypatch.chdir(tmp_path)
+        mock_proc = CompletedProcess(args=["true"], returncode=0, stdout="", stderr="")
+        with (
+            patch("shutil.which", return_value=str(Path("bin", "true"))),
+            patch("skillevaluator.utils.tool_runner.subprocess.run", return_value=mock_proc) as mock_run,
+        ):
+            tool = ExternalTool("True", "true")
+            tool.run([], log_command=False, cwd=tmp_path / "elsewhere")
+            relocated = mock_run.call_args
+            tool.run([], log_command=False)
+            in_place = mock_run.call_args
+
+        assert relocated.args[0] == [str(Path.cwd() / "bin" / "true")]
+        assert relocated.kwargs["cwd"] == tmp_path / "elsewhere"
+        assert in_place.args[0] == [str(Path("bin", "true"))]
+
     def test_run_without_env_leaves_subprocess_default(self):
         """No env argument means subprocess inherits the parent environment."""
         mock_proc = CompletedProcess(args=["true"], returncode=0, stdout="", stderr="")
@@ -412,12 +430,25 @@ class TestExternalTool:
     def test_skillspector_install_hint_uses_release_wheel(self):
         with patch("shutil.which", return_value=None):
             tool = ExternalTool("SkillSpector", "skillspector")
+        with patch("skillevaluator.utils.tool_runner.sys.platform", "darwin"):
+            hint = tool.get_install_hint()
 
         assert (
-            tool.get_install_hint() == "Install with: uv tool install "
+            hint == 'Install with: uv tool install --python ">=3.12,<3.14" '
             "https://github.com/NVIDIA/SkillSpector/releases/download/v2.13.7/skillspector-2.13.7-py3-none-any.whl"
         )
-        assert "[security]" not in tool.get_install_hint()
+        assert "[security]" not in hint
+
+    def test_windows_skillspector_install_hint_scopes_python_range_to_uv(self):
+        with patch("shutil.which", return_value=None):
+            tool = ExternalTool("SkillSpector", "skillspector")
+        with patch("skillevaluator.utils.tool_runner.sys.platform", "win32"):
+            hint = tool.get_install_hint()
+
+        assert hint.startswith("Install in PowerShell with: & { $previousUvPython = $env:UV_PYTHON; ")
+        assert "try { $env:UV_PYTHON = '>=3.12,<3.14'; uv tool install https://" in hint
+        assert hint.endswith("finally { $env:UV_PYTHON = $previousUvPython } }")
+        assert "--python" not in hint
 
     def test_bundled_scanner_hints_point_at_reinstalling_skillevaluator(self):
         """Bundled scanners hint at reinstalling SkillEvaluator, not a bare pip install.

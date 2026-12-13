@@ -4,8 +4,49 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Skill Validator Demo
+
+Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
+`internal-comms` skill and compare OpenCode's results with and without the skill.
+
+https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
+
 ### Added
 
+- `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
+  script-lint checks when skill files change. It polls mtimes and sizes (no
+  extra dependency), skips the same excluded directories as the pre-commit
+  hook, and checks only the skill folders that changed. It also prunes
+  `site-packages` folders and virtualenvs (folders holding `pyvenv.cfg`). It
+  does not follow a symlink, junction, or reparse point inside a skill, but
+  adding, removing, or retargeting one reruns that skill. `--interval` (default 0.5 seconds, up to 3600) debounces a burst of saves
+  into one run, separately for each skill, so a skill that keeps changing does
+  not hold back a settled edit in another. A skill that loses its `SKILL.md`
+  or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.
+  A missing path, or a file outside every skill, is a usage error (exit 2).
+- `draft-hook-waivers REPORT.json --output DRAFT.yaml` creates an unapproved
+  waiver draft from the packaged plugin's JSON security report. It preserves
+  the artifact, manifest, and payload hashes, leaves review fields blank,
+  and rejects incomplete hook coverage or an existing output file. The command
+  reads larger reports within limits specific to report parsing.
+  [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
+
+- Tier 1 plugin validation reports a quality score for the plugin's own parts,
+  on the scale of the skill quality score: the same four categories and weights,
+  100 points per category, and A to F grades. Its 19 rules cover the manifest
+  and marketplace entry, command and agent descriptions, Claude Code hook
+  wiring (`${CLAUDE_PLUGIN_ROOT}` paths, timeouts, matchers, the `"hooks"`
+  wrapper), the README and the plugin's own always-on context cost, which
+  leaves out bundled skills and their hooks. The score runs with the
+  `quality` check and is report-only: it adds no finding and does not change
+  whether a plugin passes. Bundled skills keep their own scores. The JSON report
+  has a new `plugin_quality` object, the CLI, Markdown and HTML reports a
+  **Plugin quality score (report-only)** section, and the Tier 1 panel a
+  `plugin` row. `validate --plugin-quality-config FILE` overlays the packaged
+  `plugin-quality-default.yaml`; `points: 0` turns a rule off and an unknown key
+  is a usage error, as is the option on a target that is not a plugin. Skill
+  quality scores do not change.
+  See [Tier 1 reference](docs/tier1-reference.mdx#the-checks).
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.
@@ -41,6 +82,25 @@ All notable changes to SkillEvaluator are documented in this file.
   consistent relative paths across checks and retained reports.
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+
+- The `--llm` security analysis can run on a local agent CLI login: set
+  `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`. The provider is
+  used only when named, no API key or other provider credential is forwarded
+  by SkillEvaluator, and `SKILLSPECTOR_MODEL` and slot-specific model settings
+  are forwarded when set. For calls without either override, the CLI picks
+  the model without loading its saved default model preference. The report records the CLI provider as
+  `skillspector_provider_id`. These
+  providers are for local use on your own account and on skills you are
+  evaluating yourself, because the text of the skill is sent to your agent
+  CLI: the LLM stage is refused when a CI variable such as `CI` or
+  `GITHUB_ACTIONS` is set, and `--llm-verify` still needs an API-key provider.
+  A CLI found through a relative `PATH` entry, in the current directory, or
+  inside the scanned directory (for one scanned file, the directory that
+  holds it) is not used. `doctor --tier 1` reports whether
+  the selected CLI is on `PATH`. SkillSpector's `gemini_cli` provider is not
+  enabled and stays fail-closed, because its non-interactive permission model
+  has not been verified to the same standard as the other two. See
+  [Local CLI providers](docs/environment-variables.mdx#local-cli-providers).
 
 - Repositories that already run pytest can check skills as test items. Pass
   `pytest --skillevaluator=skills/` or set `skillevaluator_paths` in pytest
@@ -81,6 +141,15 @@ All notable changes to SkillEvaluator are documented in this file.
   `skillevaluator.plugin_ref_sources`. The CLI and SDK accept these names in selectors
   and canonical references. Sources without a checkout resolver remain unresolved.
   See [Declaring dependency sources](docs/bundle-evaluation.mdx#declaring-dependency-sources).
+
+- `create-eval-dataset` and the autopilot starter case say when LLM generation
+  cuts `SKILL.md`: one line names the characters used and the total, and the
+  dataset's `generation` record keeps both as `skill_md_truncated`. The prompt
+  still carries the first 4,000 characters by default.
+  `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` sets another limit, and a value that is
+  not a whole number from 1 to 1000000 stops LLM generation with an error.
+  Template generation is unchanged.
+  See [SKILL.md prompt budget](docs/eval-datasets.mdx#skillmd-prompt-budget).
 
 - `report-diff BASE NEW` compares two JSON reports and lists findings a change
   introduced, findings it fixed, unchanged findings whose severity rose
@@ -154,6 +223,13 @@ All notable changes to SkillEvaluator are documented in this file.
 - SARIF's formatted quality messages show excerpts and suggestions as plain
   text. The plain-text message and source location fields keep their format.
 
+- The `--llm` security analysis starts SkillSpector in a new, empty temporary
+  directory instead of the directory the command is run from, for every
+  provider. Relative paths you pass still resolve from your directory. A
+  scanner that runs in another directory and was found through a relative
+  `PATH` entry is now started from where it was found, not looked up again
+  below that directory.
+
 - SARIF reports resolve each finding's artifact path once per report, avoiding
   repeated filesystem access when multiple validators report on the same file.
 
@@ -202,6 +278,46 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Fixed
 
+- `doctor --tier 1`, `health-check --tier 1` and `validate` report the
+  provisioning error and a manual install command when SkillEvaluator cannot
+  download or save pinned SkillSpector or Gitleaks. The SkillSpector command
+  accepts Python 3.12 or 3.13. Checksum and size rejections report the reason without
+  suggesting manual installation. Interrupted and invalid HTTP replies are
+  reported as failed downloads.
+- Tier 3 Harbor progress reports each agent's start and result in the order
+  they happened. It no longer reports the next agent as running before the
+  previous agent's result when the agents run one at a time
+  (`max_agents: 1`), or an agent's result before the start of another agent
+  that was already running alongside it.
+- BENCHMARK.md's Blocking Findings list ends with a count of the items its
+  five lines leave out, split into gate failures and findings, such as
+  `2 more not listed: 1 gate failure(s), 1 finding(s).` Gate failures still
+  come first. Before, a skill with six dead local links and a PII finding,
+  such as a Social Security number, listed five of the links and said nothing
+  about the sixth or the finding.
+- Collapse repeated spaces and tabs inside `Bash(...)` and `PowerShell(...)`
+  allow rules before checking dangerous interpreter and wrapper prefixes, so
+  rules such as `Bash(python3  -c *)` or `PowerShell(pwsh.exe  -Command *)` no
+  longer bypass broad-permission risk detection.
+- The Required checks passed, Goals met and Security clean rows in
+  `BENCHMARK.md` Results at a Glance now read baseline → with skill (difference),
+  like the Overall row and the column heading. They printed the with-skill count
+  first, so the two arms read backwards under the "Baseline → Skill Uplift"
+  heading. A zero difference is written `±0` (or `±0.0 pp`), as the Overall row
+  writes an exact zero, instead of `+0`.
+- The Pass@k sentence in Tier 3 reports and terminal summaries now states the
+  rule for a passing attempt: it passes at the Overall threshold when no
+  required goal or security check fails. It previously named only the Overall
+  threshold, so attempts above it that missed their goal looked miscounted.
+
+- `validate --fail-fast` judges each check after the active policy's severity
+  overrides, such as those in a `--policy` file, as the verdict does. A finding
+  that the policy lowers no longer stops the run early with later checks, the
+  rest of a plugin's bundled skills and Tier 2 left unrun and a passing verdict.
+  The run goes on, and its verdict matches the run without `--fail-fast`. A
+  check that fails only because the policy raises a finding now stops the run.
+  With `--verbose`, each check's progress line now gives its result under the
+  policy, as the report does, whether or not `--fail-fast` is set.
 - A Tier 1 check of several skills in one run, such as `validate` on an
   installed-skill collection under `.claude/skills`, that stops at a CRITICAL
   finding without `--continue-on-failure` now names the skills it did not
@@ -638,6 +754,19 @@ All notable changes to SkillEvaluator are documented in this file.
   `Error: number is outside the floating-point range` or
   `Error: result is too large`, as arithmetic does. It printed `inf` or `nan`
   instead, such as `inf celsius = inf fahrenheit`.
+- A Tier 3 run that the run budget stopped before all planned attempts ran is
+  incomplete, not passed, when both arms produced scores and it is stored as
+  passed. Markdown heads and counts it as incomplete, the HTML report no longer
+  counts it as passed, and its result `status` in the JSON report reads
+  `incomplete`. With `--block-on-agent-eval`, the run's `overall_status`, badge
+  and headlines read incomplete instead of failed; the exit code is still `1`.
+  The terminal table gives the budget reason, and when Tier 3 is advisory the
+  detailed Tier 3 block under the table is no longer printed. The `jq` check in
+  the CI guide that fails on an incomplete result now fails for such a run. A
+  failed run that the budget also stopped still reads as failed. JSON reports
+  written before this change still load and read the run as incomplete; earlier
+  versions reject a report written by this one, so update a separately pinned
+  evaluator image and CI tools together.
 
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
@@ -647,9 +776,25 @@ All notable changes to SkillEvaluator are documented in this file.
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- A policy overlay that lowers one Bandit finding, such as
+  `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
+  blocking MEDIUM Bandit findings of that check into warnings. A finding that
+  Bandit rates MEDIUM with MEDIUM or HIGH confidence, such as `B301` for
+  `pickle.loads`, fails the check, but once an overlay changed any finding of
+  the check it became a warning and the run passed.
+  Lowering that finding itself to `low` still makes it advisory, as does
+  lowering a finding that Bandit rates HIGH to `medium`. Setting a finding
+  that Bandit already rates MEDIUM to `medium` changes nothing, also under
+  `"BANDIT.*": medium`, so a blocking one keeps blocking; use `low` to accept
+  it. Each Bandit finding records Bandit's confidence as `bandit_confidence`
+  in its metadata, and a MEDIUM finding with MEDIUM or HIGH confidence also
+  records `fail_on_medium: true`.
 
 ### Documentation
 
+- The scanner readiness guide explains first-run provisioning of missing
+  scanners. The Tier 1 reference explains why SkillSpector runs in a separate
+  environment outside the SkillEvaluator package's dependencies.
 - The CI guide says how to require that a tier ran: `validate --tiers 1,2`
   without an embedding provider exits `0` with Tier 2 skipped, even with
   `--block-on-dedup`, and that a check of the saved reports cannot show that

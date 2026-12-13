@@ -12,6 +12,7 @@ SkillEvaluator. The runtime directory also holds the pinned Gitleaks binary.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import os
 import platform
@@ -20,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
@@ -53,6 +55,15 @@ DOWNLOAD_TIMEOUT_SECONDS = 120
 _MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 
+_CHECKSUM_FAILED = "download failed checksum verification"
+_SIZE_LIMIT_EXCEEDED = "download exceeded the size limit"
+
+
+def is_rejected_scanner_download(error: str) -> bool:
+    """Tell callers when manual installation would bypass an artifact verification failure."""
+    return error.endswith((_CHECKSUM_FAILED, _SIZE_LIMIT_EXCEEDED))
+
+
 class _InstallError(Exception):
     pass
 
@@ -69,15 +80,23 @@ def _runtime_path(*parts: str) -> Path | None:
 def _download_verified(url: str, sha256: str, name: str) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            declared_length = getattr(response, "length", None)
             payload = response.read(_MAX_DOWNLOAD_BYTES + 1)
+    except (http.client.IncompleteRead, http.client.RemoteDisconnected) as exc:
+        raise _InstallError(f"couldn't download {name} (the reply ended early)") from exc
+    except http.client.HTTPException as exc:
+        raise _InstallError(f"couldn't download {name} (the reply was not valid HTTP)") from exc
     except OSError as exc:
         reason = getattr(exc, "reason", exc)
         detail = getattr(reason, "strerror", None) or str(reason)
         raise _InstallError(f"couldn't download {name} ({detail.lower()})") from exc
     if len(payload) > _MAX_DOWNLOAD_BYTES:
-        raise _InstallError(f"{name} download exceeded the size limit")
+        raise _InstallError(f"{name} {_SIZE_LIMIT_EXCEEDED}")
+    # A bounded HTTPResponse.read can return a short body without raising.
+    if declared_length is not None and len(payload) < declared_length:
+        raise _InstallError(f"couldn't download {name} (the reply ended early)")
     if hashlib.sha256(payload).hexdigest() != sha256:
-        raise _InstallError(f"{name} download failed checksum verification")
+        raise _InstallError(f"{name} {_CHECKSUM_FAILED}")
     return payload
 
 
@@ -121,6 +140,28 @@ def ensure_skillspector_wheel() -> str | None:
 def skillspector_uv_run_args(wheel: Path) -> tuple[str, ...]:
     """Arguments after ``uv`` that run the pinned SkillSpector wheel; pair them with ``SKILLSPECTOR_UV_ENV``."""
     return ("tool", "run", "--quiet", "--from", str(wheel), "skillspector")
+
+
+def skillspector_uv_directory_env(uv: str, env: Mapping[str, str], cwd: Path) -> dict[str, str]:
+    """Return the settings that keep uv's Python and tool directories where *env* puts them.
+
+    uv derives both from ``XDG_DATA_HOME``. A run that must hand that variable
+    to SkillSpector asks uv for the directories without it and pins them, so
+    uv finds the Python and the environment it already uses for the scanner.
+    A directory uv does not report is left unpinned.
+    """
+    pinned: dict[str, str] = {}
+    for name, command in (("UV_PYTHON_INSTALL_DIR", ("python", "dir")), ("UV_TOOL_DIR", ("tool", "dir"))):
+        try:
+            proc = subprocess.run(
+                [uv, *command], capture_output=True, text=True, timeout=30, env=dict(env), cwd=cwd, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        directory = (proc.stdout or "").strip()
+        if proc.returncode == 0 and Path(directory).is_absolute():
+            pinned[name] = directory
+    return pinned
 
 
 def prepare_skillspector(uv: str) -> str | None:

@@ -316,6 +316,40 @@ def test_default_tier3_runs_after_tier1_failure(monkeypatch, tmp_path):
     assert list((tmp_path / "reports").glob("*.json"))
 
 
+_SCHEMA, _PII, _UNICODE = "Schema & Repository Governance", "PII Scan", "Unicode Smuggling Detection"
+_PASSED_ON = {"SCHEMA.name_consistency": "low", "PII.ssn": "low"}
+
+
+@pytest.mark.parametrize(
+    ("name", "overrides", "validators", "tier2"),
+    [
+        ("renamed", {}, [_SCHEMA], False),
+        ("renamed", {"SCHEMA.name_consistency": "low"}, [_SCHEMA, _PII], False),
+        ("renamed", _PASSED_ON, [_SCHEMA, _PII, _UNICODE], True),
+        # Schema passes before the policy; the raised advisory stops the run as a failing finding does.
+        ("sample", {"PII.ssn": "low", "SCHEMA.folder_hierarchy": "high"}, [_SCHEMA], False),
+    ],
+)
+def test_fail_fast_stops_only_on_a_check_that_still_fails_under_the_policy(
+    monkeypatch, tmp_path, name, overrides, validators, tier2
+):
+    skill = tmp_path / "sample"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test skill\n---\n# Sample\n\nSSN 219-09-9999\n")
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(json.dumps({"severity_overrides": overrides}))
+    calls = []
+    monkeypatch.setattr(cli_module, "_run_dedup_or_skip", lambda path, **_kw: calls.append(path) or [])
+    out = tmp_path / "reports"
+    args = ["--tiers", "1,2", "--checks", "schema,pii,unicode", "--fail-fast", "--no-llm", "--policy", str(policy)]
+    result = CliRunner().invoke(cli_module.cli, ["validate", str(skill), *args, "-r", "json", "-o", str(out)])
+    report = json.loads(next(out.glob("*.json")).read_text())
+    # A lowered finding neither ends Tier 1 nor skips Tier 2; a check that still fails does both.
+    assert [entry["validator"] for entry in report["results"]] == validators
+    assert bool(calls) is tier2
+    assert result.exit_code == (0 if tier2 else 1), result.output
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the page's recipe is a bash command")
 def test_recipe_collects_only_full_reports_beside_sarif_and_badge_files(tmp_path):
     # docs/ci-integration.mdx, "Require that a tier ran": `-r sarif` and `-r badge` write files next to the report

@@ -551,6 +551,47 @@ supported negative heading (see below).
 | Contextual | The task appears inside a realistic project scenario. |
 | Negative | A request that should not activate the skill. |
 
+### SKILL.md prompt budget
+
+LLM generation includes a verbatim `SKILL.md` section in its prompt. The
+budget caps that section and nothing else. By default, the section contains
+the first 4,000 characters of the file, including frontmatter. The prompt also
+includes the parsed skill name and description separately, in full, whatever
+the budget. With the default budget, later sections such as examples, edge
+cases or "when not to use" may be outside the excerpt.
+[Tier 1](/skills/skillevaluator/tier1-reference) recommends keeping `SKILL.md`
+within about 5,000 tokens, roughly 20,000 characters, so a skill near that
+size is cut to about its first fifth by default.
+
+When the file is cut, `create-eval-dataset` prints one line with both counts:
+
+```text
+  Note: Generation uses the first 4,000 of 18,240 characters of SKILL.md; set SKILL_EVAL_DATASET_SKILL_MD_BUDGET to change the limit.
+```
+
+The dataset's `generation` record keeps the same counts as
+`skill_md_truncated: {"chars_used": 4000, "chars_total": 18240}`. Autopilot
+prints the line on standard error with its other `Autopilot:` messages and
+writes the same record. The line appears once per run, not once per case.
+Nothing is printed or recorded when the whole file fits, or with `--no-llm` or
+no configured provider, because template cases do not use the prompt. If the
+request fails and generation falls back to templates, the record leaves
+`skill_md_truncated` out. Trajectory refinement does not send `SKILL.md`, so
+the budget does not apply to it.
+
+Set `SKILL_EVAL_DATASET_SKILL_MD_BUDGET` to put more or less of the file in
+that section:
+
+```bash title="Send up to 20,000 characters of SKILL.md"
+SKILL_EVAL_DATASET_SKILL_MD_BUDGET=20000 skillevaluator create-eval-dataset ./my-skill --full --grounding skill
+```
+
+The value is a whole number of characters from `1` to `1000000`. It counts
+Unicode characters, not bytes or tokens. An empty value counts as unset. Any
+other value, such as `20k`, `1.5` or `0`, stops LLM generation with an error
+instead of using the default. A larger budget sends more prompt tokens to the
+provider.
+
 ### Guide generation with EVAL.md
 
 Place an `EVAL.md` in `evals/` and the generator picks it up automatically.

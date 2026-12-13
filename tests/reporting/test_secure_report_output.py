@@ -152,6 +152,27 @@ def test_atomic_replace_preserves_existing_report_permissions(tmp_path: Path) ->
     assert stat.S_IMODE(output.stat().st_mode) == 0o664
 
 
+def test_markdown_finding_table_keeps_line_breaks_of_an_inert_message() -> None:
+    result = ValidationResult(validator_name="Context Optimization Check")
+    result.add_finding(
+        Finding(
+            category="DUPLICATION",
+            severity=Severity.MEDIUM,
+            check_name="duplicate-content",
+            message="See [the docs](https://example.com/a)\n\nnext *line* | ![x](https://example.com/b)",
+            file_path="SKILL.md",
+        )
+    )
+
+    output = MarkdownReporter(include_timestamp=False, include_details=False).render(result)
+    finding_rows = [line for line in output.splitlines() if "MEDIUM" in line]
+
+    assert finding_rows == [
+        f"| {Severity.MEDIUM.emoji} MEDIUM | See &#91;the docs&#93;(https://example.com/a)<br><br>"
+        "next &#42;line&#42; &#124; !&#91;x&#93;(https://example.com/b) | <code>SKILL.md</code> |"
+    ]
+
+
 def test_markdown_finding_table_uses_one_safe_row_for_multiline_content() -> None:
     result = ValidationResult(validator_name="Context Optimization Check")
     result.add_finding(

@@ -1,3 +1,5 @@
 08b38a1d499d894b009a761a5db04b818ef1af70:tests/reporting/test_tier3_failure_reasons.py:curl-auth-user:581
 # Synthetic escaped-quote curl fixture from the preserved author commit.
 ccd7363b0ea3377781bc391f788a4f614deebc9b:tests/tier3/test_security_finding_evidence.py:curl-auth-user:1274
+# Synthetic key-shaped excerpt fixture from an earlier commit of the unbounded-retry check.
+d9381cd0e7957b723b32fd4d6533dee8f0bab83d:tests/validators/test_quality_unbounded_retry.py:generic-api-key:615

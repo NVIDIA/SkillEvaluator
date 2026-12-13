@@ -1,0 +1,142 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Default configuration of the plugin quality score.
+#
+# The score covers a plugin's own parts: its manifest and marketplace entry, the
+# descriptions of its commands and agents, its hook wiring and its README. Bundled
+# skills keep their own quality score (quality-default.yaml) and are not scored here.
+#
+# The format is the one quality-default.yaml uses. Each section is a dimension, each
+# dimension starts at 100, and a rule that fires subtracts its points once, unless its
+# comment says otherwise. A custom --plugin-quality-config file may set any subset:
+# omitted rules and keys keep the values below, a list replaces the packaged list, and
+# points: 0 turns a rule off. Rules marked "error" are the ones a client refuses or
+# does not load; the score records them under error_rules.
+#
+# Hook rules read Claude Code hooks only. For a manifest of another client they are
+# listed under not_applicable and subtract nothing.
+
+correctness:
+  # error. The manifest cannot be read, uses the wrong client path spelling, or
+  # has a schema field problem that makes the client refuse the plugin.
+  manifest_invalid:
+    points: 15
+    message: "Manifest fails the schema check"
+    suggestion: "Fix the manifest path or contents as reported by the schema check"
+  # error. The manifest declares a component path that does not exist in the plugin.
+  component_path_missing:
+    points: 15
+    message: "Manifest declares a component path that does not exist"
+    suggestion: "Ship the referenced file or folder inside the plugin, or remove the declaration"
+  # The manifest declares a component path that is absolute or leaves the plugin root.
+  component_path_outside_root:
+    points: 15
+    message: "Manifest declares a component path outside the plugin root"
+    suggestion: "Use a './'-relative path that stays inside the plugin root"
+  # The schema check reported a name the client accepts but advises against, such as a
+  # name that is not kebab-case. A name the client refuses counts under manifest_invalid.
+  name_format:
+    points: 15
+    message: "Plugin name does not follow the client's naming convention"
+    suggestion: "Use a kebab-case name such as 'my-plugin'"
+  # The plugin name contains one of the terms as a whole word (any case). The finding
+  # appends the matched terms to the message.
+  name_reserved:
+    points: 15
+    message: "Plugin name contains a reserved word"
+    suggestion: "Remove reserved words from the plugin name"
+    terms: [anthropic, claude]
+  # Neither the manifest nor the plugin's Claude Code marketplace entry names an author.
+  author_missing:
+    points: 5
+    message: "No author in the manifest or the marketplace entry"
+    suggestion: "Add an author to the manifest"
+  # Neither the manifest nor the plugin's Claude Code marketplace entry sets a version.
+  version_missing:
+    points: 5
+    message: "No version in the manifest or the marketplace entry"
+    suggestion: "Add a version to the manifest"
+  # error. A hooks file holds the event map without the top-level "hooks" key, so Claude
+  # Code does not load it. Inline manifest hooks and frontmatter hooks need no wrapper.
+  hooks_file_unwrapped:
+    points: 15
+    message: "Hooks file has no top-level \"hooks\" key, so Claude Code does not load it"
+    suggestion: "Wrap the event map: {\"hooks\": {\"PostToolUse\": [...]}}"
+  # A command hook runs a file by a relative path. Claude Code runs hook commands in the
+  # session's working directory, so the path does not reach the file the plugin ships.
+  hook_without_plugin_root:
+    points: 10
+    message: "Hook command runs a relative path instead of a ${CLAUDE_PLUGIN_ROOT} path"
+    suggestion: "Start paths to plugin files with ${CLAUDE_PLUGIN_ROOT}/"
+
+discoverability:
+  # The description, from the manifest or else the marketplace entry, has fewer than
+  # min_chars characters. A plugin without a description counts as 0 characters.
+  description_short:
+    points: 20
+    message: "Plugin description missing or too short"
+    suggestion: "Describe in one or two sentences what the plugin adds"
+    min_chars: 20
+  # The description has more than max_chars characters.
+  description_long:
+    points: 5
+    message: "Plugin description very long"
+    suggestion: "Keep the description to one or two sentences; move detail to the README"
+    max_chars: 200
+  # The description contains one of the terms (whole word, any case).
+  description_vague:
+    points: 15
+    message: "Plugin description contains vague words"
+    suggestion: "Be specific about what the plugin does"
+    terms: [something, things, stuff, various, general,
+            что-то, разное, всякое, общее,
+            一些, 各种, 各種]
+  # The description contains one of the terms (whole word or phrase, any case).
+  description_person:
+    points: 15
+    message: "Plugin description uses first/second person"
+    suggestion: "Use third person: 'Formats files' not 'I can format'"
+    terms: ["i can", "i will", "you can", "you should", your, my, "we can",
+            "я могу", "я буду", "вы можете", "вы должны", 我可以, 我会, 我會, 你可以, 您可以, 你应该, 你應該]
+  # A command or agent has no description, in its frontmatter or its commands map entry.
+  # The points apply to each such component, up to max_points in total.
+  component_description_missing:
+    points: 10
+    max_points: 30
+    message: "Command or agent without a description"
+    suggestion: "Add a description to the frontmatter of each command and agent"
+  # The plugin root has no README file (README, README.md, or another extension).
+  readme_missing:
+    points: 10
+    message: "No README at the plugin root"
+    suggestion: "Add a README.md that says what the plugin does and how to install it"
+
+reliability:
+  # A command hook sets no timeout, so it runs under the client's default limit.
+  hook_timeout_missing:
+    points: 5
+    message: "Command hook without a timeout"
+    suggestion: "Set a timeout, in seconds, on each command hook"
+  # The Markdown README at the plugin root contains none of the headings (exact text).
+  readme_limitations_missing:
+    points: 5
+    message: "README has no limitations or troubleshooting section"
+    suggestion: "Add a '## Limitations' or '## Troubleshooting' section to the README"
+    headings: ["## Limitations", "## Known Limitations", "## Troubleshooting", "## Common Issues", "## FAQ"]
+
+efficiency:
+  # The static estimate of the plugin's own always-on text is above max_tokens.
+  # The finding appends the estimate and the limit to the message.
+  context_cost_high:
+    points: 15
+    message: "High always-on context cost"
+    suggestion: "Reduce always-on text in commands, agents and session hooks"
+    max_tokens: 5000
+  # A hook on one of the events has no matcher, or the matcher "", "*" or ".*", and no "if"
+  # condition, so it runs on every tool call.
+  hook_matcher_broad:
+    points: 10
+    message: "Hook runs on every tool call"
+    suggestion: "Set a matcher that names the tools the hook needs, such as \"Write|Edit\""
+    events: [PreToolUse, PostToolUse]

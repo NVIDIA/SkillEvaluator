@@ -4089,8 +4089,8 @@ def _terminate_harbor_process_tree(
     """Terminate the POSIX process group or Windows task tree and reap Harbor.
 
     On POSIX the group receives SIGTERM, then SIGKILL once the leader exits or
-    ``grace_seconds`` pass, whichever is first; a set ``end_grace`` skips the
-    rest of the grace period. Windows has no SIGTERM that Harbor handles, so
+    ``grace_seconds`` pass, whichever is first; a set ``end_grace`` or an
+    interrupt of the wait skips the rest of the grace period. Windows has no SIGTERM that Harbor handles, so
     its task tree is always stopped with ``taskkill /T /F`` and ``grace_seconds``
     does not apply. ``taskkill`` gets up to ``_HARBOR_WINDOWS_TREE_KILL_SECONDS``;
     a set ``end_grace`` stops that wait early, kills ``taskkill`` and fails
@@ -4104,10 +4104,14 @@ def _terminate_harbor_process_tree(
         # trusted boundary; untrusted task execution belongs in an isolated
         # backend rather than SkillEvaluator's experimental local mode.
         _signal_harbor_process_group(process, signal.SIGTERM)
-        _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
-        # Always signal the original group after the grace period. The leader
-        # may already have exited while a descendant retained the output pipe.
-        _signal_harbor_process_group(process, signal.SIGKILL)
+        try:
+            _wait_for_harbor_leader(process, grace_seconds, end_grace=end_grace)
+        finally:
+            # Always signal the original group after the grace period. The leader
+            # may already have exited while a descendant retained the output pipe.
+            # An interrupt of the wait, such as a second Ctrl+C, ends the grace
+            # period here, so Harbor does not outlive the caller.
+            _signal_harbor_process_group(process, signal.SIGKILL)
         try:
             process.wait(timeout=_HARBOR_RUN_REAP_SECONDS)
         except subprocess.TimeoutExpired as exc:

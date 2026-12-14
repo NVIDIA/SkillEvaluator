@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -250,13 +252,25 @@ def test_stopped_setup_run_gets_time_to_remove_its_container(skill, monkeypatch)
 
 def test_staging_error_names_the_skill_and_hides_runtime_values(skill, monkeypatch):
     def stage(_skill, snapshot, *_args):
-        raise ValueError(f"Broken file {snapshot / 'evals' / 'evals.json'} near sample-value")
+        raise ValueError(f"Broken file {snapshot / 'evals' / 'evals.json'} near sample-value and registry-secret")
 
+    # A host setting that is part of the skill's path stays readable. A host credential does not.
+    host = {"HOME": str(skill.parent), "PATH": os.environ["PATH"], "REGISTRY_TOKEN": "registry-secret"}
+    monkeypatch.setattr(runner, "_harbor_host_environment", lambda _mode: dict(host))
     monkeypatch.setattr(setup_check, "_stage_setup_task", stage)
     _, status, detail = setup_check.setup_readiness_rows(skill)[-1]
     assert status == "fail"
     assert str(skill / "evals" / "evals.json") in detail
-    assert "evals-snapshot" not in detail and "sample-value" not in detail
+    assert "evals-snapshot" not in detail and "sample-value" not in detail and "registry-secret" not in detail
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+def test_staging_error_maps_either_spelling_of_the_private_copy(skill, monkeypatch, resolved):
+    def stage(_skill, snapshot, *_args):
+        raise ValueError(f"Broken file {(snapshot.resolve() if resolved else snapshot) / 'evals' / 'evals.json'}")
+
+    monkeypatch.setattr(setup_check, "_stage_setup_task", stage)
+    assert setup_check.setup_readiness_rows(skill)[-1][2] == f"Broken file {skill / 'evals' / 'evals.json'}"
 
 
 def test_relative_skill_path_is_checked(skill, monkeypatch):
@@ -295,3 +309,57 @@ def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
     )
     assert result.output_exceeded
     assert marker.exists() == (grace is not None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Harbor handles SIGTERM only on POSIX")
+def test_interrupted_run_gets_the_cleanup_grace(tmp_path, monkeypatch):
+    seen = []
+    stop = runner._terminate_harbor_process_tree
+    monkeypatch.setattr(
+        runner, "_terminate_harbor_process_tree", lambda process, **kwargs: (seen.append(kwargs), stop(process))[1]
+    )
+
+    class Interrupted:
+        """Stands in for Ctrl+C reaching the calling thread while Harbor runs."""
+
+        def raise_if_requested(self) -> None:
+            pass
+
+        @property
+        def requested(self):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        runner._run_bounded_harbor_process(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            env={"PATH": os.environ["PATH"]},
+            cwd=tmp_path,
+            stdin_text=None,
+            timeout_seconds=60,
+            max_output_bytes=16,
+            diagnostic_tail_chars=16,
+            secret_values=set(),
+            cancellation=Interrupted(),
+            cleanup_grace_seconds=30.0,
+        )
+    assert seen == [{"grace_seconds": 30.0}]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX only")
+def test_interrupted_cleanup_wait_still_kills_the_process_group(monkeypatch):
+    # A second Ctrl+C lands in the wait for Harbor's own cleanup. Harbor must not outlive the caller.
+    script = (
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)"
+    )
+    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        assert child.stdout.readline() == b"ready\n"
+        monkeypatch.setattr(
+            runner, "_wait_for_harbor_leader", lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            runner._terminate_harbor_process_tree(child, grace_seconds=30.0)
+        assert child.wait(timeout=5) == -signal.SIGKILL
+    finally:
+        child.kill()
+        child.stdout.close()

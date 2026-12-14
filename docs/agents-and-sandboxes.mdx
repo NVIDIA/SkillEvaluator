@@ -734,6 +734,9 @@ environment under `$HOME` and `pip` still points outside that environment,
 Docker setup creates a launcher for the selected interpreter’s existing pip
 module or installs pip offline with its bundled `ensurepip`. Environments
 already selected before setup and the system interpreter are left alone.
+The repair is best effort. If it cannot run, for example in an environment
+without bundled pip wheels or one the setup user cannot write, setup still
+passes and its output carries a warning.
 
 When a skill ships its own `evals/environment/Dockerfile`,
 `--custom-dockerfile-mode` decides how it combines with the eval image:

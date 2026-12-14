@@ -61,6 +61,7 @@ All notable changes to SkillEvaluator are documented in this file.
 - Docker setup adds a pip launcher to a newly selected Python virtual
   environment under the user's home when it would otherwise use system pip.
   It installs pip from bundled wheels if the environment needs the module.
+  A repair that cannot run leaves the setup passing, with a warning.
   [Docker setup](docs/agents-and-sandboxes.mdx)
 - The JUnit report lists an advisory Tier 3 run that did not complete (its
   budget left planned attempts not run, or the skill never activated) as a

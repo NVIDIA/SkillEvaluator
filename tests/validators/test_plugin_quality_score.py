@@ -205,6 +205,28 @@ def test_bare_hook_file_counts_only_its_setup_error(tmp_path):
     assert fired(score(root, config)) == {}
 
 
+MODULES = {"modules": ["./register.js"]}
+
+
+@pytest.mark.parametrize(
+    ("hooks_file", "expected"),
+    [
+        # A mod's hooks file names its hooks module. Settings hooks under "hooks" are optional there.
+        (MODULES, set()),
+        ({**MODULES, **hooks()}, set()),
+        ({**MODULES, **hooks(command="scripts/fmt.sh")}, {"hook_without_plugin_root"}),
+        # The module list is not an event: nothing in it is scored as a hook handler.
+        ({"modules": [{"hooks": [{"type": "command", "command": "scripts/fmt.sh"}]}]}, set()),
+        # Event names at the top level are still not loaded, with or without a module list.
+        ({**MODULES, **hooks()["hooks"]}, {"hooks_file_unwrapped"}),
+        ({**MODULES, **hooks(command="scripts/fmt.sh")["hooks"]}, {"hooks_file_unwrapped"}),
+    ],
+)
+def test_mod_hooks_file_with_a_module_list_needs_no_hooks_key(tmp_path, hooks_file, expected):
+    root = plugin(tmp_path, **{"hooks/hooks.json": hooks_file, "hooks/register.js": "export default () => {};\n"})
+    assert set(fired(score(root))) == expected
+
+
 @pytest.mark.parametrize(("points", "expected"), [(28.6, (90.0, "A", True)), (28.8, (89.9, "B", False))])
 def test_plugin_score_grade_and_threshold_use_the_displayed_precision(tmp_path, points, expected):
     root = plugin(tmp_path / "plugin", **{CLAUDE: without("author")})

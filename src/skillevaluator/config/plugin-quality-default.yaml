@@ -59,6 +59,7 @@ correctness:
     suggestion: "Add a version to the manifest"
   # error. A hooks file holds the event map without the top-level "hooks" key, so Claude
   # Code does not load it. Inline manifest hooks and frontmatter hooks need no wrapper.
+  # A mod's hooks file that only names its hooks module under "modules" needs none either.
   hooks_file_unwrapped:
     points: 15
     message: "Hooks file has no top-level \"hooks\" key, so Claude Code does not load it"

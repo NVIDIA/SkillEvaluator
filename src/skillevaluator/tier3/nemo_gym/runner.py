@@ -37,21 +37,24 @@ from skillevaluator.tier3.nemo_gym.backend import (
     DEFAULT_RUN_TIMEOUT_S,
     MODEL_API_KEY_ENV,
     MODEL_URL_ENV,
-    NATIVE_MCP_SERVERS_ERROR,
     NEMO_GYM_AGENTS,
     NEMO_GYM_BACKEND,
     NEMO_GYM_BIN_ENV,
+    NEMO_GYM_NATIVE_SKILL_AGENTS,
     RUN_TIMEOUT_ENV,
-    mcp_servers_error,
     model_url_credential_error,
-    native_mcp_servers_declared,
     nemo_gym_bin,
     nemo_gym_capability_errors,
     nemo_gym_cli_error,
     nemo_gym_harbor_only_option_errors,
+    nemo_gym_reward_key,
     nemo_gym_sandbox_error,
+    nemo_gym_task_skills_enabled,
     nemo_gym_timeout_s,
     nemo_gym_version,
+    task_mcp_config_errors,
+    task_mcp_error,
+    task_mcp_setting_error,
     uses_native_harbor_tasks,
 )
 from skillevaluator.tier3.nemo_gym.results import (
@@ -75,28 +78,30 @@ def stage_for_gym(
     verifier_env: dict[str, str] | None = None,
     *,
     agent: str | None = None,
+    native_task_skills: bool = False,
     timeout_multiplier: float = 1.0,
     resource_overrides: dict[str, int] | None = None,
 ) -> None:
     """Adapt Harbor-format tasks for Gym's agents and verifier.
 
-    Drops Harbor's ``skills_dir`` task hook, which Gym's CLI agents reject. The task image
-    already carries the skills at each agent's native location. Claude and OpenCode also get
-    project skills because Gym isolates their user configuration directories. The baseline has
-    no target skill. Adds ``verifier_env`` (``${NAME}`` templates) to ``[verifier.env]``: Harbor
+    By default, use the task image's CLI skill copies and drop the ``skills_dir`` hook
+    for older Gym workers. In native mode Gym stages the declared workspace skills in
+    its private CLI sessions. The baseline has no target skill.
+
+    Adds ``verifier_env`` (``${NAME}`` templates) to ``[verifier.env]``: Harbor
     passes the judge overrides at job level, and Gym has no job-level verifier env. Scales the
     agent, verifier and environment-build timeouts by ``timeout_multiplier``, as Harbor's
     ``--timeout-multiplier`` does, because Gym enforces the task's own timeouts. Writes the
     ``--override-cpus``/``--override-memory-mb`` values into ``[environment]``, which Harbor
-    applies at job level. Raises ``ValueError`` for a task that declares MCP servers.
+    applies at job level. Only opted-in, supported MCP declarations reach the Gym worker.
     """
     for task_toml in arm_dir.glob("*/task.toml"):
         text = task_toml.read_text(encoding="utf-8")
         environment = tomllib.loads(text).get("environment") or {}
-        if environment.get("mcp_servers"):
-            raise ValueError(f"{task_toml.parent.name}: {NATIVE_MCP_SERVERS_ERROR}")
+        if error := task_mcp_error(environment.get("mcp_servers"), [agent] if agent else []):
+            raise ValueError(f"{task_toml.parent.name}: {error}")
         project_directory = {"opencode": ".agents", "claude-code": ".claude"}.get(agent or "")
-        if project_directory:
+        if not native_task_skills and project_directory:
             dockerfile = task_toml.parent / "environment" / "Dockerfile"
             if dockerfile.is_file() and (dockerfile.parent / "skills").is_dir():
                 workdir = environment.get("workdir") or "/workspace"
@@ -104,7 +109,7 @@ def stage_for_gym(
                 docker_text = dockerfile.read_text(encoding="utf-8")
                 if not docker_text.rstrip().endswith("\n" + projection):
                     dockerfile.write_text(docker_text.rstrip("\n") + "\n" + projection + "\n", encoding="utf-8")
-        staged = _SKILLS_DIR_LINE.sub("", text)
+        staged = text if native_task_skills else _SKILLS_DIR_LINE.sub("", text)
         existing = set((tomllib.loads(staged).get("verifier") or {}).get("env") or {})
         lines = "".join(
             f"{json.dumps(name)} = {json.dumps(value)}\n"
@@ -427,6 +432,10 @@ def gym_eval_command(
             "++claude_code_agent.responses_api_agents.claude_code_agent.claude_code_version="
             + PINNED_RUNTIME_VERSIONS["claude-code"],
         ]
+    if agent == "pi":
+        # Let the model server size each reply. Pi's default 131072-token request
+        # exceeds the output limit of many OpenAI-compatible endpoints.
+        command.append("++pi_agent.responses_api_agents.pi_agent.output_token_policy=remaining_context")
     if inherit_sandbox_environment:
         # Gym's Codex agent starts Codex with only its own variables unless told to keep the sandbox's.
         gym_agent = NEMO_GYM_AGENTS[agent]
@@ -892,6 +901,7 @@ def run_nemo_gym_eval(
         _write_final_result,
     )
     from skillevaluator.tier3.results_location import publish_latest_results
+    from skillevaluator.tier3.runtime_projection import workspace_only_task_skills
 
     started_at = time.monotonic()
     publication_target = publication_target_from_path(skill_path)
@@ -909,7 +919,7 @@ def run_nemo_gym_eval(
         )
     if skip_baseline and skip_with_skill:
         return _config_failure("skip_baseline and skip_with_skill are mutually exclusive (no arm would run)")
-    if cli_error := nemo_gym_cli_error(gym):
+    if cli_error := nemo_gym_cli_error(gym, agents=agents):
         return _config_failure(cli_error)
     try:
         provider = resolve_llm_provider()
@@ -965,8 +975,6 @@ def run_nemo_gym_eval(
         errors.append("n_attempts must be >= 1")
     if not _is_positive_int(concurrency):
         errors.append("n_concurrent must be >= 1")
-    if max_cases is not None and not _is_positive_int(max_cases):
-        errors.append("max_cases must be >= 1")
     configured_task_source = harbor_config.get("task_source", "auto")
     if configured_task_source not in ("auto", "evals_json", "native_harbor"):
         errors.append("harbor.task_source must be auto, evals_json, or native_harbor")
@@ -975,11 +983,14 @@ def run_nemo_gym_eval(
         errors.append("No native Harbor task source found at evals/harbor.")
     if task_source == "evals_json" and find_evals_file(skill_path) is None:
         errors.append(_MISSING_EVALS_DATASET_ERROR)
-    if mcp_error := mcp_servers_error(skill_path):
-        errors.append(mcp_error)
-    if task_source == "native_harbor" and native_mcp_servers_declared(skill_path):
-        errors.append(NATIVE_MCP_SERVERS_ERROR)
+    if setting_error := task_mcp_setting_error():
+        errors.append(setting_error)
     pre_agent_setup = list(harbor_config.get("pre_agent_setup") or [])
+    errors.extend(
+        task_mcp_config_errors(
+            skill_path, agents, task_source, max_cases, grading_mode=effective_grading, pre_agent_setup=pre_agent_setup
+        )
+    )
     if pre_agent_setup and not skip_baseline:
         if skip_with_skill:
             errors.append(
@@ -1008,9 +1019,16 @@ def run_nemo_gym_eval(
     for name, value in (("cpus", override_cpus), ("memory_mb", override_memory_mb)):
         if value is not None and value <= 0:
             errors.append(f"--override-{name.replace('_', '-')} must be greater than 0")
+    reward_key = None
+    try:
+        reward_key = nemo_gym_reward_key()
+    except ValueError as exc:
+        errors.append(str(exc))
     timeout_s = DEFAULT_RUN_TIMEOUT_S
+    use_native_by_default = False
     try:
         timeout_s = nemo_gym_timeout_s()
+        use_native_by_default = nemo_gym_task_skills_enabled()
     except ValueError as exc:
         errors.append(str(exc))
     if sandbox_error := nemo_gym_sandbox_error():
@@ -1035,7 +1053,10 @@ def run_nemo_gym_eval(
 
     gym_version = nemo_gym_version(gym)
     sandbox = os.environ.get(SANDBOX_ENV, "docker").strip() or "docker"
-    execution_backend = {"name": NEMO_GYM_BACKEND, "version": gym_version, "sandbox": sandbox}
+    execution_backend: dict[str, Any] = {"name": NEMO_GYM_BACKEND, "version": gym_version, "sandbox": sandbox}
+    native_task_skill_agents = {agent for agent in agents if use_native_by_default or agent in NEMO_GYM_NATIVE_SKILL_AGENTS}
+    if native_task_skill_agents:
+        execution_backend["native_task_skill_agents"] = sorted(native_task_skill_agents)
     resolved_models: dict[str, dict[str, str]] = {}
     endpoints: dict[str, tuple[str, str, str]] = {}
     # _model_endpoint falls back to the provider key exactly when the policy has none of its own.
@@ -1052,6 +1073,9 @@ def run_nemo_gym_eval(
         resolved_models[agent] = {"agent": agent, "model": endpoints[agent][0], "source": source}
         if url_error := model_url_credential_error(endpoints[agent][1]):
             return _config_failure(url_error)
+
+    if task_source == "evals_json" and reward_key:
+        execution_backend["reward_key"] = reward_key
 
     # Judge credentials reach only the verifier: tasks carry ${NAME} templates that the
     # Gym environment server resolves from its own process environment. Resolved before the
@@ -1143,9 +1167,14 @@ def run_nemo_gym_eval(
         ) as frozen_decoys:
             staged_workspace_skills = [*workspace_skills, *frozen_decoys]
             for agent in agents:
+                # Hermes and Pi discover skills only through Gym's per-session registration.
+                # Scope staging to this agent so a mixed run preserves other agents' defaults.
+                native_task_skills = agent in native_task_skill_agents
+                emit_tasks = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
+                if native_task_skills:
+                    emit_tasks = workspace_only_task_skills()(emit_tasks)
                 for arm, with_skill in arms:
                     arm_dir = tasks_root / agent / arm
-                    emit_tasks = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
                     task_paths = emit_tasks(
                         skill_path,
                         arm_dir,
@@ -1174,10 +1203,16 @@ def run_nemo_gym_eval(
                             task_paths,
                             max_cases=max_cases,
                         )
+                    if task_source == "evals_json" and reward_key:
+                        # The generated manifest is fresh per arm. A native verifier may only emit reward.txt,
+                        # so native tasks are never changed, even when SkillEvaluator's verifier scores them.
+                        with (arm_dir / "dataset.toml").open("a", encoding="utf-8") as manifest:
+                            manifest.write(f'\n[gym.defaults]\nreward_key = "{reward_key}"\n')
                     stage_for_gym(
                         arm_dir,
                         judge_job_env,
                         agent=agent,
+                        native_task_skills=native_task_skills,
                         timeout_multiplier=effective_timeout,
                         # Generated tasks already carry them; native tasks get Harbor's job-level override.
                         resource_overrides={

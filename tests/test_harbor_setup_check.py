@@ -158,3 +158,77 @@ def test_stage_native_healthcheck(skill, tmp_path, location, command, has_setup)
         else:
             with pytest.raises(ValueError, match="No setup to verify"):
                 setup_check._stage_setup_task(skill, snapshot, tmp_path / "native-staged", config, {})
+
+
+def _native_task(skill: Path, body: str) -> Path:
+    native = skill / "evals" / "harbor" / "native-case"
+    (native / "environment").mkdir(parents=True)
+    (native / "environment" / "Dockerfile").write_text("FROM python:3.13-slim\n")
+    (native / "instruction.md").write_text("Read the fixture.\n")
+    (native / "tests").mkdir()
+    (native / "tests" / "test.sh").write_text("#!/bin/sh\nexit 0\n")
+    (native / "task.toml").write_text('schema_version = "1.3"\n[task]\nname = "fixture/example"\n' + body)
+    return native
+
+
+def test_first_selected_case_is_staged(skill, tmp_path):
+    (skill / "evals/config.yml").write_text("schema_version: 1\nharbor:\n  setup_commands: ['python --version']\n")
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+    assert tomllib.loads((task / "task.toml").read_text())["metadata"]["entry_id"] == "first"
+
+
+def test_missing_setup_names_the_selected_case(skill, tmp_path):
+    (skill / "evals/config.yml").write_text("schema_version: 1\nharbor:\n  cases: [second]\n")
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        with pytest.raises(ValueError, match=r"No setup to verify for .*second"):
+            setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+
+
+@pytest.mark.parametrize(
+    ("workspace", "message"),
+    [
+        ({"mode": "isolated", "include": ["../other"]}, "require skill_workspace.mode=group"),
+        ({"mode": "group", "decoy_manifest": {}}, "does not support decoy workspaces"),
+    ],
+)
+def test_unsupported_workspaces_are_rejected_before_staging(skill, tmp_path, workspace, message):
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        config["skill_workspace"] = workspace
+        with pytest.raises(ValueError, match=message):
+            setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+    assert not (tmp_path / "staged").exists()
+
+
+def test_native_source_is_found_without_evals_json(skill, tmp_path):
+    (skill / "evals/evals.json").unlink()
+    native = _native_task(skill, '[environment]\n[environment.healthcheck]\ncommand = "true"\n')
+    (skill / "evals/config.yml").write_text(
+        "schema_version: 1\nharbor:\n  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n"
+    )
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+    assert task.name == native.name
+
+
+def test_native_verifier_may_read_a_declared_runtime_variable(skill, tmp_path):
+    _native_task(
+        skill,
+        '[environment]\n[environment.healthcheck]\ncommand = "true"\n'
+        '[verifier.env]\nEXAMPLE_SETTING = "${EXAMPLE_SETTING}"\n',
+    )
+    (skill / "evals/config.yml").write_text(
+        "schema_version: 1\nharbor:\n  task_source: native_harbor\n  custom_dockerfile_mode: preserve\n"
+        "  runtime_env: {EXAMPLE_SETTING: sample-value}\ngrading:\n  mode: custom_only\n"
+    )
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        runtime = {"EXAMPLE_SETTING": "sample-value"}
+        task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, runtime)
+    staged = tomllib.loads((task / "task.toml").read_text())
+    assert staged["verifier"]["env"]["EXAMPLE_SETTING"] == "${EXAMPLE_SETTING}"
+    assert "sample-value" not in (task / "task.toml").read_text()

@@ -6155,7 +6155,7 @@ def _run_harbor_eval_impl(
 
     agent_models_config = harbor_config.get("agents", {})
     agent_models = agent_models or {}
-    model_resolution: dict[str, dict[str, str]] = {}
+    model_resolution: dict[str, dict[str, str | None]] = {}
     for agent in agents:
         override = agent_models.get(agent)
         if isinstance(override, list):
@@ -6166,7 +6166,13 @@ def _run_harbor_eval_impl(
             config_agents=agent_models_config,
             provider=provider,
         )
-        model_resolution[agent] = {"agent": agent, "model": selected, "source": source}
+        model_resolution[agent] = {
+            "agent": agent,
+            "model": selected,
+            "source": source,
+            # None records an agent that runs at its CLI's default effort.
+            "reasoning_effort": _harbor_agent_kwargs(agent, selected, env_mode).get("reasoning_effort"),
+        }
 
     provider_env = _provider_environment(provider)
     configured_runtime_env, runtime_errors = _resolve_runtime_env(

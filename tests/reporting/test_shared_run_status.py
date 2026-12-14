@@ -143,6 +143,10 @@ _REFERENCES = {"skillspector_reference_summary": {"affected_artifacts": 2, "refe
 def test_markdown_and_terminal_reports_show_a_result_stored_as_passed_by_its_status(
     name, metadata, blocking, details, heading, failed, incomplete, monkeypatch
 ):
+    from io import StringIO
+
+    from rich.console import Console
+
     from skillevaluator.reporting.cli import CLIReporter
     from skillevaluator.reporting.html import HTMLReporter
     from skillevaluator.reporting.markdown import MarkdownReporter
@@ -189,14 +193,31 @@ def test_markdown_and_terminal_reports_show_a_result_stored_as_passed_by_its_sta
     ]
     (row,) = [line for line in terminal if line.startswith(f"│ {name} ")]
     assert "checks passed" not in row and "│ OK " not in row
+    (schema_row,) = [line for line in terminal if line.startswith("│ SCHEMA ")]
+    assert "PASS" in schema_row and "1 checks passed" in schema_row
     assert "[PASS] Validation passed" not in terminal and not any("[OK]" in line for line in terminal)
     assert ("[FAIL] Validation failed" in terminal) is blocking
     assert (f"  {name.lower()}: {name} complete" in terminal) is (blocking and details)
     referenced = any(line.startswith("  skillspector could not completely inspect 2 referenced") for line in terminal)
     assert referenced is (metadata is _REFERENCES)
 
+    # The interim summary printed before Tier 3 runs keeps the passing row, and a result that really failed
+    # lists no details.
+    console = Console(file=StringIO(), width=200)
+    CLIReporter(console).print_summary([schema, result])
+    summary = re.sub(r"\x1b\[[0-9;]*m", "", console.file.getvalue()).splitlines()
+    (schema_row,) = [line for line in summary if line.startswith("│ SCHEMA ")]
+    assert "PASS" in schema_row and "1 checks passed" in schema_row
+    really_failed = copy.deepcopy(result)
+    really_failed.passed = False
+    terminal = re.sub(r"\x1b\[[0-9;]*m", "", CLIReporter().render_all([really_failed])).splitlines()
+    assert "Details:" not in terminal and f"  {name.lower()}: {name} complete" not in terminal
 
-@pytest.mark.parametrize(("verdict", "mark"), [("pass", "✓ pass"), ("fail", "✗ fail"), ("incomplete", "! incomplete")])
+
+@pytest.mark.parametrize(
+    ("verdict", "mark"),
+    [("pass", "✓ pass"), ("fail", "✗ fail"), ("inconclusive", "! incomplete"), ("incomplete", "! incomplete")],
+)
 def test_compact_view_closes_the_tier3_block_by_the_run_status(tmp_path, monkeypatch, verdict, mark):
     from click.testing import CliRunner
 
@@ -226,7 +247,8 @@ def test_compact_view_closes_the_tier3_block_by_the_run_status(tmp_path, monkeyp
 
     # Tier 3 is advisory, so the run passes; the Tier 1 block passes and the Tier 3 block shows the run's status.
     assert outcome.exit_code == 0, outcome.output
-    assert re.findall(r"(✓ pass|✗ fail|! incomplete) · ", outcome.output) == ["✓ pass", mark]
+    output = re.sub(r"\x1b\[[0-9;]*m", "", outcome.output)
+    assert re.findall(r"(✓ pass|✗ fail|! incomplete) · ", output) == ["✓ pass", mark]
 
 
 @pytest.mark.parametrize(

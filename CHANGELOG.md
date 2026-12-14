@@ -352,9 +352,15 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   `[PASS] Validation passed` and an `[OK]` line above `[FAIL] Changes
   required`, and its table row could read `FAIL` with `1 checks passed`. The
   full report (`-r cli`) now prints `[FAIL] Validation failed` with the
-  details unmarked, and the compact view closes the Tier 3 block as failed for
-  a FAIL verdict and as incomplete for a run its budget stopped, instead of
-  with a pass mark. Exit codes do not change.
+  details unmarked, also for an advisory run listed under
+  `Non-blocking Findings`. The compact view closes the Tier 3 block as failed
+  for a FAIL verdict and as incomplete for an inconclusive run or one its
+  budget stopped, instead of with a pass mark. The plain progress line then
+  reads `Tier 3: failed` or `Tier 3: incomplete` instead of
+  `Tier 3: complete`, and an advisory run adds
+  `advisory tier reported findings (see report)` or
+  `advisory tier did not complete (see report)` to the verdict panel. Exit
+  codes do not change.
 - Tier 3 Harbor progress reports each agent's start and result in the order
   they happened. It no longer reports the next agent as running before the
   previous agent's result when the agents run one at a time

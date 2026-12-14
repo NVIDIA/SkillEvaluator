@@ -83,6 +83,32 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   Standalone JSON keys now identify source paths; group package rows by
   `plugin_root` instead of the former synthetic `<root> (plugin)` key.
 
+- The Tier 1 reusable workflow accepts `incomplete: fail|report` (default
+  `fail`). With `enforcement-mode: advisory`, opt-in `report` keeps an
+  incomplete scan from failing the job when its scanner ran and returned a
+  report, such as a SkillSpector `partial` analysis. The skill stays
+  `INCOMPLETE` in the step summary, PR comment, reports and `summary.json`,
+  and the run emits a workflow warning naming the skills.
+  A scanner that did not start, crashed or timed out still blocks, even when
+  another run of it on the same skill returned a report. So do an incomplete
+  LLM stage, a missing exact version pin for a dependency in audit scope, evaluator
+  errors, the scan time limit and missing or contradictory evidence. A report
+  covering other dependencies does not account for an unpinned requirement.
+  With `upload-sarif`, a reported incomplete full scan skips the Code Scanning
+  upload with a warning; it is never published. `incomplete: report` with
+  `enforcement-mode: strict`, or an unknown value, is a configuration error.
+  The option requires workflow and scanner image pins from a release that
+  includes it, and the same release as the `tools-ref` of the report publisher
+  and PR comment workflows; the released 1.4.0 bundle does not accept this
+  input, and the Stable wrapper does not forward it until the next release.
+
+- JSON reports list `pip-audit` under a check's `scanners` once it has returned
+  a report. A check also lists under `reported_incomplete_scans` each
+  incomplete scan whose gaps all come from the scanner's own validated report;
+  the field is omitted when there is none. The CI `summary.json` adds
+  `incomplete_coverage`, the number of skills with an incomplete scan, and
+  records `incomplete` and `incomplete_reported` under `enforcement`.
+
 - The `--llm` security analysis can run on a local agent CLI login: set
   `SKILLSPECTOR_PROVIDER` to `claude_cli` or `opencode_cli`. The provider is
   used only when named, no API key or other provider credential is forwarded
@@ -275,6 +301,17 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   Anthropic prompt caching on the native endpoint. When the repeated text
   meets the model's minimum cacheable length, later turns can read it from
   the provider's five-minute cache.
+
+- JSON reports list Bandit, Semgrep and Gitleaks under a check's `scanners`
+  only after their report could be read. Before, a run that crashed without
+  a readable report could be listed too.
+
+- With `llm: true` and `enforcement-mode: advisory`, the Tier 1 CI job now
+  fails when the rubric could not be run for a skill (`rubric_eval` records
+  `execution_status: failed`, for example after a rejected API key). Before,
+  the job stayed green as an advisory result. A rubric that runs and gives a
+  low score is still advisory. The report publisher rejects an advisory
+  result that holds a failed rubric execution.
 
 ### Fixed
 
@@ -812,6 +849,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   Windows device name such as `con`. Such a reply now counts as invalid, like
   any other malformed generation, and the command falls back to template cases
   with a warning.
+
+- A pinned requirement that pip-audit skips is warned about once instead of
+  twice: the "did not return evidence for every requested pin" warning no
+  longer repeats the "pip-audit skipped" warning.
 
 ### Documentation
 

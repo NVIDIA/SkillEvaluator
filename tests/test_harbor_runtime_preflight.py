@@ -4237,7 +4237,7 @@ def test_agent_only_validation_accepts_visible_multistep_agent_artifacts_in_dock
 def test_agent_only_validation_rejects_invisible_agent_artifacts_in_docker_mode(tmp_path: Path) -> None:
     """An empty agent tree alone cannot establish a Docker file-sharing failure."""
     result_path = _write_harbor_0132_unscored_result(tmp_path / "jobs")
-    # A no-op trial can leave these directories empty even with a working mount.
+    # An agent that failed before writing leaves these directories empty even with a working mount.
     (result_path.parent / "case-001__attempt" / "agent" / "setup").mkdir(parents=True)
 
     ok, detail = runtime_preflight.validate_harbor_agent_only_job_result(
@@ -4246,8 +4246,10 @@ def test_agent_only_validation_rejects_invisible_agent_artifacts_in_docker_mode(
 
     assert ok is False
     assert "no usable agent artifacts" in detail
-    assert "nop" in detail
-    assert "bind mount" in detail
+    # Name the directory, send the user to the agent logs first, and keep the file-sharing remedy.
+    assert str(result_path.parent) in detail
+    assert "wrote its logs" in detail
+    assert "may not share" in detail and "$HOME" in detail
     assert "not visible to the Docker daemon" not in detail
 
 

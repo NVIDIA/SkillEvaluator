@@ -1162,8 +1162,9 @@ def validate_harbor_agent_only_job_result(
     ):
         return False, (
             f"Harbor completed the trial, but no usable agent artifacts were found under {job_dir}. "
-            "Check whether the selected agent writes output (the nop agent does not), then check the "
-            "agent logs and confirm Docker can write to the results directory through the bind mount."
+            "Check first that the agent started and wrote its logs. If it did, the Docker daemon may not "
+            "share this directory with the host: use a results directory inside the daemon's shared roots "
+            "(colima and Lima mount only $HOME by default) or add this path to its file sharing configuration."
         )
 
     return True, ""

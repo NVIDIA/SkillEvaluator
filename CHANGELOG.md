@@ -263,7 +263,9 @@ All notable changes to SkillEvaluator are documented in this file.
   starts with a UTF-8 byte order mark. `json.loads` rejects the mark, so
   `call_api.py` returned such a JSON body as a string and reported
   `Failed to fetch OpenAPI spec` for such a spec, and `parse_openapi.py`
-  failed with `Unexpected UTF-8 BOM`.
+  failed with `Unexpected UTF-8 BOM`. The caller also removes a leading
+  UTF-8 byte order mark from plain text and other non-JSON response bodies,
+  including error responses.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.

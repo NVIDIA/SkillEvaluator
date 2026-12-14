@@ -248,6 +248,7 @@ def test_call_api_preserves_explicit_falsey_json_bodies(
         ("text/plain; charset=undefined", "caf\u00e9".encode(), "caf\u00e9"),
         ("application/json; charset=utf-7", b'{"expr": "1+1-0"}', {"expr": "1+1-0"}),
         ("application/json", b"\xef\xbb\xbf" + '{"name": "caf\u00e9"}'.encode(), {"name": "caf\u00e9"}),
+        ("text/plain", "caf\u00e9".encode("utf-8-sig"), "caf\u00e9"),
     ],
     ids=[
         "latin-1",
@@ -259,6 +260,7 @@ def test_call_api_preserves_explicit_falsey_json_bodies(
         "utf-8-labelled-undefined",
         "ascii-labelled-utf-7",
         "utf-8-bom-json",
+        "utf-8-bom-text",
     ],
 )
 @pytest.mark.parametrize("status", [200, 404])
@@ -296,7 +298,7 @@ def test_openapi_specs_with_a_utf8_byte_order_mark_are_fetched(
     def fake_urlopen(request: object, *, timeout: int):
         response = _SuccessfulResponse()
         response.url = request.full_url
-        response.read = lambda: b"\xef\xbb\xbf" + json.dumps(spec).encode()
+        response.read = lambda: b"\xef\xbb\xbf" + json.dumps(spec, ensure_ascii=False).encode("utf-8")
         return response
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)

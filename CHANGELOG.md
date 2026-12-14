@@ -315,11 +315,9 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Fixed
 
-- Scan TypeScript (`.ts`) files during Tier 1 invisible-Unicode detection even
-  when the host MIME database maps `.ts` to `video/mp2t` or
-  `video/vnd.dlna.mpeg-tts`, while still skipping binary files containing NUL
-  bytes and 188-byte MPEG-TS transport streams (and excluding skipped binary
-  files from the scanned-file count).
+- Tier 1 invisible-Unicode detection scans TypeScript (`.ts`) files. They were
+  skipped on hosts whose MIME table maps `.ts` to a video type. The scanned-file
+  count no longer includes files skipped as binary.
 - `doctor --tier 1`, `health-check --tier 1` and `validate` report the
   provisioning error and a manual install command when SkillEvaluator cannot
   download or save pinned SkillSpector or Gitleaks. The SkillSpector command

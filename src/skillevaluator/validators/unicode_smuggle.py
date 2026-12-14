@@ -25,11 +25,6 @@ from skillevaluator.validators.base import ValidatorBase, iter_scannable_files
 
 logger = get_logger(__name__)
 
-# Minimum fraction of invalid UTF-8 bytes in the 8 KiB probe required to treat
-# a 188-byte sync-aligned `.ts` file as an MPEG-TS transport stream rather than
-# TypeScript source containing an occasional non-UTF-8 byte or split char.
-_MPEG_TS_MIN_INVALID_UTF8_RATIO = 0.10
-
 
 class UnicodeSmuggleValidator(ValidatorBase):
     """Detects invisible Unicode characters that may indicate ASCII smuggling,
@@ -170,13 +165,6 @@ class UnicodeSmuggleValidator(ValidatorBase):
         except Exception as e:
             logger.warning("Could not read %s: %s", file_path, e)
             return None
-
-    def _scan_file(self, file_path: Path, relative_path: str) -> list[Finding]:
-        """Scan a single file for invisible Unicode characters."""
-        content = self._read_text_for_scan(file_path)
-        if content is None:
-            return []
-        return self._scan_text(content, relative_path)
 
     def _scan_text(self, content: str, relative_path: str) -> list[Finding]:
         """Scan decoded file text for invisible Unicode characters."""
@@ -510,24 +498,12 @@ class UnicodeSmuggleValidator(ValidatorBase):
         return stripped
 
     @staticmethod
-    def _is_mpeg_ts_stream(chunk: bytes) -> bool:
-        """Detect 188-byte MPEG-TS packet streams (sync byte 0x47) without NUL bytes."""
-        packet_count = len(chunk) // 188
-        if packet_count < 2 or not all(chunk[offset] == 0x47 for offset in range(0, packet_count * 188, 188)):
-            return False
-        valid_utf8_bytes = len(chunk.decode("utf-8", errors="ignore").encode("utf-8"))
-        invalid_utf8_bytes = len(chunk) - valid_utf8_bytes
-        return invalid_utf8_bytes / len(chunk) >= _MPEG_TS_MIN_INVALID_UTF8_RATIO
-
-    @staticmethod
     def _is_binary(file_path: Path) -> bool:
-        """Check if a file is binary via NUL bytes in the first 8 KiB, or an MPEG-TS pattern for ``.ts``."""
+        """Check if a file is binary via NUL bytes in the first 8 KiB."""
         try:
             with file_path.open("rb") as f:
                 chunk = f.read(BINARY_CHECK_CHUNK_SIZE)
                 if b"\x00" in chunk:
-                    return True
-                if file_path.suffix.lower() == ".ts" and UnicodeSmuggleValidator._is_mpeg_ts_stream(chunk):
                     return True
         except OSError:
             return True

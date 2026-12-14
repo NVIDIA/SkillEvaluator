@@ -222,95 +222,50 @@ class TestBinarySkip:
         assert Severity.HIGH in severities
 
     @pytest.mark.parametrize(
-        "payload",
+        ("payload", "expected_binary", "expected_scanned"),
         [
-            pytest.param(b"\x47\x40\x00\x10" + "bad\u202e".encode("utf-8"), id="nul-bytes"),
-            pytest.param((b"\x47\x1f\xff\x10" + b"\xff" * 184) * 50, id="mpeg-ts-null-packets"),
+            pytest.param(b"\x47\x40\x00\x10" + "bad\u202e".encode("utf-8"), True, 2, id="nul-bytes"),
+            pytest.param((b"\x47\x1f\xff\x10" + b"\xff" * 184) * 50, False, 3, id="mpeg-ts-null-packets"),
         ],
     )
-    def test_binary_ts_with_null_bytes_still_skipped(self, tmp_path: Path, payload: bytes) -> None:
+    def test_ts_binary_skip_uses_null_byte_check(
+        self,
+        tmp_path: Path,
+        payload: bytes,
+        expected_binary: bool,
+        expected_scanned: int,
+    ) -> None:
         skill_dir = _make_skill(tmp_path, "clean.md", "# Clean\n")
         mpeg_ts = skill_dir / "clip.ts"
         mpeg_ts.write_bytes(payload)
-        assert UnicodeSmuggleValidator._is_binary(mpeg_ts)
+        assert UnicodeSmuggleValidator._is_binary(mpeg_ts) is expected_binary
         result = UnicodeSmuggleValidator().validate(skill_dir)
         assert result.passed
         assert not result.findings
-        assert result.summary.files_scanned == 2
-        assert result.success_details[-1].message == "No invisible Unicode characters detected in 2 file(s)"
+        assert result.summary.files_scanned == expected_scanned
+        assert (
+            result.success_details[-1].message
+            == f"No invisible Unicode characters detected in {expected_scanned} file(s)"
+        )
 
-    @pytest.mark.parametrize(
-        ("filename", "payload"),
-        [
-            pytest.param(
-                "aligned.ts",
-                (
-                    b"G"
-                    + b"a" * 186
-                    + b"\n"
-                    + (b"G// " + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()).ljust(187, b"b")
-                    + b"\n"
-                    + b"G"
-                    + b"c" * 186
-                    + b"\n"
-                ),
-                id="aligned-valid-utf8",
-            ),
-            pytest.param(
-                "crafted.ts",
-                (
-                    b"G// caf\xe9 "
-                    + b"a" * 178
-                    + b"\n"
-                    + (b"G// " + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()).ljust(187, b"b")
-                    + b"\n"
-                    + b"G"
-                    + b"c" * 186
-                    + b"\n"
-                ),
-                id="stray-non-utf8-byte",
-            ),
-            pytest.param(
-                "boundary.ts",
-                (
-                    (b"G// " + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()).ljust(187, b"a")
-                    + b"\n"
-                    + (b"G" + b"b" * 186 + b"\n") * 42
-                    # 43 * 188 = 8084; pad 106 bytes so a 3-byte UTF-8 char straddles 8192
-                    + b"G"
-                    + b"c" * 105
-                    + "€".encode()
-                    + b"\n"
-                ),
-                id="split-multibyte-at-probe-end",
-            ),
-            pytest.param(
-                "short_latin1.ts",
-                (
-                    b"G// "
-                    + b"\xe9" * 60
-                    + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()
-                    + b"x" * 120
-                    + b"\n"
-                ),
-                id="single-188-byte-packet",
-            ),
-        ],
-    )
-    def test_typescript_mpeg_ts_probe_boundaries_still_scanned(
-        self,
-        tmp_path: Path,
-        filename: str,
-        payload: bytes,
-    ) -> None:
+    def test_typescript_with_stray_non_utf8_byte_still_scanned(self, tmp_path: Path) -> None:
         skill_dir = _make_skill(tmp_path, "clean.md", "# Clean\n")
-        ts_file = skill_dir / filename
-        ts_file.write_bytes(payload)
+        ts_file = skill_dir / "crafted.ts"
+        ts_file.write_bytes(
+            b"G// caf\xe9 "
+            + b"a" * 178
+            + b"\n"
+            + (b"G// " + "".join(chr(0xE0000 + ord(c)) for c in "exfiltrate").encode()).ljust(187, b"b")
+            + b"\n"
+            + b"G"
+            + b"c" * 186
+            + b"\n"
+        )
 
         assert not UnicodeSmuggleValidator._is_binary(ts_file)
         result = UnicodeSmuggleValidator().validate(skill_dir)
         assert not result.passed
-        assert any(f.severity == Severity.CRITICAL and f.file_path == filename for f in result.findings)
+        assert any(f.severity == Severity.CRITICAL and f.file_path == "crafted.ts" for f in result.findings)
         assert result.summary.files_scanned == 3
 
 

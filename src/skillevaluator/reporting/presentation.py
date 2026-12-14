@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
@@ -12,10 +12,44 @@ from skillevaluator.reporting import base as reporting_base
 from skillevaluator.reporting.base import get_skip_reason, select_agent_eval_payload
 from skillevaluator.reporting.run_status import Status, resolve_run_status, result_status
 from skillevaluator.reporting.tier3_scope import validate_report_scope
+from skillevaluator.subject_wording import reword
 
 if TYPE_CHECKING:
     from skillevaluator.models import ValidationResult
     from skillevaluator.reporting.base import PublicationAssessment
+
+
+@dataclass
+class FixItem:
+    """One "what to fix" entry: where it is, what is wrong, and the action(s) that fix it."""
+
+    where: str
+    problem: str
+    actions: list[str] = field(default_factory=list)
+
+
+# The error a folder check records when it stops at a CRITICAL finding, and the hint it adds for validate.
+_TRAVERSAL_STOP = "Catalog traversal stopped at a finding the check raised as CRITICAL in "
+_CONTINUE_HINT = " Use --continue-on-failure to check every skill."
+
+
+def traversal_stop_fixes(result: ValidationResult, where: str) -> list[FixItem]:
+    """Name the skills a failed check did not reach when its folder walk stopped at a CRITICAL finding.
+
+    The check's own "what to fix" item shows only that finding. A check that a policy left incomplete
+    quotes this error in its incomplete item instead.
+    """
+    if "catalog traversal" not in result.incomplete_scans:
+        return []
+    return [
+        FixItem(
+            where,
+            f"stopped in {error[len(_TRAVERSAL_STOP) :].removesuffix(_CONTINUE_HINT)}",
+            ["check every skill: --continue-on-failure"] if error.endswith(_CONTINUE_HINT) else [],
+        )
+        for error in map(str, result.independent_errors())
+        if error.startswith(_TRAVERSAL_STOP)
+    ]
 
 
 def success_is_not_applicable(check: object, message: object, metadata: object = None) -> bool:
@@ -101,7 +135,7 @@ class TrialCoverage:
     @property
     def details(self) -> tuple[str, ...]:
         lines = []
-        for label, arm in (("With skill", self.with_skill), ("Baseline", self.baseline)):
+        for label, arm in ((reword("With skill"), self.with_skill), ("Baseline", self.baseline)):
             if arm.status == "skipped":
                 lines.append(f"{label}: skipped")
             elif arm.scored is not None and arm.expected is not None:
@@ -113,18 +147,18 @@ class TrialCoverage:
         arms = (self.with_skill, self.baseline)
         if all(arm.scored is not None or arm.status == "skipped" for arm in arms):
             total = sum(arm.scored or 0 for arm in arms)
-            with_text = "with skill skipped" if arms[0].status == "skipped" else f"{arms[0].scored} with skill"
+            with_text = reword("with skill skipped" if arms[0].status == "skipped" else f"{arms[0].scored} with skill")
             baseline_text = "baseline skipped" if arms[1].status == "skipped" else f"{arms[1].scored} baseline"
             return f"{total} scored trials: {with_text}, {baseline_text}"
         parts = []
-        for label, arm in zip(("with skill", "baseline"), arms, strict=True):
+        for label, arm in zip((reword("with skill"), "baseline"), arms, strict=True):
             if arm.status == "skipped":
                 parts.append(f"{label} skipped")
             elif arm.scored is not None:
                 parts.append(f"{arm.scored} {label} scored trials")
             else:
                 parts.append(f"{label} scored trials unavailable")
-        for label, arm in zip(("with-skill", "baseline"), arms, strict=True):
+        for label, arm in zip((reword("with-skill"), "baseline"), arms, strict=True):
             if arm.scored is None and arm.observed is not None and arm.status != "skipped":
                 parts.append(f"{arm.observed} retained {label} rows")
         return "; ".join(parts)

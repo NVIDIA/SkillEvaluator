@@ -499,12 +499,15 @@ def test_fifo_dataset_is_rejected_without_blocking(skill, configured):
     (skill / "evals").mkdir()
     os.mkfifo(skill / "evals" / "evals.json")
     command = (
+        "import faulthandler; "
         "from skillevaluator.cli import evaluate; "
         "from skillevaluator.tier3.workflow import build_tier3_workflow; "
+        "faulthandler.dump_traceback_later(5, exit=True); "
         "build_tier3_workflow(evaluate).main()"
     )
+    # Keep the five-second FIFO guard separate from cold CLI imports.
     result = subprocess.run(
-        [sys.executable, "-c", command, str(skill)], capture_output=True, text=True, timeout=5, check=False
+        [sys.executable, "-c", command, str(skill)], capture_output=True, text=True, timeout=60, check=False
     )
     assert result.returncode != 0
     assert "regular non-linked file" in result.stderr.lower()
@@ -640,12 +643,15 @@ def test_legacy_fifo_is_rejected_without_blocking(skill, configured):
     (skill / "eval").mkdir()
     os.mkfifo(skill / "eval" / "dataset.json")
     command = (
+        "import faulthandler; "
         "from skillevaluator.cli import evaluate; "
         "from skillevaluator.tier3.workflow import build_tier3_workflow; "
+        "faulthandler.dump_traceback_later(5, exit=True); "
         "build_tier3_workflow(evaluate).main()"
     )
+    # Keep the five-second FIFO guard separate from cold CLI imports.
     result = subprocess.run(
-        [sys.executable, "-c", command, str(skill)], capture_output=True, text=True, timeout=5, check=False
+        [sys.executable, "-c", command, str(skill)], capture_output=True, text=True, timeout=60, check=False
     )
     assert result.returncode != 0
     assert "eval/dataset" in result.stderr
@@ -784,3 +790,37 @@ def test_gke_workflow_resolves_env_vars_and_enforces_precedence_before_preflight
     assert result_infra_in_config.exit_code != 0
     assert "unknown harbor key(s): environment_kwargs" in result_infra_in_config.output
     assert len(captured_prereq_kwargs) == 2
+
+
+@pytest.mark.parametrize(
+    ("config_selector", "flags"),
+    [
+        ("cases: [case-001]", ["--max-cases", "1"]),
+        ("max_cases: 1", ["--case", "case-001"]),
+    ],
+)
+def test_tier3_cli_selector_overrides_the_config_selector(skill, configured, config_selector, flags):
+    _dataset(skill)
+    (skill / "evals" / "config.yml").write_text(f"schema_version: 1\nharbor:\n  {config_selector}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(_command(), [str(skill), "--progress", "off", *flags])
+
+    assert result.exit_code == 0, result.output
+    assert "mutually exclusive" not in result.output
+    assert len(configured) == 1
+
+
+def test_conflicting_case_selectors_fail_before_dataset_generation(skill, configured, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        EvaluationService,
+        "create_autopilot_dataset",
+        lambda _self, skill_path, *, use_llm: calls.append(use_llm) or _dataset(skill_path),
+    )
+
+    result = CliRunner().invoke(_command(), [str(skill), "--progress", "off", "--case", "case-001", "--max-cases", "1"])
+
+    assert result.exit_code != 0
+    assert "mutually exclusive" in result.output
+    assert calls == []
+    assert configured == []

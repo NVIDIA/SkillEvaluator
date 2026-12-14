@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Dependency-free normalization for native Codex ``tools.exec`` wrappers."""
+"""Dependency-free normalization for native Codex tool calls."""
 
 from __future__ import annotations
 
@@ -9,6 +9,19 @@ import json
 import math
 import re
 from typing import Any
+
+if __package__:
+    from .hermes_tool_call_normalizer import (
+        HERMES_EXIT_UNKNOWN,
+        HERMES_TOOLS,
+        normalize_hermes_call,
+    )
+else:
+    from hermes_tool_call_normalizer import (
+        HERMES_EXIT_UNKNOWN,
+        HERMES_TOOLS,
+        normalize_hermes_call,
+    )
 
 UNSUPPORTED_NATIVE_CODEX_EXEC = "unsupported_native_codex_exec_wrapper"
 AMBIGUOUS_OUTER_EXEC_OBSERVATION = "ambiguous_outer_exec_result"
@@ -19,6 +32,27 @@ _MAX_SOURCE_CHARS = 64 * 1024
 _MAX_OBJECT_NESTING = 64
 _MAX_STATEMENTS = 256
 _MAX_TOOL_CALLS = 128
+_MAX_RECORDED_MCP_NAME_CHARS = 1024
+
+
+def recorded_mcp_identity(function_name: str, extra: Any) -> tuple[str, str] | None:
+    """Return a recorded MCP server/tool pair consistent with its display name.
+
+    The display name alone is ambiguous when either component contains ``__``.
+    Ignore incomplete, inconsistent, or malformed metadata on other ATIF calls.
+    Bound names before downstream matching can expand plugin-prefixed aliases.
+    """
+    if not isinstance(extra, dict):
+        return None
+    server, tool = extra.get("mcp_server"), extra.get("mcp_tool")
+    if not isinstance(server, str) or not server or not isinstance(tool, str) or not tool:
+        return None
+    if any(
+        len(name) > _MAX_RECORDED_MCP_NAME_CHARS or re.search(r"[\x00-\x1f\x7f-\x9f]", name) is not None
+        for name in (server, tool)
+    ):
+        return None
+    return (server, tool) if function_name == f"mcp__{server}__{tool}" else None
 
 
 def atif_content_text(content: object) -> str:
@@ -94,7 +128,22 @@ def normalized_tool_call_observation(step: dict[str, Any], tool_call: dict[str, 
     return _outer_tool_call_observation(
         step,
         tool_call,
-        include_unscoped=tool_call.get("_atif_raw_tool_index", 0) == 0,
+        include_unscoped=tool_call.get("_atif_raw_tool_index", 0) == 0
+        and not (tool_call.get("function_name") == "terminal" and len(step.get("tool_calls") or []) > 1),
+    )
+
+
+def claude_background_call(name: str, arguments: Any, observation: str) -> bool:
+    return name.lower() == "bash" and (
+        (isinstance(arguments, dict) and arguments.get("run_in_background") is True)
+        or (
+            name == "Bash"
+            and re.fullmatch(
+                r"Command running in background with ID: [\w-]+(?:\. Output is being written to: [^\r\n]+)?\.?",
+                observation.strip(),
+            )
+            is not None
+        )
     )
 
 
@@ -126,9 +175,14 @@ def normalized_tool_call_error_flag(step: dict[str, Any], tool_call: dict[str, A
         extra = result.get("extra") or {}
         if not isinstance(extra, dict):
             continue
-        if extra.get("tool_result_is_error") is True:
+        runner_error = extra.get("tool_result_is_error")
+        name = tool_call.get("function_name")
+        pi_error = (
+            extra.get("is_error") if name in ("read", "write", "edit") and extra.get("tool_name") == name else None
+        )
+        if runner_error is True or pi_error is True:
             return True
-        if extra.get("tool_result_is_error") is False:
+        if runner_error is False or pi_error is False:
             flag = False
     return flag
 
@@ -1464,10 +1518,23 @@ def _resolve_exec_records(
 
 
 def _iter_normalized_tool_calls_with_records(traj: dict[str, Any]):
-    """Yield each trajectory tool call after safe native-Codex normalization."""
+    """Yield grading calls without changing the recorded trajectory."""
     for step in traj.get("steps", []):
         for raw_index, tool_call in enumerate(step.get("tool_calls") or []):
             normalized = normalize_tool_call(tool_call)
+            if tool_call.get("function_name") in HERMES_TOOLS and isinstance(tool_call.get("arguments"), dict):
+                call = normalized[0]
+                extra = call.get("extra")
+                if not (isinstance(extra, dict) and extra.get("junie_agent_event_kind") == "TerminalBlockUpdatedEvent"):
+                    content = _outer_tool_call_observation(step, call, include_unscoped=False)
+                    graded = normalize_hermes_call(call["function_name"], call["arguments"], content)
+                    call.update(function_name=graded.name, arguments=graded.arguments)
+                    if metadata := graded.metadata:
+                        call["extra"] = {**(extra if isinstance(extra, dict) else {}), **metadata}
+                    if graded.observation != content:
+                        call["_atif_hermes_observation"] = graded.observation
+                    if graded.error is not None or graded.name == "bash":
+                        call["_atif_hermes_is_error"] = graded.error
             if normalized and _RECORD_FORMAT in normalized[0]:
                 normalized = _resolve_exec_records(step, tool_call, raw_index, normalized)
             for call in normalized:
@@ -1478,6 +1545,8 @@ def _normalized_tool_call_observation_with_records(step: dict[str, Any], tool_ca
     """Return a call's own record, else the outer observation when its owner is known."""
     if tool_call.get("_atif_observation_status") == MAPPED_OUTER_EXEC_OBSERVATION and _RECORD_OBSERVATION in tool_call:
         return tool_call[_RECORD_OBSERVATION]
+    if "_atif_hermes_observation" in tool_call:
+        return tool_call["_atif_hermes_observation"]
     return _upstream_normalized_tool_call_observation(step, tool_call)
 
 
@@ -1485,7 +1554,20 @@ def _normalized_tool_call_error_flag_with_records(step: dict[str, Any], tool_cal
     """Report a call's own record outcome, which may be unknown, before the upstream flag."""
     if tool_call.get("_atif_observation_status") == MAPPED_OUTER_EXEC_OBSERVATION and _RECORD_IS_ERROR in tool_call:
         return tool_call[_RECORD_IS_ERROR]
-    return _upstream_normalized_tool_call_error_flag(step, tool_call)
+    flag = _upstream_normalized_tool_call_error_flag(step, tool_call)
+    if flag is not None and tool_call.get("function_name") == "read_file":
+        return flag
+    if "_atif_hermes_is_error" in tool_call:
+        return flag is True or tool_call["_atif_hermes_is_error"]
+    metadata = tool_call.get("extra")
+    if (
+        flag is False
+        and tool_call.get("function_name") == "bash"
+        and isinstance(metadata, dict)
+        and metadata.get(HERMES_EXIT_UNKNOWN) is True
+    ):
+        return None
+    return flag
 
 
 normalize_tool_call = _normalize_tool_call_with_records

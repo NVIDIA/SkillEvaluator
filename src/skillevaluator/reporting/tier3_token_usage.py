@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any
 from rich.table import Table
 from rich.text import Text
 
+from skillevaluator.subject_wording import reword, subject_word
+
 if TYPE_CHECKING:
     from rich.console import Console
 
@@ -136,7 +138,9 @@ def _row(agent: str | None, case: str | None, item: Mapping[str, Any]) -> TokenU
         _arm_cell(item.get("with_skill")),
         _arm_cell(item.get("baseline")),
         _change_cell(delta),
-        "; ".join((_coverage_part("skill", item.get("with_skill")), _coverage_part("baseline", item.get("baseline")))),
+        "; ".join(
+            (_coverage_part(subject_word(), item.get("with_skill")), _coverage_part("baseline", item.get("baseline")))
+        ),
         note,
     )
 
@@ -272,7 +276,7 @@ def token_usage_markdown_lines(
     rows, omitted = token_usage_rows(usage, max_case_rows=max_case_rows)
     if not rows:
         return []
-    header = f"| Agent | Case | With skill | Baseline | Change | {COVERAGE_HEADER} |"
+    header = f"| Agent | Case | {reword('With skill')} | Baseline | Change | {COVERAGE_HEADER} |"
     separator = "|---|---|---:|---:|---:|---|"
 
     def line(row: TokenUsageRow) -> str:
@@ -281,7 +285,7 @@ def token_usage_markdown_lines(
 
     summary = [row for row in rows if not row.is_case]
     cases = [row for row in rows if row.is_case]
-    lines = [heading, "", TOKEN_USAGE_NOTE, "", header, separator, *(line(row) for row in summary), ""]
+    lines = [heading, "", reword(TOKEN_USAGE_NOTE), "", header, separator, *(line(row) for row in summary), ""]
     lines.extend([COVERAGE_NOTE, ""])
     if reused := reused_baseline_note(usage):
         lines.extend([reused, ""])
@@ -318,7 +322,7 @@ def render_token_usage_table(
         return False
     table = Table(title="Token Usage (measured, not scored)", show_header=True, header_style="bold")
     table.add_column("Agent", style="bold")
-    for column in ("With skill", "Baseline", "Change"):
+    for column in (reword("With skill"), "Baseline", "Change"):
         table.add_column(column, justify="right")
     table.add_column(COVERAGE_HEADER)
     for row in rows:
@@ -343,7 +347,7 @@ def render_token_usage_table(
         )
         if part
     )
-    console.print(Text(f"  {TOKEN_USAGE_NOTE} {COVERAGE_NOTE} {pointer}", style="dim"))
+    console.print(Text(f"  {reword(TOKEN_USAGE_NOTE)} {COVERAGE_NOTE} {pointer}", style="dim"))
     return True
 
 
@@ -358,7 +362,7 @@ def token_usage_table(usage: object) -> dict[str, Any] | None:
         return None
     return {
         "rows": rows,
-        "note": TOKEN_USAGE_NOTE,
+        "note": reword(TOKEN_USAGE_NOTE),
         "coverage_note": COVERAGE_NOTE,
         "reused_baseline": reused_baseline_note(usage),
         "more_cases": more_case_rows_note(omitted, code=str),

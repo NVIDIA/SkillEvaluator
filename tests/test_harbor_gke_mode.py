@@ -282,6 +282,29 @@ def test_check_prerequisites_gke_ready(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert errors == []
 
 
+def test_check_prerequisites_gke_rejects_invalid_option_before_live_probe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(runner.shutil, "which", lambda cmd: "/usr/bin/" + cmd)
+    kubeconfig = tmp_path / "config"
+    kubeconfig.write_text("apiVersion: v1", encoding="utf-8")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+
+    def unexpected_probe(**_kwargs):
+        pytest.fail("Invalid GKE options reached the live cluster probe")
+
+    monkeypatch.setattr("kubernetes.config.load_kube_config", unexpected_probe)
+    errors = _check_prerequisites(
+        env_mode="gke",
+        environment_kwargs={**COMPLETE_GKE_KWARGS, "cloud_build_disk_size_gb": "not-an-integer"},
+        verify_live_cluster=True,
+    )
+    assert len(errors) == 1
+    assert "cloud_build_disk_size_gb" in errors[0]
+    assert "valid integer" in errors[0]
+    assert "not-an-integer" not in errors[0]
+
+
 def test_check_prerequisites_gke_live_probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """When verify_live_cluster=True, runs a live probe and reports failure if unreachable."""
     monkeypatch.setattr(runner.shutil, "which", lambda cmd: "/usr/bin/" + cmd)

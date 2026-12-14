@@ -63,6 +63,7 @@ from skillevaluator.tier3.harbor.progress import (
     secret_values_from_environment,
 )
 from skillevaluator.tier3.harbor.runner import (
+    AIMLAPI_HARBOR_AGENT_ERROR,
     _check_prerequisites,
     _harbor_bin,
     _harbor_launch_cwd,
@@ -376,10 +377,14 @@ def parse_agents(raw_agents: str | None) -> list[str]:
     return deduped
 
 
-def resolve_agents(raw_agents: str | None, *, provider: str) -> list[str]:
+def resolve_agents(raw_agents: str | None, *, provider: str, harbor_runtime: bool = True) -> list[str]:
     """Resolve an explicit agent list or choose the provider's native default."""
+    if provider == "aimlapi" and harbor_runtime:
+        raise ValueError(AIMLAPI_HARBOR_AGENT_ERROR)
     if raw_agents is not None:
         return parse_agents(raw_agents)
+    if provider == "aimlapi":
+        raise ValueError("No automatic NeMo Gym agent is configured for provider 'aimlapi'. Select one with --agents.")
     try:
         return [_DEFAULT_AGENT_BY_PROVIDER[provider]]
     except KeyError as exc:
@@ -440,6 +445,7 @@ def create_dataset(
     refine: bool = False,
     from_results: Path | None = None,
     results_dir: Path | None = None,
+    require_llm: bool = False,
 ) -> DatasetGenerationResult:
     """Generate a synthetic evaluation dataset using the migrated generator."""
     from skillevaluator.tier3 import generate_dataset
@@ -463,6 +469,8 @@ def create_dataset(
         argv.extend(["--from-results", str(from_results.resolve())])
     if results_dir:
         argv.extend(["--results-dir", str(results_dir.expanduser().resolve())])
+    if require_llm:
+        argv.append("--require-llm")
 
     try:
         return generate_dataset.main(argv)
@@ -687,6 +695,8 @@ def evaluate(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None = None,
+    case_ids: list[str] | None = None,
+    rerun_failed: str | None = None,
     model: str | None,
     agent_model: tuple[str, ...],
     custom_dockerfile_mode: str | None,
@@ -718,7 +728,9 @@ def evaluate(
             provider = resolve_llm_provider()
         except ProviderConfigurationError as exc:
             raise ValueError(f"A public LLM provider is required for live evaluation: {exc}") from exc
-        agent_list = resolve_agents(None, provider=provider.provider)
+        agent_list = resolve_agents(
+            None, provider=provider.provider, harbor_runtime=execution_backend != NEMO_GYM_BACKEND
+        )
     else:
         agent_list = parse_agents(agents)
         if not agent_list:
@@ -769,7 +781,9 @@ def evaluate(
                 "--agent-model provided for agent(s) not selected by -a/--agents: " + ", ".join(unknown_model_agents)
             )
 
-        output_dir = resolve_results_root(skill_path, results_dir)
+        from skillevaluator.tier3.plugin_execution import runtime_source_path
+
+        output_dir = resolve_results_root(runtime_source_path(skill_path), results_dir)
         if execution_backend == NEMO_GYM_BACKEND:
             from skillevaluator.tier3.nemo_gym.runner import run_nemo_gym_eval
 
@@ -793,6 +807,8 @@ def evaluate(
                     "max_cost_usd": max_cost_usd,
                     "price_file": price_file,
                     "tolerate_baseline_timeouts": tolerate_baseline_timeouts,
+                    "case_ids": case_ids,
+                    "rerun_failed": rerun_failed,
                 },
             )
             multi_model_agents = sorted(agent for agent, models in agent_models.items() if len(models) != 1)
@@ -852,6 +868,8 @@ def evaluate(
             n_concurrent=n_concurrent,
             max_agents=max_agents,
             max_cases=max_cases,
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
             model=model,
             agent_models=agent_models or None,
             custom_dockerfile_mode=custom_dockerfile_mode,
@@ -882,7 +900,7 @@ def evaluate(
         reporter.close()
 
 
-def doctor(
+def readiness_rows(
     *,
     agents: str | None,
     env_mode: str,
@@ -891,8 +909,8 @@ def doctor(
     agent_model: tuple[str, ...] = (),
     environment_kwargs: Mapping[str, Any] | None = None,
     backend: str | None = None,
-) -> int:
-    """Check whether live evaluation dependencies are available."""
+) -> list[tuple[str, str, str]]:
+    """Return live-evaluation ``(check, pass|warn|fail, detail)`` rows."""
     from skillevaluator.tier3.evals_config import parse_environment_kwarg_overrides
     from skillevaluator.tier3.nemo_gym.backend import NEMO_GYM_BACKEND, normalize_backend
 
@@ -919,12 +937,17 @@ def doctor(
     provider = None
     model_resolution: dict[str, tuple[str, str]] = {}
     runtime_plans: dict[str, Any] = {}
+    agent_selection_error: str | None = None
     try:
         provider = resolve_llm_provider()
     except ProviderConfigurationError as exc:
         rows.append(("Public LLM provider", "fail", str(exc)))
     else:
-        agent_list = resolve_agents(agents, provider=provider.provider)
+        try:
+            agent_list = resolve_agents(agents, provider=provider.provider, harbor_runtime=not gym_backend)
+        except ValueError as exc:
+            agent_list = []
+            agent_selection_error = str(exc)
         rows.append(("Public LLM provider", "pass", f"{provider.provider} / {provider.model}"))
         try:
             overrides = parse_agent_model_overrides(agent_model)
@@ -979,7 +1002,9 @@ def doctor(
             rows.append(("Agent runtime credential", "fail", plan_error))
 
     unknown = validate_agents(agent_list)
-    if unknown:
+    if agent_selection_error is not None:
+        rows.append(("Harbor agents", "fail", agent_selection_error))
+    elif unknown:
         rows.append(("Harbor agents", "fail", f"Unknown: {', '.join(unknown)}"))
     elif agents is not None and not agent_list:
         rows.append(("Harbor agents", "fail", "Select at least one agent with --agents."))
@@ -1001,6 +1026,7 @@ def doctor(
             environment_kwargs=resolved_env_kwargs,
             subprocess_env=prerequisite_subprocess_env,
             verify_live_cluster=verify_models,
+            agent_models={agent: [model] for agent, (model, _source) in model_resolution.items()},
         )
     if prereq_errors:
         for error in prereq_errors:
@@ -1044,16 +1070,33 @@ def doctor(
                     detail = probe.detail
                 rows.append((f"{agent} model", status, detail))
 
-    table = Table(title="SkillEvaluator Doctor", box=SIMPLE, show_edge=False)
-    table.add_column("Check", style="bold")
-    table.add_column("Status")
-    table.add_column("Details")
-    status_styles = {"pass": "green", "warn": "yellow", "fail": "red"}
-    for name, status, detail in rows:
-        style = status_styles[status]
-        table.add_row(escape_markup(str(name)), f"[{style}]{status}[/{style}]", escape_markup(str(detail)))
-    console.print(table)
-    return 1 if any(row[1] == "fail" for row in rows) else 0
+    return rows
+
+
+def doctor(
+    *,
+    agents: str | None,
+    env_mode: str,
+    environment_kwarg: tuple[str, ...] = (),
+    verify_models: bool = False,
+    agent_model: tuple[str, ...] = (),
+    environment_kwargs: Mapping[str, Any] | None = None,
+    backend: str | None = None,
+) -> int:
+    """Check whether live evaluation dependencies are available."""
+    from skillevaluator.doctor import failed_readiness, print_readiness_table
+
+    rows = readiness_rows(
+        agents=agents,
+        env_mode=env_mode,
+        environment_kwarg=environment_kwarg,
+        verify_models=verify_models,
+        agent_model=agent_model,
+        environment_kwargs=environment_kwargs,
+        backend=backend,
+    )
+    print_readiness_table(rows, title="SkillEvaluator Doctor", output=console)
+    return 1 if failed_readiness(rows) else 0
 
 
 def _docker_daemon_error(env: Mapping[str, str]) -> str | None:
@@ -1224,7 +1267,7 @@ def _nemo_gym_doctor_rows(
         checked_endpoints: set[str] = set()
         for agent in agents:
             try:
-                _model, endpoint_url, _key = _model_endpoint((overrides.get(agent) or [None])[0])
+                _model, endpoint_url, _key = _model_endpoint((overrides.get(agent) or [None])[0], require_model=False)
             except (ValueError, ProviderConfigurationError) as exc:
                 errors.append(f"{agent}: {exc}")
                 continue
@@ -1271,7 +1314,7 @@ def validate_evals(skill_path: Path, *, as_json: bool, strict: bool, harbor_cont
         if coverage is not None:
             console.print(Text(coverage["message"]))
 
-    has_errors = any(r.status == "error" for r in results)
+    has_errors = any(r.status in ("error", "missing") for r in results)
     has_warnings = any(r.status == "warning" for r in results)
     return 1 if has_errors or (strict and has_warnings) else 0
 
@@ -1341,16 +1384,25 @@ def _print_validate_results(skill_path: Path, results: list[Any]) -> None:
 
 def view_results(skill_path: Path, *, results_dir: Path | None = None) -> Path:
     """Open or generate the latest HTML report."""
-    latest = resolve_latest_results(skill_path, results_dir)
+    from skillevaluator.tier3.results_location import bundle_results_source
+
+    latest = resolve_latest_results(skill_path, results_dir, bundle_aware=True)
     if not latest.exists():
-        searched = ", ".join(str(p) for p in iter_candidate_results_roots(skill_path, results_dir))
-        raise FileNotFoundError(
-            f"No results found. Searched: {searched}. Run: skillevaluator evaluate {skill_path} -a codex"
-        )
+        searched = ", ".join(str(p) for p in iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True))
+        if bundle_results_source(skill_path) is not None:
+            from skillevaluator.cli_plugin_evaluation import quote_argument
+
+            rerun = f"skillevaluator tier3 evaluate-plugin {quote_argument(skill_path)}"
+            if results_dir is not None:
+                rerun += f" --results-dir {quote_argument(results_dir)}"
+        else:
+            rerun = f"skillevaluator evaluate {skill_path} -a codex"
+        raise FileNotFoundError(f"No results found. Searched: {searched}. Run: {rerun}")
 
     target = latest.resolve() if latest.is_symlink() else latest
     report_path = target / "report.html"
     if not report_path.exists():
+        skill_path = bundle_results_source(skill_path) or skill_path
         from skillevaluator.evaluation.tier3_feedback_chat import _read_result_json, saved_feedback_for_run
         from skillevaluator.evaluation.tier3_report import _TIER3_FEEDBACK_FIELDS
 
@@ -1468,7 +1520,9 @@ def run_feedback_chat(run_dir: Path, *, skill_path: Path | None = None) -> int:
 
 def compare_results(skill_path: Path, *, results_dir: Path | None = None) -> int:
     """Compare latest Harbor result scores across agents."""
-    candidate_roots = iter_candidate_results_roots(skill_path, results_dir)
+    from skillevaluator.tier3.results_location import bundle_results_source, skill_results_name
+
+    candidate_roots = iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
     if not any(root.exists() for root in candidate_roots):
         searched = ", ".join(str(p) for p in candidate_roots)
         console.print(f"[red]Error: No results found. Searched: {escape_markup(searched)}[/red]")
@@ -1652,11 +1706,14 @@ def compare_results(skill_path: Path, *, results_dir: Path | None = None) -> int
                 overall_row.append(Text(delta_text, style=delta_style))
     table.add_row(*overall_row)
 
+    bundle = bundle_results_source(skill_path)
+    kind = "Bundle" if bundle is not None else "Skill"
+    name = skill_results_name(bundle) if bundle is not None else skill_path.name
     console.print()
     console.print(
         Panel(
             table,
-            title=Text.from_markup(f"[bold]Skill Evaluation - {escape_markup(skill_path.name)}[/bold]", emoji=False),
+            title=Text.from_markup(f"[bold]{kind} Evaluation - {escape_markup(name)}[/bold]", emoji=False),
             border_style="cyan",
             padding=(1, 1),
         )

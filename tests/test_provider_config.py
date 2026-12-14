@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -13,12 +15,15 @@ import pytest
 from skillevaluator.provider_config import (
     MAX_COMPLETION_TOKENS,
     REASONING_MAX_COMPLETION_TOKENS,
+    ProviderConfig,
     ProviderConfigurationError,
     _supports_custom_temperature,
+    capability_model,
     completion_token_limit,
     effective_reasoning_effort,
     is_claude_5_5_or_later,
     is_openai_reasoning_model,
+    reasoning_model_override,
     resolve_embedding_provider,
     resolve_llm_provider,
     skillspector_reasoning_effort,
@@ -97,6 +102,7 @@ def test_skillspector_defaults_cover_every_provider_and_keep_supported_claude_mo
         "bedrock": "us.anthropic.claude-opus-5-5",
         "nv_build": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "openai-compatible": "nvidia/nvidia/nemotron-3-super-120b-long-ctx",
+        "aimlapi": "openai/gpt-6.1-sol",
     }
 
 
@@ -128,10 +134,33 @@ def test_skillspector_reasoning_effort_is_set_only_for_gpt_6_models(model: str, 
         ("claude-opus-5-5", False, True, False),
         ("claude-sonnet-5-5", False, True, False),
         ("us.anthropic.claude-opus-5-5", False, True, False),
+        # Bedrock geographies beyond two letters: apac and the us-gov partition.
+        ("apac.anthropic.claude-opus-5-5", False, True, False),
+        ("us-gov.anthropic.claude-sonnet-5-5", False, True, False),
         ("azure/anthropic/claude-opus-5-5", False, True, False),
         # Gateway catalogs prefix vendor words; the old leaf check sent these a temperature.
         ("aws/anthropic/bedrock-claude-opus-5", False, False, False),
         ("aws/anthropic/bedrock-claude-opus-5-5", False, True, False),
+        # An application inference profile ARN hides its model: no custom temperature (#919).
+        ("arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6", False, False, False),
+        (
+            "bedrock/arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+            False,
+            False,
+            False,
+        ),
+        (
+            "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+            False,
+            False,
+            False,
+        ),
+        # The documented ID grammar allows "-", ":" and ".".
+        ("arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/team-profile.v2:1", False, False, False),
+        # A gateway catalog ID with the same words is not a Bedrock ARN and keeps its temperature.
+        ("openai/application-inference-profile/team-model", False, False, True),
+        # A system inference profile or foundation model ARN still names the model.
+        ("arn:aws:bedrock:eu-west-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-5", False, True, False),
         ("claude-3-5-sonnet-20241022", False, False, True),
         ("nvidia/nemotron-3.5-lightning-30b-a3b", False, False, True),
     ],
@@ -371,12 +400,12 @@ def test_nvidia_build_is_inferred_from_its_public_key() -> None:
         (
             resolve_llm_provider,
             "SKILL_EVAL_LLM_PROVIDER",
-            {"anthropic", "bedrock", "nv_build", "openai", "openai-compatible"},
+            {"aimlapi", "anthropic", "bedrock", "nv_build", "openai", "openai-compatible"},
         ),
         (
             resolve_embedding_provider,
             "SKILL_EVAL_EMBEDDING_PROVIDER",
-            {"nv_build", "openai", "openai-compatible"},
+            {"aimlapi", "nv_build", "openai", "openai-compatible"},
         ),
     ],
 )
@@ -415,7 +444,8 @@ def test_nvidia_build_normalizes_the_key_forwarded_to_children() -> None:
     assert config.child_environment() == {"NVIDIA_API_KEY": "normalized-key"}
 
 
-def test_nvidia_build_endpoint_cannot_be_redirected() -> None:
+@pytest.mark.parametrize("model_override", [None, "custom-embedding-model"])
+def test_nvidia_build_endpoint_cannot_be_redirected(model_override: str | None) -> None:
     llm = resolve_llm_provider(
         {
             "SKILL_EVAL_LLM_PROVIDER": "nv_build",
@@ -423,16 +453,19 @@ def test_nvidia_build_endpoint_cannot_be_redirected() -> None:
             "NVIDIA_API_KEY": "test-nvidia-key",
         }
     )
-    embedding = resolve_embedding_provider(
-        {
-            "SKILL_EVAL_EMBEDDING_PROVIDER": "nv_build",
-            "SKILL_EVAL_EMBEDDING_BASE_URL": "https://redirect.example/v1",
-            "NVIDIA_API_KEY": "test-nvidia-key",
-        }
-    )
+    embedding_env = {
+        "SKILL_EVAL_EMBEDDING_PROVIDER": "nv_build",
+        "SKILL_EVAL_EMBEDDING_BASE_URL": "https://redirect.example/v1",
+        "NVIDIA_API_KEY": "test-nvidia-key",
+    }
+    if model_override:
+        embedding_env["SKILL_EVAL_EMBEDDING_MODEL"] = model_override
+    embedding = resolve_embedding_provider(embedding_env)
 
     assert llm.base_url == "https://integrate.api.nvidia.com/v1"
     assert embedding.base_url == "https://integrate.api.nvidia.com/v1"
+    assert embedding.model == (model_override or "nvidia/nemotron-3.5-embed-1b")
+    assert embedding.litellm_model == f"openai/{embedding.model}"
 
 
 def test_openai_compatible_provider_requires_explicit_endpoint() -> None:
@@ -444,6 +477,148 @@ def test_openai_compatible_provider_requires_explicit_endpoint() -> None:
             }
         )
     assert str(exc_info.value) == "SKILL_EVAL_LLM_BASE_URL is required for the selected provider."
+
+
+def test_reasoning_model_override_is_unset_by_default() -> None:
+    assert reasoning_model_override("judge-prod", {}) is None
+
+
+def test_reasoning_model_override_treats_blank_as_unset() -> None:
+    assert (
+        reasoning_model_override(
+            "judge-prod", {"SKILL_EVAL_LLM_MODEL": "judge-prod", "SKILL_EVAL_LLM_REASONING_MODEL": "   "}
+        )
+        is None
+    )
+
+
+def test_reasoning_model_override_strips_whitespace() -> None:
+    assert (
+        reasoning_model_override(
+            "judge-prod",
+            {"SKILL_EVAL_LLM_MODEL": "judge-prod", "SKILL_EVAL_LLM_REASONING_MODEL": "  gpt-5-mini  "},
+        )
+        == "gpt-5-mini"
+    )
+
+
+def test_reasoning_model_override_ignores_a_model_it_does_not_describe() -> None:
+    """The override is paired with SKILL_EVAL_LLM_MODEL's deployment. An independently
+    configured judge model (e.g. LLM_JUDGE_MODEL) or fallback model must not inherit it."""
+    env = {"SKILL_EVAL_LLM_MODEL": "judge-prod", "SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini"}
+    assert reasoning_model_override("gpt-4o", env) is None
+
+
+def test_reasoning_model_override_requires_a_configured_deployment() -> None:
+    assert reasoning_model_override("judge-prod", {"SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini"}) is None
+
+
+def test_capability_model_falls_back_to_deployment_name_by_default() -> None:
+    config = ProviderConfig(
+        provider="openai-compatible",
+        model="judge-prod",
+        api_key="test-key",
+        base_url="https://my-resource.openai.azure.com/openai/v1",
+        litellm_model="openai/judge-prod",
+    )
+
+    assert capability_model(config) == "judge-prod"
+
+
+def test_capability_model_prefers_the_declared_reasoning_model() -> None:
+    config = ProviderConfig(
+        provider="openai-compatible",
+        model="judge-prod",
+        api_key="test-key",
+        base_url="https://my-resource.openai.azure.com/openai/v1",
+        litellm_model="openai/judge-prod",
+        reasoning_model="gpt-5-mini",
+    )
+
+    assert capability_model(config) == "gpt-5-mini"
+
+
+def test_resolve_llm_provider_reads_reasoning_model_override_for_openai_compatible() -> None:
+    config = resolve_llm_provider(
+        {
+            "SKILL_EVAL_LLM_PROVIDER": "openai-compatible",
+            "SKILL_EVAL_LLM_API_KEY": "test-key",
+            "SKILL_EVAL_LLM_BASE_URL": "https://my-resource.openai.azure.com/openai/v1",
+            "SKILL_EVAL_LLM_MODEL": "judge-prod",
+            "SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini",
+        }
+    )
+
+    assert config.model == "judge-prod"
+    assert config.reasoning_model == "gpt-5-mini"
+    assert capability_model(config) == "gpt-5-mini"
+
+
+@pytest.mark.parametrize(
+    ("provider", "extra_env"),
+    [
+        ("openai", {"OPENAI_API_KEY": "test-key"}),
+        ("anthropic", {"ANTHROPIC_API_KEY": "test-key"}),
+        ("nv_build", {"NVIDIA_API_KEY": "test-key"}),
+        ("bedrock", {}),
+    ],
+)
+def test_resolve_llm_provider_ignores_reasoning_model_override_for_unambiguous_providers(
+    provider: str, extra_env: dict[str, str]
+) -> None:
+    """Only openai-compatible can have `model` be an arbitrary deployment name. A stray
+    SKILL_EVAL_LLM_REASONING_MODEL (e.g. left over from a prior Azure setup) must not
+    silently override a model identity that was never ambiguous for any other provider."""
+    config = resolve_llm_provider(
+        {
+            "SKILL_EVAL_LLM_PROVIDER": provider,
+            "SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini",
+            **extra_env,
+        }
+    )
+
+    assert config.reasoning_model is None
+    assert capability_model(config) == config.model
+
+
+def test_resolve_llm_provider_leaves_reasoning_model_unset_by_default() -> None:
+    config = resolve_llm_provider(
+        {
+            "SKILL_EVAL_LLM_PROVIDER": "openai-compatible",
+            "SKILL_EVAL_LLM_API_KEY": "test-key",
+            "SKILL_EVAL_LLM_BASE_URL": "https://my-resource.openai.azure.com/openai/v1",
+            "SKILL_EVAL_LLM_MODEL": "judge-prod",
+        }
+    )
+
+    assert config.reasoning_model is None
+
+
+def test_child_environment_propagates_reasoning_model_override() -> None:
+    config = resolve_llm_provider(
+        {
+            "SKILL_EVAL_LLM_PROVIDER": "openai-compatible",
+            "SKILL_EVAL_LLM_API_KEY": "test-key",
+            "SKILL_EVAL_LLM_BASE_URL": "https://my-resource.openai.azure.com/openai/v1",
+            "SKILL_EVAL_LLM_MODEL": "judge-prod",
+            "SKILL_EVAL_LLM_REASONING_MODEL": "gpt-5-mini",
+        }
+    )
+
+    assert config.child_environment()["SKILL_EVAL_LLM_REASONING_MODEL"] == "gpt-5-mini"
+
+
+def test_child_environment_omits_reasoning_model_when_unset() -> None:
+    config = resolve_llm_provider(
+        {
+            "SKILL_EVAL_LLM_PROVIDER": "openai-compatible",
+            "SKILL_EVAL_LLM_API_KEY": "test-key",
+            "SKILL_EVAL_LLM_BASE_URL": "https://my-resource.openai.azure.com/openai/v1",
+            "SKILL_EVAL_LLM_MODEL": "judge-prod",
+        }
+    )
+
+    assert "SKILL_EVAL_LLM_REASONING_MODEL" not in config.child_environment()
 
 
 def test_anthropic_requires_explicit_embedding_provider() -> None:
@@ -462,7 +637,7 @@ def test_llm_provider_error_lists_supported_choices() -> None:
 
     assert (
         str(exc_info.value)
-        == "SKILL_EVAL_LLM_PROVIDER must be one of: anthropic, bedrock, nv_build, openai, openai-compatible."
+        == "SKILL_EVAL_LLM_PROVIDER must be one of: aimlapi, anthropic, bedrock, nv_build, openai, openai-compatible."
     )
 
 
@@ -549,6 +724,20 @@ def test_explicit_chat_model_is_trimmed() -> None:
     assert config.litellm_model == "openai/openai/gpt-oss-120b"
 
 
+@pytest.mark.parametrize(
+    ("resolve_provider", "variable"),
+    [
+        (resolve_llm_provider, "SKILL_EVAL_LLM_PROVIDER"),
+        (resolve_embedding_provider, "SKILL_EVAL_EMBEDDING_PROVIDER"),
+    ],
+)
+def test_aimlapi_key_prompts_for_explicit_selection(
+    resolve_provider: Callable[[dict[str, str]], ProviderConfig], variable: str
+) -> None:
+    with pytest.raises(ProviderConfigurationError, match=f"export {variable}=aimlapi"):
+        resolve_provider({"AIMLAPI_API_KEY": "aimlapi-test-key"})
+
+
 def test_no_credential_llm_error_leads_with_copyable_setup() -> None:
     with pytest.raises(ProviderConfigurationError) as err:
         resolve_llm_provider({})
@@ -583,7 +772,7 @@ def test_no_credential_embedding_error_omits_non_embedding_providers() -> None:
 
 
 def test_embedding_rejection_of_llm_only_providers_names_the_fix() -> None:
-    with pytest.raises(ProviderConfigurationError, match=r"nv_build\|openai\|openai-compatible"):
+    with pytest.raises(ProviderConfigurationError, match=r"nv_build\|openai\|aimlapi\|openai-compatible"):
         resolve_embedding_provider({"ANTHROPIC_API_KEY": "test-anthropic-key"})
 
 
@@ -718,3 +907,93 @@ def test_sync_refreshed_adc_persistent_env_scrubs_expiry_and_updates_existing_ke
     assert sync_refreshed_adc_persistent_env(without_key, fresh_token="ya29.fresh-token") is False
     assert CREDENTIAL_EXPIRY_ENV not in without_key
     assert "OPENAI_API_KEY" not in without_key
+
+
+_OPENAI_COMPATIBLE_ENV = {
+    "SKILL_EVAL_LLM_PROVIDER": "openai-compatible",
+    "SKILL_EVAL_LLM_API_KEY": "test-gateway-key",
+    "SKILL_EVAL_LLM_BASE_URL": "https://gateway.example/v1",
+}
+
+
+def test_openai_compatible_extra_headers_are_parsed_and_uuid_is_shared_within_one_client() -> None:
+    config = resolve_llm_provider(
+        {
+            **_OPENAI_COMPATIBLE_ENV,
+            "SKILL_EVAL_LLM_EXTRA_HEADERS": '{"x-opencode-session": "{uuid}", "X-Team": "eval-{uuid}"}',
+        }
+    )
+
+    headers = config.extra_headers_dict()
+    session = headers["x-opencode-session"]
+    uuid.UUID(session)
+    assert headers["X-Team"] == f"eval-{session}"
+    assert "SKILL_EVAL_LLM_EXTRA_HEADERS" not in config.child_environment()
+
+
+def test_openai_compatible_extra_headers_uuid_differs_between_clients() -> None:
+    env = {**_OPENAI_COMPATIBLE_ENV, "SKILL_EVAL_LLM_EXTRA_HEADERS": '{"x-opencode-session": "{uuid}"}'}
+
+    first = resolve_llm_provider(env).extra_headers_dict()["x-opencode-session"]
+    second = resolve_llm_provider(env).extra_headers_dict()["x-opencode-session"]
+
+    assert first != second
+
+
+def test_openai_compatible_without_extra_headers_sends_none() -> None:
+    assert resolve_llm_provider(_OPENAI_COMPATIBLE_ENV).extra_headers == ()
+    assert resolve_llm_provider({**_OPENAI_COMPATIBLE_ENV, "SKILL_EVAL_LLM_EXTRA_HEADERS": "  "}).extra_headers == ()
+
+
+def test_openai_compatible_vertex_adc_retains_extra_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("skillevaluator.provider_config._get_google_access_token", lambda **_kwargs: "mock-adc-token")
+    config = resolve_llm_provider(
+        {
+            "SKILL_EVAL_LLM_PROVIDER": "openai-compatible",
+            "SKILL_EVAL_LLM_BASE_URL": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/l/endpoints/openapi",
+            "SKILL_EVAL_LLM_EXTRA_HEADERS": '{"X-Team": "evaluation"}',
+        }
+    )
+
+    assert config.extra_headers_dict() == {"X-Team": "evaluation"}
+    assert "evaluation" not in repr(config)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"SKILL_EVAL_LLM_PROVIDER": "openai", "OPENAI_API_KEY": "test-openai-key"},
+        {"SKILL_EVAL_LLM_PROVIDER": "nv_build", "NVIDIA_API_KEY": "test-nvidia-key"},
+        {"SKILL_EVAL_LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "test-anthropic-key"},
+    ],
+)
+def test_other_providers_ignore_extra_headers(env: dict[str, str]) -> None:
+    config = resolve_llm_provider({**env, "SKILL_EVAL_LLM_EXTRA_HEADERS": '{"x-opencode-session": "{uuid}"}'})
+
+    assert config.extra_headers == ()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("not json", "must be a JSON object"),
+        ('["x-a", "secret-value"]', "must be a JSON object, not a JSON list"),
+        ('{"Authorization": "Bearer secret-value"}', "must not set Authorization"),
+        ('{"content-type": "secret-value"}', "must not set content-type"),
+        ('{"bad name": "secret-value"}', "invalid header name"),
+        ('{"x-a": 1}', "must be a string, not int"),
+        ('{"x-a": "secret-value\\r\\nx-b: injected"}', "must not contain line breaks"),
+        ('{"X-A": "secret-value", "x-a": "other"}', "sets x-a more than once"),
+        ('{"x-a": 1, "x-a": "secret-value"}', "has a repeated JSON key"),
+        ('{"X-Team": "évaluation secret-value"}', "must be ASCII"),
+        ('{"X-Team": " secret-value"}', "or surrounding whitespace"),
+    ],
+)
+def test_invalid_extra_headers_fail_without_echoing_values(raw: str, expected: str) -> None:
+    with pytest.raises(ProviderConfigurationError) as excinfo:
+        resolve_llm_provider({**_OPENAI_COMPATIBLE_ENV, "SKILL_EVAL_LLM_EXTRA_HEADERS": raw})
+
+    message = str(excinfo.value)
+    assert "SKILL_EVAL_LLM_EXTRA_HEADERS" in message
+    assert expected in message
+    assert "secret-value" not in message

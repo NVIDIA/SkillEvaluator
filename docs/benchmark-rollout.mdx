@@ -10,7 +10,7 @@ published in skill repositories.
 
 ## Generate cards in repository CI
 
-The candidate three-tier CI aggregate composes each skill's actual retained
+The three-tier CI aggregate composes each skill's retained
 Tier 1/2/3 results into `benchmarks/skill-NNN/skillevaluator.json` and
 `benchmarks/skill-NNN/BENCHMARK.md`. Find both through the combined report's
 index. Generation requires no model calls and never reads mutable skill files.
@@ -23,8 +23,9 @@ combined JSON. A passing required CI gate alone cannot approve publication.
 In particular, older Tier 1 images that do not retain required-check scope
 produce incomplete cards until a compatible image is selected.
 
-On GitHub, local onboarding can opt into `--benchmark-pr` with a reviewed
-`ci-benchmark-pr-v1` descriptor. A trusted default-branch publisher verifies the
+On GitHub, add `--benchmark-pr` to all-tier onboarding to propose eligible cards.
+The bundled descriptor in SkillEvaluator 1.2.0 and later declares
+`ci-benchmark-pr-v1`. A trusted default-branch publisher verifies the
 producer, exact source head, current attempt and native JSON, regenerates
 eligible cards, and opens a dedicated PR containing only `BENCHMARK.md`
 updates. Source PRs and the default branch are never edited directly. Artifact
@@ -43,12 +44,21 @@ unambiguously, and moves methodology behind the evidence reviewers need most.
 
 ## 1. Pin the evaluator
 
-Install the merged SkillEvaluator release or immutable commit and record it for
-the rollout:
+Use a clean SkillEvaluator checkout at the reviewed release or commit. It
+supplies the evaluator and the publication-gate script. Use a clean catalog
+checkout at the exact source commit to evaluate, with only the tracked inputs
+for that commit. Run the commands from the catalog checkout and keep the same
+shell for the walkthrough. Set `SKILLEVALUATOR_CHECKOUT` to the evaluator's
+absolute checkout path and `SOURCE_REPOSITORY` to the catalog's `owner/repository`.
 
 ```bash
-skillevaluator --version
-git -C /path/to/skill-evaluator rev-parse HEAD
+evaluator_checkout="${SKILLEVALUATOR_CHECKOUT:?Set the absolute path to the SkillEvaluator checkout}"
+source_repository="${SOURCE_REPOSITORY:?Set the catalog repository as owner/repository}"
+catalog_root="$(git rev-parse --show-toplevel)"
+evaluator_checkout_revision="$(git -C "$evaluator_checkout" rev-parse HEAD)"
+evaluator_revision="$evaluator_checkout_revision"
+source_revision="$(git -C "$catalog_root" rev-parse HEAD)"
+printf 'Evaluator commit %s\nSource commit %s\n' "$evaluator_checkout_revision" "$source_revision"
 ```
 
 Do not mix evaluator versions within one catalog backfill.
@@ -58,26 +68,55 @@ Do not mix evaluator versions within one catalog backfill.
 From the catalog root:
 
 ```bash
-find ./skills -name BENCHMARK.md -type f -print | sort
+find "$catalog_root/skills" -name BENCHMARK.md -type f -print | sort
 ```
 
-Record the skill, previous card path, intended Tier 2 catalog, Tier 3 agents,
-attempt policy, and environment. Reuse the evaluation configuration that the
-skill owner approved; changing agents, models, datasets, or policies during a
-format backfill makes the score diff non-comparable.
+Record the skill, previous card path, Tier 2 scope and catalog, Tier 3 agents,
+attempt policy, and environment. Reuse the evaluation configuration the
+skill owner approved. Changing agents, models, datasets, or policies during
+a format backfill makes the score diff non-comparable.
 
 ## 3. Regenerate into a review directory
 
-Generate reports outside the skill tree first:
+Use the reviewed Tier 3 dataset already committed with the skill. Configure
+the [providers and credentials](/skills/skillevaluator/configuration) for the
+approved evaluation settings. The example uses Docker with Claude Code and
+Codex. Set `skill_path` to the selected skill's path relative to the catalog
+root and keep its approved models and attempt policy. `--no-autopilot`
+requires existing evaluation inputs and prevents generation during the backfill.
+Run the evaluator from its locked checkout. Keep the card and reports under
+`cards/` and the native Tier 3 results under `tier3/` in one temporary review
+directory.
+
+This command checks for repetition inside one skill in Tier 2. If the approved
+run also compared the skill against a catalog, rerun the approved CI pipeline
+with that same comparison. See [all-tier CI](/skills/skillevaluator/advanced-ci).
 
 ```bash
-skillevaluator validate ./skills/example-skill \
-  --external \
-  --agent-eval \
+skill_path=skills/example-skill
+review_dir="$(mktemp -d "${TMPDIR:-/tmp}/skillevaluator-benchmark-review.XXXXXX")"
+candidate_dir="$review_dir/cards/$skill_path"
+
+uv run --project "$evaluator_checkout" --locked --extra all \
+  skillevaluator validate "$catalog_root/$skill_path" \
+  --profile default \
+  --tiers 1,2,3 \
+  --no-autopilot \
   --agents claude-code,codex \
   --env-mode docker \
-  --output-dir ./benchmark-backfill/example-skill
+  --evaluated-source-repository "$source_repository" \
+  --evaluated-source-revision "$source_revision" \
+  --evaluator-container-revision "$evaluator_revision" \
+  -r json,html \
+  --results-dir "$review_dir/tier3/$skill_path" \
+  --output-dir "$candidate_dir"
 ```
+
+`--evaluator-container-revision` takes the evaluator's full implementation
+commit for a source checkout. If you run the evaluator from a container, set
+`evaluator_revision` to its full digest-pinned image reference before
+validation. Use that same value in the gate below and use the evaluator
+checkout that corresponds to the image.
 
 Tier 1 is always publication-required. Tier 2 and Tier 3 are
 publication-required by default, and Tier 3 runs by default for skills.
@@ -115,16 +154,10 @@ must agree. Those claims are used only when the containing result is bound to
 the same exact source digest; a foreign or anonymous payload cannot create a
 waiver.
 
-Use the combined JSON report's top-level `publication_status` or
-`publication.status` for publication automation. Do not substitute
-`overall_status`, which records the process gate and can remain `passed` when
-publication evidence is incomplete.
-
-The candidate card is:
-
-```text
-benchmark-backfill/example-skill/BENCHMARK.md
-```
+Read the candidate card at `$candidate_dir/BENCHMARK.md`. In the JSON report,
+`publication.status` records the publication decision and `publication.eligible`
+controls automated promotion. `overall_status` describes the CLI gate and can
+remain `passed` when publication evidence is incomplete.
 
 ## 4. Review semantic and presentation diffs
 
@@ -132,8 +165,8 @@ Compare the existing and candidate cards:
 
 ```bash
 diff -u \
-  ./skills/example-skill/BENCHMARK.md \
-  ./benchmark-backfill/example-skill/BENCHMARK.md
+  "$catalog_root/$skill_path/BENCHMARK.md" \
+  "$candidate_dir/BENCHMARK.md"
 ```
 
 Expected presentation changes include:
@@ -154,52 +187,39 @@ Effectiveness=50% `goal_accuracy` + 50% `behavior_check`, and
 Efficiency=`skill_efficiency`. A format-only rollout must not silently accept a
 different dataset or agent/model.
 
-A dimension passes at 50%. The overall verdict passes only when every configured
-dimension passes for at least one supported agent; lift is diagnostic evidence
-and does not override that gate.
+A dimension passes at 50%. A standard-grading agent must pass every dimension
+and the applicable required goal and security checks. The Tier 3 verdict uses
+the [eligible agents](/skills/skillevaluator/tier3-results#agent-and-run-verdicts).
+Lift is diagnostic evidence.
 
 ## 5. Run the publication gate
 
-Scan all candidates before copying them into skills:
+Run the gate from the evaluator checkout against the candidate reports you
+just wrote. Passing the rendering and provenance checks is one part of review.
+Use the publication decision and evidence in the candidate reports to decide
+which cards to promote.
 
 ```bash
-uv run python scripts/ci/check_public_benchmarks.py \
-  --require-files \
-  ./benchmark-backfill
+check_backfill_cards() {
+  uv run --project "$evaluator_checkout" --locked \
+    python "$evaluator_checkout/scripts/ci/check_public_benchmarks.py" \
+    --require-files \
+    --require-source-provenance \
+    --expected-source-repository "$source_repository" \
+    --expected-source-revision "$source_revision" \
+    --expected-evaluator-container-revision "$evaluator_revision" \
+    "$@"
+}
+check_backfill_cards "$review_dir/cards"
 ```
 
-Add `--require-source-provenance` for any tree whose cards were generated with
-the evaluated-source identity supplied. SkillEvaluator's own CI runs the scan
-with the flag. It requires every scanned card to carry `Evaluated source`,
+SkillEvaluator's own CI also uses `--require-source-provenance`. The flag
+requires every scanned card to carry `Evaluated source`,
 `Evaluated source revision` and `Evaluator container revision`, and fails any
-card publishing a `PASS` that does not record the repository and revision it
-evaluated, or whose evaluator container is named by a mutable tag rather than
-pinned by digest. That includes a card whose Tier 3 row is skipped under an
-`optional by policy` contract. The flag stays opt-in because cards generated
-before the identity contract existed cannot satisfy it; without it the scan
-skips these identity checks.
-
-Supply the identity when regenerating a card:
-
-```bash
-skillevaluator validate ./my-skill \
-  --evaluated-source-repository NVIDIA/NVFlare \
-  --evaluated-source-revision 2263a2ebdab903e87f7e7c0a001d22c3a926a9cf \
-  --evaluator-container-revision ghcr.io/nvidia/skillevaluator@sha256:0117bc2e...
-```
-
-A pipeline that publishes cards for a requested source can also check that each
-card names that source, so a stale card or one generated for another commit
-fails before it is signed or copied:
-
-```bash
-uv run python scripts/ci/check_public_benchmarks.py \
-  --require-source-provenance \
-  --expected-source-repository NVIDIA/NVFlare \
-  --expected-source-revision 2263a2ebdab903e87f7e7c0a001d22c3a926a9cf \
-  --expected-evaluator-container-revision ghcr.io/nvidia/skillevaluator@sha256:0117bc2e... \
-  ./benchmark-backfill/example-skill
-```
+`PASS` card missing the evaluated repository, the source revision, or the
+evaluator's full implementation commit or digest-pinned image reference. This
+includes cards that skip Tier 3 as optional by policy. The flag is opt-in for
+catalogs with earlier cards that predate this contract.
 
 Each `--expected-*` option is optional and checks one metadata line of every
 scanned card, whatever its verdict: `Evaluated source`,
@@ -249,19 +269,21 @@ workflow.
 
 ## 6. Promote and verify
 
-After review, copy each candidate beside its skill, then rerun the gate over the
-catalog:
+After review, copy each approved candidate beside its skill and rerun the gate
+on the promoted file:
 
 ```bash
-cp ./benchmark-backfill/example-skill/BENCHMARK.md \
-  ./skills/example-skill/BENCHMARK.md
+published_card="$catalog_root/$skill_path/BENCHMARK.md"
+cp "$candidate_dir/BENCHMARK.md" "$published_card" &&
+  check_backfill_cards "$published_card"
 
-uv run python scripts/ci/check_public_benchmarks.py --require-files ./skills
-git diff --check
-git diff -- ./skills/example-skill/BENCHMARK.md
+git -C "$catalog_root" diff --check
+git -C "$catalog_root" diff -- "$skill_path/BENCHMARK.md"
 ```
 
-Commit regenerated cards in reviewable batches. The PR description should list
+Commit regenerated cards in reviewable batches. When scanning a catalog with
+cards from multiple source commits, use `--require-source-provenance` without
+the `--expected-*` flags to check the whole catalog. The PR description should list
 the evaluator version/commit, agents and models, dataset revision, attempt
 policy, environment, skills backfilled, intentionally unrun tiers, and any
 numerical changes.

@@ -45,7 +45,9 @@ from skillevaluator.reporting.harbor_viewer import (
 )
 from skillevaluator.reporting.run_status import Status, resolve_run_status, result_status
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION, pass_at_k_summary
+from skillevaluator.subject_wording import reword
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.version_comparison import version_comparison_lines
 
@@ -109,7 +111,11 @@ def _markdown_inline_text(value: object, *, limit: int | None = None) -> str:
     flattened = " ".join(_markdown_safe_characters(text).split())
     if limit is not None:
         flattened = flattened[:limit]
-    escaped = html.escape(flattened, quote=False)
+    return _markdown_inert(html.escape(flattened, quote=False))
+
+
+def _markdown_inert(escaped: str) -> str:
+    """Replace the characters that start Markdown syntax in HTML-escaped text."""
     for character, entity in (
         ("#", "&#35;"),
         ("\\", "&#92;"),
@@ -145,6 +151,20 @@ def _dict_items(value: object) -> list[dict]:
 def _markdown_untrusted_table_cell(value: object, *, limit: int | None = None) -> str:
     """Return one inert table cell without double-escaping HTML entities."""
     return _markdown_inline_text(value, limit=limit).replace("|", "&#124;")
+
+
+def _markdown_untrusted_multiline_cell(value: object) -> str:
+    """Return one inert table cell that keeps the line breaks of its text."""
+    if not isinstance(value, str):
+        return _markdown_untrusted_table_cell(value)
+    lines = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "<br>".join(_markdown_untrusted_table_cell(line) for line in lines)
+
+
+def _markdown_untrusted_path_cell(value: str) -> str:
+    """Return a source location as one inert table cell that keeps the spaces of its path."""
+    escaped = html.escape(_markdown_safe_characters(value), quote=False)
+    return _markdown_inert(escaped).replace("|", "&#124;")
 
 
 def _markdown_safe_url(value: object) -> str | None:
@@ -230,7 +250,7 @@ class MarkdownReporter(ReporterBase):
         skip_count = sum(1 for r in results if is_cleanly_skipped(r))
         advisory_skip_count = sum(1 for r in results if is_advisory_agent_eval_skip(r))
         executed_count = len(results) - skip_count
-        passed_count = sum(1 for r in results if r.passed and not r.is_incomplete and not is_cleanly_skipped(r))
+        passed_count = sum(1 for r in results if run_status.of(r) == Status.PASSED)
         status = "⚠️ INCOMPLETE" if has_incomplete else "✅ PASSED" if all_passed else "❌ FAILED"
         lines.append(f"**Status:** {status}")
         publication = assess_publication(results, expected_skill_name=self.expected_skill_name)
@@ -283,9 +303,11 @@ class MarkdownReporter(ReporterBase):
         lines.append(f"| Validators Run | {executed_count} |")
         lines.append(f"| ✅ Passed | {passed_count} |")
         lines.append(
-            f"| ❌ Failed | {sum(1 for r in results if result_status(r) == Status.FAILED and not is_advisory_agent_eval_skip(r))} |"
+            f"| ❌ Failed | {sum(1 for r in results if run_status.of(r) == Status.FAILED and not is_advisory_agent_eval_skip(r))} |"
         )
-        lines.append(f"| ⚠️ Incomplete | {sum(1 for r in results if r.is_incomplete)} |")
+        # A scan that did not finish is listed here even when a blocking finding fails its result.
+        incomplete_count = sum(1 for r in results if r.is_incomplete or run_status.of(r) == Status.INCOMPLETE)
+        lines.append(f"| ⚠️ Incomplete | {incomplete_count} |")
         if skip_count:
             lines.append(f"| ⏭️ Skipped | {skip_count} |")
         if advisory_skip_count:
@@ -316,12 +338,27 @@ class MarkdownReporter(ReporterBase):
             lines.append("|------------|----------|---------|-------------|------------|")
             # The table is capped, so list the most severe findings first.
             shown_groups = groups_by_display_priority(finding_summary)[: self.max_findings_shown]
+            detailed_ids = {
+                finding.finding_id
+                for result in results
+                if not is_cleanly_skipped(result)
+                for finding in result.findings[: self.max_findings_shown]
+            }
             for group in shown_groups:
                 # Finding text and validator names are untrusted report input.
+                message = _markdown_untrusted_table_cell(group["message"])
+                if group["finding_id"] not in detailed_ids:
+                    # A finding in this table can be omitted by the separate per-validator cap.
+                    located = next(
+                        (item for item in group["occurrences"] if item["file_path"] and item["line_number"]), None
+                    )
+                    if located is not None:
+                        location = _markdown_untrusted_path_cell(f"{located['file_path']}:{located['line_number']}")
+                        message += f"<br><code>{location}</code>"
                 lines.append(
                     f"| `{group['finding_id']}` "
                     f"| {_markdown_untrusted_table_cell(str(group['severity']).upper())} "
-                    f"| {_markdown_untrusted_table_cell(group['message'])} "
+                    f"| {message} "
                     f"| {group['occurrence_count']} "
                     f"| {_markdown_untrusted_table_cell(', '.join(group['validators']))} |"
                 )
@@ -364,13 +401,19 @@ class MarkdownReporter(ReporterBase):
             if ae.get("baseline"):
                 lines.append(baseline_description(ae["baseline"]))
                 lines.append("")
+            selection = ae.get("case_selection") or (
+                ae["summary"].get("case_selection") if isinstance(ae.get("summary"), dict) else None
+            )
+            if selection_line := partial_case_selection_line(selection):
+                lines.append(html.escape(" ".join(_markdown_safe_characters(selection_line).split()), quote=False))
+                lines.append("")
             if comparison := ae.get("prior_version_comparison"):
                 lines.extend(html.escape(line) for line in version_comparison_lines(comparison))
                 lines.append("")
             composite_text = _format_report_number(composite, signed=True)
-            lines.append(f"**Verdict:** {verdict} (Skill Lift = {composite_text})")
+            lines.append(f"**Verdict:** {verdict} ({reword('Skill Lift')} = {composite_text})")
             if _finite_report_number(composite) is not None:
-                lines.append(SKILL_LIFT_DEFINITION)
+                lines.append(reword(SKILL_LIFT_DEFINITION))
             if pass_summary := pass_at_k_summary(ae.get("pass_at_k"), ae.get("attempt_policy")):
                 lines.append(pass_summary)
             provenance_line, _ = dataset_provenance_display(ae.get("dataset_provenance"))
@@ -403,7 +446,7 @@ class MarkdownReporter(ReporterBase):
             if isinstance(evaluators, dict) and evaluators:
                 lines.append("### Evaluator Scores")
                 lines.append("")
-                lines.append("| Evaluator | With Skill | Baseline | Lift |")
+                lines.append(f"| Evaluator | {reword('With Skill')} | Baseline | Lift |")
                 lines.append("|-----------|-----------|----------|------|")
                 for name, scores in evaluators.items():
                     if not isinstance(name, str) or not isinstance(scores, dict):
@@ -444,8 +487,16 @@ class MarkdownReporter(ReporterBase):
                     )
                 lines.append("")
 
+            from skillevaluator.reporting.tier3_statistics import statistics_markdown_lines
             from skillevaluator.reporting.tier3_token_usage import token_usage_markdown_lines
 
+            lines.extend(
+                statistics_markdown_lines(
+                    ae.get("agents"),
+                    heading="### Run Statistics (advisory)",
+                    agent_label=_markdown_untrusted_table_cell,
+                )
+            )
             lines.extend(
                 token_usage_markdown_lines(
                     ae.get("token_usage"),
@@ -553,17 +604,18 @@ class MarkdownReporter(ReporterBase):
         qs = result.metadata.get("quality_scores")
 
         clean_skip = is_cleanly_skipped(result)
-        if result_status(result) == Status.INCOMPLETE:
+        status = result_status(result)
+        if status == Status.INCOMPLETE:
             status_emoji = "⚠️ INCOMPLETE"
             lines.append(f"### {status_emoji} {result.validator_name}")
         elif clean_skip:
             lines.append(f"### ⏭️ SKIPPED {result.validator_name}")
         elif qs and qs.get("grade"):
             grade = qs["grade"]
-            status_emoji = "✅" if result.passed else "❌"
+            status_emoji = "✅" if status == Status.PASSED else "❌"
             lines.append(f"### {status_emoji} {grade} {result.validator_name}")
         else:
-            status_emoji = "✅" if result.passed else "❌"
+            status_emoji = "✅" if status == Status.PASSED else "❌"
             lines.append(f"### {status_emoji} {result.validator_name}")
 
         if result.validator_description:
@@ -583,7 +635,7 @@ class MarkdownReporter(ReporterBase):
                 lines.append(f"| {dname.title()} | {ddata.get('score', 0):.1f} | {ddata.get('weight', 0) * 100:.0f}% |")
             lines.append("")
 
-        self._render_reference_summary(result, lines)
+        self._render_reference_summary(result, status, lines)
 
         if result.is_incomplete:
             self._render_incomplete(result, lines)
@@ -591,35 +643,44 @@ class MarkdownReporter(ReporterBase):
             lines.append(
                 f"- Skip reason: {_markdown_inline_text(get_skip_reason(result), limit=_SKIP_REASON_MAX_CHARS)}"
             )
-        elif result.passed:
+        elif status == Status.PASSED:
             self._render_success(result, lines)
             if result.findings:
                 lines.append("")
                 lines.append(f"**Non-blocking findings: {len(result.findings)}**")
                 lines.append("")
                 self._render_findings(result.findings, lines)
+        elif result.passed:
+            # Stored as passed, but a verdict, a gate or a blocking finding sets another status. Its stored
+            # error and warning counts were taken while it passed, so the body shows its errors and findings only.
+            self._render_success(result, lines, passed=False)
+            if (result.success_details or result.messages) and (additional_errors(result) or result.findings):
+                lines.append("")
+            self._render_failure(result, lines, counts=False)
         else:
             self._render_failure(result, lines)
 
         lines.append("")
 
-    def _render_success(self, result: ValidationResult, lines: list[str]) -> None:
-        """Render success details."""
+    def _render_success(self, result: ValidationResult, lines: list[str], *, passed: bool = True) -> None:
+        """Render what the checks reported, marked [OK] only when the result's status is PASSED."""
+        marker = "[OK] " if passed else ""
         if result.success_details:
             for detail in result.success_details:
-                lines.append(f"- [OK] **{detail.check_name}**: {detail.message}")
+                lines.append(f"- {marker}**{detail.check_name}**: {detail.message}")
         elif result.messages:
+            # add_success also records each check as "[OK] check: message"; a retained report can keep only these.
             for msg in result.messages:
-                lines.append(f"- {msg}")
-        else:
+                lines.append(f"- {msg if passed else msg.removeprefix('[OK] ')}")
+        elif passed:
             lines.append("- All checks passed")
 
-    def _render_failure(self, result: ValidationResult, lines: list[str]) -> None:
+    def _render_failure(self, result: ValidationResult, lines: list[str], *, counts: bool = True) -> None:
         """Render failure details with findings table and expandable details."""
-        # Summary counts
-        s = result.summary
-        lines.append(f"**{s.errors} errors, {s.warnings} warnings**")
-        lines.append("")
+        if counts:
+            s = result.summary
+            lines.append(f"**{s.errors} errors, {s.warnings} warnings**")
+            lines.append("")
 
         errors = additional_errors(result)
         if errors:
@@ -644,7 +705,7 @@ class MarkdownReporter(ReporterBase):
         for finding in shown_findings:
             emoji = finding.severity.emoji
             severity_upper = finding.severity.value.upper()
-            message = _markdown_table_cell(finding.message)
+            message = _markdown_untrusted_multiline_cell(finding.message)
             verification = finding_verification(finding)
             if verification:
                 label = f"{verification.verdict} ({verification.confidence} confidence)"
@@ -676,12 +737,12 @@ class MarkdownReporter(ReporterBase):
             lines.append("")
 
     @staticmethod
-    def _render_reference_summary(result: ValidationResult, lines: list[str]) -> None:
-        """List how many referenced artifacts SkillSpector did not completely inspect in a failed result."""
+    def _render_reference_summary(result: ValidationResult, status: Status, lines: list[str]) -> None:
+        """List how many referenced artifacts SkillSpector did not completely inspect in a result that did not pass."""
         from skillevaluator.skillspector_references import reference_summary_message
 
         summary = reference_summary_message(result.metadata.get("skillspector_reference_summary"))
-        if summary and not result.passed:
+        if summary and status != Status.PASSED:
             lines.append(f"- {summary}")
             lines.append("")
 
@@ -699,7 +760,7 @@ class MarkdownReporter(ReporterBase):
 
     def _render_finding_detail(self, index: int, finding: Finding, lines: list[str]) -> None:
         """Render detailed information for a single finding."""
-        lines.append(f"**{index}. {finding.message}**")
+        lines.append(f"**{index}. {_markdown_inline_text(finding.message)}**")
         lines.append(f"- File: `{finding.location}`")
         lines.append(f"- Check: `{finding.check_name}`")
         lines.append(f"- Finding ID: `{finding.finding_id}`")

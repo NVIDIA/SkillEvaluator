@@ -47,16 +47,14 @@ _NESTING_NODES = (
 def _calculate_nesting_depth(tree: ast.AST) -> int:
     """Calculate maximum nesting depth of control flow statements."""
     max_depth = 0
-
-    def _walk(node: ast.AST, depth: int) -> None:
-        nonlocal max_depth
+    pending = [(tree, 0)]
+    while pending:
+        node, depth = pending.pop()
         if isinstance(node, _NESTING_NODES):
             depth += 1
             max_depth = max(max_depth, depth)
-        for child in ast.iter_child_nodes(node):
-            _walk(child, depth)
-
-    _walk(tree, 0)
+        # Expression depth can exceed Python's call stack even when control flow is shallow.
+        pending.extend((child, depth) for child in ast.iter_child_nodes(node))
     return max_depth
 
 
@@ -123,9 +121,16 @@ class ScriptLintValidator(ValidatorBase):
         if not skill_dirs:
             result.add_success(check_name="lint", message="No skills found to lint")
             return result
+        labels = self._member_labels(root, skill_dirs)
         for sd in skill_dirs:
             sub = self._lint_skill(sd)
-            result.merge_with_prefix(sub, sd.name)
+            if not sub.gate_failures:
+                for finding in sub.findings:
+                    finding.metadata.update(
+                        collection_skill=labels[sd],
+                        collection_skill_path=sd.resolve().relative_to(root.resolve()).as_posix(),
+                    )
+            result.merge_with_prefix(sub, labels[sd])
         return result
 
     def _lint_skill(self, skill_path: Path) -> ValidationResult:
@@ -189,8 +194,20 @@ class ScriptLintValidator(ValidatorBase):
             return
 
         try:
-            tree = ast.parse(content, filename=script.name)
+            tree = ast.parse(content.removeprefix("\ufeff"), filename=script.name)
         except SyntaxError:
+            return
+        except RecursionError:
+            result.add_finding(
+                Finding(
+                    category="SCRIPT_LINT",
+                    severity=Severity.MEDIUM,
+                    check_name="parser_limit",
+                    message="Cannot lint file: Python parser recursion limit exceeded",
+                    file_path=str(script),
+                    suggestion="Split complex expressions into smaller intermediate values",
+                )
+            )
             return
 
         fname = script.name
@@ -232,15 +249,24 @@ class ScriptLintValidator(ValidatorBase):
                 )
             )
 
-        if not content.startswith("#!"):
+        shebang_warning = None
+        if content.startswith("\ufeff#!"):
+            shebang_warning = (
+                f"{fname} shebang is preceded by a UTF-8 BOM and will be ignored",
+                "Save the file as UTF-8 without a BOM",
+            )
+        elif not content.startswith("#!"):
+            shebang_warning = (f"{fname} missing shebang line", "Add: #!/usr/bin/env python3")
+
+        if shebang_warning:
             result.add_finding(
                 Finding(
                     category="SCRIPT_LINT",
                     severity=Severity.LOW,
                     check_name="missing_shebang",
-                    message=f"{fname} missing shebang line",
+                    message=shebang_warning[0],
                     file_path=str(script),
-                    suggestion="Add: #!/usr/bin/env python3",
+                    suggestion=shebang_warning[1],
                 )
             )
 

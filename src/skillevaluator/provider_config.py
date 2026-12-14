@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import json
 import math
 import os
 import re
@@ -14,9 +15,10 @@ import shutil
 import subprocess
 import time
 import unicodedata
+import uuid
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote, unquote_to_bytes, urlsplit, urlunsplit
 
 import idna
@@ -24,6 +26,8 @@ import idna
 CREDENTIAL_SOURCE_ADC = "ADC"
 CREDENTIAL_SOURCE_ENV = "SKILL_EVAL_LLM_CREDENTIAL_SOURCE"
 CREDENTIAL_EXPIRY_ENV = "SKILL_EVAL_LLM_CREDENTIAL_EXPIRY"
+# Names a deployment's underlying model for capability checks, independently of its model/deployment name.
+REASONING_MODEL_ENV = "SKILL_EVAL_LLM_REASONING_MODEL"
 GOOGLE_ADC_TOKEN_LIFETIME_SEC = 3600.0
 _ADC_MIN_REMAINING_LIFETIME_SEC = 30.0
 _ADC_MAX_SAFETY_MARGIN_SEC = 300.0
@@ -40,6 +44,7 @@ ADC_DISCOVERY_ENV_VARS: frozenset[str] = frozenset(
 _ADC_TOKEN_EXPIRY_BY_TOKEN: dict[str, float] = {}
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 PUBLIC_NVIDIA_BUILD_BASE_URL = "https://integrate.api.nvidia.com/v1"
+AIMLAPI_BASE_URL = "https://api.aimlapi.com/v1"
 _PROVIDER_SETUP_URL = "https://docs.nvidia.com/skills/skillevaluator/configuration"
 
 # Pinned frontier chat defaults (not floating aliases like ``gpt-5`` / ``claude-opus-latest``).
@@ -53,6 +58,9 @@ CHAT_DEFAULT_NVIDIA = "nvidia/nemotron-3.5-lightning-30b-a3b"
 # Gateway catalog IDs are independent of native-provider model names. Operators
 # can override these defaults without changing the configured endpoint or key.
 CHAT_DEFAULT_GATEWAY = "nvidia/nvidia/nemotron-3-super-120b-long-ctx"
+# AI/ML API catalog ID for the OpenAI default; supports tools, vision,
+# structured output and streaming on Chat Completions.
+CHAT_DEFAULT_AIMLAPI = "openai/gpt-6.1-sol"
 # Lower-cost OpenAI alternative for ``SKILL_EVAL_LLM_MODEL`` overrides.
 CHAT_CHEAP_OPENAI = "gpt-5.4-mini"
 
@@ -62,6 +70,7 @@ CHAT_DEFAULT_MODELS = {
     "nv_build": CHAT_DEFAULT_NVIDIA,
     "bedrock": CHAT_DEFAULT_BEDROCK,
     "openai-compatible": CHAT_DEFAULT_GATEWAY,
+    "aimlapi": CHAT_DEFAULT_AIMLAPI,
 }
 # SkillSpector sends its own structured-output requests, so its defaults move
 # only to models the pinned SkillSpector release supports, not with the chat
@@ -73,6 +82,7 @@ SKILLSPECTOR_DEFAULT_MODELS = {
     "bedrock": "us.anthropic.claude-opus-5-5",
     "nv_build": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "openai-compatible": "nvidia/nvidia/nemotron-3-super-120b-long-ctx",
+    "aimlapi": "openai/gpt-6.1-sol",
 }
 SKILLSPECTOR_DEFAULT_REASONING_EFFORT = "medium"
 # Agent harnesses have separate model defaults with their required capabilities.
@@ -85,14 +95,15 @@ GATEWAY_AGENT_DEFAULT_MODELS = {
 # OpenCode drives OpenAI through a Chat Completions tool loop, and GPT-6.1 Sol
 # supports tool calls only on the Responses API.
 OPENCODE_OPENAI_DEFAULT_MODEL = "gpt-5.6-sol"
-EMBEDDING_DEFAULT_NVIDIA = "nvidia/nemotron-3-embed-1b"
+EMBEDDING_DEFAULT_NVIDIA = "nvidia/nemotron-3.5-embed-1b"
 EMBEDDING_DEFAULT_GATEWAY = "nvidia/nvidia/nemotron-3-embed-1b"
 _EMBEDDING_DEFAULT_MODELS = {
     "openai": "text-embedding-3-small",
     "nv_build": EMBEDDING_DEFAULT_NVIDIA,
     "openai-compatible": EMBEDDING_DEFAULT_GATEWAY,
+    "aimlapi": "text-embedding-3-small",
 }
-_SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic", "nv_build", "bedrock", "openai-compatible"})
+_SUPPORTED_PROVIDERS = frozenset({"openai", "anthropic", "nv_build", "bedrock", "openai-compatible", "aimlapi"})
 _ANTHROPIC_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _ANTHROPIC_INTERNAL_LABEL_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$")
 _ANTHROPIC_IPV6_ZONE_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
@@ -101,7 +112,16 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _HEX_DIGIT_BYTES = frozenset(b"0123456789abcdefABCDEF")
 _UNRESERVED_BYTES = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 _NO_CUSTOM_TEMPERATURE_MODEL_IDS = frozenset({"claude-mythos-preview"})
-_ANTHROPIC_BEDROCK_PREFIX_RE = re.compile(r"^(?:(?:[a-z]{2}|global)\.)?anthropic\.")
+# A Bedrock application inference profile ARN names an opaque profile ID, not its model:
+# ``[bedrock/]arn:<partition>:bedrock:<region>:<account>:application-inference-profile/<id>``,
+# where the partition is ``aws`` or ``aws-<name>`` (``aws-us-gov``, ``aws-cn``) and the ID may hold
+# ``-``, ``:`` and ``.`` (the CreateInferenceProfile ARN grammar).
+_BEDROCK_APPLICATION_PROFILE_RE = re.compile(
+    r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9:.-]+"
+)
+# Bedrock inference-profile geographies: two letters (``us``, ``eu``), a two-letter
+# ``-gov`` partition (``us-gov``), ``apac`` and ``global``.
+_BEDROCK_VENDOR_PREFIX_RE = re.compile(r"^(?:(?:[a-z]{2}(?:-gov)?|apac|global)\.)?(?:anthropic|openai)\.")
 # Gateway catalogs can put vendor words before the model name, as in
 # ``aws/anthropic/bedrock-claude-opus-5-5``.
 _GATEWAY_LEAF_PREFIX_RE = re.compile(r"^(?:[a-z]+-)+?(?=(?:claude|gpt)-)")
@@ -148,7 +168,7 @@ def _model_leaf(model: str) -> str:
     """Return a normalized model ID for capability checks only."""
     leaf = str(model or "").strip().casefold().rsplit("/", 1)[-1]
     leaf = _GATEWAY_LEAF_PREFIX_RE.sub("", leaf, count=1)
-    return _ANTHROPIC_BEDROCK_PREFIX_RE.sub("", leaf, count=1)
+    return _BEDROCK_VENDOR_PREFIX_RE.sub("", leaf, count=1)
 
 
 def _claude_version(model: str) -> tuple[int, int] | None:
@@ -169,6 +189,27 @@ def is_gpt6_model(model: str) -> bool:
     return _model_leaf(model).startswith("gpt-6")
 
 
+def reasoning_model_override(model: str, environ: Mapping[str, str] | None = None) -> str | None:
+    """Return ``SKILL_EVAL_LLM_REASONING_MODEL`` when ``model`` is the ``SKILL_EVAL_LLM_MODEL``
+    deployment it describes, or ``None`` when unset, blank, or describing a different model.
+
+    The override names one deployment's true model identity. An independently configured
+    judge model, a fallback model, or any other ``model`` keeps its own reasoning capability
+    instead of inheriting a deployment it was never paired with.
+    """
+    env = os.environ if environ is None else environ
+    value = env.get(REASONING_MODEL_ENV, "").strip()
+    if not value:
+        return None
+    configured_model = env.get("SKILL_EVAL_LLM_MODEL", "").strip()
+    return value if configured_model and model == configured_model else None
+
+
+def capability_model(config: ProviderConfig) -> str:
+    """Return the model name reasoning-capability checks should key off."""
+    return config.reasoning_model or config.model
+
+
 def is_claude_5_5_or_later(model: str) -> bool:
     """Return whether ``model`` is a Claude 5.5 or later model."""
     version = _claude_version(model)
@@ -176,8 +217,15 @@ def is_claude_5_5_or_later(model: str) -> bool:
 
 
 def _supports_custom_temperature(model: str) -> bool:
-    """Return whether ``model`` accepts a non-default temperature value."""
+    """Return whether ``model`` accepts a non-default temperature value.
+
+    A Bedrock application inference profile hides its model, which may be one that
+    rejects ``temperature`` (Claude 4.7 and later), so it gets none. Every model
+    accepts a request without one.
+    """
     if is_openai_reasoning_model(model) or _model_leaf(model) in _NO_CUSTOM_TEMPERATURE_MODEL_IDS:
+        return False
+    if _BEDROCK_APPLICATION_PROFILE_RE.fullmatch(str(model or "").strip().casefold()):
         return False
     version = _claude_version(model)
     return version is None or version < (4, 7)
@@ -229,6 +277,16 @@ class ProviderConfig:
     credential_env: str | None = None
     base_url_env: str | None = None
     credential_expiry: float | None = None
+    # Underlying model for capability checks, when it differs from ``model``. See REASONING_MODEL_ENV.
+    reasoning_model: str | None = None
+    # Extra HTTP headers for the ``openai-compatible`` chat client, as (name, value)
+    # pairs so the frozen dataclass stays hashable. Values may be secrets: never
+    # print them. ``extra_headers_dict`` returns them in SDK form.
+    extra_headers: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+
+    def extra_headers_dict(self) -> dict[str, str]:
+        """Return the extra headers as the mapping the OpenAI SDK expects."""
+        return dict(self.extra_headers)
 
     def child_environment(self) -> dict[str, str]:
         """Return this provider's public credential settings for a child process."""
@@ -248,6 +306,8 @@ class ProviderConfig:
             environment["SKILL_EVAL_LLM_BASE_URL"] = self.base_url
         elif self.provider == "bedrock" and self.region:
             environment["AWS_REGION"] = self.region
+        if self.reasoning_model:
+            environment[REASONING_MODEL_ENV] = self.reasoning_model
 
         return environment
 
@@ -512,6 +572,7 @@ def _build_vertex_openapi_adc_config(
     base_url_env: str,
     timeout_seconds: float = 10.0,
     environ: Mapping[str, str] | None = None,
+    extra_headers: tuple[tuple[str, str], ...] = (),
 ) -> ProviderConfig:
     """Build a ProviderConfig using Google Application Default Credentials for Vertex OpenAPI."""
     token = _get_google_access_token(timeout_seconds=timeout_seconds, environ=environ)
@@ -528,6 +589,7 @@ def _build_vertex_openapi_adc_config(
         credential_env=CREDENTIAL_SOURCE_ADC,
         base_url_env=base_url_env,
         credential_expiry=get_adc_token_expiry(token),
+        extra_headers=extra_headers,
     )
 
 
@@ -586,6 +648,15 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
             litellm_model=f"openai/{model}",
             credential_env="NVIDIA_API_KEY",
         )
+    if provider == "aimlapi":
+        return ProviderConfig(
+            provider=provider,
+            model=model,
+            api_key=_required(env, "AIMLAPI_API_KEY"),
+            base_url=AIMLAPI_BASE_URL,
+            litellm_model=f"openai/{model}",
+            credential_env="AIMLAPI_API_KEY",
+        )
     if provider == "bedrock":
         return ProviderConfig(
             provider=provider,
@@ -596,8 +667,11 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
             region=env.get("AWS_REGION") or "us-west-2",
         )
 
+    # Only openai-compatible can have model be an arbitrary deployment name, so only it reads the override.
+    reasoning_model = reasoning_model_override(model, env)
     base_url = _required(env, "SKILL_EVAL_LLM_BASE_URL").rstrip("/")
     api_key = env.get("SKILL_EVAL_LLM_API_KEY")
+    extra_headers = resolve_extra_headers(env)
     if _is_vertex_openapi_endpoint(base_url) and not api_key:
         return _build_vertex_openapi_adc_config(
             provider=provider,
@@ -605,6 +679,7 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
             base_url=base_url,
             base_url_env="SKILL_EVAL_LLM_BASE_URL",
             environ=env,
+            extra_headers=extra_headers,
         )
     return ProviderConfig(
         provider=provider,
@@ -614,6 +689,8 @@ def resolve_llm_provider(environ: Mapping[str, str] | None = None) -> ProviderCo
         litellm_model=f"openai/{model}",
         credential_env="SKILL_EVAL_LLM_API_KEY",
         base_url_env="SKILL_EVAL_LLM_BASE_URL",
+        extra_headers=extra_headers,
+        reasoning_model=reasoning_model,
     )
 
 
@@ -628,8 +705,8 @@ def resolve_embedding_provider(environ: Mapping[str, str] | None = None) -> Prov
     if provider in {"anthropic", "bedrock"}:
         raise ProviderConfigurationError(
             f"SKILL_EVAL_EMBEDDING_PROVIDER is required because {provider} does not provide embeddings. "
-            "Set SKILL_EVAL_EMBEDDING_PROVIDER=nv_build|openai|openai-compatible (NVIDIA_API_KEY or "
-            "OPENAI_API_KEY supply the first two)."
+            "Set SKILL_EVAL_EMBEDDING_PROVIDER=nv_build|openai|aimlapi|openai-compatible (NVIDIA_API_KEY, "
+            "OPENAI_API_KEY or AIMLAPI_API_KEY supply the first three)."
         )
     _validate_provider(provider, variable="SKILL_EVAL_EMBEDDING_PROVIDER")
 
@@ -654,6 +731,16 @@ def resolve_embedding_provider(environ: Mapping[str, str] | None = None) -> Prov
             litellm_model=f"openai/{env.get('SKILL_EVAL_EMBEDDING_MODEL') or _EMBEDDING_DEFAULT_MODELS[provider]}",
             credential_env="NVIDIA_API_KEY",
         )
+    if provider == "aimlapi":
+        model = env.get("SKILL_EVAL_EMBEDDING_MODEL") or _EMBEDDING_DEFAULT_MODELS[provider]
+        return ProviderConfig(
+            provider=provider,
+            model=model,
+            api_key=_required(env, "AIMLAPI_API_KEY"),
+            base_url=AIMLAPI_BASE_URL,
+            litellm_model=f"openai/{model}",
+            credential_env="AIMLAPI_API_KEY",
+        )
 
     model = env.get("SKILL_EVAL_EMBEDDING_MODEL", _EMBEDDING_DEFAULT_MODELS[provider]).strip()
     if not model:
@@ -677,11 +764,25 @@ def _environment(environ: Mapping[str, str] | None) -> Mapping[str, str]:
     return os.environ if environ is None else environ
 
 
+def has_bedrock_bearer_token(environ: Mapping[str, str] | None = None) -> bool:
+    """Return whether AWS_BEARER_TOKEN_BEDROCK holds a real token.
+
+    An unset, empty, or whitespace-only value means no token, so Bedrock calls use IAM credentials.
+    """
+    return bool(_environment(environ).get("AWS_BEARER_TOKEN_BEDROCK", "").strip())
+
+
 def _required(environ: Mapping[str, str], variable: str) -> str:
     value = environ.get(variable, "").strip()
     if not value:
         message = f"{variable} is required for the selected provider."
-        if variable in {"NVIDIA_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SKILL_EVAL_LLM_API_KEY"}:
+        if variable in {
+            "NVIDIA_API_KEY",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "AIMLAPI_API_KEY",
+            "SKILL_EVAL_LLM_API_KEY",
+        }:
             message += (
                 "\n\nSet it in your shell:\n"
                 f"  export {variable}='your-api-key'\n\n"
@@ -689,6 +790,73 @@ def _required(environ: Mapping[str, str], variable: str) -> str:
             )
         raise ProviderConfigurationError(message)
     return value
+
+
+EXTRA_HEADERS_ENV = "SKILL_EVAL_LLM_EXTRA_HEADERS"
+_HEADER_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+_HEADER_VALUE = re.compile(r"[!-~](?:[\t -~]*[!-~])?")
+# Owned by the SDK: an override here would break auth or the request body.
+_RESERVED_HEADERS = frozenset({"authorization", "content-type", "content-length", "host"})
+
+
+def _unique_header_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    members: dict[str, object] = {}
+    for name, value in pairs:
+        if name in members:
+            raise ProviderConfigurationError(f"{EXTRA_HEADERS_ENV} has a repeated JSON key.")
+        members[name] = value
+    return members
+
+
+def resolve_extra_headers(environ: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
+    """Parse ``SKILL_EVAL_LLM_EXTRA_HEADERS`` for the ``openai-compatible`` chat client.
+
+    The value is a JSON object of header names to string values. A ``{uuid}``
+    placeholder in a value is replaced with one random UUID per call, so a
+    client that resolves its configuration once keeps one session id for its
+    lifetime. Errors name the variable and never repeat header values, which
+    may be credentials.
+    """
+    env = _environment(environ)
+    raw = env.get(EXTRA_HEADERS_ENV)
+    if raw is None or not raw.strip():
+        return ()
+    try:
+        parsed = json.loads(raw, object_pairs_hook=_unique_header_members)
+    except ProviderConfigurationError:
+        raise
+    except (ValueError, RecursionError):
+        raise ProviderConfigurationError(
+            f"{EXTRA_HEADERS_ENV} must be a JSON object of header names to string values."
+        ) from None
+    if not isinstance(parsed, dict):
+        raise ProviderConfigurationError(
+            f"{EXTRA_HEADERS_ENV} must be a JSON object, not a JSON {type(parsed).__name__}."
+        )
+    session_id = str(uuid.uuid4())
+    headers: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for name, value in parsed.items():
+        if not isinstance(name, str) or not _HEADER_TOKEN.fullmatch(name):
+            raise ProviderConfigurationError(f"{EXTRA_HEADERS_ENV} has an invalid header name: {name!r}.")
+        if name.lower() in _RESERVED_HEADERS:
+            raise ProviderConfigurationError(f"{EXTRA_HEADERS_ENV} must not set {name}; the client owns that header.")
+        if name.lower() in seen:
+            raise ProviderConfigurationError(f"{EXTRA_HEADERS_ENV} sets {name} more than once.")
+        if not isinstance(value, str):
+            raise ProviderConfigurationError(
+                f"{EXTRA_HEADERS_ENV} value for {name} must be a string, not {type(value).__name__}."
+            )
+        if "\r" in value or "\n" in value:
+            raise ProviderConfigurationError(f"{EXTRA_HEADERS_ENV} value for {name} must not contain line breaks.")
+        if value and not _HEADER_VALUE.fullmatch(value):
+            raise ProviderConfigurationError(
+                f"{EXTRA_HEADERS_ENV} value for {name} must be ASCII without control characters "
+                "or surrounding whitespace."
+            )
+        seen.add(name.lower())
+        headers.append((name, value.replace("{uuid}", session_id)))
+    return tuple(headers)
 
 
 def _anthropic_base_url(environ: Mapping[str, str]) -> str | None:
@@ -869,6 +1037,10 @@ def _selected_provider(environ: Mapping[str, str], variable: str) -> str:
         )
     if available:
         return available[0]
+    if environ.get("AIMLAPI_API_KEY", "").strip():
+        raise ProviderConfigurationError(
+            f"AIMLAPI_API_KEY is set. Select AI/ML API explicitly:\n  export {variable}=aimlapi"
+        )
     alternatives = "  openai     -> OPENAI_API_KEY\n"
     # Anthropic/Bedrock have no embedding models; do not suggest them here.
     if "EMBEDDING" not in variable:

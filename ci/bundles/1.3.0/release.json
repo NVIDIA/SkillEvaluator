@@ -1,0 +1,7 @@
+{
+  "repository": "NVIDIA/SkillEvaluator",
+  "workflow_ref": "ab8cba09229e6ebbfa1589659a23a49dabf4f028",
+  "publisher_ref": "ab8cba09229e6ebbfa1589659a23a49dabf4f028",
+  "image": "ghcr.io/nvidia/skillevaluator-tier1@sha256:5a6a5a2825e2d097f624669c53bbb6bae76b82ea1825d41df4ac08ea0ab2d833",
+  "caller_blob": "8bf6b493960e05c6e9042e20cdc16388e0550bbf"
+}

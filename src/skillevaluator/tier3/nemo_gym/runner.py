@@ -35,7 +35,6 @@ from skillevaluator.tier3.harbor.progress import (
 )
 from skillevaluator.tier3.nemo_gym.backend import (
     DEFAULT_RUN_TIMEOUT_S,
-    MCP_SERVERS_ERROR,
     MODEL_API_KEY_ENV,
     MODEL_URL_ENV,
     NATIVE_MCP_SERVERS_ERROR,
@@ -43,7 +42,7 @@ from skillevaluator.tier3.nemo_gym.backend import (
     NEMO_GYM_BACKEND,
     NEMO_GYM_BIN_ENV,
     RUN_TIMEOUT_ENV,
-    mcp_servers_declared,
+    mcp_servers_error,
     model_url_credential_error,
     native_mcp_servers_declared,
     nemo_gym_bin,
@@ -55,7 +54,12 @@ from skillevaluator.tier3.nemo_gym.backend import (
     nemo_gym_version,
     uses_native_harbor_tasks,
 )
-from skillevaluator.tier3.nemo_gym.results import read_rollout_failures, read_rollouts, write_job_from_rollouts
+from skillevaluator.tier3.nemo_gym.results import (
+    read_rollout_failures,
+    read_rollouts,
+    write_job_from_rollouts,
+    write_task_case_ids,
+)
 
 __all__ = ["MODEL_API_KEY_ENV", "MODEL_URL_ENV", "RUN_TIMEOUT_ENV"]
 
@@ -108,9 +112,21 @@ def stage_for_gym(
             if name not in existing
         )
         if lines:
-            header = re.search(r"^\[verifier\.env\][ \t]*\n", staged, re.MULTILINE)
-            if header:
-                staged = staged[: header.end()] + lines + staged[header.end() :]
+            if not staged.endswith("\n"):
+                staged += "\n"
+            added = set(verifier_env or {}) - existing
+            for header in re.finditer(
+                r"^[ \t]*\[[ \t]*verifier[ \t]*\.[ \t]*env[ \t]*\][ \t]*(?:#[^\n]*)?\n", staged, re.MULTILINE
+            ):
+                # A header-like line can also sit inside a multiline string: keep the real table.
+                candidate = staged[: header.end()] + lines + staged[header.end() :]
+                try:
+                    candidate_env = (tomllib.loads(candidate).get("verifier") or {}).get("env") or {}
+                except tomllib.TOMLDecodeError:
+                    continue
+                if added <= set(candidate_env):
+                    staged = candidate
+                    break
             else:
                 staged = staged.rstrip("\n") + "\n\n[verifier.env]\n" + lines
         if timeout_multiplier != 1.0:
@@ -295,7 +311,7 @@ def _task_case_ids(arm_dir: Path) -> dict[str, str]:
     return mapping
 
 
-def _model_endpoint(model: str | None) -> tuple[str, str, str]:
+def _model_endpoint(model: str | None, *, require_model: bool = True) -> tuple[str, str, str]:
     """Return ``(model, base_url, api_key)`` for Gym's OpenAI-compatible policy model server."""
     from skillevaluator.provider_config import resolve_llm_provider
 
@@ -304,6 +320,12 @@ def _model_endpoint(model: str | None) -> tuple[str, str, str]:
     if url and not key:
         # Never send the evaluator's provider key to a policy server it was not issued for.
         raise ValueError(f"{MODEL_URL_ENV} is set, so also set {MODEL_API_KEY_ENV} (use EMPTY for a keyless server)")
+    if url and not model and require_model:
+        # The provider's default model name is rarely served by a separate policy endpoint.
+        raise ValueError(
+            f"{MODEL_URL_ENV} is set, so also choose a model it serves "
+            "(--model, --agent-model, or harbor.agents.<agent>.model)"
+        )
     resolved_model = model
     if not url or not key or not resolved_model:
         provider = resolve_llm_provider()
@@ -721,21 +743,6 @@ def _run_gym(
             reader.join(timeout=_GYM_LOG_DRAIN_SECONDS)
 
 
-def _redacted_row(row: dict[str, Any], secrets: set[str]) -> dict[str, Any]:
-    """Redact the failure text a rollout row carries before it reaches trial and result files."""
-    redacted = dict(row)
-    for name in ("failure", "failure_reason", "failure_kind"):
-        value = redacted.get(name)
-        if isinstance(value, dict):
-            redacted[name] = {
-                key: redact_progress_detail(item, secret_values=secrets) if isinstance(item, str) else item
-                for key, item in value.items()
-            }
-        elif isinstance(value, str):
-            redacted[name] = redact_progress_detail(value, secret_values=secrets)
-    return redacted
-
-
 def gym_launch_environment(credentials: dict[str, str]) -> dict[str, str]:
     """Return Gym's process environment: the host variables a Harbor backend may receive, plus its credentials.
 
@@ -767,8 +774,8 @@ def _refresh_adc_credentials(
     """Mint a fresh Vertex ADC token for one Gym launch and cap the launch to its lifetime.
 
     Mirrors the Harbor runner: the token is refreshed before every launch, reused as the
-    policy key when the policy has no key of its own, and the launch timeout is
-    capped by ``compute_adc_job_timeout``. Raises ``RuntimeError``/``ValueError`` on failure.
+    policy key when the policy has no key of its own or its key is the provider token being
+    replaced, and the launch timeout is capped by ``compute_adc_job_timeout``. Raises ``RuntimeError``/``ValueError`` on failure.
     """
     from skillevaluator.provider_config import (
         CREDENTIAL_EXPIRY_ENV,
@@ -784,12 +791,14 @@ def _refresh_adc_credentials(
     from skillevaluator.tier3.harbor.runner import VERTEX_ADC_JOB_TIMEOUT_ENV
 
     refreshed = dict(credentials)
+    previous_provider_key = (credentials.get("OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
     fresh = refresh_host_vertex_adc_environment(
         refreshed, fallback_env=os.environ, fail_on_expired=True, token_getter=_get_google_access_token
     )
     if fresh:
         refreshed["OPENAI_API_KEY"] = fresh
-        if policy_uses_provider_key:
+        policy_key = refreshed.get(MODEL_API_KEY_ENV, "").strip()
+        if policy_uses_provider_key or (previous_provider_key and policy_key == previous_provider_key):
             refreshed[MODEL_API_KEY_ENV] = fresh
     source = refreshed.get(CREDENTIAL_SOURCE_ENV) or os.environ.get(CREDENTIAL_SOURCE_ENV)
     base_url = refreshed.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
@@ -852,7 +861,11 @@ def run_nemo_gym_eval(
         stage_native_harbor_tasks,
     )
     from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle
-    from skillevaluator.tier3.harbor.collector import _score_definition_for_policy, collect_harbor_results
+    from skillevaluator.tier3.harbor.collector import (
+        _score_definition_for_policy,
+        _with_json_forms,
+        collect_harbor_results,
+    )
     from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS, score_policy_for_metrics
     from skillevaluator.tier3.harbor.progress import Tier3RunPlan
     from skillevaluator.tier3.harbor.report_data import dataset_snapshot_manifest
@@ -861,6 +874,8 @@ def run_nemo_gym_eval(
         _VERIFIER_JUDGE_CONTROL_ENV_VARS,
         _VERIFIER_JUDGE_MODEL_ENV_VARS,
         _apply_retention_outcome,
+        _collector_secret_values,
+        _credential_values,
         _decoy_workspace_skills,
         _judge_model_config,
         _limit_staged_cases,
@@ -908,6 +923,7 @@ def run_nemo_gym_eval(
     workspace_config = config.get("skill_workspace") or {}
     attempts = n_attempts if n_attempts is not None else harbor_config.get("n_attempts", 1)
     concurrency = n_concurrent if n_concurrent is not None else harbor_config.get("n_concurrent", 4)
+    cli_max_cases = max_cases
     max_cases = max_cases if max_cases is not None else harbor_config.get("max_cases")
     effective_grading = grading_mode or grading_config.get("mode", "default")
     workspace_mode = skill_workspace_mode or workspace_config.get("mode", "isolated")
@@ -930,6 +946,9 @@ def run_nemo_gym_eval(
     config_options = dict(harbor_config)
     if tolerate_baseline_timeouts is not None:
         config_options.pop("tolerate_baseline_timeouts", None)
+    if cli_max_cases is not None:
+        # --max-cases overrides harbor.cases, as the preflight does.
+        config_options.pop("cases", None)
     errors += nemo_gym_harbor_only_option_errors(config_options, from_config=True)
     errors += nemo_gym_harbor_only_option_errors({"tolerate_baseline_timeouts": tolerate_baseline_timeouts})
     # Gym runs agents one at a time, so the cap always holds; it is still validated as on Harbor.
@@ -956,8 +975,8 @@ def run_nemo_gym_eval(
         errors.append("No native Harbor task source found at evals/harbor.")
     if task_source == "evals_json" and find_evals_file(skill_path) is None:
         errors.append(_MISSING_EVALS_DATASET_ERROR)
-    if mcp_servers_declared(skill_path):
-        errors.append(MCP_SERVERS_ERROR)
+    if mcp_error := mcp_servers_error(skill_path):
+        errors.append(mcp_error)
     if task_source == "native_harbor" and native_mcp_servers_declared(skill_path):
         errors.append(NATIVE_MCP_SERVERS_ERROR)
     pre_agent_setup = list(harbor_config.get("pre_agent_setup") or [])
@@ -1025,7 +1044,10 @@ def run_nemo_gym_eval(
     for agent in agents:
         cli_model = (agent_models or {}).get(agent) or model
         config_model = (config_agents.get(agent) or {}).get("model")
-        endpoints[agent] = _model_endpoint(cli_model or config_model)
+        try:
+            endpoints[agent] = _model_endpoint(cli_model or config_model)
+        except ValueError as exc:
+            return _config_failure(str(exc))
         source = "CLI" if cli_model else "evals/config.yml" if config_model else "public provider default"
         resolved_models[agent] = {"agent": agent, "model": endpoints[agent][0], "source": source}
         if url_error := model_url_credential_error(endpoints[agent][1]):
@@ -1038,9 +1060,18 @@ def run_nemo_gym_eval(
         judge_verifier_env, judge_process_env = verifier_judge_env(skill_path, effective_grading, env_mode)
     except ValueError as exc:
         return _config_failure(str(exc))
-    reporter.set_secret_values(set(judge_process_env.values()))
     # harbor.runtime_env reaches the agent as ${NAME} templates, resolved from Gym's environment.
     runtime_values, _runtime_errors = _resolve_runtime_env(harbor_config.get("runtime_env"), env_mode=env_mode)
+    # As on Harbor: credentials plus every configured runtime_env value, which may be an allowlisted secret.
+    # Short values are flags such as "on"; redacting them would corrupt ordinary words in gym.log.
+    # It also holds every value the collector masks (a variable approved by name counts even when no entry passes
+    # it or an entry wraps it), so no text this runner writes keeps one that the collected copies mask.
+    runtime_secret_values = {
+        value
+        for value in (*runtime_values.values(), *_collector_secret_values(runtime_values, judge_process_env))
+        if len(value) >= MIN_EXACT_SECRET_CHARS
+    }
+    reporter.set_secret_values(secret_values_from_environment(judge_process_env) | runtime_secret_values)
     agent_runtime_env = {name: f"${{{name}}}" for name in runtime_values}
 
     run_dir = _reserve_run_dir(output_dir, datetime.now(UTC).strftime("%Y%m%d_%H%M%S"))
@@ -1156,6 +1187,7 @@ def run_nemo_gym_eval(
                         },
                     )
                     task_case_ids = _task_case_ids(arm_dir)
+                    write_task_case_ids(gym_root / f"{agent}-{arm}", task_case_ids)
                     case_ids = case_ids or sorted(set(task_case_ids.values()))
                     staged_task_paths += [task for task in task_paths if task.is_dir()]
                     planned.append((agent, arm, arm_dir, task_case_ids))
@@ -1194,6 +1226,11 @@ def run_nemo_gym_eval(
         # Set once a Gym group cannot be confirmed stopped. Nothing else is launched beside it, but the
         # arms that finished are still collected, so the failed run keeps their scores.
         cleanup_error: GymCleanupError | None = None
+        # What the collector masks in the copies it persists, over every arm (the policy credential can differ per
+        # launch). It is the rule a Harbor run uses, not the broader per-arm ``secrets`` that gym.log, the job text,
+        # the launch errors and the progress display use, so an ordinary runtime_env value cannot rewrite an
+        # identifier in reward.json. Each arm's ``secrets`` holds the whole set of the arms before it.
+        collected_secret_values: set[str] = set()
         for agent in agents:
             reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail="NeMo Gym"))
             agent_model, model_url, api_key = endpoints[agent]
@@ -1203,7 +1240,17 @@ def run_nemo_gym_eval(
                 if planned_agent != agent:
                     continue
                 arm_errors: list[str] = []
-                secrets = {value for value in judge_process_env.values() if len(value) >= MIN_EXACT_SECRET_CHARS}
+                launch_env: dict[str, str] = {}
+                # The credential of an earlier launch is in the set, and a short value stays out, as above. So are the
+                # values a launch holds before its provider token is minted (the policy key and the host variables
+                # Gym takes), which a failed credential refresh may quote. The set also holds each value in the forms
+                # JSON writes it in, which a failed rollout's text may quote.
+                secrets = _with_json_forms(
+                    secret_values_from_environment(judge_process_env)
+                    | _credential_values(gym_launch_environment({**judge_process_env, MODEL_API_KEY_ENV: api_key}))
+                    | runtime_secret_values
+                    | {value for value in collected_secret_values if len(value) >= MIN_EXACT_SECRET_CHARS}
+                )
                 rollouts_path = gym_root / f"{agent}-{arm}" / "rollouts.jsonl"
                 log_path = rollouts_path.with_name("gym.log")
                 if cleanup_error is not None:
@@ -1220,12 +1267,10 @@ def run_nemo_gym_eval(
                         arm_errors.append(f"Vertex AI ADC credentials could not be refreshed: {exc}")
                     else:
                         launch_env = gym_launch_environment(credentials)
-                        secrets |= {
-                            value
-                            for value in credentials.values()
-                            if len(value) >= MIN_EXACT_SECRET_CHARS and value != "EMPTY"
-                        }
-                        secrets |= secret_values_from_environment(launch_env)
+                        # launch_env holds the allow-list variable too, and its value is a list of names.
+                        secrets |= _with_json_forms(
+                            secret_values_from_environment(credentials) - {"EMPTY"} | _credential_values(launch_env)
+                        )
                         reporter.set_secret_values(secrets)
                         command = gym_eval_command(
                             gym,
@@ -1264,7 +1309,8 @@ def run_nemo_gym_eval(
                                     arm_errors.append(f"gym eval run timed out after {arm_timeout:.0f}s")
                                 elif returncode != 0:
                                     arm_errors.append(f"gym eval run exited {returncode}; see {log_path}")
-                rows = [_redacted_row(row, secrets) for row in read_rollouts(rollouts_path, arm_errors)]
+                collected_secret_values |= _collector_secret_values(runtime_values, judge_process_env, launch_env)
+                rows = read_rollouts(rollouts_path, arm_errors)
                 failures = {
                     task: [redact_progress_detail(reason, secret_values=secrets) for reason in reasons]
                     for task, reasons in read_rollout_failures(rollouts_path, arm_errors).items()
@@ -1276,6 +1322,7 @@ def run_nemo_gym_eval(
                     task_case_ids=task_case_ids,
                     n_attempts=attempts,
                     failures=failures,
+                    secret_values=secrets,
                 )
                 launch_errors += [
                     f"{agent} {arm}-skill: {redact_progress_detail(error, secret_values=secrets)}"
@@ -1313,12 +1360,14 @@ def run_nemo_gym_eval(
             agent_models=resolved_models,
             launch_errors=launch_errors,
             grading_mode=effective_grading,
+            secret_values=collected_secret_values,
         )
         if launch_errors:
             _merge_launch_execution_errors(results, launch_errors)
         if cleanup_error is not None:
             # Also a warning: the summary shows warnings even when it folds failure details behind --verbose.
-            results.setdefault("warnings", []).append(str(cleanup_error))
+            # ``secrets`` is the last arm's set, which holds the credential of every launch before it.
+            results.setdefault("warnings", []).append(redact_progress_detail(cleanup_error, secret_values=secrets))
         reporter.emit(ProgressEvent(stage="collection", state="complete", detail="NeMo Gym results collected"))
 
         # The same completion contract as a Harbor run, so result discovery (`view`, compare) finds Gym runs.

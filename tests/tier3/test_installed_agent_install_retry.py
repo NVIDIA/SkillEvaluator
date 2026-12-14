@@ -12,8 +12,6 @@ import pytest
 pytest.importorskip("harbor")
 
 from harbor.agents.installed.base import NetworkConnectionError, NonZeroAgentExitCodeError
-from harbor.agents.installed.claude_code import ClaudeCode
-from harbor.agents.installed.codex import Codex
 from harbor.environments.base import ExecResult
 
 from skillevaluator.tier3.harbor import installed_agents
@@ -28,7 +26,9 @@ from skillevaluator.tier3.harbor.local_agents import (
 )
 
 _INSTALLER_MARKERS = ("nvm install 22", "claude-code-releases/bootstrap.sh")
-_PACKAGE_INSTALL_MARKERS = ("apt-get install", "apk add")
+# Harbor adds a pipefail preamble. Match the package install after it, without
+# counting Claude's separate conditional install of Alpine runtime libraries.
+_PACKAGE_INSTALL_MARKERS = ("; apt-get update && apt-get install", "; apk add ")
 
 
 class _FakeClock:
@@ -84,13 +84,12 @@ class _FlakyEnvironment:
 
     async def exec(self, command: str, **_kwargs: object) -> ExecResult:
         self.commands.append(command)
-        if command in (
-            Codex._INSTALL_CHECK_COMMAND,
-            ClaudeCode._INSTALL_CHECK_COMMAND,
-            Codex._INSTALL_VERSION_COMMAND,
-            ClaudeCode._INSTALL_VERSION_COMMAND,
-        ):
-            return ExecResult(return_code=0 if self.installed else 1, stdout="", stderr="")
+        is_installer = any(marker in command for marker in _INSTALLER_MARKERS)
+        if not is_installer and command.endswith(("codex --version", "claude --version")):
+            if not self.installed:
+                return ExecResult(return_code=1, stdout="", stderr="")
+            version = "codex-cli 0.161.0" if command.endswith("codex --version") else "2.1.292 (Claude Code)"
+            return ExecResult(return_code=0, stdout=version, stderr="")
         if command.startswith("command -v ") and command.endswith(" >/dev/null 2>&1"):
             missing = command.split()[2] in {"node", "npm"}
             return ExecResult(return_code=1 if missing else 0, stdout="", stderr="")
@@ -109,7 +108,7 @@ class _FlakyEnvironment:
                     stdout="",
                     stderr="WARNING: fetching https://dl-cdn.alpinelinux.org/alpine/APKINDEX.tar.gz: temporary error",
                 )
-        elif any(marker in command for marker in _INSTALLER_MARKERS):
+        elif is_installer:
             if self.clock is not None:
                 self.clock.now += self.installer_seconds
             if self.installer_runs <= self.installer_failures:
@@ -237,14 +236,15 @@ def test_retry_warning_keeps_the_end_of_the_failure_output(
 
 @pytest.mark.parametrize("agent_class", [SkillEvaluatorCodex, SkillEvaluatorClaudeCode])
 def test_transient_system_package_failure_is_retried(tmp_path: Path, agent_class: type, sleeps: list[float]) -> None:
-    # The npm installer branch still needs distribution Node/npm from a mirror.
+    # The Alpine system dependency step still uses a package mirror.
     environment = _FlakyEnvironment(package_failures=1, system_npm=True)
     agent = agent_class(logs_dir=tmp_path, model_name="openai/test-model")
 
     asyncio.run(agent.install(environment))
 
     assert environment.package_installs == 2
-    assert any("npm install -g" in command for command in environment.commands)
+    assert environment.installer_runs == 1
+    assert environment.installed
     assert len(sleeps) == 1
 
 

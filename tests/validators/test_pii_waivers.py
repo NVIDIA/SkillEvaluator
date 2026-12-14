@@ -411,27 +411,62 @@ def test_waiver_file_inside_the_scanned_tree_is_scanned_like_any_other_file(skil
 
 
 @pytest.mark.parametrize(
-    ("category", "content", "value"),
+    ("name", "category", "content", "value", "disposition"),
     [
-        pytest.param("home_paths", "Logs live in /home/bob/logs.\n", "/home/bob/", id="unrelated-home-directory"),
-        pytest.param("credit_cards", "Card 4111 1111 1111 1112 failed.\n", "4111 1111 1111 1112", id="fails-luhn"),
+        pytest.param(
+            "contact.md",
+            "home_paths",
+            "# Contact\nLogs live in /home/bob/logs.\n",
+            "/home/bob/",
+            "stale-pii-waiver",
+            id="unrelated-home-directory",
+        ),
+        pytest.param(
+            "contact.md",
+            "credit_cards",
+            "# Contact\nCard 4111 1111 1111 1112 failed.\n",
+            "4111 1111 1111 1112",
+            "stale-pii-waiver",
+            id="fails-luhn",
+        ),
+        # A number in a CSV column headed as a timestamp is not reported, so a waiver for it is stale; under a
+        # header the scan does not recognize it is reported and the waiver applies.
+        pytest.param(
+            "data.csv",
+            "credit_cards",
+            "id,timestamp\n1,1699999912345003\n",
+            "1699999912345003",
+            "stale-pii-waiver",
+            id="timestamp-column",
+        ),
+        pytest.param(
+            "data.csv",
+            "credit_cards",
+            "id,created_at\n1,1699999912345003\n",
+            "1699999912345003",
+            "applied-pii-waiver",
+            id="unrecognized-column",
+        ),
     ],
 )
 def test_waiver_for_a_value_the_scan_does_not_report_is_stale(
     skill: Path,
     tmp_path: Path,
+    name: str,
     category: str,
     content: str,
     value: str,
+    disposition: str,
 ) -> None:
-    (skill / "contact.md").write_text(f"# Contact\n{content}", encoding="utf-8")
-    waiver = _waiver(category=category, evidence_sha256=pii_evidence_sha256(category, value))
+    (skill / "contact.md").unlink()
+    (skill / name).write_text(content, encoding="utf-8")
+    waiver = _waiver(file=f"skill/{name}", category=category, evidence_sha256=pii_evidence_sha256(category, value))
 
     result = _scan(skill, _write_waivers(tmp_path, waiver))
 
     assert result.passed
     assert _pii(result) == []
-    assert _waiver_checks(result) == ["stale-pii-waiver"]
+    assert _waiver_checks(result) == [disposition]
 
 
 @pytest.mark.parametrize(

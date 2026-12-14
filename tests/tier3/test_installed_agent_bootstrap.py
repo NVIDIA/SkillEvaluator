@@ -71,23 +71,28 @@ class _BootstrapEnvironment:
 
     @property
     def package_installs(self) -> list[str]:
+        """Get package-manager commands without the platform-dependent pipefail preamble."""
         return [
-            command
+            body
             for command in self.commands
-            if any(text in command for text in ("apt-get install", "dnf install", "yum install", "apk add"))
+            if (body := command.partition("; ")[2]).startswith(
+                ("apt-get update", "dnf install", "yum install", "apk add")
+            )
         ]
 
     async def exec(self, command: str, **_kwargs: object) -> ExecResult:
         self.commands.append(command)
         self.exec_kwargs.append(_kwargs)
-        if command in (Codex._INSTALL_CHECK_COMMAND, ClaudeCode._INSTALL_CHECK_COMMAND):
-            return ExecResult(return_code=0 if self.installed else 1, stdout="", stderr="")
-        if command in (Codex._INSTALL_VERSION_COMMAND, ClaudeCode._INSTALL_VERSION_COMMAND):
-            version = (
-                f"codex-cli {self.installed_version}"
-                if command == Codex._INSTALL_VERSION_COMMAND
-                else f"{self.installed_version} (Claude Code)"
-            )
+        # A version probe may first load NVM or extend PATH, but the final shell
+        # statement just runs the CLI. The vendor installer runs other commands
+        # in the same statement before printing the newly installed version.
+        version_probe = command.rsplit("; ", 1)[-1]
+        if version_probe in {"codex --version", "claude --version", "opencode --version"}:
+            version = {
+                "codex --version": f"codex-cli {self.installed_version}",
+                "claude --version": f"{self.installed_version} (Claude Code)",
+                "opencode --version": self.installed_version,
+            }[version_probe]
             return ExecResult(return_code=0 if self.installed else 1, stdout=version, stderr="")
         if command.startswith("command -v ") and command.endswith(" >/dev/null 2>&1"):
             executable = command.split()[2]
@@ -107,7 +112,12 @@ class _BootstrapEnvironment:
 
 def _vendor_install(agent_class: type) -> str:
     """The text of the agent CLI install in Harbor's installer command."""
-    return "npm i -g opencode-ai" if issubclass(agent_class, OpenCode) else "npm install -g"
+    if issubclass(agent_class, ClaudeCode):
+        return "https://downloads.claude.ai/claude-code-releases/bootstrap.sh"
+    if issubclass(agent_class, Codex):
+        return "npm install -g @openai/codex"
+    assert issubclass(agent_class, OpenCode)
+    return "npm i -g opencode-ai"
 
 
 def test_gateway_codex_debian_bootstrap_does_not_install_system_node(tmp_path: Path) -> None:
@@ -151,8 +161,8 @@ def test_native_bootstrap_avoids_system_node_and_keeps_vendor_installer(
 @pytest.mark.parametrize(
     ("manager", "expected_install"),
     [
-        ("apt-get", "set -o pipefail; apt-get update && apt-get install -y ca-certificates"),
-        ("dnf", "set -o pipefail; dnf install -y ca-certificates"),
+        ("apt-get", "apt-get update && apt-get install -y ca-certificates"),
+        ("dnf", "dnf install -y ca-certificates"),
     ],
 )
 def test_bundled_installer_without_ca_bundle_installs_ca_certificates(
@@ -170,7 +180,7 @@ def test_bundled_installer_without_ca_bundle_installs_ca_certificates(
     assert environment.package_installs == [expected_install]
 
 
-@pytest.mark.parametrize("agent_class", [SkillEvaluatorCodex, SkillEvaluatorClaudeCode, SkillEvaluatorOpenCode])
+@pytest.mark.parametrize("agent_class", [SkillEvaluatorCodex, SkillEvaluatorOpenCode])
 @pytest.mark.parametrize("manager", ["apt-get", "apk"])
 def test_system_npm_installer_still_provisions_node_and_npm(tmp_path: Path, agent_class: type, manager: str) -> None:
     environment = _BootstrapEnvironment(manager=manager, system_node=True)
@@ -180,10 +190,27 @@ def test_system_npm_installer_still_provisions_node_and_npm(tmp_path: Path, agen
 
     assert len(environment.package_installs) == 1
     assert "nodejs npm" in environment.package_installs[0]
-    assert environment.package_installs[0].startswith(
-        "set -o pipefail; apt-get update" if manager == "apt-get" else "set -o pipefail; apk add"
-    )
+    assert environment.package_installs[0].startswith("apt-get update" if manager == "apt-get" else "apk add")
     assert any(_vendor_install(agent_class) in command for command in environment.commands)
+
+
+def test_alpine_claude_provisions_libraries_before_native_bootstrap(tmp_path: Path) -> None:
+    environment = _BootstrapEnvironment(manager="apk", system_node=True)
+    agent = SkillEvaluatorClaudeCode(logs_dir=tmp_path, model_name="openai/test-model", version="1.2.3")
+
+    asyncio.run(agent.install(environment))
+
+    (libraries,) = [
+        index for index, command in enumerate(environment.commands) if "apk add --no-cache libgcc libstdc++" in command
+    ]
+    (bootstrap,) = [
+        index
+        for index, command in enumerate(environment.commands)
+        if _vendor_install(SkillEvaluatorClaudeCode) in command
+    ]
+    assert environment.exec_kwargs[libraries]["user"] == "root"
+    assert libraries < bootstrap
+    assert "bash -s -- 1.2.3" in environment.commands[bootstrap]
 
 
 @pytest.mark.parametrize(
@@ -202,10 +229,10 @@ def test_native_bootstrap_preserves_other_system_dependencies(
 
     asyncio.run(agent.install(environment))
 
-    assert environment.package_installs == [f"set -o pipefail; apt-get update && apt-get install -y {expected_package}"]
+    assert environment.package_installs == [f"apt-get update && apt-get install -y {expected_package}"]
 
 
-@pytest.mark.parametrize("agent_class", [SkillEvaluatorCodex, SkillEvaluatorClaudeCode])
+@pytest.mark.parametrize("agent_class", [SkillEvaluatorCodex, SkillEvaluatorClaudeCode, SkillEvaluatorOpenCode])
 @pytest.mark.parametrize("version", [None, "1.2.3"])
 def test_existing_matching_cli_skips_probe_and_bootstrap(
     tmp_path: Path, agent_class: type, version: str | None
@@ -215,9 +242,11 @@ def test_existing_matching_cli_skips_probe_and_bootstrap(
 
     asyncio.run(agent.install(environment))
 
-    assert len(environment.commands) == 1
+    assert environment.commands[-1] == agent.get_version_command()
+    assert all(_vendor_install(agent_class) not in command for command in environment.commands)
     assert environment.probes == []
     assert environment.package_installs == []
+    assert agent.to_agent_info().version == "1.2.3"
 
 
 @pytest.mark.parametrize("agent_class", [SkillEvaluatorCodex, SkillEvaluatorClaudeCode])
@@ -269,7 +298,7 @@ def test_non_node_dependency_requests_skip_platform_detection(tmp_path: Path, ag
 
     asyncio.run(agent.ensure_system_dependencies(environment, ("git",)))
 
-    assert environment.package_installs == ["set -o pipefail; apt-get update && apt-get install -y git"]
+    assert environment.package_installs == ["apt-get update && apt-get install -y git"]
     assert environment.probes == []
 
 
@@ -290,7 +319,7 @@ def test_native_bootstrap_preserves_unknown_dependency_validation(tmp_path: Path
     [
         ("codex", SkillEvaluatorCodex, "openai/test-model", "test-model", "openai"),
         ("claude-code", ContainerClaudeCode, "anthropic/test-model", "test-model", "anthropic"),
-        # Harbor 0.25 keeps OpenCode's native provider/model selector intact.
+        # Harbor keeps OpenCode's native provider/model selector intact.
         ("opencode", SkillEvaluatorOpenCode, "nvidia/test-model", "nvidia/test-model", None),
     ],
 )

@@ -190,8 +190,8 @@ def test_native_environment_kwargs_round_trip_through_real_harbor_parser() -> No
 
 
 @pytest.mark.parametrize("env_mode", sorted(HARBOR_NATIVE_ENV_MODES - {"docker"}))
-def test_native_environment_kwargs_reject_unknown_harbor_022_names(env_mode: str) -> None:
-    with pytest.raises(ValueError, match=rf"Harbor 0\.25\.0 environment '{env_mode}'.*totally_ignored"):
+def test_native_environment_kwargs_reject_unknown_names(env_mode: str) -> None:
+    with pytest.raises(ValueError, match=rf"Harbor 0\.27\.0 environment '{env_mode}'.*totally_ignored"):
         build_harbor_run_command(
             dataset_path="/tmp/dataset",
             agent="codex",
@@ -576,9 +576,9 @@ def test_native_environment_required_kwargs_reject_whitespace_padded_ec2_launch_
 
 
 def test_native_environment_install_hints_use_real_harbor_022_extra_names() -> None:
-    assert "harbor[gke]==0.25.0" in _environment_extra_install_hint("ack")
-    assert "harbor[cloud]==0.25.0" not in _environment_extra_install_hint("ack")
-    assert "harbor[cwsandbox]==0.25.0" in _environment_extra_install_hint("wandb")
+    assert "harbor[gke]==0.27.0" in _environment_extra_install_hint("ack")
+    assert "harbor[cloud]==0.27.0" not in _environment_extra_install_hint("ack")
+    assert "harbor[cwsandbox]==0.27.0" in _environment_extra_install_hint("wandb")
     assert "no Python extra" in _environment_extra_install_hint("openshift")
 
 
@@ -1868,13 +1868,9 @@ def test_verifier_refreshes_adc_token_on_401_for_vertex_openapi(monkeypatch: pyt
                 fp=io.BytesIO(b'{"error": {"message": "Token expired"}}'),
             )
         if auth_header == "Bearer refreshed-metadata-token":
-            resp = Mock()
-            resp.read.return_value = json.dumps(
-                {"choices": [{"message": {"content": "grading verdict from refreshed token"}}]}
-            ).encode("utf-8")
-            resp.__enter__ = Mock(return_value=resp)
-            resp.__exit__ = Mock(return_value=False)
-            return resp
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": "grading verdict from refreshed token"}}]}).encode()
+            )
         raise RuntimeError(f"Unexpected auth header: {auth_header}")
 
     monkeypatch.setattr(verifier.urllib.request, "urlopen", mock_urlopen)
@@ -1933,13 +1929,9 @@ def test_verifier_refreshes_adc_token_on_401_via_gcloud_cli(monkeypatch: pytest.
                 fp=io.BytesIO(b'{"error": {"message": "Token expired"}}'),
             )
         if auth_header == "Bearer refreshed-gcloud-token":
-            resp = Mock()
-            resp.read.return_value = json.dumps(
-                {"choices": [{"message": {"content": "grading verdict from gcloud token"}}]}
-            ).encode("utf-8")
-            resp.__enter__ = Mock(return_value=resp)
-            resp.__exit__ = Mock(return_value=False)
-            return resp
+            return io.BytesIO(
+                json.dumps({"choices": [{"message": {"content": "grading verdict from gcloud token"}}]}).encode()
+            )
         raise RuntimeError(f"Unexpected auth header: {auth_header}")
 
     monkeypatch.setattr(verifier.urllib.request, "urlopen", mock_urlopen)
@@ -2801,14 +2793,16 @@ def test_generate_harbor_tasks_dual_arm_suffix(tmp_path: Path) -> None:
         )
 
 
-def test_write_task_toml_forwards_retry_env(tmp_path: Path) -> None:
-    """Verify that _write_task_toml stages LLM retry variables into [verifier.env]."""
+def test_write_task_toml_forwards_retry_and_pattern_limits_env(tmp_path: Path) -> None:
+    """Stage evaluator retry and pattern limits through the verifier environment."""
     case_dir = tmp_path / "case"
     case_dir.mkdir()
     runtime_env = {
         "SKILL_EVAL_LLM_MAX_RETRIES": "5",
         "SKILL_EVAL_LLM_RETRY_BASE_DELAY": "2.0",
         "SKILL_EVAL_LLM_RETRY_MAX_DELAY": "40.0",
+        "SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC": "3.0",
+        "SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC": "8.0",
         "UNRELATED_CUSTOM_VAR": "secret",
     }
     _write_task_toml(
@@ -2822,6 +2816,8 @@ def test_write_task_toml_forwards_retry_env(tmp_path: Path) -> None:
     assert verifier_env["SKILL_EVAL_LLM_MAX_RETRIES"] == "${SKILL_EVAL_LLM_MAX_RETRIES}"
     assert verifier_env["SKILL_EVAL_LLM_RETRY_BASE_DELAY"] == "${SKILL_EVAL_LLM_RETRY_BASE_DELAY}"
     assert verifier_env["SKILL_EVAL_LLM_RETRY_MAX_DELAY"] == "${SKILL_EVAL_LLM_RETRY_MAX_DELAY}"
+    assert verifier_env["SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC"] == "${SKILL_EVAL_OUTPUT_PATTERN_TIMEOUT_SEC}"
+    assert verifier_env["SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC"] == "${SKILL_EVAL_OUTPUT_PATTERN_BUDGET_SEC}"
     assert "UNRELATED_CUSTOM_VAR" not in verifier_env
 
 
@@ -2835,22 +2831,45 @@ def test_write_task_toml_forwards_retry_env(tmp_path: Path) -> None:
         ("daytona", "skillevaluator.tier3.harbor.local_agents:SkillEvaluatorGatewayCodex"),
     ],
 )
+@pytest.mark.parametrize(
+    ("provider", "model", "effort"),
+    [
+        ("openai-compatible", None, {"reasoning_effort": "high"}),
+        ("openai-compatible", "gpt-5.4-mini", {"reasoning_effort": "high"}),
+        ("openai-compatible", "openai/openai/gpt-6.1-sol", {"reasoning_effort": "high"}),
+        # The deployment named by SKILL_EVAL_LLM_REASONING_MODEL, which only openai-compatible reads.
+        ("openai-compatible", "eval-prod", {"reasoning_effort": "high"}),
+        ("aimlapi", "eval-prod", {}),
+        ("openai-compatible", "eval-staging", {}),
+        ("openai-compatible", "Qwen/Qwen3.8-27B", {}),
+        ("openai-compatible", "gpt-4.1", {}),
+        ("openai-compatible", "o4-mini", {}),
+        ("openai-compatible", "ft:gpt-5-mini:org::id", {}),
+        ("openai-compatible", "qwen3-gpt-5-distill", {}),
+    ],
+)
 def test_codex_runs_pin_harbor_022_reasoning_effort_and_cli_version(
-    env_mode: str, agent_import_path: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    env_mode: str,
+    agent_import_path: str | None,
+    provider: str,
+    model: str | None,
+    effort: dict,
 ) -> None:
+    monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", provider)
+    monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "eval-prod")
+    monkeypatch.setenv("SKILL_EVAL_LLM_REASONING_MODEL", "gpt-5-mini")
     command = build_harbor_run_command(
         dataset_path="/tmp/dataset",
         agent="codex",
         job_name="effort",
         env_mode=env_mode,
         agent_import_path=agent_import_path,
+        model=model,
     )
 
     # Local mode runs the installed CLI, so only Harbor-installed runs pin a version.
-    expected = (
-        {"reasoning_effort": "high"} if env_mode == "local" else {"reasoning_effort": "high", "version": "0.161.0"}
-    )
-    assert _harbor_agent_kwargs(command) == expected
+    assert _harbor_agent_kwargs(command) == (effort if env_mode == "local" else {**effort, "version": "0.161.0"})
 
 
 def _harbor_agent_kwargs(command: list[str]) -> dict[str, object]:
@@ -2894,7 +2913,7 @@ def test_documented_agent_cli_versions_match_the_pins() -> None:
     docs = Path(__file__).resolve().parents[1] / "docs"
     pages = {
         page: " ".join((docs / page).read_text(encoding="utf-8").split())
-        for page in ("agents-and-sandboxes.mdx", "tier3-live-evaluation.mdx")
+        for page in ("agents-and-sandboxes.mdx", "tier3-runtime.mdx")
     }
     for page, text in pages.items():
         assert f"Codex {runner._CODEX_VERSION}" in text, page

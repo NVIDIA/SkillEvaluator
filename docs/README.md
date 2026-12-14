@@ -12,24 +12,38 @@ contributors making non-trivial edits.
 ## Layout
 
 - `index.mdx` — landing page and three-tier overview
-- `quickstart.mdx` — install, one provider and key, and first runs
-- `installation.mdx` — extras, uv, pip, Docker, requirements
+- `quickstart.mdx` — check a bundled example with the installed CLI
+- `installation.mdx` — shared pip, uv, and GitHub installation paths and verification
+- `installation-options.mdx` — upgrades, Docker, release differences, extras, and scanner setup
 - `configuration.mdx` — providers, embeddings, and Tier 3 credential roles
-- `tier1-validation.mdx` — checks, profiles, scanner setup, exit codes
-- `tier2-deduplication.mdx` — dedup commands, catalogs, thresholds, limits
-- `tier3-live-evaluation.mdx` — skill evaluation with live agents
+- `tier1-validation.mdx` — first static run, report, and next steps
+- `tier1-reference.mdx` — detailed checks, policies, scanners, and exit semantics
+- `tier2-deduplication.mdx` — choose a scope, run deduplication, and read findings
+- `tier2-reference.mdx` — chunking, catalogs, thresholds, algorithms, and limits
+- `tier3-live-evaluation.mdx` — first live comparison, from model setup to report
+- `prepare-dataset.mdx` — author, generate, review, and validate cases before trials
+- `tier3-run-options.mdx` — choose an agent and attempt count for reviewed cases
+- `tier3-run-reference.mdx` — staging contracts, run settings, budgets, and repeat comparisons
+- `nemo-gym.mdx` — NeMo Gym setup, first evaluation, supported agents, and optional reference
+- `tier3-runtime.mdx` — runtime contracts, backend compatibility, and troubleshooting
+- `tier3-grading.mdx` — judges, evidence budgets, retries, and fallback models
+- `tier3-results.mdx` — scores, applicability, verdicts, and incomplete results
+- `tier3-experiments.mdx` — skill interactions and activation validation
+- `bundle-evaluation.mdx` — live evaluation of a prepared runtime package and its runtime evidence
 - `eval-datasets.mdx` — the `evals/` contract, dataset generation, run policy
 - `agents-and-sandboxes.mdx` — agents, environment backends, local mode, readiness
+- `mcp-servers.mdx` — MCP servers, Compose sidecars and where addresses resolve per backend
 - `custom-graders.mdx` — bring-your-own graders and native Harbor tasks
 - `reports.mdx` — report formats, scores, and the results-on-disk contract
 - `performance-dashboard.mdx` — compare saved Tier 3 scores and resource use
 - `benchmark-rollout.mdx` — regenerating and promoting `BENCHMARK.md` cards
 - `github-actions.mdx` — reusable skill checks and optional hosted PR feedback
 - `cli-onboarding.mdx` — install the CLI, automate GitHub setup and open an optional test PR
-- `repository-integration.mdx` — choose GitHub or GitLab for skill checks
+- `repository-integration.mdx` — choose GitHub or GitLab for skill checks; pre-commit hooks and pytest
 - `gitlab-ci.mdx` — reusable skill checks and downloadable GitLab reports
 - `advanced-ci.mdx` — secondary opt-in prerequisites and all-tier reference
 - `ci-integration.mdx` — exit codes, GitHub Actions recipe, progressive adoption
+- `cookbook-authenticated-cli.mdx` — evaluate a CLI skill that needs a login
 - `cli-reference.mdx` — every command and flag
 - `environment-variables.mdx` — variable-by-variable inventory
 - `developer-guide.mdx` — contributor setup, tests, and docs workflow

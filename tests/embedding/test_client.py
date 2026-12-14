@@ -137,7 +137,7 @@ class TestEmbed:
 
         assert result == expected
         mock_openai.embeddings.create.assert_called_once_with(
-            model="nvidia/nemotron-3-embed-1b",
+            model="nvidia/nemotron-3.5-embed-1b",
             input=["hello", "world"],
             encoding_format="float",
             extra_body={"input_type": "passage"},
@@ -153,16 +153,35 @@ class TestEmbed:
         assert client.embed(["text"]) == [[1.0, 0.0]]
         sdk.embeddings.create.assert_called_once_with(model=model, input=["text"], encoding_format="float")
 
-    @pytest.mark.parametrize("model", [None, "publisher/nvidia/nemotron-3-embed-1b"])
-    def test_nvidia_default_at_explicit_endpoint_includes_passage_type(self, model) -> None:
-        client = EmbeddingClient(model=model, api_key="test-key", base_url="http://127.0.0.1:12345/v1")
+    @pytest.mark.parametrize(
+        "model",
+        [
+            None,
+            "nvidia/nemotron-3-embed-1b",
+            "publisher/nvidia/nemotron-3-embed-1b",
+            "nvidia/nemotron-3.5-embed-1b",
+            "publisher/nvidia/nemotron-3.5-embed-1b",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("base_url", "default_model"),
+        [
+            ("http://127.0.0.1:12345/v1", "nvidia/nemotron-3-embed-1b"),
+            ("https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3.5-embed-1b"),
+            ("https://integrate.api.nvidia.com/v1/", "nvidia/nemotron-3.5-embed-1b"),
+        ],
+    )
+    def test_nvidia_model_at_explicit_endpoint_includes_passage_type(
+        self, model: str | None, base_url: str, default_model: str
+    ) -> None:
+        client = EmbeddingClient(model=model, api_key="test-key", base_url=base_url)
         sdk = MagicMock()
         sdk.embeddings.create.return_value = _make_fake_response([[1.0, 0.0]])
         client._client = sdk
 
         client.embed(["text"])
 
-        assert sdk.embeddings.create.call_args.kwargs["model"] == (model or "nvidia/nemotron-3-embed-1b")
+        assert sdk.embeddings.create.call_args.kwargs["model"] == (model or default_model)
         assert sdk.embeddings.create.call_args.kwargs["extra_body"] == {"input_type": "passage"}
 
     @pytest.mark.parametrize("status", [400, 401, 403, 404, 410, 429, 500])

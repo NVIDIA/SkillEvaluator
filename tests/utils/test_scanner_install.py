@@ -4,6 +4,7 @@
 """Managed scanner provisioning: verified SkillSpector wheel, optional Semgrep, pinned Gitleaks."""
 
 import hashlib
+import http.client
 import io
 import os
 import tarfile
@@ -11,6 +12,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 from skillevaluator.utils import scanner_install, tool_runner
 from skillevaluator.utils.tool_runner import ExternalTool, Tools
@@ -37,6 +39,49 @@ def _gitleaks_tarball(content: bytes = b"#!/bin/sh\necho gitleaks\n") -> bytes:
     return buf.getvalue()
 
 
+@pytest.mark.parametrize(
+    ("payload", "length", "message", "rejected"),
+    [
+        (b"unverified", None, "Scanner 1.0 download failed checksum verification", True),
+        (b"x" * 17, None, "Scanner 1.0 download exceeded the size limit", True),
+        (b"partial", 16, "couldn't download Scanner 1.0 (the reply ended early)", False),
+    ],
+)
+def test_installer_distinguishes_rejected_and_truncated_responses(monkeypatch, payload, length, message, rejected):
+    response = io.BytesIO(payload)
+    response.length = length
+    monkeypatch.setattr(scanner_install, "_MAX_DOWNLOAD_BYTES", 16)
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", lambda *_args, **_kwargs: response)
+
+    with pytest.raises(scanner_install._InstallError) as raised:
+        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
+
+    assert str(raised.value) == message
+    assert scanner_install.is_rejected_scanner_download(str(raised.value)) == rejected
+
+
+@pytest.mark.parametrize(
+    ("failure", "detail"),
+    [
+        (http.client.IncompleteRead(b"half", 4), "the reply ended early"),
+        (http.client.RemoteDisconnected(), "the reply ended early"),
+        (http.client.BadStatusLine("not http"), "the reply was not valid HTTP"),
+        (ConnectionResetError("reset"), "reset"),
+    ],
+    ids=["cut-short", "closed-before-reply", "not-http", "reset"],
+)
+def test_a_download_that_breaks_off_is_a_download_failure(monkeypatch, failure, detail):
+    def broken(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(scanner_install.urllib.request, "urlopen", broken)
+
+    with pytest.raises(scanner_install._InstallError) as raised:
+        scanner_install._download_verified("https://example.com/scanner", "0" * 64, "Scanner 1.0")
+
+    assert str(raised.value) == f"couldn't download Scanner 1.0 ({detail})"
+
+
 class TestSkillSpectorWheel:
     @pytest.mark.usefixtures("runtime_dir")
     def test_prepare_downloads_wheel_and_builds_uv_environment(self, monkeypatch):
@@ -44,13 +89,14 @@ class TestSkillSpectorWheel:
         monkeypatch.setattr(scanner_install, "SKILLSPECTOR_WHEEL_SHA256", hashlib.sha256(payload).hexdigest())
         with (
             patch("urllib.request.urlopen", return_value=io.BytesIO(payload)),
-            patch("subprocess.run", return_value=CompletedProcess([], 0, "SkillSpector v2.13.4", "")) as run,
+            patch("subprocess.run", return_value=CompletedProcess([], 0, "SkillSpector v2.13.7", "")) as run,
         ):
             assert scanner_install.prepare_skillspector("/opt/uv") is None
         wheel = scanner_install.managed_skillspector_wheel()
         assert wheel.read_bytes() == payload
         assert run.call_args.args[0][-2:] == ["skillspector", "--version"]
         assert str(wheel) in run.call_args.args[0]
+        assert run.call_args.kwargs["env"]["UV_PYTHON"] == scanner_install.SKILLSPECTOR_PYTHON
 
     @pytest.mark.usefixtures("runtime_dir")
     def test_prepare_reports_environment_failure(self, monkeypatch):
@@ -90,6 +136,7 @@ class TestSkillSpectorWheel:
             "scan",
             "y",
         ]
+        assert run.call_args.kwargs["env"]["UV_PYTHON"] == scanner_install.SKILLSPECTOR_PYTHON
 
     @pytest.mark.usefixtures("runtime_dir")
     def test_checksum_mismatch_never_runs(self):
@@ -100,7 +147,7 @@ class TestSkillSpectorWheel:
             patch("subprocess.run") as run,
         ):
             result = tool.run(["scan", "x"])
-        assert result.error_message == "SkillSpector 2.13.4 download failed checksum verification"
+        assert result.error_message == "SkillSpector 2.13.7 download failed checksum verification"
         run.assert_not_called()
 
     def test_pinned_wheel_url_matches_version(self):
@@ -113,9 +160,11 @@ class TestSkillSpectorWheel:
         found = {"uv": "/opt/uv", "skillspector": "/usr/bin/skillspector"}
         with patch.object(tool_runner, "resolve_tool_path", _resolver(found)):
             tool = ExternalTool("skillspector", "skillspector", managed=True)
-        with patch("subprocess.run", return_value=CompletedProcess([], 0, "SkillSpector v2.13.4", "")) as run:
-            tool.run(["--version"])
+        with patch("subprocess.run", return_value=CompletedProcess([], 0, "SkillSpector v2.14.0", "")) as run:
+            result = tool.run(["--version"])
+        assert run.call_count == 1
         assert run.call_args.args[0] == ["/usr/bin/skillspector", "--version"]
+        assert result.stdout == "SkillSpector v2.14.0"
 
     @pytest.mark.usefixtures("runtime_dir")
     def test_patched_path_does_not_inherit_uv_arguments(self):
@@ -228,3 +277,55 @@ class TestManagedGitleaks:
     def test_unsupported_platform(self, monkeypatch):
         monkeypatch.setattr(scanner_install, "gitleaks_platform", lambda: None)
         assert "no pinned Gitleaks" in scanner_install.install_gitleaks()
+
+
+@pytest.mark.usefixtures("runtime_dir")
+def test_isolated_scan_env_keeps_python_range(monkeypatch):
+    monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda: None)
+    with patch.object(tool_runner, "resolve_tool_path", _resolver({"uv": "/opt/uv"})):
+        tool = ExternalTool("skillspector", "skillspector", managed=True)
+    with patch("subprocess.run", return_value=CompletedProcess([], 0, "{}", "")) as run:
+        tool.run(["scan", "x"], env={"PATH": "/bin"}, replace_env=True)
+    assert run.call_args.kwargs["env"] == {"PATH": "/bin", "UV_PYTHON": ">=3.12,<3.14"}
+
+
+def test_uv_directories_are_pinned_to_what_uv_reports_for_the_given_environment(tmp_path):
+    answers = {("python", "dir"): f"{tmp_path / 'uv' / 'python'}\n", ("tool", "dir"): f"{tmp_path / 'uv' / 'tools'}\n"}
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return CompletedProcess(argv, 0, answers[tuple(argv[1:])], "")
+
+    with patch("subprocess.run", side_effect=run):
+        pinned = scanner_install.skillspector_uv_directory_env("/opt/uv", {"HOME": "/home/author"}, tmp_path)
+
+    assert pinned == {
+        "UV_PYTHON_INSTALL_DIR": str(tmp_path / "uv" / "python"),
+        "UV_TOOL_DIR": str(tmp_path / "uv" / "tools"),
+    }
+    assert [argv for argv, _ in calls] == [["/opt/uv", "python", "dir"], ["/opt/uv", "tool", "dir"]]
+    # uv is asked in the given environment and directory, not the caller's.
+    assert all(kwargs["env"] == {"HOME": "/home/author"} and kwargs["cwd"] == tmp_path for _, kwargs in calls)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        CompletedProcess([], 2, "", "error: unrecognized subcommand"),
+        CompletedProcess([], 0, "relative/dir\n", ""),
+        OSError(),
+    ],
+    ids=["uv-fails", "not-absolute", "uv-does-not-start"],
+)
+def test_uv_directory_that_uv_does_not_report_is_left_unpinned(tmp_path, answer):
+    with patch("subprocess.run", side_effect=[answer, CompletedProcess([], 0, f"{tmp_path / 'tools'}\n", "")]):
+        pinned = scanner_install.skillspector_uv_directory_env("/opt/uv", {}, tmp_path)
+
+    assert pinned == {"UV_TOOL_DIR": str(tmp_path / "tools")}
+
+
+def test_managed_python_range_excludes_wheelless_314():
+    spec = SpecifierSet(scanner_install.SKILLSPECTOR_PYTHON)
+    assert "3.12.0" in spec and "3.13.9" in spec
+    assert "3.14.0" not in spec

@@ -15,6 +15,25 @@ For environment setup, focused tests, documentation checks and the review
 workflow, read the [contributor guide](docs/developer-guide.mdx). For a runnable
 public skill and task, start with the [terminal starter](examples/starter/README.md).
 
+## TestPyPI release validation
+
+The `pypi-test` GitHub environment uses the release reviewers and permits
+deployments from `main`. Register a TestPyPI GitHub Actions Trusted Publisher
+for `skillevaluator` with owner `NVIDIA`, repository `SkillEvaluator`, workflow
+`release.yml`, and environment `pypi-test`.
+[Set up a pending publisher](https://test.pypi.org/manage/account/publishing/).
+
+Run **SkillEvaluator Release** from `main` with phase **Validate release**
+and `publish_testpypi` selected. After approving the TestPyPI deployment,
+the workflow verifies the hosted wheel and source distribution against the
+retained release artifacts and smoke-tests both installs with dependencies
+from production PyPI. If TestPyPI staging fails, rerun all jobs or start a
+new validation run so the successful attempt retains its own artifacts.
+
+For production, use the successful validation run's inputs in the
+**Publish release** phase. The `release-kitmaker` environment approves
+production publication through Kitmaker.
+
 ## Documentation And Example Contributions
 
 - Run every command you change against the documented release or checkout and
@@ -34,6 +53,28 @@ Use the pull request template, keep each pull request focused, and explain the
 user-visible behavior and verification performed. By submitting a contribution,
 you confirm that you have the right to contribute it under the
 [Apache License 2.0](LICENSE).
+
+## Keeping Changes Small
+
+The **Size report** CI job reports these numbers on each pull request that is not
+docs-only. Not enforced yet; the `size-exception` label marks an agreed exception.
+
+- A `fix:` adds at most 150 net lines under `src/` and 400 under `tests/`, no
+  new file under `src/`, no new test module, and at most 3 new test functions.
+  The function count estimates pytest discovery from Python definitions and
+  matches unchanged definitions with the same qualified name across test modules.
+- For all changes, prefer extending an existing test module or
+  `pytest.mark.parametrize` table when it covers the same behavior.
+- Big files only shrink: a file listed in `config/size_baseline.json` does not grow.
+- Past 100 net new test lines, a change adds at most 3 per added source line.
+- No whole captured reports as fixtures: keep one base file and build variants
+  in the test. A new non-Python file under `tests/` has at most 100 lines.
+- Say it once: a comment says what the code does now, and the story of the bug
+  goes in the pull request.
+
+Run it locally with `python scripts/ci/size_guard.py --title "fix: your title"`.
+It compares `HEAD` with `origin/main`; pass `--base <ref>` if that is not this
+repository's current `main`.
 
 ## Signing Your Work
 

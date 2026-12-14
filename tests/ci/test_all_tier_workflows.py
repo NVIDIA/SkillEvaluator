@@ -4,6 +4,7 @@
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parents[2]
@@ -29,8 +30,15 @@ def test_required_tier1_reuses_hardened_workflow_and_parallel_paid_tiers():
     assert workflow["jobs"]["tier1"]["uses"] == "./.github/workflows/evaluate-skills.yml"
     paid = workflow["jobs"]["paid-tiers"]
     assert paid["strategy"]["fail-fast"] == "false"
-    assert paid["strategy"]["matrix"]["tier"] == ["2", "3"]
-    assert paid["environment"] == "${{ inputs.environment }}"
+    assert paid["strategy"]["matrix"]["tier"] == "${{ fromJSON(needs.eligibility.outputs.paid-tiers) }}"
+    # Existing consumers retain deployment tracking and custom protection apps.
+    assert inputs["environment-deployment"]["type"] == "boolean"
+    assert inputs["environment-deployment"]["default"] == "true"
+    for name in ("paid-tiers", "tier1-llm"):
+        assert workflow["jobs"][name]["environment"] == {
+            "name": "${{ inputs.environment }}",
+            "deployment": "${{ inputs.environment-deployment }}",
+        }
     assert "eligibility" in paid["needs"]
     assert "needs.eligibility.outputs.allowed" in paid["if"]
     checkouts = [s for s in paid["steps"] if s.get("uses", "").startswith("actions/checkout@")]
@@ -39,6 +47,26 @@ def test_required_tier1_reuses_hardened_workflow_and_parallel_paid_tiers():
     assert tools["with"]["ref"] == "${{ inputs.tools-ref }}"
     assert tools["with"]["persist-credentials"] == "false"
     assert all("secrets." not in str(s) for s in workflow["jobs"]["eligibility"]["steps"])
+
+
+def test_github_tier3_image_installs_before_admission_recheck_and_uses_native_evaluation():
+    workflow = load(".github/workflows/evaluate-all-tiers.yml")
+    inputs = workflow["on"]["workflow_call"]["inputs"]
+    assert inputs["tier3-image"]["default"] == ""
+    paid = workflow["jobs"]["paid-tiers"]
+    steps = paid["steps"]
+    native = next(step for step in steps if step.get("name", "").startswith("Install only"))
+    assert "matrix.tier != 3 || inputs.tier3-image == '' || inputs.env-mode != 'docker'" in native["if"]
+    image = next(step for step in steps if "install_tier3_image.py" in step.get("run", ""))
+    assert image["if"] == "${{ matrix.tier == 3 && inputs.tier3-image != '' && inputs.env-mode == 'docker' }}"
+    assert image["env"] == {"TIER3_IMAGE": "${{ inputs.tier3-image }}"}
+    assert '--image "$TIER3_IMAGE" --tools-ref "$SKILLEVALUATOR_TOOLS_REF"' in image["run"]
+    assert '"$GITHUB_PATH"' in image["run"]
+    check = next(step for step in steps if step.get("id") == "current-head")
+    bootstrap = next(step for step in steps if "ci/bootstrap_tiers.py" in step.get("run", ""))
+    assert steps.index(image) < steps.index(check) < steps.index(bootstrap)
+    assert "steps.current-head.outputs.allowed == 'true'" in bootstrap["if"]
+    assert paid["continue-on-error"] == "true"
 
 
 def test_aggregate_retains_every_tier_after_failure():
@@ -79,7 +107,7 @@ def test_aggregate_reuses_tier_evidence_from_jobs_not_rerun():
         s["with"]["name"].replace("${{ matrix.tier }}", tier)
         for s in workflow["jobs"]["paid-tiers"]["steps"]
         if s.get("uses", "").startswith("actions/upload-artifact@")
-        for tier in workflow["jobs"]["paid-tiers"]["strategy"]["matrix"]["tier"]
+        for tier in ("2", "3")
     ]
     produced += [s["with"]["name"] for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
     for attempt in ("1", "2", "12"):
@@ -254,6 +282,74 @@ def test_gitlab_bridge_rules_do_not_disable_their_own_feedback_flag():
     assert all("SKILL_EVAL_FEEDBACK" not in rule["if"] for rule in bridge["rules"])
 
 
+# Top-level keys of ci/gitlab/all-tiers.yml that are not jobs. `default`, `workflow`, `stages` and
+# `include` would apply to the consumer's whole pipeline, so adding one must be a deliberate edit here.
+GITLAB_NON_JOB_KEYS = {"variables"}
+EVALUATOR_ENV = {"GIT_DEPTH": "0", "PYTHON_DOTENV_DISABLED": "1"}
+# Every job the include adds and the evaluator settings it must run with. A job outside the evaluation
+# would map to {} so that it keeps the consumer's own Git depth and dotenv behavior.
+GITLAB_ALL_TIER_JOBS = {
+    "skill-evaluation": EVALUATOR_ENV,
+    "skill-evaluation-native": EVALUATOR_ENV,
+    "skill-evaluation-native-tier2": EVALUATOR_ENV,
+    "skill-evaluation-image-tier2": EVALUATOR_ENV,
+    "skill-evaluation-image-tier3": EVALUATOR_ENV,
+    "skill-evaluation-tier1-llm": EVALUATOR_ENV,
+    "skill-evaluation-aggregate": EVALUATOR_ENV,
+    "skill-evaluation-request-feedback": EVALUATOR_ENV,
+}
+
+
+def _gitlab_overlay(base, child):
+    return {**base, **child, "variables": {**base.get("variables", {}), **child.get("variables", {})}}
+
+
+def _gitlab_job(config, name, chain=()):
+    """Resolve `extends` for the keys read here: `variables` merge key by key; `rules` and other keys are replaced."""
+    assert name not in chain, f"circular extends: {[*chain, name]}"
+    parents = config[name].get("extends", [])
+    job = {}
+    for parent in [parents] if isinstance(parents, str) else parents:
+        job = _gitlab_overlay(job, _gitlab_job(config, parent, (*chain, name)))
+    return _gitlab_overlay(job, {key: value for key, value in config[name].items() if key != "extends"})
+
+
+def _gitlab_all_tier_jobs():
+    """Return the include and every non-hidden job in it with `extends` resolved."""
+    config = load("ci/gitlab/all-tiers.yml")
+    names = [key for key in config if not key.startswith(".") and key not in GITLAB_NON_JOB_KEYS]
+    for name in names:
+        assert isinstance(config[name], dict) and {"script", "extends"} & config[name].keys(), f"{name} is not a job"
+    return config, {name: _gitlab_job(config, name) for name in names}
+
+
+def test_gitlab_feedback_opt_out_precedes_same_project_mr_admission():
+    config, jobs = _gitlab_all_tier_jobs()
+    setting = "SKILL_EVAL_PUBLISH_MR_FEEDBACK"
+    assert config["variables"].get(setting) == "true"
+    assert jobs["skill-evaluation-request-feedback"]["rules"] == [
+        {"if": '$SKILL_EVAL_PUBLISH_MR_FEEDBACK != "true"', "when": "never"},
+        {"if": '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID'},
+    ]
+    # Only the request job honors the opt-out; every other job, however it inherits its rules, ignores it.
+    for name, job in jobs.items():
+        if name != "skill-evaluation-request-feedback":
+            assert setting not in str(job.get("rules", [])), name
+
+
+def test_gitlab_evaluator_defaults_do_not_apply_to_unrelated_jobs():
+    config, jobs = _gitlab_all_tier_jobs()
+    # A new job must be classified in the table above before it can ship.
+    assert set(jobs) == set(GITLAB_ALL_TIER_JOBS), "classify every job in GITLAB_ALL_TIER_JOBS"
+    for key, value in EVALUATOR_ENV.items():
+        assert key not in config["variables"]
+        assert config["skill-evaluation"]["variables"][key] == value
+        assert config[".skill-evaluation-tools"]["variables"][key] == value
+    for name, job in jobs.items():
+        effective = {**config["variables"], **job["variables"]}
+        assert {k: v for k, v in effective.items() if k in EVALUATOR_ENV} == GITLAB_ALL_TIER_JOBS[name], name
+
+
 def test_gitlab_feedback_bootstrap_isolates_process_configuration():
     script = "\n".join(load("ci/gitlab/feedback.yml")["skill-evaluation-feedback"]["script"])
     assert "export PATH=/usr/local/bin:/usr/bin:/bin" in script
@@ -282,12 +378,93 @@ def test_gitlab_tier2_has_no_docker_service_or_tls_settings():
     }
 
 
+def test_gitlab_excludes_unselected_tiers_before_starting_services():
+    jobs = load("ci/gitlab/all-tiers.yml")
+    for name, tier in (
+        ("skill-evaluation-native", 3),
+        ("skill-evaluation-image-tier3", 3),
+        ("skill-evaluation-native-tier2", 2),
+        ("skill-evaluation-image-tier2", 2),
+    ):
+        # Check the whole list token, so selecting 1,2 cannot start Tier 3's Docker service.
+        assert {"if": f"$SKILL_EVAL_TIERS !~ /(^|,){tier}(,|$)/", "when": "never"} in jobs[name]["rules"][:3]
+
+
+@pytest.mark.parametrize("tier", [2, 3])
+def test_gitlab_image_job_checks_the_image_the_runner_started(tier):
+    import subprocess
+
+    jobs = load("ci/gitlab/all-tiers.yml")
+    job = jobs[f"skill-evaluation-image-tier{tier}"]
+    image_var = f"SKILL_EVAL_TIER{tier}_IMAGE"
+    assert job["image"] == {"name": "$" + image_var, "entrypoint": [""]}
+    expected_image = f"ghcr.io/nvidia/skillevaluator-tier{tier}@sha256:" + "1" * 64
+    result = subprocess.run(
+        ["sh", "-c", job["before_script"][0]],
+        env={image_var: expected_image, "CI_JOB_IMAGE": expected_image[:-1] + "2", "SKILL_EVAL_TIER": str(tier)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "job image does not match" in result.stderr
+
+
+@pytest.mark.parametrize("tier", [2, 3])
+def test_gitlab_invalid_tier_image_does_not_run_the_native_evaluator(tier):
+    import subprocess
+
+    script = load("ci/gitlab/all-tiers.yml")["skill-evaluation-native"]["script"][0]
+    result = subprocess.run(
+        ["sh", "-c", script],
+        env={
+            "SKILL_EVAL_TIERS": "1,2,3",
+            "SKILL_EVAL_TIER": str(tier),
+            "SKILL_EVAL_ENV_MODE": "docker",
+            f"SKILL_EVAL_TIER{tier}_IMAGE": f"ghcr.io/nvidia/skillevaluator-tier{tier}:latest",
+            "SKILL_EVAL_TOOLS_DIR": "/tmp/tools",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert f"immutable Tier {tier} GHCR digest" in result.stderr
+
+
+def test_gitlab_tier3_chooses_a_pinned_image_only_for_docker_mode():
+    import re
+
+    jobs = load("ci/gitlab/all-tiers.yml")
+    assert jobs["variables"]["SKILL_EVAL_TIER3_IMAGE"] == ""
+    native = jobs["skill-evaluation-native"]
+    image_job = jobs["skill-evaluation-image-tier3"]
+    assert image_job["extends"] == "skill-evaluation-native"
+    assert {"if": '$SKILL_EVAL_ENV_MODE != "docker"', "when": "never"} in image_job["rules"]
+    native_skip = next(rule for rule in native["rules"] if "SKILL_EVAL_TIER3_IMAGE" in rule["if"])
+    image_skip = next(rule for rule in image_job["rules"] if "SKILL_EVAL_TIER3_IMAGE" in rule["if"])
+    assert native_skip["when"] == image_skip["when"] == "never"
+    native_prefix = '$SKILL_EVAL_ENV_MODE == "docker" && $SKILL_EVAL_TIER3_IMAGE =~ /'
+    image_prefix = "$SKILL_EVAL_TIER3_IMAGE !~ /"
+    assert native_skip["if"].startswith(native_prefix) and image_skip["if"].startswith(image_prefix)
+    pattern = native_skip["if"].removeprefix(native_prefix).removesuffix("/")
+    assert pattern == image_skip["if"].removeprefix(image_prefix).removesuffix("/")
+    digest = "ghcr.io/nvidia/skillevaluator-tier3@sha256:" + "f" * 64
+    assert re.fullmatch(pattern, digest)
+    assert not any(re.search(pattern, ref) for ref in (digest + "0", digest.replace("nvidia", "fork"), "latest"))
+
+
 def test_gitlab_native_caller_overrides_and_advisory_policy_apply_to_both_tiers():
     from skillevaluator._ci_onboarding_all_tiers import _gitlab_inherited
 
     jobs = load("ci/gitlab/all-tiers.yml")
     jobs["skill-evaluation-native"].update({"timeout": "45 minutes", "tags": ["native-linux"], "services": []})
-    for name in ("skill-evaluation-native", "skill-evaluation-native-tier2"):
+    for name in (
+        "skill-evaluation-native",
+        "skill-evaluation-native-tier2",
+        "skill-evaluation-image-tier2",
+        "skill-evaluation-image-tier3",
+    ):
         job = jobs[name]
         assert _gitlab_inherited(jobs, job, "timeout") == "45 minutes"
         assert _gitlab_inherited(jobs, job, "tags") == ["native-linux"]
@@ -303,6 +480,8 @@ def test_gitlab_aggregate_downloads_evidence_from_both_advisory_tiers():
         {"job": "skill-evaluation", "artifacts": "true", "optional": "true"},
         {"job": "skill-evaluation-native", "artifacts": "true", "optional": "true"},
         {"job": "skill-evaluation-native-tier2", "artifacts": "true", "optional": "true"},
+        {"job": "skill-evaluation-image-tier2", "artifacts": "true", "optional": "true"},
+        {"job": "skill-evaluation-image-tier3", "artifacts": "true", "optional": "true"},
         {"job": "skill-evaluation-tier1-llm", "artifacts": "true", "optional": "true"},
     ]
 
@@ -338,7 +517,7 @@ def test_all_tier_runtimes_sync_the_reviewed_lock_with_pinned_uv():
     paid_install = next(
         s for s in evaluation["jobs"]["paid-tiers"]["steps"] if s.get("name", "").startswith("Install only")
     )["run"]
-    assert "uv==0.11.27" in paid_install
+    assert "uv==0.13.8" in paid_install
     assert "sync --locked --no-dev" in paid_install
     assert '--extra "tier${TIER}"' in paid_install
     assert 'evaluator/.venv/bin" >> "$GITHUB_PATH"' in paid_install
@@ -351,7 +530,7 @@ def test_all_tier_runtimes_sync_the_reviewed_lock_with_pinned_uv():
     assert "--extra publisher" in feedback
     for name in ("skill-evaluation-native", "skill-evaluation-aggregate"):
         script = "\n".join(load("ci/gitlab/all-tiers.yml")[name]["script"])
-        assert "uv==0.11.27" in script
+        assert "uv==0.13.8" in script
         assert "sync --locked --no-dev" in script
         assert '--project "$SKILL_EVAL_TOOLS_DIR"' in script
         assert 'export PATH="$SKILL_EVAL_TOOLS_DIR/.venv/bin:$PATH"' in script
@@ -537,7 +716,7 @@ def test_pre_merge_paid_tier_advice_does_not_route_through_ci_demo():
     assert "rejects a setup that has not merged" in docs
     assert "Use `ci demo` after the setup merges." in docs
     advanced = " ".join((ROOT / "docs/advanced-ci.mdx").read_text().split())
-    assert "`skillevaluator ci demo` works only after the setup has merged." in advanced
+    assert "`skillevaluator ci demo --tiers 1,2,3` works only after the setup has merged." in advanced
 
 
 def _heredoc(script, marker):

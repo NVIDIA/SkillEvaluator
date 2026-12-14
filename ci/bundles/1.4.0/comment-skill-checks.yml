@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# Optional standard PR feedback without hosted reports or Pages configuration.
+# Use reviewed release pins that include the comment-skill-checks workflow.
+# Grant id-token: write in skill-checks.yml, then approve its exact Git blob below.
+name: Comment skill checks
+on:
+  workflow_run:
+    workflows: [Skill checks]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: Completed Skill checks run to comment on
+        type: string
+        required: true
+      run-attempt:
+        description: Completed attempt number for that run
+        type: string
+        required: true
+permissions: {}
+jobs:
+  comment:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: NVIDIA/SkillEvaluator/.github/workflows/comment-skill-checks.yml@4ed3aecd24d368b74e9e9ea21fac08a104723667
+    with:
+      run-id: ${{ format('{0}', github.event.workflow_run.id || inputs.run-id) }}
+      run-attempt: ${{ format('{0}', github.event.workflow_run.run_attempt || inputs.run-attempt) }}
+      trusted-evaluator-shas: 4ed3aecd24d368b74e9e9ea21fac08a104723667
+      trusted-caller-blobs: 2cf8a5326b788987c96b63e043c6aab4485fa4ce
+      # Shared wrappers use the same approvals as the hosted publisher.
+      # trusted-wrapper-workflows: your-org/shared-ci/.github/workflows/skill-checks.yml@FULL_COMMIT_SHA
+      # To delegate evaluator pin selection to one reviewed shared wrapper:
+      # trusted-wrapper-workflows: your-org/shared-ci/.github/workflows/skill-checks.yml@v3
+      # delegated-evaluator-wrapper: your-org/shared-ci/.github/workflows/skill-checks.yml@v3
+      # Omit trusted-evaluator-shas when delegating; caller blob approval stays required.
+      tools-ref: 4ed3aecd24d368b74e9e9ea21fac08a104723667
+      tools-repository: NVIDIA/SkillEvaluator

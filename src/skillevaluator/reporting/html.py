@@ -33,9 +33,9 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from jinja2 import BaseLoader, Environment, pass_context
 
@@ -87,6 +87,7 @@ from skillevaluator.reporting.declarative_coverage import (
     coverage_summary,
     declarative_coverage_groups,
 )
+from skillevaluator.reporting.diagnostic_view import build_dataset_diagnostics_view
 from skillevaluator.reporting.finding_summary import (
     describe_issue_counts,
     finding_counts,
@@ -95,7 +96,12 @@ from skillevaluator.reporting.finding_summary import (
     total_issue_count,
 )
 from skillevaluator.reporting.finding_verification import finding_verification
-from skillevaluator.reporting.harbor_viewer import harbor_job_links, normalize_agent_eval_harbor_links
+from skillevaluator.reporting.harbor_viewer import harbor_job_display_links, normalize_agent_eval_harbor_links
+from skillevaluator.reporting.harness_compatibility import harness_compatibility
+from skillevaluator.reporting.insights_view import build_insights_view
+from skillevaluator.reporting.native_evidence import build_native_evidence
+from skillevaluator.reporting.plugin_evidence import build_plugin_evidence
+from skillevaluator.reporting.plugin_static import _clean_text
 from skillevaluator.reporting.presentation import (
     FinalRenderContext,
     TierPresentation,
@@ -104,17 +110,21 @@ from skillevaluator.reporting.presentation import (
     success_is_not_applicable,
 )
 from skillevaluator.reporting.run_status import Status, result_status, result_tier
-from skillevaluator.reporting.tier2_views import tier2_scope_views
+from skillevaluator.reporting.telemetry_view import build_telemetry_view
+from skillevaluator.reporting.tier2_views import is_catalog_setup_record, tier2_scope_views, tier2_target_label
 from skillevaluator.reporting.tier3_scope import (
     completed_agent_result,
     tolerated_baseline_agents,
     validate_report_scope,
 )
+from skillevaluator.reporting.tier3_statistics import statistics_section
 from skillevaluator.reporting.tier3_token_usage import token_usage_table
 from skillevaluator.reporting.trial_charts import steps_by_case_chart
 from skillevaluator.skillspector_provenance import skillspector_provenance_records
 from skillevaluator.source_identity import recorded_evaluated_source
+from skillevaluator.subject_wording import reword, reword_filter, subject_word
 from skillevaluator.tier3.baseline_store import baseline_description
+from skillevaluator.tier3.case_selection import partial_case_selection_line
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import format_evidence_volume
 from skillevaluator.tier3.version_comparison import version_comparison_lines
@@ -524,6 +534,19 @@ def _tier3_not_applicable_reason(_context: Any, metric: object, with_skill: bool
     return not_applicable_reason(str(metric), with_skill=with_skill is True)
 
 
+_TIER3_BACKEND_LABELS = {"harbor": "Harbor", "nemo-gym": "NeMo Gym"}
+
+
+def _tier3_backend_label(value: object) -> str | None:
+    """Return the display name of a recorded execution backend id, or ``None``.
+
+    The payload is untyped metadata, so a dict, list or other non-string value
+    can sit where the id should be; it counts as no backend rather than being
+    used as a lookup key (an unhashable one would raise inside the template).
+    """
+    return _TIER3_BACKEND_LABELS.get(value) if isinstance(value, str) else None
+
+
 def _tier3_text_mapping(value: object) -> dict[str, str]:
     """Normalize public label maps without silently overwriting aliases."""
     if not isinstance(value, dict):
@@ -545,7 +568,77 @@ def _tier3_text_mapping(value: object) -> dict[str, str]:
     return labels
 
 
-def _sanitize_tier3_dimension(value: dict[str, Any]) -> dict[str, Any]:
+def _tier3_comparison_block_reason(value: dict[str, Any]) -> str:
+    """Keep cached comparison evidence from restoring an explicitly unavailable skill arm."""
+    summary = value.get("summary") if isinstance(value.get("summary"), dict) else {}
+    if value.get("mode") == "baseline_only" or summary.get("mode") == "baseline_only":
+        return "baseline_only"
+    conditions = value.get("conditions") if isinstance(value.get("conditions"), dict) else {}
+    with_skill = conditions.get("with_skill")
+    if isinstance(with_skill, dict) and any(
+        isinstance(status := with_skill.get(key), str) and status.strip().casefold() == "skipped"
+        for key in ("execution_status", "status")
+    ):
+        return "with_skill_skipped"
+    activation = value.get("skill_activation")
+    if isinstance(activation, dict) and activation.get("status") == "never_activated":
+        return "never_activated"
+    return ""
+
+
+def _sanitize_tier3_dimension_comparison(
+    value: object, *, allow_lift: bool = True, block_reason: str = ""
+) -> dict[str, Any]:
+    """Project recorded native comparisons without recomputing or trusting shaped values."""
+    if not isinstance(value, dict):
+        return {}
+    raw_status = value.get("status")
+    status = raw_status.strip().casefold() if isinstance(raw_status, str) else ""
+    known_status = status in {"comparable", "partial", "not_applicable", "unavailable", "inconclusive"}
+    comparison: dict[str, Any] = {"status": status if known_status else "unavailable"}
+    for key in ("label", "reason", "reason_code"):
+        text = _json_safe_tier3_text(value[key]) if isinstance(value.get(key), str) else ""
+        comparison[key] = (
+            text[:_TIER3_HTML_PREVIEW_STRING_CHARS] + _TIER3_PREVIEW_MARKER
+            if len(text) > _TIER3_HTML_PREVIEW_STRING_CHARS
+            else text
+        )
+    comparison["sources"] = _tier3_identifier_list(value.get("sources"))
+    for key in ("with_skill", "baseline", "lift"):
+        comparison[key] = (
+            _finite_number(value.get(key), minimum=-1.0 if key == "lift" else 0.0, maximum=1.0)
+            if status in {"comparable", "partial"} and allow_lift and not block_reason
+            else None
+        )
+    raw_measured = value.get("measured") if isinstance(value.get("measured"), dict) else {}
+    comparison["measured"] = {}
+    for arm in ("with_skill", "baseline"):
+        measured = raw_measured.get(arm)
+        if isinstance(measured, dict):
+            comparison["measured"][arm] = {
+                "score": _finite_number(measured.get("score"), minimum=0.0, maximum=1.0) if known_status else None,
+                "sources": _tier3_identifier_list(measured.get("sources")),
+            }
+    if block_reason or not allow_lift:
+        reason_code = block_reason or "never_activated"
+        explanations = {
+            "baseline_only": "Baseline-only run; the with-skill arm was not run, so no skill comparison is available.",
+            "with_skill_skipped": "The with-skill arm was explicitly skipped; no skill comparison is available.",
+            "never_activated": reword(
+                "Skill never activated; scores are diagnostic only and no skill comparison is available."
+            ),
+        }
+        comparison.update(
+            status="inconclusive" if reason_code == "never_activated" else "unavailable",
+            reason_code=reason_code,
+            reason=explanations[reason_code],
+        )
+    return comparison
+
+
+def _sanitize_tier3_dimension(
+    value: dict[str, Any], *, allow_comparison_lift: bool = True, comparison_block_reason: str = ""
+) -> dict[str, Any]:
     dimension = dict(value)
     for key in ("baseline", "with_skill", "score"):
         dimension[key] = _finite_number(dimension.get(key), minimum=0.0, maximum=1.0)
@@ -560,6 +653,16 @@ def _sanitize_tier3_dimension(value: dict[str, Any]) -> dict[str, Any]:
         dimension["verdict"] = None if raw_verdict is None else _tier3_display_identifier(raw_verdict)
     dimension["evaluators"] = _tier3_identifier_list(dimension.get("evaluators"))
     dimension["reasoning_bullets"] = _string_list(dimension.get("reasoning_bullets"))
+    if "partial" in dimension:
+        dimension["partial"] = dimension["partial"] is True
+    if "comparison" in dimension:
+        comparison = _sanitize_tier3_dimension_comparison(
+            dimension["comparison"], allow_lift=allow_comparison_lift, block_reason=comparison_block_reason
+        )
+        if comparison:
+            dimension["comparison"] = comparison
+        else:
+            dimension.pop("comparison", None)
     return dimension
 
 
@@ -599,7 +702,7 @@ def _sanitize_tier3_pass_condition(value: object) -> dict[str, Any]:
                 break
             case_ids.add(identity_key)
             case = dict(raw_case)
-            for key in ("attempts_used", "attempts_missing", "attempts_skipped"):
+            for key in ("attempts_used", "attempts_missing", "attempts_skipped", "attempts_recovered_transient"):
                 case[key] = _nonnegative_count(case.get(key))
             if "attempts_recovered" in case:
                 case["attempts_recovered"] = _nonnegative_count(case.get("attempts_recovered"))
@@ -912,7 +1015,7 @@ def _sanitize_tier3_evaluator_card(
     return card
 
 
-def _sanitize_tier3_agent(value: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_tier3_agent(value: dict[str, Any], *, comparison_block_reason: str = "") -> dict[str, Any]:
     agent = dict(value)
     activation = agent.get("skill_activation")
     agent["skill_activation"] = dict(activation) if isinstance(activation, dict) else {}
@@ -935,7 +1038,11 @@ def _sanitize_tier3_agent(value: dict[str, Any]) -> dict[str, Any]:
     agent["num_trials_baseline"] = _nonnegative_count(agent.get("num_trials_baseline"))
     agent["expected_attempts"] = _nonnegative_count(agent.get("expected_attempts"))
     agent["scored_attempts"] = _nonnegative_count(agent.get("scored_attempts"))
-    agent["dimensions"] = [_sanitize_tier3_dimension(item) for item in _dict_list(agent.get("dimensions"))]
+    comparison_block_reason = comparison_block_reason or _tier3_comparison_block_reason(agent)
+    agent["dimensions"] = [
+        _sanitize_tier3_dimension(item, comparison_block_reason=comparison_block_reason)
+        for item in _dict_list(agent.get("dimensions"))
+    ]
     agent["evaluator_cards"] = [
         card
         for item in _dict_list(agent.get("evaluator_cards"))
@@ -954,7 +1061,7 @@ def _sanitize_tier3_agent(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tier3_html_dimensions(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Add display-only missing-signal rows for a successful best agent."""
+    """Keep recorded dimensions and configured-but-unmeasured public dimensions visible."""
     if not isinstance(payload, dict):
         return []
     dimensions = [dict(item) for item in _dict_list(payload.get("dimensions"))]
@@ -965,9 +1072,14 @@ def _tier3_html_dimensions(payload: dict[str, Any] | None) -> list[dict[str, Any
     summary = summary if isinstance(summary, dict) else {}
     best_name = payload.get("best_agent") or summary.get("best_agent")
     best = agents.get(best_name) if isinstance(agents, dict) and isinstance(best_name, str) else None
-    if not isinstance(best, dict) or best.get("execution_status") != "succeeded":
+    successful_best = isinstance(best, dict) and best.get("execution_status") == "succeeded"
+    active_metrics = (
+        set(_tier3_identifier_list(best.get("metrics_with_skill")))
+        if successful_best
+        else set(_tier3_configured_metrics(payload))
+    )
+    if payload.get("execution_status") == "skipped":
         return dimensions
-    active_metrics = set(_tier3_identifier_list(best.get("metrics_with_skill")))
     for dimension_id, config in DIMENSION_MAPPING.items():
         if dimension_id in dimension_ids:
             continue
@@ -984,11 +1096,114 @@ def _tier3_html_dimensions(payload: dict[str, Any] | None) -> list[dict[str, Any
                 "lift": None,
                 "verdict": None,
                 "evaluators": active_signals,
-                "reasoning_bullets": ["A signal this dimension needs produced no score."],
+                "reasoning_bullets": [
+                    "A signal this dimension needs produced no score."
+                    if successful_best
+                    else "The evaluation did not complete; no authoritative dimension measurement is available."
+                    if payload.get("execution_status") in {"failed", "incomplete"}
+                    else "No authoritative dimension measurement was recorded."
+                ],
+                "measurement_unavailable": True,
             }
         )
         dimension_ids.add(dimension_id)
     return dimensions
+
+
+def _tier3_configured_metrics(payload: dict[str, Any]) -> list[str]:
+    """Read retained metric identities; never substitute the template's default metric set."""
+    metrics = _tier3_identifier_list(payload.get("metric_ids"))
+    for _name, agent in _tier3_agent_entries(payload.get("agents")):
+        for key in ("metrics_with_skill", "metrics_without_skill"):
+            metrics.extend(_tier3_identifier_list(agent.get(key)))
+    if isinstance(payload.get("evaluators"), dict):
+        metrics.extend(_tier3_identifier_list(list(payload["evaluators"])))
+    return list(dict.fromkeys(metrics))
+
+
+def _tier3_metric_comparison_view(payload: object) -> dict[str, Any]:
+    """Bound a custom-only Overview table to already assessed recorded metric values."""
+    empty: dict[str, Any] = {"rows": [], "omitted": 0}
+    if not isinstance(payload, dict) or payload.get("execution_status") == "skipped":
+        return empty
+    standard_metrics = {
+        metric
+        for config in DIMENSION_MAPPING.values()
+        for key in ("evaluators", "fallback_evaluators")
+        for metric in config.get(key, [])
+    }
+    if any(metric in standard_metrics for metric in _tier3_configured_metrics(payload)) or any(
+        item.get("id") in DIMENSION_MAPPING for item in _dict_list(payload.get("dimensions"))
+    ):
+        return empty
+    labels = _tier3_text_mapping(payload.get("metric_labels"))
+    candidates: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    evaluators = payload.get("evaluators") if isinstance(payload.get("evaluators"), dict) else {}
+    for raw_id, scores in evaluators.items():
+        identifier = _tier3_display_identifier(raw_id)
+        if not identifier or not isinstance(scores, dict) or identifier.casefold() in seen:
+            return empty
+        seen.add(identifier.casefold())
+        candidates[identifier] = {**scores, "label": labels.get(identifier, identifier)}
+    card_ids: set[str] = set()
+    for card in _dict_list(payload.get("evaluator_cards")):
+        identifier = _tier3_display_identifier(card.get("id") or card.get("evaluator"))
+        identity = identifier.casefold()
+        if not identifier or identity in card_ids:
+            return empty
+        card_ids.add(identity)
+        if identifier not in candidates:
+            if identity in seen:
+                return empty
+            seen.add(identity)
+            candidates[identifier] = card
+    for identifier in _tier3_identifier_list(payload.get("metric_ids")):
+        if identifier not in candidates:
+            if identifier.casefold() in seen:
+                return empty
+            seen.add(identifier.casefold())
+            candidates[identifier] = {}
+    agents = dict(_tier3_agent_entries(payload.get("agents")))
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    best_name = _tier3_display_identifier(payload.get("best_agent") or summary.get("best_agent"))
+    best = agents.get(best_name, {})
+    comparison_block_reason = _tier3_comparison_block_reason(payload) or _tier3_comparison_block_reason(best)
+    incomplete = (
+        payload.get("execution_status") in {"failed", "incomplete"} and best.get("execution_status") != "succeeded"
+    )
+    rows = []
+    for identifier, candidate in candidates.items():
+        score = _finite_number(candidate.get("with_skill"), minimum=0.0, maximum=1.0)
+        baseline = _finite_number(candidate.get("baseline"), minimum=0.0, maximum=1.0)
+        lift = _finite_number(candidate.get("lift"), minimum=-1.0, maximum=1.0)
+        reason = ""
+        if incomplete:
+            score = baseline = lift = None
+            reason = "The evaluation did not complete; no authoritative comparison is available."
+        elif comparison_block_reason == "baseline_only":
+            score = lift = None
+            reason = "Baseline-only run; the with-skill arm was not run."
+        elif comparison_block_reason == "with_skill_skipped":
+            score = lift = None
+            reason = "The with-skill arm was explicitly skipped; no skill comparison is available."
+        elif comparison_block_reason == "never_activated":
+            lift = None
+            reason = reword("Skill never activated; scores are diagnostic only.")
+        elif score is None:
+            lift = None
+            reason = "No with-skill measurement was recorded."
+        elif baseline is None:
+            lift = None
+            reason = "No baseline measurement was recorded."
+        elif lift is None:
+            reason = "No comparable lift was recorded."
+        if len(rows) < _TIER3_HTML_PREVIEW_COLLECTION_ITEMS:
+            label = _tier3_display_identifier(candidate.get("label")) or labels.get(identifier) or identifier
+            rows.append(
+                {"id": identifier, "label": label, "score": score, "baseline": baseline, "lift": lift, "reason": reason}
+            )
+    return {"rows": rows, "omitted": max(0, len(candidates) - len(rows))}
 
 
 def _scrub_untrusted_tier3_agents(value: object) -> dict[str, dict[str, Any]]:
@@ -1183,8 +1398,15 @@ def _sanitize_tier3_display_payload(value: dict[str, Any]) -> dict[str, Any]:
     else:
         payload.pop("evidence_volume", None)
     payload["summary"] = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    global_comparison_block = _tier3_comparison_block_reason(payload)
     payload["agents"] = {
-        identifier: _sanitize_tier3_agent(agent) for identifier, agent in _tier3_agent_entries(payload.get("agents"))
+        identifier: _sanitize_tier3_agent(
+            agent,
+            comparison_block_reason=global_comparison_block
+            if global_comparison_block in {"baseline_only", "with_skill_skipped"}
+            else "",
+        )
+        for identifier, agent in _tier3_agent_entries(payload.get("agents"))
     }
     for container in (payload, payload["summary"]):
         for key in ("skill_name", "evaluator_version", "environment"):
@@ -1276,12 +1498,16 @@ def _sanitize_tier3_display_payload(value: dict[str, Any]) -> dict[str, Any]:
         if (card := _sanitize_tier3_evaluator_card(item)) is not None
     ]
     payload["cases"] = _dict_list(payload.get("cases"))
+    best_name = _tier3_display_identifier(payload.get("best_agent") or payload["summary"].get("best_agent"))
+    best_agent = payload["agents"].get(best_name, {})
+    comparison_block_reason = global_comparison_block or _tier3_comparison_block_reason(best_agent)
     # Unscored dimensions stay listed so the report can explain them.
     payload["dimensions"] = [
         dimension
         for item in _dict_list(payload.get("dimensions"))
         if any(
-            (dimension := _sanitize_tier3_dimension(item)).get(key) is not None
+            (dimension := _sanitize_tier3_dimension(item, comparison_block_reason=comparison_block_reason)).get(key)
+            is not None
             for key in ("score", "with_skill", "baseline")
         )
     ]
@@ -1297,6 +1523,11 @@ def _sanitize_tier3_display_payload(value: dict[str, Any]) -> dict[str, Any]:
         {
             key: str(step.get(key) or "")
             for key in ("kind", "target", "problem", "evidence", "action", "check", "strength")
+        }
+        | {
+            key: _tier3_display_identifier(step[key])
+            for key in ("agent", "case", "case_id", "condition")
+            if isinstance(step.get(key), str)
         }
         for step in _dict_list(payload.get("next_steps"))
     ]
@@ -1350,6 +1581,9 @@ def _sanitize_tier3_display_payload(value: dict[str, Any]) -> dict[str, Any]:
     baseline = payload.get("baseline")
     if isinstance(baseline, dict) and baseline:
         payload["baseline_description"] = baseline_description(baseline)
+    selection = payload.get("case_selection") or payload["summary"].get("case_selection")
+    if selection_line := partial_case_selection_line(selection):
+        payload["case_selection_description"] = selection_line
     if comparison := payload.get("prior_version_comparison"):
         payload["prior_version_lines"] = version_comparison_lines(comparison)
     payload["summary"]["runtime_seconds"] = (
@@ -1382,20 +1616,45 @@ class _Tier3PreviewBudget:
     omitted_items: int = 0
 
 
-def _compact_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+def _compact_json(value: object, *, ensure_ascii: bool = False) -> str:
+    return json.dumps(value, ensure_ascii=ensure_ascii, separators=(",", ":"), allow_nan=False)
 
 
-def _script_safe_json(value: object) -> str:
+def _script_safe_json(value: object, *, ensure_ascii: bool = False) -> str:
     """Serialize JSON for an HTML raw-text script element without expansion attacks."""
     return (
-        _compact_json(value)
+        _compact_json(value, ensure_ascii=ensure_ascii)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
+
+
+def _unrepresented_insight_steps(view: dict[str, Any], *, failed: bool) -> list[dict[str, Any]]:
+    """Keep next steps unless a failed-run card already displays all their evidence."""
+    steps = [step for step in view.get("next_steps", []) if isinstance(step, dict)]
+    if not failed:
+        return steps
+    actions = [
+        item
+        for item in view.get("recommendations", [])
+        if isinstance(item, dict) and item.get("insight_kind") == "execution_action"
+    ]
+
+    def represented(step: dict[str, Any], card: dict[str, Any]) -> bool:
+        if not step.get("action") or step["action"] != card.get("message"):
+            return False
+        target = step.get("target") or "agent_eval"
+        if target != card.get("metric"):
+            return False
+        for field in ("problem", "check", "strength", "agent", "case", "case_id", "condition"):
+            if (step.get(field) or "") != (card.get(field) or ""):
+                return False
+        return (step.get("evidence") or "") == (card.get("evidence_text") or card.get("evidence") or "")
+
+    return [step for step in steps if not any(represented(step, card) for card in actions)]
 
 
 def _canonical_tier3_embed(payload: dict[str, Any] | None) -> tuple[str, str]:
@@ -1474,6 +1733,38 @@ def _capped_tier3_trial_rows(payload: dict[str, Any]) -> int:
         if isinstance(baseline, list):
             omitted += len(baseline) if index >= limit else max(0, len(baseline) - limit)
     return omitted
+
+
+def _tier3_chart_projection(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep only measurements consumed by the native dimension/token charts.
+
+    Derive this from the same bounded display preview as the tables. The full
+    retained evidence is embedded separately for JSON downloads.
+    """
+    data = payload or {}
+    return {
+        "dimensions": [{"id": row.get("id")} for row in (data.get("dimensions") or [])],
+        "agents": {
+            name: {
+                "dimensions": [
+                    {key: row[key] for key in ("id", "score", "with_skill") if key in row}
+                    for row in (agent.get("dimensions") or [])
+                ]
+            }
+            for name, agent in (data.get("agents") or {}).items()
+        },
+        "trials": [
+            {
+                "agent": trial.get("agent"),
+                "tokens": {
+                    key: value
+                    for key, value in (trial.get("tokens") or {}).items()
+                    if key in ("prompt", "completion", "cached")
+                },
+            }
+            for trial in (data.get("trials") or [])
+        ],
+    }
 
 
 def _bounded_tier3_preview(payload: dict[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, int]]:
@@ -1912,6 +2203,10 @@ def _validated_ci_context(context: dict[str, str] | None) -> dict[str, str]:
     return result
 
 
+# An absolute marker cannot be an authored bundle-relative member path.
+_BUNDLE_ROOT_SCOPE = "/"
+
+
 class HTMLReporter(ReporterBase):
     """HTML report generator using Jinja2 templates."""
 
@@ -1943,12 +2238,14 @@ class HTMLReporter(ReporterBase):
         requested_tiers: tuple[int, ...] | None = None,
         displayed_tiers: tuple[int, ...] | None = None,
         presentation_context: FinalRenderContext | None = None,
+        target_label: str | None = None,
     ) -> None:
         self.include_timestamp = include_timestamp
         self.title = title or "SkillEvaluator Validation Report"
         self.tabs = list(tabs) if tabs is not None else list(self.DEFAULT_TABS)
         self._tabs_explicit = tabs is not None
         self.target_path = target_path
+        self.target_label = _clean_text(target_label)[0] if target_label else None
         self.content_label = content_label
         # Active validation policy (e.g. "default" or a custom policy name). Surfaced
         # in the report header so reviewers can tell which audience the
@@ -1987,10 +2284,15 @@ class HTMLReporter(ReporterBase):
         environment.filters["related_paths"] = _related_paths
         environment.filters["finding_verification"] = finding_verification
         environment.filters["additional_errors"] = additional_errors
+        environment.filters["catalog_setup_record"] = is_catalog_setup_record
+        environment.filters["tier2_target_label"] = tier2_target_label
         environment.filters["adaptive_percent"] = _adaptive_percent
         environment.filters["adaptive_interval_percent"] = _adaptive_interval_percent
         environment.filters["skip_reason"] = get_skip_reason
         environment.filters["not_applicable_reason"] = _tier3_not_applicable_reason
+        environment.filters["tier3_backend_label"] = _tier3_backend_label
+        environment.filters["reword"] = reword_filter
+        environment.globals["subject_word"] = subject_word
         return environment
 
     @staticmethod
@@ -2017,16 +2319,22 @@ class HTMLReporter(ReporterBase):
         return "Standalone HTML reports for archiving/sharing"
 
     def _is_single_skill_mode(self, results: list[ValidationResult]) -> str | None:
-        """Detect if results are from a single-skill run (not folder-of-skills).
+        """Return a single skill name, or None for member-oriented results.
 
-        In folder mode, findings have ``[skill-name] path`` prefixes from
-        ``merge_with_prefix`` and success_details use the skill name as
-        ``check_name``.  In single-skill mode neither of these holds; instead
-        success_detail check_names are validator-internal IDs like
-        ``manifest_exists``.
-
-        Returns the inferred skill name if single-skill mode, else None.
+        Aggregate quality and prefixed findings preserve folder mode; otherwise
+        use the explicit name or infer it from manifests and metadata.
         """
+        if any(
+            "skill_count" in result.metadata.get("quality_scores", {})
+            or any(
+                detail.check_name == "skill_discovery"
+                and type(count := detail.metadata.get("skill_count")) is int
+                and count > 0
+                for detail in result.success_details
+            )
+            for result in results
+        ):
+            return None
         if self.explicit_skill_name is not None:
             return self.explicit_skill_name
 
@@ -2149,20 +2457,24 @@ class HTMLReporter(ReporterBase):
 
         return {skill_name: skill_data}
 
-    def _reorganize_by_skill(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
-        """Reorganize validation results by skill instead of by validator.
+    def _reorganize_bundle_checks(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
+        checks_by_scope: dict[str, list[ValidationResult]] = {}
+        for result in results:
+            member = result.metadata.get("plugin_member")
+            scope = member if isinstance(member, str) and member else _BUNDLE_ROOT_SCOPE
+            checks_by_scope.setdefault(scope, []).append(result)
 
-        Returns a dict like:
-        {
-            "skill-name": {
-                "passed": True/False,
-                "validators": {
-                    "SCHEMA": {"passed": True, "details": [...], "findings": [...]},
-                    "SECURITY": {"passed": True, "details": [...], "findings": [...]},
-                }
-            }
+        scopes = {
+            scope: self._reorganize_single_skill(checks, scope)[scope] for scope, checks in checks_by_scope.items()
         }
-        """
+        if _BUNDLE_ROOT_SCOPE in scopes:
+            scopes[_BUNDLE_ROOT_SCOPE]["display_name"] = "Bundle checks"
+        if "Bundle checks" in scopes:
+            scopes["Bundle checks"]["display_name"] = "./Bundle checks"
+        return scopes
+
+    def _reorganize_by_skill(self, results: list[ValidationResult]) -> dict[str, dict[str, Any]]:
+        """Group member outcomes, findings and check details under each skill."""
         # Detect single-skill mode and use the dedicated path
         single_skill = self._is_single_skill_mode(results)
         if single_skill:
@@ -2184,8 +2496,11 @@ class HTMLReporter(ReporterBase):
                     "team_skills_directory",
                     "pii_scan_start",
                     "pii_detection",
+                    "harness_profile_evaluation",
                 ):
                     continue
+                if skill_name.startswith("[") and "]" in skill_name:
+                    skill_name = skill_name[1 : skill_name.index("]")]
 
                 if skill_name not in skills:
                     skills[skill_name] = {"passed": True, "validators": {}}
@@ -2213,26 +2528,25 @@ class HTMLReporter(ReporterBase):
                 skill_name = None
                 if file_path.startswith("[") and "]" in file_path:
                     skill_name = file_path[1 : file_path.index("]")]
-                else:
-                    # Try to extract from path
-                    parts = file_path.split("/")
-                    if len(parts) > 0:
-                        skill_name = parts[0]
+                elif not PureWindowsPath(file_path).anchor:
+                    # Only relative paths imply an owner; rooted paths remain
+                    # global evidence on both POSIX and Windows.
+                    skill_name = file_path.replace("\\", "/").split("/", 1)[0]
 
                 if skill_name:
                     if skill_name not in skills:
-                        skills[skill_name] = {"passed": False, "validators": {}, "issue_count": 0}
+                        skills[skill_name] = {"passed": True, "validators": {}, "issue_count": 0}
 
                     if validator_name not in skills[skill_name]["validators"]:
                         skills[skill_name]["validators"][validator_name] = {
-                            "passed": False,
+                            "passed": True,
                             "description": result.validator_description,
                             "details": [],
                             "findings": [],
                         }
 
-                    skills[skill_name]["validators"][validator_name]["passed"] = False
-                    skills[skill_name]["passed"] = False
+                    skills[skill_name]["validators"][validator_name]["passed"] &= finding.is_passing_advisory
+                    skills[skill_name]["passed"] &= finding.is_passing_advisory
 
                     # Clean file_path: strip redundant [skill-name] prefix
                     clean_path = file_path
@@ -2491,6 +2805,8 @@ class HTMLReporter(ReporterBase):
     def _extract_contributors(
         skills: dict[str, dict[str, Any]],
         results: list[ValidationResult],
+        *,
+        bundle: bool = False,
     ) -> list[dict[str, Any]]:
         """Extract contributor summary by mapping authors to their content items.
 
@@ -2517,6 +2833,9 @@ class HTMLReporter(ReporterBase):
         single_skill_author: str | None = None
 
         for result in results:
+            member = result.metadata.get("plugin_member") if bundle else None
+            if bundle and (not isinstance(member, str) or member not in skills):
+                continue
             # Check success_details for author info (passed skills)
             for detail in result.success_details:
                 skill_name = detail.check_name
@@ -2543,20 +2862,21 @@ class HTMLReporter(ReporterBase):
 
                 # Handle unprefixed author_format (single-skill runs):
                 # check_name is just "author_format" with author in message
-                if (
-                    detail.check_name == "author_format"
-                    and not detail.check_name.startswith("[")
-                    and single_skill_author is None
-                ):
-                    msg = detail.message
-                    if ": " in msg:
-                        single_skill_author = msg.split(": ", 1)[1]
+                if detail.check_name == "author_format" and ": " in detail.message:
+                    author = detail.message.split(": ", 1)[1]
+                    if member is not None:
+                        skill_authors.setdefault(member, author)
+                    elif single_skill_author is None:
+                        single_skill_author = author
 
             # Check findings for author info (failed skills with author metadata)
             for finding in result.findings:
                 if finding.check_name == "author_format" and finding.metadata:
                     current_author = finding.metadata.get("current_author")
                     if current_author:
+                        if member is not None:
+                            skill_authors[member] = current_author
+                            continue
                         # Extract skill name from prefixed file_path "[skill-name] path"
                         fp = finding.file_path
                         if fp.startswith("[") and "]" in fp:
@@ -2574,6 +2894,8 @@ class HTMLReporter(ReporterBase):
         # Group skills by author
         author_map: dict[str, list[dict[str, Any]]] = {}
         for skill_name, skill_data in skills.items():
+            if bundle and skill_name == _BUNDLE_ROOT_SCOPE:
+                continue
             author = skill_authors.get(skill_name, "Unknown")
             if author not in author_map:
                 author_map[author] = []
@@ -2619,7 +2941,7 @@ class HTMLReporter(ReporterBase):
         if not url or not url.startswith("https://"):
             return url or ""
         parsed = urlparse(url)
-        path = parsed.path.lstrip("/")
+        path = unquote(parsed.path).lstrip("/")
         if "/-/tree/" in path:
             repo_part, _, rest = path.partition("/-/tree/")
             branch_and_path = rest.split("/", 1)
@@ -2656,7 +2978,7 @@ class HTMLReporter(ReporterBase):
         path = target
         if path.startswith("https://"):
             parsed = urlparse(path)
-            path = parsed.path.lstrip("/")
+            path = unquote(parsed.path).lstrip("/")
             if "/-/tree/" in path:
                 _repo, _, rest = path.partition("/-/tree/")
                 branch_and_path = rest.split("/", 1)
@@ -3041,10 +3363,12 @@ class HTMLReporter(ReporterBase):
                     "publication_target_conflict",
                     "run_id",
                     "environment",
+                    "execution_backend",
                     "evaluated_at",
                     "evaluator_version",
                     "benchmark_policy",
                     "attempt_policy",
+                    "case_selection",
                     "provenance",
                     "harbor_viewer",
                 ):
@@ -3057,9 +3381,11 @@ class HTMLReporter(ReporterBase):
                     "publication_target_conflict",
                     "run_id",
                     "environment",
+                    "execution_backend",
                     "evaluated_at",
                     "evaluator_version",
                     "benchmark_policy",
+                    "case_selection",
                 ):
                     if key in preserved["summary"]:
                         display["summary"][key] = preserved["summary"][key]
@@ -3067,6 +3393,15 @@ class HTMLReporter(ReporterBase):
                     display["summary"]["harbor_viewer"] = preserved["summary"]["harbor_viewer"]
                 if preserved.get("_serialization_truncated") is True:
                     display["_serialization_truncated"] = True
+                from skillevaluator.tier3.harbor.run_budget import budget_fully_denied
+
+                if (
+                    selected_execution_status == "skipped"
+                    and not preserved.get("execution_errors")
+                    and budget_fully_denied(preserved.get("budget"))
+                ):
+                    display["budget"] = preserved["budget"]
+                    display["budget_summary"] = preserved.get("budget_summary")
 
             result_errors = [error for result in results for error in result.errors]
             result_diagnostics = [
@@ -3129,7 +3464,7 @@ class HTMLReporter(ReporterBase):
             if verdict == "fail" or execution_status == "failed":
                 return normalized_payload(
                     forced_verdict="fail",
-                    forced_execution_status="failed",
+                    forced_execution_status=execution_status or "failed",
                     scrub_untrusted_evidence=not (has_trustworthy_payload or has_explicit_failure_payload),
                 )
             if execution_status == "incomplete":
@@ -3155,12 +3490,26 @@ class HTMLReporter(ReporterBase):
     def render(self, result: ValidationResult) -> str:
         return self.render_all([result])
 
-    def render_all(self, results: list[ValidationResult]) -> str:
+    def render_all(
+        self,
+        results: list[ValidationResult],
+        *,
+        plugin_static: object = None,
+        plugin_runtime: object = None,
+    ) -> str:
+        plugin_evidence = build_plugin_evidence(static=plugin_static, runtime=plugin_runtime)
         validate_report_scope(self.report_scope, results)
         tier1_results, tier2_results, tier3_results = self._split_results_by_tier(results)
         selected = select_agent_eval_candidate(tier3_results)
         raw_payload = selected[1] if selected is not None else None
         tier3_data = self._tier3_report_data(tier3_results, selected=selected)
+        # Export valid retained evidence exactly; display shaping below is deliberately
+        # conservative and must never rewrite the downloadable object.
+        canonical_tier3 = (
+            raw_payload
+            if raw_payload is not None and agent_eval_report_serialization_issue(raw_payload) is None
+            else tier3_data
+        )
         completed_agent = completed_agent_result(tier3_data)
         # Preserve the raw policy/provenance assessment, then let the emitted
         # payload make the decision only more conservative. Display shaping
@@ -3215,8 +3564,16 @@ class HTMLReporter(ReporterBase):
         if self.include_timestamp:
             timestamp = datetime.now(tz=UTC).strftime("%B %d, %Y at %I:%M %p UTC")
 
-        # Reorganize results by skill for the new view
-        skills_by_name = self._reorganize_by_skill(results)
+        bundle_report = self.content_label == "Plugin"
+        # Bundle reports group Tier 1 checks by recorded scope. Check IDs,
+        # catalog setup records, and member paths are never bundle counts.
+        skills_by_name = (
+            self._reorganize_bundle_checks(tier1_results) if bundle_report else self._reorganize_by_skill(results)
+        )
+        bundle_name = None
+        if bundle_report:
+            static = plugin_evidence["metadata"]["static"]
+            bundle_name = (static["name"] if static else None) or self.target_label
 
         # Count total skills
         total_skills = len(skills_by_name)
@@ -3227,7 +3584,7 @@ class HTMLReporter(ReporterBase):
         top_issues = self._compute_top_issues(skills_by_name)
 
         # Extract contributor summary (author -> skills mapping)
-        contributors = self._extract_contributors(skills_by_name, results)
+        contributors = self._extract_contributors(skills_by_name, results, bundle=bundle_report)
 
         # Compute severity breakdown from actual findings (summary counts may be
         # incomplete when merge_with_prefix is used, so count from findings directly)
@@ -3273,22 +3630,72 @@ class HTMLReporter(ReporterBase):
             or dataset_source == "unavailable"
         ):
             tier3_dataset_sufficiency = None
+        # Runtime-only plugin projections expose passive evidence in the native
+        # tabs without inventing an AGENT_EVAL result or canonical Tier 3 payload.
+        if tier3_data is None and any(plugin_evidence[slot] for slot in ("overview", "agents", "trials", "provenance")):
+            tier3_data = {
+                "skill_name": (plugin_evidence["runtime"] or plugin_evidence["static"] or {}).get(
+                    "name", "Plugin evidence"
+                ),
+                "overall_score": None,
+                "overall_lift": None,
+                "best_agent": None,
+                "verdict": "incomplete",
+                "execution_status": "incomplete",
+                "agents": {},
+                "summary": {},
+            }
+        tier3_telemetry = build_telemetry_view(tier3_data)
+        # Failed-arm trials remain diagnostic evidence, including scored rewards.
+        # Determine comparison eligibility before preview bounds can omit those rows.
+        tier3_diagnostic_comparison_agents = {
+            trial.get("agent") or "(default)"
+            for trial in _dict_list((tier3_data or {}).get("trials"))
+            if trial.get("diagnostic_only") is True
+        }
+        tier3_diagnostic_comparison_agents.update(
+            name
+            for name, agent in ((tier3_data or {}).get("agents") or {}).items()
+            if isinstance(agent, dict)
+            if any(
+                trial.get("diagnostic_only") is True
+                for key in ("trials", "trials_baseline")
+                for trial in _dict_list(agent.get(key))
+            )
+        )
         tier3_preview, tier3_preview_notice = _bounded_tier3_preview(tier3_data)
+        tier3_metric_comparison = _tier3_metric_comparison_view(tier3_preview)
+        insights_view = build_insights_view(tier3_preview or {})
+        insights_case_fix_count = len(insights_view.get("recommendations") or [])
+        # Older retained source checks and healthy runs may only have suggestions.
+        # Give those the same native cards in Overview and Insights.
+        if not insights_view.get("recommendations"):
+            insights_view = {
+                **insights_view,
+                "recommendations": [
+                    {"message": suggestion, "title": "", "category": "Action", "source": "deterministic"}
+                    for suggestion in (tier3_preview or {}).get("suggestions", [])
+                    if isinstance(suggestion, str) and suggestion
+                ],
+            }
+        remaining_insight_steps = _unrepresented_insight_steps(
+            insights_view, failed=(tier3_preview or {}).get("execution_status") == "failed"
+        )
         if isinstance(tier3_preview, dict) and isinstance(tier3_preview.get("evidence_volume"), dict):
             tier3_preview["evidence_volume"]["display"] = format_evidence_volume(tier3_preview["evidence_volume"]) or ""
         tier3_dataset_provenance_line, tier3_dataset_provenance_warning = dataset_provenance_display(
             tier3_data.get("dataset_provenance") if isinstance(tier3_data, dict) else None
         )
-        tier3_canonical_data, tier3_canonical_encoding = _canonical_tier3_embed(tier3_data)
+        tier3_canonical_data, tier3_canonical_encoding = _canonical_tier3_embed(canonical_tier3)
         tier3_truncation = tier3_data.get("report_truncation", {}) if isinstance(tier3_data, dict) else {}
 
         # Keep the Tier 1 dashboard scoped to Tier 1. Tier 2 and Tier 3 have
         # dedicated tabs; including an advisory Tier 3 skip here would make
         # the dashboard report a failure even though it does not gate Tier 1.
         tier1_display_results = tier1_results
-        tier1_skills = self._reorganize_by_skill(tier1_display_results)
+        tier1_skills = skills_by_name if bundle_report else self._reorganize_by_skill(tier1_display_results)
         tier1_top_issues = self._compute_top_issues(tier1_skills)
-        tier1_contributors = self._extract_contributors(tier1_skills, tier1_display_results)
+        tier1_contributors = self._extract_contributors(tier1_skills, tier1_display_results, bundle=bundle_report)
         tier1_display_skipped = sum(1 for result in tier1_display_results if is_cleanly_skipped(result))
         tier1_display_total = context.tiers[1].executed
         tier1_display_passed = context.tiers[1].passed
@@ -3395,11 +3802,11 @@ class HTMLReporter(ReporterBase):
         for r in results:
             qs = r.metadata.get("quality_scores") if r.metadata else None
             if qs and qs.get("dimensions"):
-                sname = qs.get("skill_name", "")
-                if sname:
-                    quality_scores_by_skill[sname] = qs
-            # Also check folder-level aggregation
-            qs_all = r.metadata.get("quality_scores_all") if r.metadata else None
+                scope = r.metadata.get("plugin_member") if bundle_report else qs.get("skill_name")
+                if isinstance(scope, str) and scope:
+                    quality_scores_by_skill[scope] = qs
+            # Also check folder-level aggregation for skill collections.
+            qs_all = r.metadata.get("quality_scores_all") if r.metadata and not bundle_report else None
             if qs_all:
                 for q in qs_all:
                     sname = q.get("skill_name", "")
@@ -3420,13 +3827,14 @@ class HTMLReporter(ReporterBase):
             # If no exact matches found, the report is for a single skill whose
             # name doesn't appear as a key. Attach to the first entry only to
             # avoid duplicating the quality panel across every check entry.
-            if not matched and quality_scores_by_skill and skills:
+            if not bundle_report and not matched and quality_scores_by_skill and skills:
                 single_qs = next(iter(quality_scores_by_skill.values()))
                 first_key = next(iter(skills))
                 skills[first_key]["quality"] = single_qs
 
         _attach_quality_scores(skills_by_name)
-        _attach_quality_scores(tier1_skills)
+        if tier1_skills is not skills_by_name:
+            _attach_quality_scores(tier1_skills)
 
         # The quality gate's minimum, shown next to every score it applies to.
         quality_min_score = next(
@@ -3473,6 +3881,7 @@ class HTMLReporter(ReporterBase):
             "",
         )
 
+        compatibility = harness_compatibility(results)
         report_data = {
             "title": self.title,
             "timestamp": timestamp,
@@ -3494,23 +3903,29 @@ class HTMLReporter(ReporterBase):
                 "distinct_finding_occurrences": finding_summary["distinct_occurrences"],
                 "duplicates_removed": finding_summary["duplicates_removed"],
                 "pass_percentage": pass_percentage,
-                "total_skills": total_skills,
-                "passed_skills": passed_skills,
-                "failed_skills": failed_skills,
+                **(
+                    {}
+                    if bundle_report
+                    else {"total_skills": total_skills, "passed_skills": passed_skills, "failed_skills": failed_skills}
+                ),
                 "publication_status": publication.status,
             },
             "results": self._results_to_dict(results),
             "finding_counts": finding_counts(finding_summary),
             "finding_groups": finding_summary["groups"],
             "message_counts": message_summary,
-            "skills": skills_by_name,
+            "skills": (
+                {name: group for name, group in skills_by_name.items() if name != _BUNDLE_ROOT_SCOPE}
+                if bundle_report
+                else skills_by_name
+            ),
             "top_issues": top_issues,
             "contributors": contributors,
             "quality_scores": quality_scores_by_skill,
             # Tier 3 is embedded once in ``#tier3-full``. The export helper
             # resolves this reference at download time, avoiding a second full
             # copy inside ``#report-data``.
-            "tier3": {"$ref": "#tier3-full"} if tier3_data else None,
+            "tier3": {"$ref": "#tier3-full"} if canonical_tier3 else None,
             "gating": gating,
             "publication": {
                 "status": publication.status,
@@ -3525,16 +3940,19 @@ class HTMLReporter(ReporterBase):
             "skillspector_versions": tier1_skillspector_versions,
             "skillspector_provenance": tier1_skillspector_provenance,
         }
+        if bundle_report and _BUNDLE_ROOT_SCOPE in skills_by_name:
+            report_data["bundle_checks"] = skills_by_name[_BUNDLE_ROOT_SCOPE]
+        if compatibility:
+            report_data["harness_compatibility"] = compatibility
+        if plugin_evidence["static"] is not None:
+            report_data["plugin_static"] = plugin_evidence["static"]
+        if plugin_evidence["runtime"] is not None:
+            report_data["plugin_runtime"] = plugin_evidence["runtime"]
         # CI-native pages link Download JSON to the retained canonical file, so
         # nothing on them reads an embedded copy. Only standalone reports embed it.
         report_json = None
         if not self.ci_context.get("canonical_json_url"):
-            report_json = (
-                json.dumps(report_data, indent=2, allow_nan=False)
-                .replace("<", "\\u003c")
-                .replace(">", "\\u003e")
-                .replace("&", "\\u0026")
-            )
+            report_json = _script_safe_json(report_data, ensure_ascii=True)
 
         # Dynamically add Tier 3 tab when agent eval data is present
         active_tabs = list(self.tabs)
@@ -3554,9 +3972,28 @@ class HTMLReporter(ReporterBase):
         if agent_eval_only and tier3_data:
             active_tabs = [t for t in active_tabs if t["id"] != "tier1"]
 
+        for tier_number in (1, 2):
+            tier_id = f"tier{tier_number}"
+            if plugin_evidence[tier_id] and not any(tab["id"] == tier_id for tab in active_tabs):
+                active_tabs.append(
+                    {"id": tier_id, "label": f"Tier {tier_number}", "empty": True, "number": tier_number}
+                )
+        active_tabs.sort(key=lambda tab: tab["id"])
         template = self._env.get_template("report.html.j2")
         cl = self.content_label
+        plugin_report_notices = tuple(
+            dict.fromkeys(
+                notice
+                for result in results
+                for key in ("plugin_runtime_report_error", "plugin_static_report_error")
+                if isinstance(notice := result.metadata.get(key), str) and notice
+            )
+        )
+        tier3_status_reason = publication.tier3.reason
+        if publication.tier3.status == "inconclusive" and tier3_status_reason:
+            tier3_status_reason = reword(tier3_status_reason)
         return template.render(
+            harness_compatibility=compatibility,
             report_scope=self.report_scope,
             presentation=context,
             completed_agent=completed_agent,
@@ -3573,12 +4010,16 @@ class HTMLReporter(ReporterBase):
             target_path=self.target_path,
             target_display=target_display,
             friendly_label=friendly_label,
+            bundle_name=bundle_name,
+            bundle_report=bundle_report,
             profile=self.profile or self._infer_profile_from_results(results),
             all_passed=all_passed,
             has_incomplete=has_incomplete,
             overall_status=overall_status,
             publication_status=publication.status,
-            publication_reasons=publication.reasons,
+            publication_reasons=tuple(
+                tier3_status_reason if reason == publication.tier3.reason else reason for reason in publication.reasons
+            ),
             tier3_effective_status=(
                 tier3_data.get("verdict")
                 if self.report_scope == "tier3" and isinstance(tier3_data, dict) and tier3_data.get("verdict")
@@ -3619,7 +4060,18 @@ class HTMLReporter(ReporterBase):
             content_label_plural=cl + "s",
             quality_scores=quality_scores_by_skill,
             tier3=tier3_preview,
+            tier3_diagnostic_comparison_agents=tier3_diagnostic_comparison_agents,
+            tier3_chart_data=_tier3_chart_projection(tier3_preview),
+            insights_view=insights_view,
+            dataset_diagnostics_view=build_dataset_diagnostics_view((tier3_preview or {}).get("case_diagnostics")),
+            native_evidence=build_native_evidence(tier3_data),
+            remaining_insight_steps=remaining_insight_steps,
+            insights_case_fix_count=insights_case_fix_count,
+            plugin_evidence=plugin_evidence,
+            plugin_report_notices=plugin_report_notices,
             tier3_display_dimensions=_tier3_html_dimensions(tier3_data),
+            tier3_metric_comparison_rows=tier3_metric_comparison["rows"],
+            tier3_metric_comparison_omitted=tier3_metric_comparison["omitted"],
             tier3_dataset_provenance_line=tier3_dataset_provenance_line,
             tier3_dataset_provenance_warning=tier3_dataset_provenance_warning,
             chart_assets=_load_chart_assets,
@@ -3628,6 +4080,7 @@ class HTMLReporter(ReporterBase):
             tier3_truncation=tier3_truncation,
             tier3_dataset_sufficiency=tier3_dataset_sufficiency,
             tier3_preview_notice=tier3_preview_notice,
+            tier3_telemetry=tier3_telemetry,
             declarative_coverage_groups=declarative_coverage_groups(
                 tier3_data.get("agents") if isinstance(tier3_data, dict) else {}
             ),
@@ -3640,6 +4093,7 @@ class HTMLReporter(ReporterBase):
             tier3_token_usage=token_usage_table(
                 tier3_data.get("token_usage") if isinstance(tier3_data, dict) else None
             ),
+            tier3_statistics=statistics_section(tier3_data.get("agents") if isinstance(tier3_data, dict) else None),
             # From the full display payload: the bounded preview can cap rows
             # unevenly per condition and blank identity fields of late rows.
             steps_by_case_chart=steps_by_case_chart(
@@ -3657,8 +4111,8 @@ class HTMLReporter(ReporterBase):
             tier1_contributors=tier1_contributors,
             tier1_display_summary=tier1_display_summary,
             tier2_results=tier2_results,
-            tier2_scopes=tier2_scope_views(tier2_results),
-            harbor_jobs=harbor_job_links(tier3_data or {}),
+            tier2_scopes=tier2_scope_views(tier2_results, bundle=bundle_report),
+            harbor_jobs=harbor_job_display_links(tier3_data or {}),
             dataset_provenance=agent_eval_publication_dataset_provenance(tier3_data),
             evaluated_source=recorded_evaluated_source(result.metadata for result in results),
             tier3_lift_pass_threshold=TIER3_LIFT_PASS_THRESHOLD,
@@ -3671,7 +4125,7 @@ class HTMLReporter(ReporterBase):
             advisory_fail_word=ADVISORY_FAIL_WORD,
             nonblocking_tiers=nonblocking_tiers,
             publication_words=PUBLICATION_WORDS,
-            tier3_status_reason=publication.tier3.reason,
+            tier3_status_reason=tier3_status_reason,
             tier1_failed_checks=tier1_failed_checks,
             tier1_incomplete_scans=list(dict.fromkeys(tool for r in tier1_results for tool in r.incomplete_scans)),
             tier1_scanners_missing=tier1_scanners_missing,

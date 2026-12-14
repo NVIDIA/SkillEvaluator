@@ -181,6 +181,9 @@ _UNSUPPORTED_RUN_OPTIONS = (
     ("max_cost_usd", "--max-cost-usd"),
     ("price_file", "--price-file"),
 )
+# Case selection by id or from a prior run is Harbor-only. ``harbor.cases`` is the config form of
+# ``--case``; a CLI selector overrides it, so only the flag is reported when both are given.
+_CASE_SELECTION_FLAGS = (("case_ids", "--case"), ("rerun_failed", "--rerun-failed"))
 _UNSUPPORTED_BUDGET_CONFIG = ("max_agent_tokens", "max_judge_calls", "max_attempts_total", "max_cost_usd", "price_file")
 # Off is Gym's own behavior, so only an enabled option is rejected.
 _UNSUPPORTED_ENABLED_OPTIONS = (("tolerate_baseline_timeouts", "--tolerate-baseline-timeouts"),)
@@ -236,7 +239,7 @@ def nemo_gym_capability_errors(
 
 
 def nemo_gym_harbor_only_option_errors(options: Mapping[str, object], *, from_config: bool = False) -> list[str]:
-    """Reject baseline reuse, version comparison, budgets and baseline-timeout tolerance until Gym can honor them."""
+    """Reject baseline reuse, comparison, budgets, case selection and timeout tolerance until Gym can honor them."""
     errors: list[str] = []
     for name, flag in _UNSUPPORTED_RUN_OPTIONS:
         # Zero is an explicit limit, not an unset option.
@@ -247,6 +250,15 @@ def nemo_gym_harbor_only_option_errors(options: Mapping[str, object], *, from_co
         if options.get(name):
             label = f"harbor.{name}" if from_config else flag
             errors.append(f"{label} is not supported with --backend nemo-gym yet")
+    if from_config:
+        if options.get("cases") is not None:
+            errors.append("harbor.cases is not supported with --backend nemo-gym yet")
+    else:
+        errors.extend(
+            f"{flag} is not supported with --backend nemo-gym yet"
+            for name, flag in _CASE_SELECTION_FLAGS
+            if options.get(name)
+        )
     return errors
 
 
@@ -314,22 +326,24 @@ def uses_native_harbor_tasks(skill_path: Path, task_source: object) -> bool:
     return not has_evals_file and (skill_path / "evals" / "harbor").is_dir()
 
 
-def mcp_servers_declared(skill_path: Path) -> bool:
-    """Return True when ``evals/environment/mcp_servers.toml`` declares any MCP server."""
-    from skillevaluator.tier3.harbor.adapter import _load_mcp_servers
-
-    if not (skill_path / "evals" / "environment" / "mcp_servers.toml").is_file():
-        return False
-    try:
-        return bool(_load_mcp_servers(skill_path))
-    except Exception:
-        return True
-
-
 MCP_SERVERS_ERROR = "evals/environment/mcp_servers.toml is not supported with --backend nemo-gym yet"
 NATIVE_MCP_SERVERS_ERROR = (
     "[[environment.mcp_servers]] in a native task.toml is not supported with --backend nemo-gym yet"
 )
+
+
+def mcp_servers_error(skill_path: Path) -> str | None:
+    """Return why ``evals/environment/mcp_servers.toml`` blocks a Gym run, or None when it does not."""
+    from skillevaluator.tier3.harbor.adapter import _load_mcp_servers
+
+    if not (skill_path / "evals" / "environment" / "mcp_servers.toml").is_file():
+        return None
+    try:
+        declared = bool(_load_mcp_servers(skill_path))
+    except Exception as exc:
+        # The message can quote raw field values, including credentials: name only the error type.
+        return f"evals/environment/mcp_servers.toml is invalid ({type(exc).__name__})"
+    return MCP_SERVERS_ERROR if declared else None
 
 
 def native_mcp_servers_declared(skill_path: Path) -> bool:
@@ -372,13 +386,24 @@ def nemo_gym_config_errors(
         for name in (*_UNSUPPORTED_BUDGET_CONFIG, *(name for name, _flag in _UNSUPPORTED_ENABLED_OPTIONS))
         if (run_options or {}).get(name) is None
     }
+    # Any CLI case selector, --max-cases included, overrides harbor.cases.
+    if not any((run_options or {}).get(name) for name, _flag in _CASE_SELECTION_FLAGS) and (
+        (run_options or {}).get("max_cases") is None
+    ):
+        unsupported_config["cases"] = harbor.get("cases")
     errors = nemo_gym_harbor_only_option_errors(unsupported_config, from_config=True)
     if stop_on_pass is None and harbor.get("stop_on_pass"):
         errors.append("harbor.stop_on_pass is not supported with --backend nemo-gym yet")
     if agent_runtime_preflight is None and harbor.get("agent_runtime_preflight"):
         errors.append("harbor.agent_runtime_preflight applies to the Harbor backend only")
-    if mcp_servers_declared(skill_path):
-        errors.append(MCP_SERVERS_ERROR)
+    # No Gym run reads these settings; zero retries is Gym's own behavior.
+    if harbor.get("trial_retries"):
+        errors.append("harbor.trial_retries is not supported with --backend nemo-gym yet")
+    errors.extend(
+        f"plugin.{name} is not supported with --backend nemo-gym" for name in sorted(config.get("plugin") or {})
+    )
+    if mcp_error := mcp_servers_error(skill_path):
+        errors.append(mcp_error)
     if uses_native_harbor_tasks(skill_path, harbor.get("task_source", "auto")) and native_mcp_servers_declared(
         skill_path
     ):

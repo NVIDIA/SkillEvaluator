@@ -1,0 +1,609 @@
+---
+title: "Tier 1: Harness Check"
+sidebar-title: "Tier 1: Harness Check"
+description: "See whether Claude Code, Codex and five other agent harnesses load your skill, cut it short, or drop it. No LLM, no agent run, no API key."
+---
+
+No LLM. No agent run. No API key. In about a second, the harness check predicts
+whether each agent harness **loads** your skill, **degrades** it, or **drops** it,
+and what to change.
+
+The [PyPI 1.4.0 installation](/skills/skillevaluator/installation#install)
+includes all seven profiles. For plugins, see how
+[JSON output changes on GitHub main](#migrate-plugin-json).
+
+```bash
+skillevaluator harness-check ./my-skill
+```
+
+Results use versioned harness profiles. Add `-v` to see their verified versions
+and dates, or `--harness-version HARNESS=VERSION` to flag a different release.
+See the [CLI reference](/skills/skillevaluator/cli-reference#harness-check) for all options.
+
+A skill can follow the [Agent Skills specification](https://agentskills.io/) and
+still never reach the model. Every harness has its own loader, with its own YAML
+parser, folders and size limits. The same `SKILL.md` can work in Claude Code and
+be dropped by Codex without an error. The harness check finds those differences
+before your users do.
+
+<CardGroup cols={3}>
+  <Card title="Static" icon="bolt">
+    It reads the files on disk. No model, no agent, no sandbox, no key.
+  </Card>
+  <Card title="Versioned profiles" icon="layer-group">
+    Check Claude Code, Codex, Copilot CLI, Hermes, OpenClaw, OpenCode and pi in one run.
+  </Card>
+  <Card title="Fixes included" icon="wrench">
+    Every finding names the rule, what the harness does, and the change that fixes it.
+  </Card>
+</CardGroup>
+
+## What you get
+
+This example skill has two small problems. The front matter has `license` twice,
+and the body uses `$ARGUMENTS`.
+
+```text title="skillevaluator harness-check ./my-skill"
+╭─ Harness compatibility · my-skill ───────────────────────────────────────────────╮
+│  ✓ claude-code   ✗ codex   ✗ copilot-cli   ! hermes   ✗ openclaw   ✗ opencode    │
+│  ✗ pi                                                                            │
+│                                                                                  │
+│  ✓ claude-code  loads                                                    1 note  │
+│  ✗ codex        NOT LOADED  Skill dropped: invalid YAML (tabs           +1 more  │
+│                 or duplicate keys).                                              │
+│  ✗ copilot-cli  NOT LOADED  Skill dropped: Copilot's YAML       +1 more, 1 note  │
+│                 parsing is strict.                                               │
+│  ! hermes       degraded  $ARGUMENTS is not substituted: the            2 notes  │
+│                 model sees the literal text.                                     │
+│  ✗ openclaw     rejected  Skill dropped: invalid YAML (tabs or          +1 more  │
+│                 duplicate keys).                                                 │
+│  ✗ opencode     rejected  Skill dropped: duplicate frontmatter  +1 more, 1 note  │
+│                 keys.                                                            │
+│  ✗ pi           dropped  Skill dropped: duplicate frontmatter           +1 more  │
+│                 keys make the YAML unparseable.                                  │
+│                                                                                  │
+│  Doesn't change pass/fail.  Details and fixes: -v                                │
+╰──────────────────────────────────────────────────────────── ✗ 5 of 7 not loaded ─╯
+Tier 1 schema also fails for my-skill: [SCHEMA-HIGH] Duplicate frontmatter key 'license': YAML parsers disagree on it (Codex, OpenCode, Copilot CLI, OpenClaw and pi drop the skill; others keep the last value). Run `skillevaluator validate --tiers 1` for details.
+```
+
+Read it from the top:
+
+- **The first row** has one mark per harness, so you see the result at a glance.
+- **Each line below** is one harness: its verdict and its most serious finding.
+  `+1 more` means it has more findings. `1 note` counts notes that don't change the verdict.
+  A harness with nothing to report gets no line.
+- **The bottom corner** is the tally, here 5 of 7 not loaded.
+- **The line under the panel** appears when the same problem also fails a Tier 1
+  schema check, and points you to `validate --tiers 1`. It is about a skill: on a
+  plugin folder you get it for the plugin's skills, not for the plugin panel.
+
+Each harness gets one of three verdicts:
+
+| Mark | Verdict | What it means |
+| --- | --- | --- |
+| `✓` | `loads` | No loading or degradation rule matched. Read any notes: another installed copy may take precedence. |
+| `!` | `degraded` | A profiled limitation affects loading or delivery, or coverage is incomplete. Read the finding and coverage field. |
+| `✗` | `not_loaded` | The harness drops the skill. The model never sees it. |
+
+The compact view labels a finding with its outcome when the rule names one, such
+as `not found`, `rejected`, `listing shortened` or `delivery truncated`.
+
+## See every finding and its fix
+
+Add `-v` for the detailed view. `--harness` narrows it to the harnesses you care about.
+
+```bash
+skillevaluator harness-check ./my-skill --harness codex,hermes -v
+```
+
+```text
+╭─ Harness compatibility · my-skill ───────────────────────────────────────────────╮
+│  ✗ codex   ! hermes                                                              │
+│                                                                                  │
+│  ✗ codex   NOT LOADED    verified 0.166.0, 2026-11-01                            │
+│            ✗ NOT LOADED  Skill dropped: invalid YAML (tabs or duplicate keys).   │
+│                          [CX-STRICT-YAML]                                        │
+│                          → Use spaces, not tabs, and remove duplicate keys.      │
+│                            confidence: high                                      │
+│            ! degraded    $ARGUMENTS is not substituted: the model sees the       │
+│                          literal text.  [CX-ARGUMENTS]                           │
+│                          → Describe the expected input in words instead of       │
+│                          $ARGUMENTS.                                             │
+│                            confidence: medium                                    │
+│  ! hermes  degraded      verified main @ c419cf7c864a (binary reports            │
+│                          2026.9.24), 2026-11-01                                  │
+│            · note        Duplicate keys: last value wins.  [HM-DUP-KEY]          │
+│                          → Remove the duplicate frontmatter key.                 │
+│                            confidence: high                                      │
+│            ! degraded    $ARGUMENTS is not substituted: the model sees the       │
+│                          literal text.  [HM-ARGUMENTS]                           │
+│                          → Describe the expected input in words instead of       │
+│                          $ARGUMENTS.                                             │
+│                            confidence: high                                      │
+│                                                                                  │
+│  Description in the model's skill list (from the profile):                       │
+│  hermes  cut to 60 chars  “Write release notes from merged pull requests. Use    │
+│                           when t…”                                               │
+│                                                                                  │
+│  Doesn't change pass/fail.                                                       │
+╰──────────────────────────────────────────────────────────── ✗ 1 of 2 not loaded ─╯
+```
+
+The detailed view adds:
+
+- **The rule ID** in brackets, such as `CX-STRICT-YAML`, so you can search for it or refer to it.
+- **The fix** after the arrow.
+- **A confidence level** for each rule.
+- **The harness release and date** each profile was verified against.
+- **Your description as the model sees it**, for each harness that shortens it in its skill list.
+
+Remove the duplicate key, replace `$ARGUMENTS` with words, and run it again:
+
+```text title="skillevaluator harness-check ./my-skill"
+╭─ Harness compatibility · my-skill ───────────────────────────────────────────────╮
+│  ✓ claude-code   ✓ codex   ✓ copilot-cli   ✓ hermes   ✓ openclaw   ✓ opencode    │
+│  ✓ pi                                                                            │
+│                                                                                  │
+│  ✓ copilot-cli  loads                                                    1 note  │
+│  ✓ hermes       loads                                                    1 note  │
+│  ✓ opencode     loads                                                    1 note  │
+│                                                                                  │
+│  Doesn't change pass/fail.  Details and fixes: -v                                │
+╰────────────────────────────────────────────────────────────────── ✓ 7 of 7 load ─╯
+```
+
+## Fix what it finds
+
+Every finding comes with its own fix, so recovering is a short loop.
+
+<Steps>
+
+### Run it with `-v`
+
+The detailed view prints the fix for each finding after the arrow. The JSON
+output has the same text in the `fix` field.
+
+### Fix `✗ not loaded` first
+
+Those harnesses never show your skill to the model, so nothing else matters
+until they are fixed. Then work through `! degraded`. Notes are optional.
+
+### Run it again
+
+Repeat until the tally reads `7 of 7 load`. One change often clears several
+harnesses at once, because the same problem trips more than one loader.
+
+</Steps>
+
+These are the findings you are most likely to meet:
+
+| You see | Why | Fix |
+| --- | --- | --- |
+| Skill dropped: invalid YAML | Codex, Copilot CLI, OpenClaw and OpenCode parse front matter strictly. | Indent with spaces, not tabs, and use each front matter key once. |
+| No usable description | Codex, OpenClaw, OpenCode and pi drop a skill without one. The others list it badly. | Add a non-empty `description` as plain text. |
+| Non-canonical name | `skill.md` or `Skill.md` is not `SKILL.md`. Codex and Hermes never load it; pi loads it only loose at the `.pi` skills roots or nested under `.agents/skills`. An exact `SKILL.md` sibling short-circuits the folder (pi never discovers the other casing), and a name without the `.md` extension (`SKILL.MD`) never loads. | Rename the file to `SKILL.md`, with that exact casing. pi neither lists a manifest it cannot discover nor offers the Codex policy advice for it. For a loose pi root manifest, move it into its own named child folder instead: pi stops at a root `SKILL.md` and sibling skills disappear. |
+| Not found | The skill sits in a folder this harness does not read. | Install it in the folder the finding names, such as `.claude/skills` for Claude Code or `.agents/skills` for Codex. |
+| Symlinked `SKILL.md` skipped | Codex, Hermes and OpenClaw skip a symlinked manifest. | Copy `SKILL.md` into the folder. If you symlink a folder, OpenClaw requires its target to stay within the skills root. |
+| Description cut in the skill list | Codex cuts at 1,024 characters, Claude Code at 1,536, and Copilot CLI drops the skill past 1,024 UTF-16 units. | Put the trigger first and keep the description under 1,024 characters. |
+| Skill list over budget | The skills in this folder have more description text than the harness lists. | Shorten descriptions, or install fewer skills in that folder. |
+| Delivery truncated | `SKILL.md` is larger than the harness reads in one go. | Move detail into `references/` files. The tightest limit is OpenClaw, at about 15,000 characters. |
+| `$ARGUMENTS` is not substituted | Claude Code substitutes `$ARGUMENTS` and `${CLAUDE_SKILL_DIR}`. OpenCode also substitutes `$ARGUMENTS` through `/command`; its skill tool leaves it literal. | Describe the expected input in words, and use paths relative to `SKILL.md`. |
+| `disable-model-invocation` is ignored | Codex, Hermes and OpenCode don't honour it. | For Codex, add `agents/openai.yaml` with `policy: {allow_implicit_invocation: false}`. |
+
+<Tip>
+  Only ship to some harnesses? Narrow the check with `--harness codex,claude-code`,
+  so findings for the others stay out of your way.
+</Tip>
+
+## Two ways to run it
+
+<Tabs>
+  <Tab title="On its own">
+    Use `harness-check` with a skill folder, a folder of skills, or a
+    [supported plugin folder](#plugin-compatibility). Pass the plugin root to
+    check the whole package. A completed check exits `0` regardless of findings.
+
+    ```bash
+    skillevaluator harness-check ./my-skill
+    ```
+
+    ```bash title="Only the harnesses you ship to"
+    skillevaluator harness-check ./my-skill --harness codex,claude-code
+    ```
+
+    ```bash title="Every skill in a folder"
+    skillevaluator harness-check ./skills
+    ```
+
+    To see how Claude Code loads a plugin, point the check at the bundle
+    directory.
+
+    ```bash title="Check native loading for a plugin"
+    skillevaluator harness-check ./candidate-plugin --harness claude-code
+    ```
+
+    Read the plugin panel for loader behavior and component findings.
+    [Validate the same bundle and save its inventory](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle)
+
+    ```bash title="Save the result as JSON"
+    skillevaluator harness-check ./my-skill --json harness.json
+    ```
+  </Tab>
+  <Tab title="Inside validate">
+    On skill targets, `validate` runs the packaged harness profiles as part
+    of Tier 1. GitHub main also runs this check on plugin targets. Use
+    `--harness` to select the agents you support. See
+    [Plugin compatibility](#plugin-compatibility) for supported formats.
+
+    ```bash
+    skillevaluator validate ./my-skill --tiers 1
+    ```
+
+    To run only the harness check, and still get the report files:
+
+    ```bash
+    skillevaluator validate ./my-skill --tiers 1 --checks harness
+    ```
+
+    ```text
+    ╭─ Tier 1 · Static & Security ─────────────────────────────────────────────────────╮
+    │    checks      ! harness                                                         │
+    │    summary     1/1 checks passed (1 sub-check)                                   │
+    │    harness     5 not loaded · 1 degraded  (see below)                            │
+    ╰────────────────────────────────────────────────────────────────── ✓ pass · 0.0s ─╯
+    ╭─ Harness compatibility ──────────────────────────────────────────────────────────╮
+    │  ✓ claude-code   ✗ codex   ✗ copilot-cli   ! hermes   ✗ openclaw   ✗ opencode    │
+    │  ✗ pi                                                                            │
+    │                                                                                  │
+    │  ✓ claude-code  loads                                                    1 note  │
+    │  ✗ codex        NOT LOADED  Skill dropped: invalid YAML (tabs           +1 more  │
+    │                 or duplicate keys).                                              │
+    │  ✗ copilot-cli  NOT LOADED  Skill dropped: Copilot's YAML       +1 more, 1 note  │
+    │                 parsing is strict.                                               │
+    │  ! hermes       degraded  $ARGUMENTS is not substituted: the            2 notes  │
+    │                 model sees the literal text.                                     │
+    │  ✗ openclaw     rejected  Skill dropped: invalid YAML (tabs or          +1 more  │
+    │                 duplicate keys).                                                 │
+    │  ✗ opencode     rejected  Skill dropped: duplicate frontmatter  +1 more, 1 note  │
+    │                 keys.                                                            │
+    │  ✗ pi           dropped  Skill dropped: duplicate frontmatter           +1 more  │
+    │                 keys make the YAML unparseable.                                  │
+    │                                                                                  │
+    │  Doesn't change pass/fail.  Details and fixes: -v                                │
+    ╰──────────────────────────────────────────────────────────── ✗ 5 of 7 not loaded ─╯
+    ╭──────────────────────────────────────────────────────────────────────────────────╮
+    │   ✓ PASS   Passed required checks  ·  exit 0                                     │
+    │  Tier 1: 1 of 1 checks passed; 0 failed, 0 incomplete, 0 skipped, 0 N/A          │
+    │  Tier 2: Not run (not requested)                                                 │
+    │  Tier 3: Not run (not requested)                                                 │
+    │  Publication eligibility: Incomplete                                             │
+    │                                                                                  │
+    │  ! harness: skill won't load in codex, copilot-cli, openclaw, opencode, pi ·     │
+    │  skill loads degraded in hermes                                                  │
+    ╰──────────────────────────────────────────────────────────────────────────────────╯
+    ```
+
+    The run still passes. The harness check shows up in four places: `! harness`
+    in the checks line, a `harness` line in the Tier 1 summary, the same panel
+    as above, and a note in the result box. `--harness` and `-v` work here too.
+  </Tab>
+</Tabs>
+
+| | `harness-check` | `validate` |
+| --- | --- | --- |
+| Runs | Only the harness check | Selected checks in the requested tiers (default: 1, 2, 3). Dependency auditing is opt-in; use `--tiers 1` to limit the tiers |
+| Exit code | `0` when it produces skill or plugin results. `1` when it finds no targets. Usage errors exit `2` | Set by the selected checks and active policy. Harness findings are advisory by default; a policy override can make them blocking |
+| Files | `--json FILE` | HTML and JSON reports by default. Choose formats with `-r`, for example `-r json,html,sarif` to include SARIF |
+| Model setup flags | Yes, see [Match your setup](#match-your-setup) | No |
+
+## Plugin compatibility
+
+Pass the bundle root to `harness-check`. The plugin panel appears when the
+bundle contains a file at any of these relative paths.
+
+- `.claude-plugin/plugin.json`
+- `.codex-plugin/plugin.json`
+- `.cursor-plugin/plugin.json`
+- `.github/plugin/plugin.json`
+- `.plugin/plugin.json`
+- `plugin.json`
+- `plugin.yaml`
+- `plugin.yml`
+- `openclaw.plugin.json`
+
+The Hermes row checks `plugin.yaml` first, then
+`plugin.yml`. It considers a portable Agent Plugins `plugin.json` only when
+both native filenames are absent. It rejects invalid native YAML and reports
+compatibility as unchecked when it cannot safely read the selected manifest
+or verify how Hermes interprets its YAML. For values such as `[]`, `false`,
+`0`, or `""`, Hermes runtime discovery uses empty defaults. The
+`hermes plugins install` command rejects those document types, so the row
+shows `degraded` with the outcome `installation rejected`.
+
+A root `openclaw.plugin.json` is enough to show the plugin panel, even when
+the folder has no skills. When OpenClaw selects native discovery and finds
+the manifest, its row shows `degraded` with the outcome
+`native compatibility unchecked`.
+
+You can also pass a conventional manifest file or folder. On GitHub main,
+passing `.claude-plugin/plugin.json` checks the outer plugin even
+when `.claude-plugin/` contains its own manifest, such as `plugin.yaml`.
+Passing `.claude-plugin/` in that case checks the nested plugin. A folder
+without an independent manifest selects the outer plugin only when it contains
+the expected manifest file, such as `.claude-plugin/plugin.json`. A folder
+containing only `marketplace.json` remains the scan target, even if its parent
+has a Codex manifest.
+
+On GitHub main, bundle-reference manifests (`agent_plugin.yaml` or
+`agent_plugin.yml`) receive an unassessed package result. HarnessCheck on
+PyPI 1.4.0 skips these manifests. HarnessCheck does not resolve remote
+dependencies, and native loading claims apply to the pinned profiles.
+When the command finds neither a recognized plugin nor skills, it exits `1`.
+
+Check the package and its bundled skills before testing them in an agent:
+
+```bash
+skillevaluator harness-check ./my-plugin --harness claude-code,codex --json harness.json
+```
+
+On PyPI 1.4.0, run the standalone command above for plugin compatibility.
+On GitHub main, `validate` can run HarnessCheck alongside the mandatory
+schema check for supported public bundles and save the standard reports.
+
+```bash
+skillevaluator validate ./my-plugin --tiers 1 --checks harness \
+  --harness claude-code,codex -r json,html,sarif -o reports/plugin
+```
+
+On GitHub main, use `--tiers 1` when checking a collection containing plugins
+or a native package format outside the public bundle workflow. Static validation keeps
+the package context when you select additional checks. Native packages cannot
+use the per-skill Tier 2/Tier 3 workflow; collections containing plugins are
+also refused when HarnessCheck is enabled. Splitting those packages into loose
+skills would discard parent plugin prerequisites. Validate supported public
+plugin packages individually for live bundle evaluation. To deliberately check
+only a root skill, pass its `SKILL.md` or select `--type skill`.
+
+Static collections containing plugins or installed harness skills produce one
+combined report per requested format when HarnessCheck is enabled. This also
+applies to `--type skill` collections without a root `SKILL.md`. The report
+keeps package prerequisites and nested skill findings together. It replaces
+the per-skill reports and catalog summary for those requests. Ordinary skill
+catalogs keep their existing per-skill reports; skipping HarnessCheck preserves
+that catalog workflow for collections.
+
+Aggregate quality results store individual skill breakdowns in JSON
+`quality_all` and their summary in `quality`. Retained HTML preserves both
+levels of detail. Repeated skill names are qualified with paths relative to
+the collection across schema, version, lint and quality results, so each member
+keeps one identity in combined and retained reports.
+
+Plugin discovery reads the manifest's component declarations as well as the
+format's default locations. Custom paths and inline components are included;
+missing or unsafe declared paths produce findings. A commands-only or MCP-only
+plugin can be checked without a `SKILL.md`.
+
+On GitHub main, child-skill rows include the parent package's loading status.
+A child's content can satisfy the skill rules while its parent package cannot
+load in that harness. The result also identifies unassessed formats and
+incomplete discovery. A favorable static result is not evidence
+that a hook executed, an MCP connection succeeded, or an agent completed a task.
+
+Select the harnesses you intend to support. A native plugin does not have to
+work in every other plugin ecosystem. The existing profile versions still bound
+the compatibility claims; this check does not install or execute the plugin.
+
+## What it checks
+
+The rules cover everything between your folder and the model's context.
+
+| Area | What it looks for |
+| --- | --- |
+| Front matter | Duplicate keys, tab indentation, a UTF-8 BOM, a missing front matter block, and long custom fields that never reach the model. |
+| Description | Missing or empty descriptions and harness limits: Hermes shortens its skill-list description to 60 characters; Copilot CLI rejects descriptions over 1,024 UTF-16 units. |
+| Location | `SKILL.md` casing, nested or symlinked manifests, how deep a harness scans, and whether the skill sits in a folder the harness reads. |
+| Catalog | Your skill counted with the skills installed next to it: skill-list budgets, duplicate names, and near-identical descriptions. |
+| Delivery | Size limits when the model opens the skill, such as OpenCode's 51,200 bytes or 2,000 lines and Hermes's 100,000 characters. |
+| Placeholders | Whether `$ARGUMENTS` and `${CLAUDE_SKILL_DIR}` reach the model literally; substitution depends on the harness and invocation path. |
+| Invocation | `disable-model-invocation`, `allowed-tools` and Claude Code-only fields that other harnesses ignore. |
+| Gates | Hermes `platforms` and OpenClaw `metadata.openclaw.requires`, which hide the skill on hosts that don't match. |
+| Plugins | Which plugin formats each harness accepts, how plugin skills are named, and plugin components (commands, agents, hooks, MCP and LSP servers) that did not reach the model or run when tested. A component kind that was not tested on a harness gets a note instead. |
+
+The full rule list, harness by harness, is in
+[Tier 1: Validation](/skills/skillevaluator/tier1-reference#the-checks) under **harness**.
+
+## Supported harnesses
+
+| Harness | Name for `--harness` |
+| --- | --- |
+| Claude Code | `claude-code` |
+| OpenAI Codex CLI | `codex` |
+| GitHub Copilot CLI | `copilot-cli` |
+| Hermes Agent | `hermes` |
+| OpenClaw | `openclaw` |
+| OpenCode | `opencode` |
+| pi Coding Agent | `pi` |
+
+The pi profile checks version 1.6.0. Its project skill roots are
+`.pi/skills` and `.agents/skills`, and project skills require trust. In print
+and JSON modes, pi loads project skills with `--approve`, a saved trust
+approval, or `defaultProjectTrust: always`. A folder with an exact
+`SKILL.md` stops pi's default walk into that folder's children. For portable
+discovery, place each skill in its own child folder with an exact `SKILL.md`
+filename. pi's packages use the `pi` key in `package.json`.
+
+## Where the rules come from
+
+Each harness has a profile that ships with SkillEvaluator. The profiles draw
+on harness source inspection and observations from runs that captured requests
+sent to the model.
+
+The `untested` plugin component outcome described below is available in the
+repository checkout. Plugin components are covered less evenly than skills. A harness is marked
+degraded for a component kind, such as commands or hooks, only when a test on that
+harness showed the components did not reach the model or run. If the test covered
+only one bundle format or one kind of command, the finding says which. Where no
+test covers a kind on a harness, the plugin panel adds a note such as
+`not tested on this harness`. Not every bundle format was tested for every kind,
+so a finding can rest on a test with a different bundle format. Where a test and
+the harness documentation disagree, the note says so. A note doesn't change the status.
+
+Harnesses change between releases, so every profile records the release and date
+it was verified against, and `-v` shows them.
+
+- `--harness-version codex=0.170.0` adds a note when you run a release other than the verified one.
+- `--harness-profiles DIR` uses your own profile YAML files, so you can try changed profiles without waiting for a release. In the repository checkout, the check names any unsupported plugin component outcome or missing top-level fact read while evaluating a plugin rule.
+
+## Match your setup
+
+Some limits depend on how you run the harness. `harness-check` takes four flags for that:
+
+| Flag | What you are telling it |
+| --- | --- |
+| `--context-tokens N` | The context window of your model, in tokens. |
+| `--custom-provider` | Your model is served through a custom or OpenAI-compatible provider. |
+| `--explicit-invocation` | Skills are activated by an explicit mention, such as Codex `$skill`. |
+| `--headless` | The harness runs non-interactively, such as `claude -p` in CI. |
+
+Without them, the check assumes an unknown context window, a native provider, a
+model that opens the skill by itself, and an interactive session. See the
+[CLI reference](/skills/skillevaluator/cli-reference#harness-check) for every flag.
+
+## JSON output
+
+The `harness_compatibility` object groups results by target. Each list
+contains one result per applicable harness. Save it with `harness-check --json FILE` or read it from a Tier 1 JSON
+report when the check ran. For plugins on PyPI 1.4.0, use `harness-check`.
+
+```json title="harness.json (one harness shown)"
+{
+  "harness_compatibility": {
+    "/path/to/my-skill": [
+      {
+        "harness": "codex",
+        "display_name": "OpenAI Codex CLI",
+        "status": "not_loaded",
+        "verified_version": "0.166.0",
+        "verified_date": "2026-11-01",
+        "findings": [
+          {
+            "id": "CX-STRICT-YAML",
+            "effect": "not_loaded",
+            "message": "Skill dropped: invalid YAML (tabs or duplicate keys).",
+            "fix": "Use spaces, not tabs, and remove duplicate keys.",
+            "confidence": "high"
+          },
+          {
+            "id": "CX-ARGUMENTS",
+            "effect": "degraded",
+            "message": "$ARGUMENTS is not substituted: the model sees the literal text.",
+            "fix": "Describe the expected input in words instead of $ARGUMENTS.",
+            "confidence": "medium"
+          }
+        ],
+        "catalog": { "size": 1, "desc_chars": 504, "folder": "" }
+      }
+    ]
+  }
+}
+```
+
+`status` is `loads`, `degraded` or `not_loaded`. A finding's `effect` is one of
+those last two, or `advisory` for a note. Each entry also has a `listed` field
+with the description as that harness lists it.
+
+### Migrate plugin JSON
+
+In PyPI 1.4.0, `harness-check` groups all results for a plugin under one key,
+`<root> (plugin)`. On GitHub main, each harness can select a different manifest.
+For example, Claude Code and Codex can report the same package under
+`.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`, respectively.
+
+Read every list in `harness_compatibility`. Select rows with
+`artifact_type: "plugin"` and group them by `plugin_root`. Keep the
+`harness` and `source_path` on each row. The path points to the selected
+manifest or to the plugin root when the harness uses the folder layout.
+This example reads either format for the [plugin check above](#plugin-compatibility).
+Run it from the directory where you ran the check.
+
+```python
+import json
+from pathlib import Path
+
+report = json.loads(Path("harness.json").read_text(encoding="utf-8"))
+root = str(Path("./my-plugin").resolve())
+for key, rows in report["harness_compatibility"].items():
+    for row in rows:
+        if row.get("artifact_type") == "plugin" and row["plugin_root"] == root:
+            print(row["harness"], row["status"], row["source_path"])
+        elif "artifact_type" not in row and key == f"{root} (plugin)":
+            print(row["harness"], row["status"], root)
+```
+
+Skill keys still identify folders. On GitHub main, a bundled skill's
+`source_path` points to its skill file. Match `parent_plugin` to the package's
+`plugin_root` for the same harness. Use `status` for the overall result.
+A skill can have `skill_content_status: "loads"` and `status: "not_loaded"`
+when its parent fails to load. Check `coverage` and `parent_plugin_coverage`
+before treating a result as fully assessed. Tier 1 also preserves these fields
+in the JSON download from the HTML report and in
+`runs[].properties.harness_compatibility` in the SARIF report.
+
+## When it helps
+
+- **Before you publish.** One skill, seven harnesses, about a second. Fix what gets dropped before anyone installs it.
+- **When a skill never triggers.** Check first that the harness loads it and how much of the description reaches the model's skill list.
+- **When you move a skill to another harness.** A skill written for Claude Code often relies on placeholders and fields that other harnesses ignore.
+- **When the skills folder grows.** Harnesses give the skill list a budget. Past it, descriptions get shortened and skills get left out.
+- **In CI.** Include it in `validate` to report loading problems on each change. Findings are advisory by default; an active policy can make them block the run.
+
+## Good to know
+
+<AccordionGroup>
+  <Accordion title="Does it change pass or fail?">
+    No. Its findings are MEDIUM for `not_loaded`, LOW for `degraded` and INFO for
+    a note. All three sit below the default gate, so the check never fails a run
+    unless a [policy](/skills/skillevaluator/tier1-reference#validation-profiles-and-policies)
+    raises those severities. Standalone `harness-check` exits `0` when it
+    produces a result, regardless of the verdict.
+  </Accordion>
+  <Accordion title="Is there a score?">
+    No. You get a verdict per harness and a tally such as 5 of 7 not loaded. For a
+    quality score, run `skillevaluator quality-check`.
+  </Accordion>
+  <Accordion title="Does it replace a live evaluation?">
+    No. It predicts loader behavior from versioned profiles without running the
+    agent. It doesn't establish which skill reaches a live model or whether the
+    skill helps once it is there. That is what
+    [Tier 3: Live Agent Evaluation](/skills/skillevaluator/tier3-live-evaluation) measures, by running the agent.
+  </Accordion>
+  <Accordion title="Why does it mention my other skills?">
+    A harness lists your skill together with the skills installed next to it, and
+    that list has a budget. A skill under a harness root such as `.claude/skills`
+    is counted with everything in that folder. A `catalog` line in the panel names
+    the folder.
+  </Accordion>
+  <Accordion title="When do the install-location rules apply?">
+    Only when the skill sits under a harness root such as `.claude/skills` or
+    `.agents/skills`. A skill in a working folder is not flagged for being in the
+    wrong place.
+  </Accordion>
+</AccordionGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Tier 1: Validation" icon="shield-check" href="/skills/skillevaluator/tier1-validation">
+    The other static checks that run with it, and every harness rule.
+  </Card>
+  <Card title="CLI Reference" icon="terminal" href="/skills/skillevaluator/cli-reference#harness-check">
+    Every `harness-check` flag and its default.
+  </Card>
+  <Card title="Agents & Sandboxes" icon="robot" href="/skills/skillevaluator/agents-and-sandboxes">
+    Run the same agents live once the skill loads.
+  </Card>
+  <Card title="Reports & Results" icon="chart-column" href="/skills/skillevaluator/reports">
+    Where the harness findings appear in the HTML, JSON and SARIF reports.
+  </Card>
+</CardGroup>

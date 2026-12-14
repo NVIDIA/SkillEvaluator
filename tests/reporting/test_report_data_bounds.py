@@ -686,6 +686,21 @@ def test_staged_tasks_and_dataset_records_are_capped_deterministically(
     assert "dataset_record_limit" in caplog.text
 
 
+def test_a_planted_canary_never_reaches_the_staged_dataset(tmp_path: Path) -> None:
+    token = "cnry_" + "ab" * 20
+    tests_dir = tmp_path / "run" / "_harbor-tasks" / "task-a" / "tests"
+    tests_dir.mkdir(parents=True)
+    entry = {"id": "task-a", "question": "Say hello.", "skilleval_canary": {"token": token, "file": ".skilleval/c"}}
+    (tests_dir / "entry.json").write_text(json.dumps(entry), encoding="utf-8")
+
+    staged = report_data.load_staged_harbor_dataset(tmp_path / "run")
+    snapshot = report_data.build_dataset_snapshot(staged, evaluator_version="test")
+    plain = report_data.build_dataset_snapshot([{"id": "task-a", "question": "Say hello."}], evaluator_version="test")
+
+    assert "skilleval_canary" not in staged[0] and token not in json.dumps(snapshot)
+    assert snapshot["dataset_digest"] == plain["dataset_digest"]
+
+
 def test_json_reader_does_not_use_unbounded_path_read_bytes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

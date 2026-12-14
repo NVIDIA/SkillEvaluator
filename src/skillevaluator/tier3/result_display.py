@@ -24,6 +24,7 @@ from skillevaluator.reporting.declarative_coverage import render_declarative_cov
 from skillevaluator.reporting.harbor_viewer import harbor_job_links, normalize_harbor_viewer_for_display
 from skillevaluator.reporting.summary_copy import SKILL_LIFT_DEFINITION
 from skillevaluator.reporting.terminal_styles import AMBER, FAINT, GREEN, RED, TEXT, lift_style
+from skillevaluator.subject_wording import bundle_run_wording, is_bundle_result, reword
 from skillevaluator.tier3.attempt_verdict import required_check_failure_reason
 from skillevaluator.tier3.dataset_provenance import dataset_provenance_display
 from skillevaluator.tier3.evidence_volume import evidence_volume_for_conditions, format_evidence_volume
@@ -84,6 +85,11 @@ def _score_cell(value: object, *, unavailable: str = "NO SCORE") -> tuple[Text, 
 _NOT_APPLICABLE_LABEL = "N/A"
 
 
+def _condition_label_width() -> int:
+    """Width of the with-arm label column: 10 for a skill run, wide enough for the bundle's label otherwise."""
+    return max(10, len(reword("With Skill")))
+
+
 def _not_applicable_cell() -> tuple[Text, Text]:
     return Text(_NOT_APPLICABLE_LABEL, style="dim italic"), Text("")
 
@@ -132,14 +138,92 @@ def _run_verdict_agents(agents: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
     An agent kept by --tolerate-baseline-timeouts is set aside whenever an
     agent with a complete baseline ranks, so it never decides the verdict.
+    An agent that did not run its with-skill arm to completion is never read:
+    the canonical report sets execution-failed agents aside, and the per-agent
+    headline withholds its quality verdict, so the run verdict must not read it.
     """
     raw_agents = [raw for raw in agents.values() if isinstance(raw, Mapping)]
     complete = [raw for raw in raw_agents if not kept_with_failed_baseline(raw)]
-    if len(complete) == len(raw_agents):
-        return raw_agents
-    if any(_ranks_like_the_canonical_report(raw) for raw in complete):
-        return complete
-    return raw_agents
+    readable = raw_agents
+    if len(complete) != len(raw_agents) and any(_ranks_like_the_canonical_report(raw) for raw in complete):
+        readable = complete
+    return [raw for raw in readable if _counts_toward_run_verdict(raw)]
+
+
+def _counts_toward_run_verdict(raw: Mapping[str, Any]) -> bool:
+    """Return whether the run verdict may read this agent's with-skill quality."""
+    return raw.get("execution_status") == "succeeded" and _condition_usable(raw, "with_skill")
+
+
+def _run_verdict_from_agents(agents: Mapping[str, Any]) -> tuple[str, str]:
+    """Return the multi-agent run verdict and, when it is incomplete, why.
+
+    The verdict is read from the agents that ran their with-skill arm and is
+    ``pass``, ``fail`` or ``inconclusive`` as in the canonical report. It is
+    ``incomplete`` when no agent can be read, with a reason naming the arm that
+    failed, and empty for a baseline-only run (``--skip-with-skill``), which
+    gives no skill verdict.
+    """
+    verdict_agents = _run_verdict_agents(agents)
+    if not verdict_agents:
+        arm_failures = _arm_failures(agents)
+        return ("", "") if arm_failures is None else ("incomplete", _incomplete_run_reason(arm_failures))
+    agent_verdicts = []
+    for raw in verdict_agents:
+        explicit = str(raw.get("verdict") or "").casefold()
+        if explicit in {"pass", "fail", "neutral", "inconclusive"}:
+            agent_verdicts.append(explicit)
+            continue
+        raw_pass = raw.get("pass_at_k")
+        raw_with = raw_pass.get("with_skill") if isinstance(raw_pass, Mapping) else None
+        raw_checks = raw_with.get("required_checks") if isinstance(raw_with, Mapping) else None
+        agent_verdicts.append(
+            "inconclusive" if _never_activated(raw) else "fail" if required_check_failure_reason(raw_checks) else "pass"
+        )
+    if "pass" in agent_verdicts:
+        return "pass", ""
+    if all(item == "inconclusive" for item in agent_verdicts):
+        return "inconclusive", ""
+    return "fail", ""
+
+
+def _arm_failures(agents: Mapping[str, Any]) -> set[str] | None:
+    """Name how each agent missed the run verdict, or None for a baseline-only run.
+
+    ``both`` is an agent that completed neither arm, ``with_skill`` one whose
+    with-skill arm did not complete, and ``baseline`` one whose with-skill arm
+    completed but whose baseline did not (and was not tolerated), so the agent
+    still failed.
+    """
+    raw_agents = [raw for raw in agents.values() if isinstance(raw, Mapping)]
+    if all(_condition_status(raw, "with_skill") == "skipped" for raw in raw_agents):
+        return None
+    failures = set()
+    for raw in raw_agents:
+        if _condition_usable(raw, "with_skill"):
+            failures.add("baseline")
+        elif _condition_usable(raw, "without_skill") or _condition_status(raw, "without_skill") == "skipped":
+            failures.add("with_skill")
+        else:
+            failures.add("both")
+    return failures
+
+
+def _incomplete_run_reason(arm_failures: set[str]) -> str:
+    """Say which arm kept every agent out of the run verdict, in the budget reason's plain style."""
+    if arm_failures == {"both"}:
+        return "no agent completed either arm; there is no quality verdict to report"
+    if arm_failures <= {"both", "with_skill"}:
+        return "no agent completed its with-skill arm; there is no quality verdict to report"
+    if arm_failures == {"baseline"}:
+        return (
+            "no agent completed its baseline arm, so the run has no complete agent result; "
+            "per-agent verdicts cover the with-skill arm only"
+        )
+    return (
+        "no agent completed both arms (with-skill arm failed for some, baseline arm for the rest); "
+        "there is no quality verdict to report"
+    )
 
 
 def _ranks_like_the_canonical_report(raw: Mapping[str, Any]) -> bool:
@@ -284,22 +368,48 @@ def _attempt_coverage(data: Mapping[str, Any]) -> str:
     return ""
 
 
-def _recovered_timeout_lines(agents: Mapping[str, Any]) -> list[str]:
-    """One line per agent whose agent timeouts a later scored attempt recovered."""
+def _recovered_attempt_lines(agents: Mapping[str, Any]) -> list[str]:
+    """One line per agent whose failed attempts a later scored attempt recovered.
+
+    An agent timeout is the usual case. An attempt that Harbor typed as a
+    transient provider or network failure says so, so the line neither calls it
+    a timeout nor states its cause as fact.
+    """
+
+    def positive(value: object) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
     lines = []
     for agent, raw in agents.items():
         conditions = raw.get("conditions") if isinstance(raw, Mapping) else None
         if not isinstance(conditions, Mapping):
             continue
         counts: dict[str, int] = {}
-        for variant, label in (("with_skill", "with skill"), ("without_skill", "baseline")):
+        transient = 0
+        for variant, label in (("with_skill", reword("with skill")), ("without_skill", "baseline")):
             condition = conditions.get(variant)
-            count = condition.get("recovered_attempts_total") if isinstance(condition, Mapping) else None
-            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            count = positive(condition.get("recovered_attempts_total")) if isinstance(condition, Mapping) else 0
+            if count:
                 counts[label] = count
+                transient += min(count, positive(condition.get("recovered_transient_total")))
         total = sum(counts.values())
         if total:
             arms = ", ".join(f"{count} {label}" for label, count in counts.items())
+            if transient:
+                kinds = " and ".join(
+                    f"{count} {noun.format('s' if count != 1 else '')}"
+                    for count, noun in (
+                        (total - transient, "agent timeout{}"),
+                        (transient, "attempt{} typed by Harbor as a transient provider or network failure"),
+                    )
+                    if count
+                )
+                lines.append(
+                    f"{agent}: {total} failed attempt{'s' if total != 1 else ''} recovered by a later scored "
+                    f"attempt ({arms}; {kinds}); the failed attempt{'s are' if total != 1 else ' is'} not scored "
+                    f"and stay{'s' if total == 1 else ''} in the run history."
+                )
+                continue
             subject = "the timed-out attempt is" if total == 1 else "timed-out attempts are"
             lines.append(
                 f"{agent}: {total} agent timeout{'s' if total != 1 else ''} recovered by a later scored "
@@ -321,7 +431,7 @@ def _concise_trial_reason(reason: str) -> str:
 
 def _render_incomplete_execution(*, result: Mapping[str, Any], console: Console, safe: Any) -> set[str]:
     """Show execution evidence once, without implying an unscored skill failed."""
-    body = Text("Evaluation did not complete; skill lift was not measured.\n")
+    body = Text(reword("Evaluation did not complete; skill lift was not measured.") + "\n")
     coverage = _attempt_coverage(result)
     if coverage:
         body.append(f"Scored attempts: {coverage}\n", style="bold")
@@ -484,6 +594,8 @@ def _responsive_conditions(table: Table, console: Console) -> Table:
     compact.add_column(str(table.columns[0].header), ratio=1, overflow="fold")
     compact.add_column("Conditions", no_wrap=True, min_width=26)
     columns = [list(column.cells) for column in table.columns]
+    width = _condition_label_width()
+    arms = ((1, reword("With Skill")), (3, reword("No Skill")))
     for index, row in enumerate(table.rows):
         cells = [column[index] for column in columns]
         conditions = Text()
@@ -491,18 +603,18 @@ def _responsive_conditions(table: Table, console: Console) -> Table:
             # Agent header rows carry no scores; keep them as a single heading line.
             compact.add_row(cells[0], conditions, end_section=row.end_section)
             continue
-        for offset, label in ((1, "With Skill"), (3, "No Skill")):
+        for offset, label in arms:
             if offset >= len(cells):
                 continue
             if conditions:
                 conditions.append("\n")
-            conditions.append(f"{label:<10} ", style="dim")
+            conditions.append(f"{label:<{width}} ", style="dim")
             conditions.append(cells[offset])
             if offset + 1 < len(cells):
                 conditions.append(" ")
                 conditions.append(cells[offset + 1])
         if len(cells) > 5:
-            conditions.append("\nLift       ", style="dim")
+            conditions.append(f"\n{'Lift':<{width}} ", style="dim")
             conditions.append(cells[5])
         compact.add_row(cells[0], conditions, end_section=row.end_section)
     compact.caption = table.caption
@@ -521,8 +633,8 @@ def _agent_score_headlines(
 ) -> list[Text]:
     """Build the compact verdict, lift, and per-arm check-count summary."""
     pass_at_k = data.get("pass_at_k")
-    with_pass = pass_at_k.get("with_skill") if isinstance(pass_at_k, Mapping) else None
-    without_pass = pass_at_k.get("without_skill") if isinstance(pass_at_k, Mapping) else None
+    with_pass = pass_at_k.get("with_skill") if with_usable and isinstance(pass_at_k, Mapping) else None
+    without_pass = pass_at_k.get("without_skill") if baseline_usable and isinstance(pass_at_k, Mapping) else None
     required_checks = with_pass.get("required_checks") if isinstance(with_pass, Mapping) else None
     verdict_reason = required_check_failure_reason(required_checks)
     headlines = []
@@ -534,7 +646,7 @@ def _agent_score_headlines(
     budget_partial = budget_incomplete_reason(result.get("budget")) is not None
     if budget_partial:
         agent_verdict = "incomplete"
-    if multiple_agents or verdict_reason:
+    if with_usable and (multiple_agents or verdict_reason):
         verdict_label = f"QUALITY VERDICT ({safe(agent)}):" if multiple_agents else "QUALITY VERDICT:"
         reason = f" — {safe(verdict_reason)}" if verdict_reason else ""
         color = "yellow" if agent_verdict == "inconclusive" else RED if agent_verdict == "fail" else GREEN
@@ -547,7 +659,7 @@ def _agent_score_headlines(
             for value in (overall.get("with_skill"), overall.get("without_skill"), overall.get("delta"))
         )
     ):
-        lift_label = "OVERALL SKILL LIFT"
+        lift_label = reword("OVERALL SKILL LIFT")
         if budget_partial:
             lift_label += " (admitted attempts only)"
         if verdict_reason and _finite_number(overall.get("delta")) is not None and overall["delta"] > 0:
@@ -648,10 +760,10 @@ def _render_agent_scores(
         expand=True,
     )
     table.add_column("Evaluator", style=TEXT, min_width=14, ratio=2)
-    table.add_column("With Skill", justify="right", no_wrap=True, width=10)
+    table.add_column(reword("With Skill"), justify="right", no_wrap=True, width=_condition_label_width())
     table.add_column("", no_wrap=True, width=10)
     if show_baseline:
-        table.add_column("No Skill", justify="right", no_wrap=True, width=9)
+        table.add_column(reword("No Skill"), justify="right", no_wrap=True, width=9)
         table.add_column("", no_wrap=True, width=10)
         table.add_column("Lift", justify="right", no_wrap=True, width=8)
 
@@ -731,7 +843,9 @@ def _render_agent_scores(
             else None
         )
         table.add_row(
-            Text("Overall" if result.get("metric_set") == CUSTOM_ONLY_METRIC_SET else "Skill Lift", style="bold"),
+            Text(
+                "Overall" if result.get("metric_set") == CUSTOM_ONLY_METRIC_SET else reword("Skill Lift"), style="bold"
+            ),
             with_score,
             with_bar,
             baseline_score,
@@ -779,7 +893,7 @@ def _render_agent_scores(
     content: Table | Group = table
     if never_activated:
         content = Group(
-            Text("INCONCLUSIVE: skill never activated", style="bold yellow"),
+            Text(reword("INCONCLUSIVE: skill never activated"), style="bold yellow"),
             Text("Scores are diagnostic only; no lift verdict was computed.", style="dim"),
             Text(""),
             table,
@@ -803,12 +917,13 @@ def _render_agent_scores(
             )
         )
         if has_overall_lift:
+            lift_prefix = reword("OVERALL SKILL LIFT")
             lift_index = next(
-                (index for index, headline in enumerate(headlines) if headline.plain.startswith("OVERALL SKILL LIFT")),
+                (index for index, headline in enumerate(headlines) if headline.plain.startswith(lift_prefix)),
                 None,
             )
             if lift_index is not None:
-                headlines.insert(lift_index + 1, Text(SKILL_LIFT_DEFINITION, style="dim"))
+                headlines.insert(lift_index + 1, Text(reword(SKILL_LIFT_DEFINITION), style="dim"))
         if headlines:
             content = Group(*headlines, Text(""), table)
     console.print(
@@ -837,9 +952,9 @@ def _render_dimensions(
         expand=True,
     )
     table.add_column("Dimension", style=TEXT, min_width=15, ratio=2, no_wrap=True)
-    table.add_column("With Skill", justify="right", no_wrap=True, width=10)
+    table.add_column(reword("With Skill"), justify="right", no_wrap=True, width=_condition_label_width())
     table.add_column("", no_wrap=True, width=10)
-    table.add_column("No Skill", justify="right", no_wrap=True, width=9)
+    table.add_column(reword("No Skill"), justify="right", no_wrap=True, width=9)
     table.add_column("", no_wrap=True, width=10)
     table.add_column("Lift", justify="right", no_wrap=True, width=8)
 
@@ -901,7 +1016,7 @@ def _render_dimensions(
             table.add_row(*row)
 
     caption = (
-        "Each row shows with-skill, no-skill, and dimension lift. "
+        f"Each row shows {reword('with-skill')}, {reword('no-skill')}, and dimension lift. "
         "Dimensions are report-only rollups; custom metrics do not change them."
     )
     table.caption = caption
@@ -1084,8 +1199,20 @@ def render_evaluation_result(
 
     The case-first summary always leads; ``verbose`` adds the per-evaluator and
     per-dimension tables and the metric findings report, which are also shown
-    when the result has no per-case rows.
+    when the result has no per-case rows. The result of a run on a prepared
+    runtime package names its arms and lift after the bundle.
     """
+    with bundle_run_wording(is_bundle_result(result)):
+        _render_evaluation_result(result, console=console, verbose=verbose, skill_path=skill_path)
+
+
+def _render_evaluation_result(
+    result: Mapping[str, Any],
+    *,
+    console: Console,
+    verbose: bool,
+    skill_path: Path | None,
+) -> None:
     secret_values = secret_values_from_environment(os.environ)
 
     def safe(value: object) -> str:
@@ -1103,6 +1230,15 @@ def render_evaluation_result(
         from skillevaluator.tier3.baseline_store import baseline_description
 
         console.print(safe(baseline_description(dict(baseline))))
+    selection = result.get("case_selection")
+    if not isinstance(selection, Mapping):
+        recorded_config = result.get("run_config")
+        selection = recorded_config.get("case_selection") if isinstance(recorded_config, Mapping) else None
+    if selection is not None:
+        from skillevaluator.tier3.case_selection import partial_case_selection_line
+
+        if selection_line := partial_case_selection_line(selection):
+            console.print(Text(safe(selection_line), style="yellow"), soft_wrap=True)
     budget = result.get("budget")
     if isinstance(budget, Mapping) and (
         budget.get("status") == "exhausted"
@@ -1113,7 +1249,7 @@ def render_evaluation_result(
     ):
         from skillevaluator.tier3.harbor.run_budget import budget_line
 
-        console.print(budget_line(dict(budget)))
+        console.print(budget_line(dict(budget), agents=result.get("agents")))
     from skillevaluator.tier3.harbor.run_budget import budget_incomplete_reason
 
     budget_reason = budget_incomplete_reason(dict(budget)) if isinstance(budget, Mapping) else None
@@ -1140,32 +1276,14 @@ def render_evaluation_result(
     if isinstance(agents, Mapping) and agents and not incomplete:
         if len(agents) > 1 and not budget_reason:
             run_verdict = str(result.get("verdict") or "").casefold()
+            run_verdict_reason = ""
             if run_verdict not in {"pass", "fail", "neutral", "inconclusive"}:
-                agent_verdicts = []
-                for raw in _run_verdict_agents(agents):
-                    explicit = str(raw.get("verdict") or "").casefold()
-                    if explicit in {"pass", "fail", "neutral", "inconclusive"}:
-                        agent_verdicts.append(explicit)
-                        continue
-                    raw_pass = raw.get("pass_at_k")
-                    raw_with = raw_pass.get("with_skill") if isinstance(raw_pass, Mapping) else None
-                    raw_checks = raw_with.get("required_checks") if isinstance(raw_with, Mapping) else None
-                    agent_verdicts.append(
-                        "inconclusive"
-                        if _never_activated(raw)
-                        else "fail"
-                        if required_check_failure_reason(raw_checks)
-                        else "pass"
-                    )
-                run_verdict = (
-                    "pass"
-                    if "pass" in agent_verdicts
-                    else "inconclusive"
-                    if agent_verdicts and all(item == "inconclusive" for item in agent_verdicts)
-                    else "fail"
-                )
-            style = GREEN if run_verdict == "pass" else RED if run_verdict == "fail" else "yellow"
-            console.print(Text(f"RUN QUALITY VERDICT: {run_verdict.upper()}", style=f"bold {style}"))
+                run_verdict, run_verdict_reason = _run_verdict_from_agents(agents)
+            if run_verdict:
+                style = GREEN if run_verdict == "pass" else RED if run_verdict == "fail" else "yellow"
+                console.print(Text(f"RUN QUALITY VERDICT: {run_verdict.upper()}", style=f"bold {style}"))
+                if run_verdict_reason:
+                    console.print(Text(run_verdict_reason, style="yellow"))
         if not verbose:
             for agent, raw in agents.items():
                 if not isinstance(raw, Mapping):
@@ -1254,6 +1372,10 @@ def render_evaluation_result(
 
         _render_dimensions(console=console, agents=agents, safe=safe)
 
+        from skillevaluator.reporting.tier3_statistics import render_statistics_tables
+
+        render_statistics_tables(console, agents, text=safe)
+
         _render_token_usage(console, result, safe)
 
         # The per-evaluator findings report — evaluator reasonings, evidence
@@ -1284,8 +1406,8 @@ def render_evaluation_result(
 
     render_declarative_coverage(console, agents, text=safe)
 
-    # A recovered timeout is neither a failure nor a score; say so instead of staying silent.
-    for line in _recovered_timeout_lines(agents) if isinstance(agents, Mapping) else []:
+    # A recovered timeout or transient failure is neither a failure nor a score; say so instead of staying silent.
+    for line in _recovered_attempt_lines(agents) if isinstance(agents, Mapping) else []:
         console.print(Text(safe(line), style="yellow"))
 
     errors = result.get("execution_errors") or result.get("error") or []

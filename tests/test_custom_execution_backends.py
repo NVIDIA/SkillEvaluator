@@ -14,6 +14,7 @@ from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
+from harbor.environments.base import BaseEnvironment
 
 from skillevaluator import tier3_environments
 from skillevaluator.tier3.harbor import runner
@@ -30,12 +31,12 @@ _ENV_IMPORT_PATH = f"{_MODULE}:AcmeEnvironment"
 _AGENT_IMPORT_PATH = f"{_MODULE}:AcmeClaudeCode"
 
 
-class _AcmeEnvironment:
+class _AcmeEnvironment(BaseEnvironment):
     preflight_calls = 0
     preflight_error: Exception | None = None
 
     @classmethod
-    def preflight(cls) -> None:
+    def preflight(cls, **_kwargs: object) -> None:
         cls.preflight_calls += 1
         if cls.preflight_error is not None:
             raise cls.preflight_error
@@ -396,7 +397,7 @@ def test_install_hint_is_shown_when_the_environment_dependencies_are_missing(
 def test_install_hint_is_shown_when_harbor_wraps_the_import_failure(
     acme: types.ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _wrapped(_cls: object, _type: object, import_path: str | None = None) -> None:
+    def _wrapped(_cls: object, _type: object, import_path: str | None = None, **_kwargs: object) -> None:
         try:
             raise ModuleNotFoundError("No module named 'acme_sdk'")
         except ModuleNotFoundError as exc:

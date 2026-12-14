@@ -3,12 +3,20 @@
 
 import io
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rich.cells import cell_len
 
-from skillevaluator.reporting.console_ui import ViewProgressReporter, _fit_row, tier3_case_rows, tier3_fix_rows
+from skillevaluator.reporting.console_ui import (
+    TierRow,
+    ViewProgressReporter,
+    _fit_row,
+    tier3_case_rows,
+    tier3_fix_rows,
+)
 from skillevaluator.tier3.case_summary import live_case_marks
 
 
@@ -109,6 +117,16 @@ def test_fix_rows():
         assert all(len("".join(c for c, _ in line)) <= room for line in lines)
         assert "".join(c for c, _ in lines[0]) == "─" * room
     assert _text(rows).count("missing input") == 12
+    # Wide text wraps by cells, and continuation lines start under the text after the prefix.
+    (action,) = [
+        r for r in tier3_fix_rows([{**long, "action": "追加する " * 30}]) if r.segments[:1] and r.segments[0][0] == "→ "
+    ]
+    for row in (action, TierRow("", [("技 ", ""), action.segments[1]], fit="wrap")):
+        indent = " " * cell_len(row.segments[0][0])
+        for room in (40, 76):
+            lines = ["".join(c for c, _ in line) for line in _fit_row(row, room)]
+            assert len(lines) > 1 and all(cell_len(line) <= room for line in lines)
+            assert all(line.startswith(indent) and line[len(indent)] != " " for line in lines[1:])
 
 
 def test_fix_section_for_tier1_and_tier2():
@@ -133,7 +151,7 @@ def test_fix_section_for_tier1_and_tier2():
     clean = ValidationResult(validator_name="Version Check", passed=True)
     _ok, rows = summarize_tier1([schema, secrets, clean])
     text = _text(rows)
-    assert "1/3 checks passed  ·  1 failed  ·  1 didn't run" in text
+    assert "1/3 checks passed  ·  1 failed  ·  1 incomplete" in text
     assert "Author not specified in metadata\n" + " " * 12 + "→ Add 'metadata.author'" in text
     assert "secrets didn't run: gitleaks not installed\n" + " " * 12 + "→ brew install gitleaks" in text
     assert [r.label for r in rows if r.glyph in {"1", "2"}][1] == "setup"
@@ -432,8 +450,14 @@ def test_llm_scan_that_never_started_gets_the_scanner_fix_not_a_provider_fix(mon
     assert result.incomplete_scans == ["skillspector-llm"]
     assert "skillspector" not in result.scanners
     text = _text(summarize_tier1([result])[1])
-    assert "security didn't run" in text
-    assert "→ or skip it: --skip security" in text
+    if how == "bad-baseline":
+        assert "security incomplete:" in text
+        assert "baseline" in text
+        assert "not installed" not in text
+        assert "--skip security" not in text
+    else:
+        assert "security didn't run" in text
+        assert "→ or skip it: --skip security" in text
     for provider_advice in ("LLM review", "No provider is configured", "provider call failed", "doctor --tier 2"):
         assert provider_advice not in text
 
@@ -479,6 +503,116 @@ def test_llm_fix_follows_a_skillspector_adapter_chosen_directly(monkeypatch):
     monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "bedrock")
     item = _llm_fix([security])
     assert item.actions[0] == "check your AWS credentials and SKILLSPECTOR_MODEL for SKILLSPECTOR_PROVIDER=bedrock"
+
+
+def test_llm_fix_for_a_local_cli_provider_names_the_cli_login_not_a_key(monkeypatch):
+    from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.validators import security as security_validator
+
+    for name in ("SKILL_EVAL_LLM_PROVIDER", "SKILL_EVAL_LLM_API_KEY", "NVIDIA_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in security_validator._CI_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+    # Absolute on every platform, as an installed CLI resolves.
+    installed = str(Path("/agent-clis/claude").absolute())
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: installed)
+    security = _security_without_llm()
+    security.metadata["incomplete_scans"] = ["skillspector-llm"]
+
+    item = _llm_fix([security])
+    assert item.problem == "security LLM review didn't run: SkillSpector's claude_cli provider call failed"
+    assert item.actions == [
+        "check the claude login (claude auth login) and SKILLSPECTOR_MODEL for SKILLSPECTOR_PROVIDER=claude_cli",
+        "or rerun without --llm",
+    ]
+    assert "API_KEY" not in " ".join([item.problem, *item.actions])
+
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: None)
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: the claude CLI for SKILLSPECTOR_PROVIDER=claude_cli is not on PATH"
+    )
+    assert item.actions == ["install claude, then log in with: claude auth login", "or rerun without --llm"]
+
+    # Windows searches the current directory first; a hit there is relative.
+    monkeypatch.setattr(security_validator.shutil, "which", lambda *_args, **_kwargs: f".{os.sep}claude.EXE")
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: the claude on PATH for SKILLSPECTOR_PROVIDER=claude_cli resolves "
+        "through a relative PATH entry or the current directory and is not used"
+    )
+    assert item.actions == [
+        "put a claude installed elsewhere first on PATH through an absolute entry",
+        "or rerun without --llm",
+    ]
+
+    monkeypatch.setenv("GITLAB_CI", "true")
+    item = _llm_fix([security])
+    assert item.problem == (
+        "security LLM review didn't run: SKILLSPECTOR_PROVIDER=claude_cli runs on a local claude login "
+        "and is refused in CI (GITLAB_CI is set)"
+    )
+    assert item.actions == [
+        "use an API-key provider in CI: unset SKILLSPECTOR_PROVIDER and set SKILL_EVAL_LLM_PROVIDER with its key",
+        "or rerun without --llm",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("adapter", "error", "action"),
+    [
+        (
+            "opencode_cli",
+            "skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        (
+            "opencode_cli",
+            "skillspector-llm did not run: the temporary directory is inside the directory being scanned.",
+            "point TMPDIR at a directory outside the target",
+        ),
+        (
+            "claude_cli",
+            "[alpha-skill] skillspector-llm did not run: the temporary directory is inside the directory being scanned.",
+            "point TMPDIR at a directory outside the target",
+        ),
+        (
+            "openai",
+            "[alpha-skill] skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        (
+            None,
+            "skillspector-llm did not run: its working directory could not be created (PermissionError)",
+            "point TMPDIR at a writable directory outside the target",
+        ),
+        ("opencode_cli", "", "check that the installed OpenCode release is supported by SkillSpector"),
+    ],
+)
+def test_llm_fix_guides_working_directory_and_opencode_release(monkeypatch, adapter, error, action):
+    from skillevaluator.reporting.console_ui import _llm_fix
+    from skillevaluator.validators import security as security_validator
+
+    for name in security_validator._CI_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    if adapter is None:
+        monkeypatch.delenv("SKILLSPECTOR_PROVIDER", raising=False)
+    else:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", adapter)
+    monkeypatch.setattr(
+        security_validator.shutil, "which", lambda name, **_kwargs: str(Path("/agent-clis", name).absolute())
+    )
+    result = _security_without_llm()
+    result.metadata["incomplete_scans"] = ["skillspector-llm"]
+    if error:
+        result.add_error(error)
+
+    item = _llm_fix([result])
+
+    assert action in item.actions
+    assert any("auth login" in text for text in item.actions) is (not error)
 
 
 def test_llm_fix_for_bedrock_set_through_skillspector_gives_no_public_provider_advice(monkeypatch):
@@ -539,6 +673,90 @@ def test_scanners_row_keeps_the_version_when_only_the_llm_stage_failed():
     assert "SkillSpector 2.13.3, LLM didn't run" in _text(_scanners_row([security]))
     security.metadata["incomplete_scans"] = ["skillspector"]
     assert not _only_llm_stages_missing(security)
+    assert "SkillSpector 2.13.3, scan incomplete" in _text(_scanners_row([security]))
+    security.metadata["scanners"] = {}
+    text = _text(_scanners_row([security]))
+    assert "SkillSpector incomplete" in text
+    assert "didn't run" not in text
+    security.add_error("SkillSpector not installed")
+    assert "SkillSpector didn't run" in _text(_scanners_row([security]))
+
+
+def test_excluded_binary_is_named_in_what_to_fix():
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.reporting.console_ui import summarize_tier1
+
+    security = ValidationResult(validator_name="Security Scan", passed=False)
+    security.mark_scan_incomplete("skillspector")
+    security.metadata["scanners"] = {"skillspector": "2.13.6"}
+    security.add_error('SkillSpector reported a binary exclusion for "data.dat"; security scan did not complete')
+
+    _, rows = summarize_tier1([security])
+    text = _text(rows)
+    assert 'binary exclusion for "data.dat"' in text
+    assert "or skip it: --skip security" in text
+    assert "not installed" not in text
+
+
+def test_unresolved_reference_is_explained_in_what_to_fix():
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.reporting.console_ui import summarize_tier1
+
+    security = ValidationResult(validator_name="Security Scan", passed=False)
+    security.metadata["incomplete_scans"] = ["skillspector"]
+    security.metadata["scanners"] = {"skillspector": "2.13.4"}
+    security.add_error(
+        "skillspector JSON field 'analysis_completeness' reports caveats that SkillEvaluator does not accept "
+        "(status 'complete_with_caveats'): SKILL.md:8 [reference_resolution; reference_missing]; "
+        "security scan did not complete. Missing references require a standalone target."
+    )
+
+    _ok, rows = summarize_tier1([security])
+    text = _text(rows)
+    assert "SkillSpector 2.13.4, scan incomplete" in text
+    assert "SkillSpector ran, but couldn't resolve the file reference at SKILL.md:8" in text
+    assert "validate this skill on its own" in text
+
+
+def test_unresolved_reference_keeps_spaces_in_the_path():
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.reporting.console_ui import summarize_tier1
+
+    security = ValidationResult(validator_name="Security Scan", passed=False)
+    security.metadata["incomplete_scans"] = ["skillspector"]
+    security.metadata["scanners"] = {"skillspector": "2.13.4"}
+    security.add_error(
+        "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
+        "scripts/run.py:3 [runtime_limit; analyzers=sc8]; "
+        "reference docs/setup.md:8 [reference_resolution; reference_missing]; "
+        "my skill/notes v2.md:12 [reference_resolution; reference_missing]; "
+        "security scan did not complete"
+    )
+
+    _ok, rows = summarize_tier1([security])
+    text = _text(rows)
+    assert "at reference docs/setup.md:8, my skill/notes v2.md:12," in text
+    assert "scripts/run.py" not in text
+
+
+def test_unresolved_reference_still_matches_when_parse_limit_rows_have_spans():
+    from skillevaluator.models.result import ValidationResult
+    from skillevaluator.reporting.console_ui import summarize_tier1
+
+    security = ValidationResult(validator_name="Security Scan", passed=False)
+    security.metadata["incomplete_scans"] = ["skillspector"]
+    security.metadata["scanners"] = {"skillspector": "2.13.4"}
+    security.add_error(
+        "skillspector JSON field 'analysis_completeness' reports incomplete analysis (status 'partial'): "
+        "SKILL.md:150 [reference_resolution; reference_missing]; "
+        "scripts/admission.mjs:74-170 [static; static_parse_limit; runtime_dependent command_string_runtime; "
+        "analyzers=static_patterns_tool_misuse]; security scan did not complete"
+    )
+
+    _ok, rows = summarize_tier1([security])
+    text = _text(rows)
+    assert "SkillSpector ran, but couldn't resolve the file reference at SKILL.md:150" in text
+    assert "admission.mjs" not in text
 
 
 def test_tier1_summary_counts_validators_and_their_sub_checks():
@@ -553,7 +771,7 @@ def test_tier1_summary_counts_validators_and_their_sub_checks():
     secrets.errors.append("leaked token")
     results.append(secrets)
     _ok, rows = summarize_tier1(results, lineup=["code-integrity", "schema", "security"])
-    assert "2/4 checks passed (13 sub-checks)  ·  1 failed  ·  1 didn't run" in _text(rows)
+    assert "2/4 checks passed (13 sub-checks)  ·  1 failed  ·  1 incomplete" in _text(rows)
 
 
 def test_live_view_draws_the_header_and_finished_tiers_once(monkeypatch):
@@ -597,7 +815,7 @@ def test_tier1_summary_row_agrees_with_the_verdict_line():
     assert (tier.passed, tier.failed, tier.incomplete, tier.skipped, tier.not_applicable) == (1, 1, 1, 1, 1)
     text = _text(summarize_tier1(results, lineup=["schema", "version", "unicode"])[1])
     assert f"{tier.passed}/{tier.executed} checks passed" in text
-    assert f"{tier.failed} failed  ·  {tier.incomplete} didn't run  ·  {tier.skipped} skipped" in text
+    assert f"{tier.failed} failed  ·  {tier.incomplete} incomplete  ·  {tier.skipped} skipped" in text
     assert tier.summary.startswith(f"{tier.passed} of {tier.executed} checks passed; {tier.failed} failed, ")
 
 

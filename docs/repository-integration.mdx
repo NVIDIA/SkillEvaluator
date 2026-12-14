@@ -1,11 +1,11 @@
 ---
 title: "Bring Skill Evaluation to Your Repository"
-description: "Evaluate changed skills automatically with reusable GitHub and GitLab CI configurations."
+description: "Evaluate changed skills with reusable GitHub and GitLab CI, pre-commit hooks, or an opt-in pytest plugin."
 ---
 
-Bring quality and security checks to your repository. No model key required.
-Optional LLM checks are available. Choose your skill folders and get results
-automatically when skills change.
+Run Tier 1 quality and security checks automatically when skills change. Tier 1
+runs without a model key. Add Tier 2 to check for redundant content and similar
+skills using your configured model and embeddings providers.
 
 No evaluation code to write. No scanner installations to manage. The shared
 container runs the checks in your CI runner, including SkillSpector security
@@ -41,14 +41,19 @@ filled-in version, and set your skill folders and score threshold.
 
 | Your platform | Ready-to-use template | Put it in your repository |
 | --- | --- | --- |
-| GitHub | [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/0.9.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
-| GitLab | [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/0.9.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing root configuration |
+| GitHub | [skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/skill-checks.yml) | `.github/workflows/skill-checks.yml` |
+| GitHub PR comments without hosting | [comment-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/comment-skill-checks.yml) | `.github/workflows/comment-skill-checks.yml`, alongside the scan |
+| GitLab | [gitlab-skill-checks.yml](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/bundles/1.4.0/gitlab-skill-checks.yml) | `.gitlab-ci.yml`, or merge into your existing root configuration |
 
-The [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/0.9.0)
-include the scan workflows and optional GitHub publisher, with reviewed workflow
+The [ready-to-use templates](https://github.com/NVIDIA/SkillEvaluator/tree/main/ci/bundles/1.4.0)
+include the scan configurations, comments without hosting and optional GitHub
+publisher, with reviewed workflow
 and image versions already filled in. Open a file and use GitHub's **Raw** view
 to copy its full contents. The [template catalog](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/README.md)
 explains customization and optional LLM checks.
+
+For GitHub repositories following `@stable`, see
+[Set up stable PR comments](/skills/skillevaluator/github-actions#set-up-stable-pr-comments).
 
 ## What you get
 
@@ -65,10 +70,309 @@ Browse [report, log and PR comment examples](https://github.com/NVIDIA/SkillEval
 in the public repository. No demo-repository access is needed.
 
 <Note>
-  These quality and security checks are called **Tier 1** in SkillEvaluator
-  reports. GitHub and GitLab use the same scanner image with platform-specific
-  workflow files. Additional evaluation stages require a separate opt-in.
+  The templates above run **Tier 1**. GitHub and GitLab use the same scanner
+  image with platform-specific workflow files.
 </Note>
+
+## Run Tier 1 and Tier 2 together
+
+Tier 1 gates pull or merge requests on quality and security. Tier 2 adds advisory
+deduplication findings and compares selected skills with the other skills under
+your configured roots. Tier 2 uses chat and embeddings credentials. With OpenAI
+for both, set `OPENAI_API_KEY` in the `skillevaluator` execution environment. See
+[provider and credential options](/skills/skillevaluator/configuration).
+Install SkillEvaluator 1.2.0 or later to generate the pinned configurations.
+[Installation](/skills/skillevaluator/installation)
+
+<Tabs>
+<Tab title="GitHub Actions">
+<Steps>
+
+### Preview the workflow files
+
+From your skills repository, preview the pinned evaluation and feedback files.
+Replace `skills` with a discovered skill root for your repository.
+
+```bash
+skillevaluator ci init --platform github --tiers 1,2,3 --paths skills \
+  --provider openai --mode preview --no-input --show-files
+```
+
+### Select Tier 1 and Tier 2
+
+Copy the proposed files to the paths the command prints. In
+`.github/workflows/skill-checks-all-tiers.yml`, set `tiers: '1,2'` under
+`jobs.skills.with`. If you use trusted PR feedback, run the following after
+your final workflow edit and put the resulting hash in `trusted-caller-blobs`
+in each feedback job that uses it.
+
+```bash
+git hash-object --path=.github/workflows/skill-checks-all-tiers.yml \
+  .github/workflows/skill-checks-all-tiers.yml
+```
+
+### Run the checks
+
+Merge the configuration and run **Skill checks (all tiers)** on the default
+branch. The provider job also runs on eligible same-repository pull requests
+that change skills. To enforce Tier 1 at merge time, require the new aggregate
+check in branch protection. If you already have a Tier 1 workflow, see the
+[migration steps](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/all-tiers/README.md#upgrade-a-tier-1-only-consumer).
+
+</Steps>
+</Tab>
+<Tab title="GitLab CI/CD">
+<Steps>
+
+### Preview the pipeline files
+
+Preview the pinned files from your skills repository. Local mode omits the
+Docker-in-Docker service used for Tier 3.
+
+```bash
+skillevaluator ci init --platform gitlab --tiers 1,2,3 --paths skills \
+  --provider openai --env-mode local --mode preview --no-input --show-files
+```
+
+### Select Tier 1 and Tier 2
+
+Copy the proposed files and set `SKILL_EVAL_TIERS: '1,2'` under `variables`
+in `.gitlab-ci.yml`. For an existing pipeline, follow the printed merge
+instructions. Set up the protected default branch and execution environment.
+See the runner, token, and feedback requirements in the
+[GitLab setup guide](https://github.com/NVIDIA/SkillEvaluator/blob/main/ci/templates/all-tiers/README.md#gitlab-checks-and-feedback).
+
+### Run the checks
+
+Merge the configuration and run a protected default-branch pipeline. The
+provider job also runs on eligible detached merge requests from the same
+project that change skills. Check the job artifact when the root CI file
+differs from the default branch. Automatic feedback requires matching files.
+
+</Steps>
+</Tab>
+</Tabs>
+
+With the 1.2.0 workflow pins, a Tier 3 job can still appear in the pipeline. It
+skips evaluation when you select `1,2`.
+
+Download the artifact starting with `skill-evaluator-results` and open `index.html`.
+Verify that the Tier 1 gate ran and that Tier 2 has completed evidence. Tier 2
+can be incomplete when credentials or a provider are unavailable, even if the
+pipeline passes. Tier 2 needs no Tier 3 datasets or agents. See
+[Advanced CI](/skills/skillevaluator/advanced-ci) for admission and retained evidence.
+
+### Use a prebuilt Tier 2 image
+
+The all-tier workflow pins bundled with 1.2.1 support the prebuilt runtime
+on a Linux x86-64 Docker runner. Use an image digest built from the pinned
+tools revision. [Prebuilt Tier 2 setup](/skills/skillevaluator/advanced-ci#prebuilt-tier-2-image)
+
+## Pre-commit hooks
+
+Run the deterministic, key-free Tier 1 checks on the skills a commit touches,
+without waiting for CI. The hooks install SkillEvaluator from this repository
+and call a hidden `skillevaluator precommit-run` entry that maps each changed
+file to its skill root (the nearest ancestor that contains `SKILL.md`, or a
+lowercase `skill.md` that the schema check then flags; names match exactly on
+every OS),
+de-duplicates those roots, and runs one check per skill. The hooks set
+`require_serial: true` so pre-commit passes all files to one process and a
+skill is not checked once per parallel chunk.
+
+Files that are not inside a skill are ignored. Deleted skills are skipped.
+Reports are not written into the repository.
+
+### Install
+
+Add a `.pre-commit-config.yaml` at the root of the skill repository and pin
+`rev` to a released tag that includes
+[`.pre-commit-hooks.yaml`](https://github.com/NVIDIA/SkillEvaluator/blob/main/.pre-commit-hooks.yaml).
+Replace `<release tag>` in the example with that tag; `v0.9.0` and earlier
+releases do not include the hooks.
+
+The hooks use `language: python`, so pre-commit builds their environment with
+the Python it runs under unless told otherwise. SkillEvaluator needs Python
+3.12, 3.13, or 3.14; under an older or newer interpreter the first commit fails
+while installing the hook with a pip `Requires-Python` error. That includes
+macOS `/usr/bin/python3` (3.9), Ubuntu 22.04 (3.10), and Debian 12 (3.11).
+Set `default_language_version` to a supported interpreter on your `PATH`, as
+the example does, or set `language_version` on each hook:
+
+```yaml title=".pre-commit-config.yaml"
+default_language_version:
+  python: python3.13
+repos:
+  - repo: https://github.com/NVIDIA/SkillEvaluator
+    rev: <release tag>
+    hooks:
+      - id: skillevaluator-quality
+        args: ["--min-score", "70"]
+      - id: skillevaluator-schema
+      - id: skillevaluator-lint-scripts
+```
+
+Then `pre-commit install`. The first commit (or `pre-commit install
+--install-hooks`) builds the hook environment, which needs network access to
+fetch SkillEvaluator and its dependencies from the pinned repo and PyPI; later
+runs reuse the cached environment. On each commit, pre-commit passes the changed
+skill files (`SKILL.md`, `skill.md`, and anything under the skill directories the
+schema check allows: `agents/`, `assets/`, `config/`, `evals/`, `references/`,
+`scripts/`, `tests/`, `tools/`) to the selected hooks.
+
+`--min-score` and `--quality-config` are forwarded to the quality check, the
+same options `quality-check` takes. Omit `args` to keep the default quality bar
+of 70 and the packaged `quality-default.yaml`. To score commits the same way CI
+does, pass the same config file, with a path relative to the repository root:
+
+```yaml
+      - id: skillevaluator-quality
+        args: ["--min-score", "80", "--quality-config", "quality.yaml"]
+```
+
+[`skillevaluator watch`](/skills/skillevaluator/cli-reference#watch) takes the
+same two options, so `skillevaluator watch --min-score 80 --quality-config
+quality.yaml` scores skills the way this hook does while you edit.
+
+### What each hook checks
+
+| Hook id | Check | Needs |
+| --- | --- | --- |
+| `skillevaluator-quality` | Composite quality score (`quality-check`) | Python 3.12-3.14 only |
+| `skillevaluator-schema` | `SKILL.md` frontmatter and skill layout (`validate --tiers 1 --checks schema`; honours `SKILLEVALUATOR_PROFILE`) | Python 3.12-3.14 only |
+| `skillevaluator-lint-scripts` | Advisory Python script lint (`lint-scripts`) | Python 3.12-3.14 only |
+
+Each hook prints one compact line per skill (`PASS` or `FAIL`) and exits
+non-zero when any skill fails. Script lint findings are advisory, so that hook
+does not fail the commit on style warnings. It prints the finding count and the
+first three findings for each skill, and sets `verbose: true` so pre-commit
+shows that output even though the hook passes. Run `skillevaluator lint-scripts`
+on the skill to see every finding.
+
+### What the hooks do not run
+
+Once the hook environment is installed, running the checks stays offline: no
+API key, no network, no Docker, and no scanner download.
+
+They do **not** run:
+
+- Security scans (`security-scan`, Gitleaks, SkillSpector, Semgrep). The first
+  full scan can download pinned scanner releases.
+- `doctor` / `health-check`, which probe those scanners.
+- Default `validate` (or `--tiers 1` without `--checks`). That lineup includes
+  security and code-integrity scans.
+- LLM-backed rubric scoring, Tier 2 deduplication, and Tier 3 live evaluation.
+
+Other keyless static checks (PII, license, Unicode, version, harness) are also
+omitted from the hook set. Run them with `validate --tiers 1` in CI once the
+scanners the remaining checks need are installed. Use the
+[GitHub](/skills/skillevaluator/github-actions) or
+[GitLab](/skills/skillevaluator/gitlab-ci) templates for scanner-backed CI, and
+[Gate Your CI](/skills/skillevaluator/ci-integration) for a copy-paste job.
+
+## Pytest
+
+Run those same offline checks as pytest items in a repository that already
+uses pytest. Each skill is one test. The plugin makes no network or model
+call, and it does not write reports. Pytest is not a dependency of
+SkillEvaluator; pytest loads the plugin, and the plugin collects nothing until
+you enable it.
+
+Releases through 1.4.0 do not include the plugin. Install a later
+SkillEvaluator release into the environment that runs pytest. That
+environment needs Python 3.12, 3.13, or 3.14, the same range as the hooks.
+The checks need pytest 7.2 or newer. An older pytest still loads the plugin
+and runs its own tests as before; enabling the checks there stops with a
+usage error that names the minimum.
+
+### Enable the checks
+
+Pass skill directories or files after `--skillevaluator`. A directory is
+scanned for skill roots: a directory that contains `SKILL.md`, or a lowercase
+`skill.md` that the schema check then flags. Manifests under `evals/`,
+`.versions/`, and the other folders the hooks skip are not separate skills.
+Directory scans skip symlinks. Pass a linked directory directly to check its
+skills. Selecting a linked manifest or another linked file checks the skill
+that contains the link. Pytest warns about skipped linked skills and linked
+folders that contain skills outside the scan. It also warns about skipped
+skills under `evals`, `results`, and `versions` folders or their dot-prefixed
+forms when those folders sit outside an enclosing skill. The scan prunes
+dependency and VCS folders (`.venv`, `node_modules`, `.git`, and `__pycache__`)
+without warning.
+The item id is `skill::<name>`, using the skill directory name. Two skills
+that share a directory name get distinct ids.
+
+```bash
+pytest --skillevaluator=skills/ --skillevaluator-min-score 70
+```
+
+Put other pytest arguments before `--skillevaluator`. Paths after the flag are
+skill paths, not test files. `--skillevaluator-min-score` is the quality bar,
+from 0 through 100. The default is 70, the same bar as `quality-check` and
+the quality hook.
+An empty path, a path that does not exist, or a path that yields no skills
+is a usage error (pytest exit status 4). To rerun one skill,
+select it with `-k <name>`; `skill::<name>` ids are not file paths.
+
+Use the equals form to keep pytest's rootdir and configuration selection
+stable. Before pytest loads plugins, it can treat a space-separated skill
+path as a test path. This can change the configuration pytest loads when the
+skill path is outside the project or contains its own pytest configuration.
+Repeat `--skillevaluator=PATH` to select multiple paths. Use an absolute path
+or `"$HOME"` for a path under your home directory because the shell does not
+expand `~` after the equals sign.
+
+```bash
+pytest --skillevaluator=../shared-skills --skillevaluator=skills/
+```
+
+Pytest discovers selected skills during configuration. Create the directories
+and manifests before running pytest or from a `pytest_configure` hook in
+`conftest.py`. A `pytest_sessionstart` hook runs after discovery.
+
+You can enable the checks for an ordinary pytest run by setting
+`skillevaluator_paths`. Without that key and without the flag, collection is
+unchanged. Paths on the command line replace the configured list.
+`--skillevaluator` with no paths uses the configured list.
+
+The configured list applies only to a run that names no test paths or node
+ids, such as a bare `pytest` or one that uses `testpaths`. A targeted run like
+`pytest tests/test_api.py::test_one` or a CI shard like `pytest tests/a`
+collects only what it names. Add `--skillevaluator` to that run to include the
+configured skills, or pass `-p no:skillevaluator` to turn the plugin off.
+With the plugin off, pytest no longer knows the `skillevaluator_paths` key, so
+a run whose config still sets it warns
+`Unknown config option: skillevaluator_paths`. Under `--strict-config` that
+warning is an error and the run stops with exit status 4.
+
+```toml title="pyproject.toml"
+[tool.pytest.ini_options]
+skillevaluator_paths = ["skills/"]
+```
+
+Each item runs quality, schema, and script lint. A failing item prints the
+same lines the pre-commit hooks print. Script lint stays advisory: findings
+are included when the item fails for another check, and they do not fail the
+item on their own.
+
+The plugin does not run security scans, `doctor`, the default `validate`
+lineup, or any model-backed tier. Those stay in CI. See
+[What the hooks do not run](/skills/skillevaluator/repository-integration#what-the-hooks-do-not-run).
+
+### Assert one skill from a test
+
+`assert_skill` checks one skill from a test you write. It does not require
+`--skillevaluator`. Pass the skill directory, its manifest, or a file inside
+the skill. A path that does not exist fails without checking any skill. A
+failure raises `AssertionError` with the same lines the hooks print.
+
+```python
+from skillevaluator.testing import assert_skill
+
+
+def test_calculator():
+    assert_skill("skills/calculator", min_score=70)
+```
 
 ## Other CI systems
 

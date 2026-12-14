@@ -80,9 +80,11 @@ from skillevaluator.model_catalog import (
 )
 from skillevaluator.tier3.harbor.progress import redact_progress_detail
 from skillevaluator.tier3.harbor.runner import (
+    _credential_values,
     _harbor_launch_cwd,
     _harbor_launch_environment,
     _nvidia_build_key_handoff,
+    _pi_custom_endpoint_agent_kwargs,
     build_harbor_run_command,
 )
 from skillevaluator.tier3_environments import HARBOR_DOCKER_ENGINE_ENV_MODES
@@ -161,6 +163,7 @@ _BEDROCK_INVALID_CONFIGURATION_ERRORS: tuple[type[BaseException], ...] = (
 for _error_name, _target in (
     ("LoginError", "authentication"),
     ("InvalidChecksumConfigError", "configuration"),
+    ("InvalidEndpointConfigurationError", "configuration"),
     ("UnknownTokenProviderError", "configuration"),
     ("UnsupportedServiceProtocolsError", "configuration"),
 ):
@@ -752,6 +755,7 @@ from skillevaluator.provider_config import (
     _get_google_access_token,
     _is_vertex_openapi_endpoint,
     _parse_vertex_openapi_metadata,
+    has_bedrock_bearer_token,
 )
 
 
@@ -880,8 +884,7 @@ def _first_task_name(dataset: Path) -> str | None:
 
 
 def _redact_detail(value: str, environment: Mapping[str, str]) -> str:
-    secret_values = {item for item in environment.values() if len(item) >= 4}
-    return redact_progress_detail(value, secret_values=secret_values)[-2000:]
+    return redact_progress_detail(value, secret_values=_credential_values(environment, every_value=True))[-2000:]
 
 
 def _first_trial_exception_detail(job_dir: Path) -> str:
@@ -1290,14 +1293,11 @@ def _probe_bedrock_model(provider: ProviderConfig, *, timeout_seconds: float) ->
         )
         session = boto3.session.Session()
         _validate_bedrock_local_sdk_configuration(session)
-        bearer_token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
-        if (
-            isinstance(bearer_token, str)
-            and bearer_token.strip()
-            and any(not 0x21 <= ord(character) <= 0x7E for character in bearer_token)
-        ):
+        bearer_token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
+        has_bearer_token = has_bedrock_bearer_token()
+        if has_bearer_token and any(not 0x21 <= ord(character) <= 0x7E for character in bearer_token):
             raise InvalidConfigError(error_msg="Bedrock bearer token contains invalid characters")
-        if not isinstance(bearer_token, str) or not bearer_token.strip():
+        if not has_bearer_token:
             metadata_unavailable = _monitor_bedrock_metadata_unavailability(session)
             get_credentials = getattr(session, "get_credentials", None)
             if callable(get_credentials):
@@ -1313,6 +1313,9 @@ def _probe_bedrock_model(provider: ProviderConfig, *, timeout_seconds: float) ->
                         )
                     raise NoCredentialsError
                 credentials.get_frozen_credentials()
+            # Botocore treats any set bearer variable, even a blank one, as a token.
+            # Pin SigV4 so the clients use the credentials checked above.
+            request_config = request_config.merge(BotoConfig(signature_version="v4"))
         bedrock = session.client(
             "bedrock",
             region_name=provider.region or "us-west-2",
@@ -1323,9 +1326,19 @@ def _probe_bedrock_model(provider: ProviderConfig, *, timeout_seconds: float) ->
             region_name=provider.region or "us-west-2",
             config=request_config,
         )
-        if (_bedrock_client_uses_tls(bedrock) or _bedrock_client_uses_tls(bedrock_runtime)) and (
-            _is_invalid_bedrock_ca_bundle(session)
-        ):
+        catalog_uses_tls = _bedrock_client_uses_tls(bedrock)
+        runtime_uses_tls = _bedrock_client_uses_tls(bedrock_runtime)
+        if has_bearer_token and not (catalog_uses_tls and runtime_uses_tls):
+            # A constant detail names the cause and keeps the token and endpoint out of the output.
+            return ModelProbeResult(
+                False,
+                provider.provider,
+                provider.model,
+                "Bedrock bearer authentication (AWS_BEARER_TOKEN_BEDROCK) requires https:// Bedrock endpoints; "
+                "use an HTTPS endpoint override or unset the token",
+                failure_kind=ModelCatalogFailureKind.INVALID_CONFIGURATION,
+            )
+        if (catalog_uses_tls or runtime_uses_tls) and _is_invalid_bedrock_ca_bundle(session):
             raise InvalidConfigError(error_msg="configured AWS CA bundle cannot be loaded")
         region_name = provider.region or "us-west-2"
         catalog_authoritative = _is_native_bedrock_endpoint(
@@ -2011,6 +2024,7 @@ def run_agent_runtime_preflight(
         override_storage_mb=override_storage_mb,
         agent_import_path=agent_import_path,
         environment_kwargs=environment_kwargs,
+        agent_kwargs_overrides=_pi_custom_endpoint_agent_kwargs(run_env),
     )
     try:
         handoff = _nvidia_build_key_handoff(run_env, env_mode=env_mode)

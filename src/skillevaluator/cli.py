@@ -9,6 +9,7 @@ import copy
 import json
 import logging
 import math
+import os
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextvars import ContextVar
@@ -20,17 +21,40 @@ import click
 
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
+from skillevaluator.cli_plugin_evaluation import (
+    BundleTier3,
+    build_evaluate_plugin_command,
+    bundle_rows,
+    bundle_run_options,
+    check_bundle_tier3_request,
+    console_printer,
+    print_incomplete_package,
+    print_run_facts,
+    require_probe_for_grants,
+    run_bundle_tier3,
+)
+from skillevaluator.cli_plugin_reporting import build_report_plugin_command
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.constants import (
+    CONTENT_TYPE_PLUGIN,
     QUALITY_DEFAULT_MIN_SCORE,
     SIMILARITY_DEFAULT_MAX_ENTRIES,
     SIMILARITY_DEFAULT_MAX_SCALAR_COMPARISONS,
     SIMILARITY_MAX_ENTRIES,
 )
-from skillevaluator.doctor import DEFAULT_PROBE_TIMEOUT_SEC, MAX_PROBE_TIMEOUT_SEC
+from skillevaluator.doctor import (
+    DEFAULT_PROBE_TIMEOUT_SEC,
+    MAX_PROBE_TIMEOUT_SEC,
+    TIER3_EXTRA_MISSING,
+    TIER3_EXTRA_MISSING_ROWS,
+    failed_readiness,
+    readiness_payload,
+)
 from skillevaluator.harness.report import harness_block, harness_note, harness_panel, write_json_block
-from skillevaluator.logging_config import setup_logging
+from skillevaluator.logging_config import route_logs_to, setup_logging
 from skillevaluator.models.result import ValidationResult
+from skillevaluator.plugin_quality_config import load_plugin_quality_config
+from skillevaluator.precommit import CHECKS
 from skillevaluator.quality_config import QualityConfigError, load_quality_config
 from skillevaluator.reporting.console_ui import (
     TierRow,
@@ -45,7 +69,13 @@ from skillevaluator.reporting.console_ui import (
     summarize_tier2,
     summarize_tier3,
 )
+from skillevaluator.reporting.github_reporter import (
+    catalog_annotation,
+    collect_annotations,
+    print_collected_annotations,
+)
 from skillevaluator.reporting.naming import report_basename
+from skillevaluator.subject_wording import bundle_run_wording, reword
 
 # Tier 1 (static validation) is the base install surface and is safe to import
 # eagerly. Tier 2 (embeddings/LLM) and Tier 3 (Harbor and its environments)
@@ -67,8 +97,10 @@ from skillevaluator.tier1.commands import (
 )
 from skillevaluator.tier3_environments import all_env_modes
 from skillevaluator.tier_group import TierGroup
+from skillevaluator.utils.helpers import resolve_git_root
 from skillevaluator.utils.json_output import json_needs_ascii
-from skillevaluator.utils.path_security import resolve_repo_context_root
+from skillevaluator.utils.path_security import canonicalize_trusted_root_alias, resolve_repo_context_root
+from skillevaluator.utils.redaction import redact_printable_text
 from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
 from skillevaluator.utils.tier2_paths import (
     is_link_or_reparse,
@@ -81,10 +113,12 @@ from skillevaluator.validators.pii_waivers import (
     load_pii_waivers,
     today_utc,
 )
+from skillevaluator.watch import DEFAULT_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from skillevaluator.evaluation.options import PluginOptions
     from skillevaluator.reporting.presentation import FinalRenderContext
     from skillevaluator.validators.policy import ValidationPolicy
 
@@ -132,26 +166,31 @@ CUSTOM_GRADING_MODE_CHOICE = _AliasChoice(
 
 
 class _QualityConfigPath(click.Path):
-    """A ``--quality-config`` file, validated while arguments are parsed."""
+    """A ``--quality-config`` or ``--plugin-quality-config`` file, validated while arguments are parsed."""
 
-    def __init__(self) -> None:
+    def __init__(self, load: Callable[[Path], object] = load_quality_config) -> None:
         super().__init__(exists=True, dir_okay=False, path_type=Path)
+        self._load = load
 
     def convert(self, value, param, ctx):
         path = super().convert(value, param, ctx)
         try:
-            load_quality_config(path)
+            self._load(path)
         except QualityConfigError as exc:
             self.fail(str(exc), param, ctx)
         return path
 
 
 QUALITY_CONFIG_PATH = _QualityConfigPath()
+PLUGIN_QUALITY_CONFIG_PATH = _QualityConfigPath(load_plugin_quality_config)
 # Resolved so parallel catalog children receive the same absolute file.
 SKILLSPECTOR_BASELINE_PATH = click.Path(exists=True, dir_okay=False, readable=True, resolve_path=True, path_type=Path)
 _SKILLSPECTOR_BASELINE_HELP = (
     "Apply an audited SkillSpector YAML/JSON suppression baseline. Never discovered from the scanned skill."
 )
+# Keep the lexical path so the waiver loader can reject links.
+HOOK_WAIVERS_PATH = click.Path(exists=True, dir_okay=False, readable=True, path_type=Path)
+_HOOK_WAIVERS_HELP = "Apply explicit, reviewed command hook waivers from this file."
 
 
 class _PIIWaiversPath(click.Path):
@@ -200,7 +239,10 @@ _TIER1_GROUP_DESC = "Static checks; LLM-free by default. Tier 1 gates the exit c
 _TIER2_GROUP = "Tier 2 · Deduplication"
 _TIER2_GROUP_DESC = "Embedding + LLM dedup; on by default, skips gracefully without a provider key."
 _TIER3_GROUP = "Tier 3 · Live Agent Evaluation"
-_TIER3_GROUP_DESC = "On by default for skills, with automatic dataset preparation; advisory unless made blocking."
+_TIER3_GROUP_DESC = (
+    "On by default for skills, with automatic dataset preparation; advisory unless made blocking. "
+    "For a bundle it runs only when requested, with the bundle run options below."
+)
 
 # Detailed, sectioned epilog for ``validate --help`` (parity with
 # ``skill-evaluator validate -h``). Authored pre-formatted and rendered raw.
@@ -214,9 +256,9 @@ Content types (--type):
 
 Report formats (-r/--report):
   cli        Rich terminal output (default)
-  json       Machine-readable JSON (skillevaluator-output-<timestamp>.json)
-  html       Standalone HTML report (skillevaluator-output-<timestamp>.html)
-  markdown   Markdown for PR comments (skillevaluator-output-<timestamp>.md)
+  json       Machine-readable JSON (skillevaluator-output-<timestamp>-<run-id>.json)
+  html       Standalone HTML report (skillevaluator-output-<timestamp>-<run-id>.html)
+  markdown   Markdown for PR comments (skillevaluator-output-<timestamp>-<run-id>.md)
 
 Tiers:
   Tier 1  Static, security, and quality validation (gates the exit code).
@@ -224,6 +266,8 @@ Tiers:
   Tier 3  Live agent evaluation (on by default for skills; advisory).
           Reuses an existing dataset or creates one when missing.
           Use --no-tier3 to skip, or --no-autopilot to require an existing dataset.
+          A bundle runs Tier 3 only on request (--tiers 1,3); it uses the live
+          bundle workflow of tier3 evaluate-plugin, a paid run.
 
 LLM analysis:
   Configure SKILL_EVAL_LLM_PROVIDER and its provider credential for Tier 2/3.
@@ -243,6 +287,7 @@ Examples:
   skillevaluator validate ./my-skill --no-autopilot         # require an existing dataset
   skillevaluator validate ./my-skill --tiers 1,2            # omit live evaluation
   skillevaluator validate ./my-skill --tiers 1,3            # explicit tier selection
+  skillevaluator validate ./my-bundle --tiers 1,3 --lift-mode both  # live bundle run
   skillevaluator validate ./skills-folder                   # whole catalog, serially
   skillevaluator validate ./my-skill -a codex,claude-code \\
       --env-mode docker --harbor-keep-jobs                 # retain Harbor jobs
@@ -255,7 +300,16 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
     ("Repository CI", ("ci",)),
     (
         "Tier 1 · Static and security",
-        ("quality-check", "rubric-eval", "security-scan", "pii-scan", "lint-scripts", "harness-check"),
+        (
+            "quality-check",
+            "rubric-eval",
+            "security-scan",
+            "draft-hook-waivers",
+            "pii-scan",
+            "lint-scripts",
+            "harness-check",
+            "watch",
+        ),
     ),
     (
         "Tier 2 · Deduplication",
@@ -265,6 +319,7 @@ _TOP_LEVEL_COMMAND_HELP_GROUPS = (
         "Tier 3 · Live evaluation",
         ("create-eval-dataset", "init-custom-grader", "init-harbor-task", "compare", "view", "harbor-view"),
     ),
+    ("Reports", ("report-diff",)),
 )
 
 
@@ -375,7 +430,7 @@ def tier3_accept_traces(skill_path: Path, review_dir: Path, dry_run: bool, allow
     for check in result["validation"]:
         click.echo(str(check))
     if any(check.status == "error" for check in result["validation"]):
-        raise click.ClickException("Dataset validation failed after writing")
+        raise click.ClickException("Dataset validation failed; no files were written")
 
 
 def _target_argument(func):
@@ -396,9 +451,63 @@ def _tier2_skill_argument(func):
     return click.argument("skill_path", type=click.Path(exists=True, resolve_path=False, path_type=Path))(func)
 
 
+def _plugin_context_options(*, grouped=False):
+    from skillevaluator.deduplication.plugin.context_budget import (
+        PLUGIN_CONTEXT_CHUNK_CEILING,
+        PLUGIN_CONTEXT_SCALAR_CEILING,
+    )
+
+    attrs = {"cls": GroupedOption, "help_group": _TIER2_GROUP} if grouped else {}
+
+    def decorate(func):
+        func = click.option(
+            "--plugin-context-max-chunks",
+            "max_chunks",
+            type=click.IntRange(1, PLUGIN_CONTEXT_CHUNK_CEILING),
+            help="Maximum context chunks across bundled skills.",
+            **attrs,
+        )(func)
+        return click.option(
+            "--plugin-context-max-scalar-comparisons",
+            "max_scalar_comparisons",
+            type=click.IntRange(1, PLUGIN_CONTEXT_SCALAR_CEILING),
+            help="Maximum context comparisons multiplied by embedding dimensions across bundled skills.",
+            **attrs,
+        )(func)
+
+    return decorate
+
+
 def _reject_linked_tier2_root(path: Path) -> None:
     if is_link_or_reparse(path):
         raise click.UsageError(f"Tier 2 target root is a symlink or reparse point: {path.name or '.'}")
+
+
+def _tier2_report_target(path: Path, content_type: str) -> tuple[Path, bool]:
+    from skillevaluator.cli_core import resolve_plugin_path
+    from skillevaluator.tier2.plugin_commands import plugin_target
+
+    _reject_linked_tier2_root(path)
+    plugin = plugin_target(path, content_type)
+    if plugin is None:
+        return path, False
+    root = resolve_plugin_path(plugin)
+    _reject_linked_tier2_root(root)
+    return root, True
+
+
+def _require_hook_review_target(path: Path) -> None:
+    from skillevaluator.utils.secure_fs import SecurePathError, SecureRoot
+
+    path = canonicalize_trusted_root_alias(path.absolute())
+    try:
+        if any(is_link_or_reparse(parent) for parent in path.parents):
+            raise SecurePathError("unsafe_root", "Plugin root passes through a symlink or reparse point.")
+        path = Path(os.path.normpath(path))
+        with SecureRoot(path):
+            pass
+    except SecurePathError as exc:
+        raise click.UsageError(f"--hook-waivers requires a secure packaged plugin directory: {exc}") from exc
 
 
 _FILE_REPORT_EXTENSIONS = {
@@ -406,6 +515,8 @@ _FILE_REPORT_EXTENSIONS = {
     "html": ".html",
     "markdown": ".md",
     "sarif": ".sarif.json",
+    "junit": ".junit.xml",
+    "badge": ".badge.json",
 }
 
 
@@ -497,7 +608,7 @@ def _report_options(func):
         "report_formats",
         cls=_MultiValueOption,
         multiple=True,
-        type=click.Choice(["cli", "json", "html", "markdown", "sarif"]),
+        type=click.Choice(["cli", "json", "html", "markdown", "sarif", "junit", "github", "badge"]),
         default=("cli",),
         show_default=True,
         help="Report format(s). Accepts comma- or space-separated values "
@@ -618,6 +729,19 @@ def _resolve_report_output_location(target_path: Path, output_dir: Path) -> Path
     )
 
 
+def _report_roots(target_path: Path) -> dict[str, Path]:
+    """Return the scan and repository roots SARIF, JUnit, and GitHub paths are made relative to.
+
+    The repository root is the Git root containing *target_path*, so a finding
+    reads the same repository-relative ``file`` from every command; outside Git
+    it falls back to the target folder.
+    """
+    repository_root = resolve_git_root(target_path)
+    if repository_root is None:
+        repository_root = target_path if target_path.is_dir() else target_path.parent
+    return {"scan_root": target_path, "repository_root": repository_root}
+
+
 def _resolve_file_report_output_location(
     target_path: Path,
     output_dir: Path,
@@ -724,7 +848,7 @@ def _report_formats_explicit() -> bool:
     return False
 
 
-def _run_dedup_or_skip(target_path: Path) -> list[ValidationResult]:
+def _run_dedup_or_skip(target_path: Path, **options) -> list[ValidationResult]:
     """Run Tier 2 dedup when possible, else return a non-failing skipped result.
 
     Dedup is on by default for ``validate`` but needs the ``tier2`` extra and an
@@ -734,6 +858,7 @@ def _run_dedup_or_skip(target_path: Path) -> list[ValidationResult]:
     import importlib.util
 
     def _skip(message: str) -> list[ValidationResult]:
+        from skillevaluator.cli_core import resolve_plugin_path
         from skillevaluator.publication_identity import stamp_publication_target
 
         result = ValidationResult(
@@ -742,7 +867,8 @@ def _run_dedup_or_skip(target_path: Path) -> list[ValidationResult]:
         )
         result.add_warning(message)
         result.metadata["skipped"] = True
-        stamp_publication_target([result], target_path)
+        root = resolve_plugin_path(target_path) if options.get("content_type") == CONTENT_TYPE_PLUGIN else target_path
+        stamp_publication_target([result], root)
         return [result]
 
     def _available(module: str) -> bool:
@@ -765,7 +891,7 @@ def _run_dedup_or_skip(target_path: Path) -> list[ValidationResult]:
         resolve_embedding_provider()
     except ProviderConfigurationError as exc:
         return _skip(f"Tier 2 skipped: embedding setup is required.\n\n{exc}\n\nTo skip Tier 2, pass --no-dedup.")
-    return run_dedup_scan(target_path)
+    return run_dedup_scan(target_path, **options)
 
 
 def _partial_agent_eval_result(
@@ -965,6 +1091,29 @@ def _offer_scanner_install(checks: str | None = None, skip: str | None = None) -
             console.print(f"[dim]✓ {label} installed (checksum-verified)[/dim]", highlight=False)
 
 
+def _reject_conflicting_case_selection(
+    case_ids: tuple[str, ...] | list[str] | None,
+    rerun_failed: str | None,
+    max_cases: int | None,
+) -> None:
+    """Reject more than one of --case, --rerun-failed, and --max-cases before a run starts.
+
+    Any of them overrides ``harbor.cases`` and ``harbor.max_cases``, so config is not consulted.
+    """
+    from skillevaluator.tier3.case_selection import active_case_selection
+
+    try:
+        _patterns, _rerun, _limit, conflict = active_case_selection(
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
+            max_cases=max_cases,
+        )
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    if conflict:
+        raise click.UsageError(conflict)
+
+
 def _run_agent_eval_or_skip(
     target_path: Path,
     *,
@@ -975,6 +1124,8 @@ def _run_agent_eval_or_skip(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None = None,
+    case_ids: tuple[str, ...] | list[str] | None = None,
+    rerun_failed: str | None = None,
     n_attempts: int | None = None,
     max_agent_tokens: int | None = None,
     max_judge_calls: int | None = None,
@@ -998,6 +1149,7 @@ def _run_agent_eval_or_skip(
     repo_context_exclude_paths: tuple[Path, ...] = (),
     evaluated_source: dict[str, str] | None = None,
     progress_reporter=None,
+    bundle: BundleTier3 | None = None,
 ) -> ValidationResult:
     """Run Tier 3 live agent evaluation and fold the result into the combined report.
 
@@ -1041,6 +1193,8 @@ def _run_agent_eval_or_skip(
         n_concurrent=n_concurrent,
         max_agents=max_agents,
         max_cases=max_cases,
+        case_ids=list(case_ids) if case_ids else None,
+        rerun_failed=rerun_failed,
         n_attempts=n_attempts,
         max_agent_tokens=max_agent_tokens,
         max_judge_calls=max_judge_calls,
@@ -1062,6 +1216,11 @@ def _run_agent_eval_or_skip(
         evaluated_source=evaluated_source,
         repo_context_exclude_paths=repo_context_exclude_paths,
     )
+    if bundle is not None:
+        # A bundle runs the live bundle workflow of ``tier3 evaluate-plugin``, not the skill engine.
+        return run_bundle_tier3(
+            options, bundle, block_on_agent_eval=block_on_agent_eval, progress_reporter=progress_reporter
+        )
     try:
         service = EvaluationService()
         if progress_reporter is not None:
@@ -1231,8 +1390,14 @@ def _ensure_autopilot_dataset(
                     if prepare_environment is not None:
                         prepare_environment()
                     _preflight_environment(params, environment_kwargs=environment_kwargs)
+            from skillevaluator.tier3.generate_dataset import skill_md_truncation_notice
+
+            # Read before the fallback below: an unusable budget setting is an error, not a reason for a template case.
+            skill_md_notice = skill_md_truncation_notice(skill_path)
             provider_name, model_name = safe_llm_labels(provider.provider, provider.model)
             echo(f"Autopilot: generating one case with {provider_name} / {model_name}.")
+            if skill_md_notice is not None:
+                echo(f"Autopilot: {skill_md_notice}")
 
         dataset_note = "auto-generated by autopilot — review evals/"
         generated = False
@@ -1271,6 +1436,14 @@ def _ensure_autopilot_dataset(
         return dataset_note
     except click.ClickException:
         raise
+    except ImportError as exc:
+        from skillevaluator.tier3.extras import is_missing_tier3_extra
+
+        if is_missing_tier3_extra(exc):
+            raise click.ClickException(
+                "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
+            ) from exc
+        raise click.ClickException(str(exc)) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -1377,7 +1550,7 @@ def _catalog_child_argv_from_ctx(
 ) -> list[str]:
     """Rebuild ``validate`` argv from the active Click context (pytest-safe)."""
     params = ctx.params
-    argv: list[str] = ["validate", str(skill_dir)]
+    argv: list[str] = ["validate", str(skill_dir), "--type", "skill"]
 
     if params.get("verbose"):
         argv.append("--verbose")
@@ -1407,6 +1580,8 @@ def _catalog_child_argv_from_ctx(
         argv.append("--llm-verify")
     if params.get("skillspector_baseline"):
         argv.extend(["--skillspector-baseline", str(params["skillspector_baseline"])])
+    if params.get("hook_waivers"):
+        argv.extend(["--hook-waivers", str(Path(params["hook_waivers"]).absolute())])
     if not params.get("dedup", True):
         argv.append("--no-dedup")
     block_on_dedup = params.get("block_on_dedup")
@@ -1458,6 +1633,10 @@ def _catalog_child_argv_from_ctx(
         argv.extend(["--max-agents", str(params["max_agents"])])
     if params.get("max_cases") is not None:
         argv.extend(["--max-cases", str(params["max_cases"])])
+    for case_id in params.get("case_ids") or ():
+        argv.extend(["--case", str(case_id)])
+    if params.get("rerun_failed"):
+        argv.extend(["--rerun-failed", str(params["rerun_failed"])])
     if params.get("n_attempts") is not None:
         argv.extend(["--n-attempts", str(params["n_attempts"])])
     if params.get("max_agent_tokens") is not None:
@@ -1522,8 +1701,16 @@ def _catalog_child_argv_from_ctx(
     return argv
 
 
-def _run_catalog_skill_worker(job: dict[str, Any]) -> tuple[str, bool, str, str | None]:
-    """Run one catalog skill validation in a child process."""
+class _ValidationGateFailure(click.ClickException):
+    """Validation completed and reported its results, but the required checks did not pass."""
+
+
+def _run_catalog_skill_worker(job: dict[str, Any]) -> tuple[str, str | None, bool, str | None, list[dict]]:
+    """Run one catalog skill validation in a child process.
+
+    The child's output is captured, so its GitHub annotations are collected and
+    returned for the parent to print as one stream for the whole catalog.
+    """
     import os
 
     from click.testing import CliRunner
@@ -1533,18 +1720,22 @@ def _run_catalog_skill_worker(job: dict[str, Any]) -> tuple[str, bool, str, str 
         os.chdir(workdir)
 
     skill_name = str(job["skill_name"])
-    result = CliRunner().invoke(cli, job["argv"])
+    raw_workspace_root = job.get("workspace_root")
+    workspace_root = Path(raw_workspace_root) if isinstance(raw_workspace_root, str) and raw_workspace_root else None
+    with collect_annotations(workspace_root=workspace_root) as annotations:
+        result = CliRunner().invoke(cli, job["argv"], standalone_mode=False)
     json_report_name = _consume_validate_json_report()
     if result.exit_code == 0:
-        return skill_name, True, "", json_report_name
+        return skill_name, None, False, json_report_name, annotations
     exc = result.exception
-    if isinstance(exc, SystemExit):
-        return skill_name, False, "validation failed", json_report_name
-    if exc is not None:
-        if isinstance(exc, click.ClickException):
-            return skill_name, False, str(getattr(exc, "message", exc)), json_report_name
-        return skill_name, False, f"unexpected error: {exc}", json_report_name
-    return skill_name, False, "validation failed", json_report_name
+    if isinstance(exc, click.ClickException):
+        reason = exc.format_message()
+    elif exc is None or isinstance(exc, SystemExit):
+        reason = "validation failed"
+    else:
+        reason = f"unexpected error: {exc}"
+    execution_failed = not isinstance(exc, _ValidationGateFailure)
+    return skill_name, reason, execution_failed, json_report_name, annotations
 
 
 def _catalog_skill_entry(
@@ -1752,6 +1943,128 @@ def _record_metadata_id_failures(
     return [*failures, *((name, reason) for name, reason in id_failures if name not in failed)]
 
 
+def _print_catalog_github_annotations(
+    ctx: click.Context,
+    *,
+    catalog_root: Path,
+    workspace_root: Path | None = None,
+    skill_dirs: list[Path],
+    skill_annotations: dict[str, list[dict]],
+    failures: list[tuple[str, str]],
+    execution_failures: set[str],
+    id_conflicts: list[dict[str, object]],
+    id_failures: list[tuple[str, str]],
+    discovery_problems: dict[Path, str],
+) -> None:
+    """Print the catalog's one GitHub annotation stream from its final outcomes.
+
+    Skills render before the catalog checks ``metadata.id`` uniqueness, so the
+    per-skill counts would miss those failures. The summary is counted from the
+    catalog's failures instead, and catalog-level findings join the same capped
+    stream with a file on the affected skill's manifest. A discovery failure
+    points at the directory itself, without probing it: a linked directory is
+    tracked as the link, and Git has no files beneath it.
+    """
+    report_formats = ctx.params.get("report_formats") or ()
+    if "github" not in report_formats:
+        return
+    from skillevaluator.constants import SKILL_MANIFEST_VARIANTS
+
+    resolved_workspace_root = workspace_root or _report_roots(catalog_root)["repository_root"]
+    names = {skill_dir.relative_to(catalog_root).as_posix(): skill_dir for skill_dir in skill_dirs}
+
+    def manifest(name: str) -> Path | None:
+        skill_dir = names.get(name)
+        if skill_dir is None:
+            return None
+        for variant in SKILL_MANIFEST_VARIANTS:
+            if (skill_dir / variant).is_file():
+                return skill_dir / variant
+        return skill_dir
+
+    def annotation(
+        name: str,
+        *,
+        check: str,
+        message: str,
+        severity: str,
+        blocking: bool,
+        file_path: Path | None = None,
+        follow_links: bool = True,
+    ) -> dict:
+        return catalog_annotation(
+            check=check,
+            message=message,
+            severity=severity,
+            blocking=blocking,
+            file_path=file_path or manifest(name),
+            workspace_root=resolved_workspace_root,
+            scan_root=catalog_root,
+            follow_links=follow_links,
+        )
+
+    extra: list[dict] = []
+    for skill_dir, reason in discovery_problems.items():
+        name = skill_dir.relative_to(catalog_root).as_posix()
+        # The link itself, never its target, even when the target is inside the repository.
+        extra.append(
+            annotation(
+                name,
+                check="discovery",
+                message=f"{name}: {reason}",
+                severity="high",
+                blocking=True,
+                file_path=Path(name),
+                follow_links=False,
+            )
+        )
+    for conflict in id_conflicts:
+        members = conflict.get("skills")
+        if not isinstance(members, list):
+            continue
+        for member in map(str, members):
+            others = ", ".join(str(other) for other in members if str(other) != member)
+            extra.append(
+                annotation(
+                    member,
+                    check="metadata_id_duplicate",
+                    message=f"{member}: metadata.id '{conflict.get('metadata_id')}' is also declared by {others}",
+                    severity=str(conflict.get("severity") or ""),
+                    blocking=bool(conflict.get("blocking")),
+                )
+            )
+    catalog_level = {name for name, _reason in id_failures} | {
+        path.relative_to(catalog_root).as_posix() for path in discovery_problems
+    }
+    for name, reason in failures:
+        if name not in execution_failures:
+            if name in catalog_level:
+                continue
+            entries = skill_annotations.get(name, [])
+            if any(item["level"] == "error" for entry in entries for item in entry["annotations"]):
+                continue
+            # A member that only had incomplete checks keeps its warnings.
+            failed_count = sum(entry["counts"][2] for entry in entries)
+            if not failed_count and sum(entry["counts"][3] for entry in entries):
+                continue
+        extra.append(
+            annotation(
+                name,
+                check="catalog_failure",
+                message=f"{name}: {reason or 'validation failed'}",
+                severity="high",
+                blocking=True,
+            )
+        )
+    print_collected_annotations(
+        {name: skill_annotations.get(name, []) for name in names},
+        failed={name for name, _reason in failures},
+        catalog_failed=catalog_level | execution_failures,
+        catalog_annotations=extra,
+        report_formats=report_formats,
+    )
+
+
 def _validate_catalog(
     ctx: click.Context,
     *,
@@ -1776,11 +2089,13 @@ def _validate_catalog(
         )
 
     discovery_problems = discovery_problems or {}
+    catalog_workspace_root = _report_roots(resolved_target)["repository_root"]
     if workers > 1:
         _validate_catalog_parallel(
             ctx,
             skill_dirs=skill_dirs,
             catalog_root=resolved_target,
+            workspace_root=catalog_workspace_root,
             output_dir=output_dir,
             workers=workers,
             discovery_problems=discovery_problems,
@@ -1789,10 +2104,12 @@ def _validate_catalog(
         return
 
     failures = [(path.relative_to(resolved_target).as_posix(), reason) for path, reason in discovery_problems.items()]
+    execution_failures: set[str] = set()
     meta_key = "skillevaluator_catalog_report_root"
     previous_catalog_root = ctx.meta.get(meta_key)
     ctx.meta[meta_key] = output_dir
     skill_reports: dict[str, str | None] = {}
+    github_annotations: dict[str, list[dict]] = {}
     try:
         for index, skill_dir in enumerate(skill_dirs, start=1):
             skill_name = skill_dir.relative_to(resolved_target).as_posix()
@@ -1808,15 +2125,19 @@ def _validate_catalog(
                 "results_dir": _catalog_results_dir(ctx, skill_dir, resolved_target),
                 "catalog_root": resolved_target,
             }
-            reason = ""
             try:
-                ctx.invoke(validate, **overrides)
+                with collect_annotations(workspace_root=catalog_workspace_root) as skill_annotations:
+                    try:
+                        ctx.invoke(validate, **overrides)
+                    finally:
+                        github_annotations[skill_name] = skill_annotations
             except click.ClickException as exc:
-                reason = str(getattr(exc, "message", exc))
-                failures.append((skill_name, reason))
+                failures.append((skill_name, exc.format_message()))
+                if not isinstance(exc, _ValidationGateFailure):
+                    execution_failures.add(skill_name)
             except Exception as exc:  # unexpected: keep the catalog running, report it on the scoreboard
-                reason = f"unexpected error: {exc}"
-                failures.append((skill_name, reason))
+                failures.append((skill_name, f"unexpected error: {exc}"))
+                execution_failures.add(skill_name)
             skill_reports[skill_name] = _consume_validate_json_report()
     finally:
         if previous_catalog_root is None:
@@ -1843,6 +2164,18 @@ def _validate_catalog(
         for skill_name in (skill_dir.relative_to(resolved_target).as_posix() for skill_dir in skill_dirs)
     ]
     _write_catalog_summary(output_dir, skill_entries, metadata_id_conflicts=id_conflicts)
+    _print_catalog_github_annotations(
+        ctx,
+        catalog_root=resolved_target,
+        workspace_root=catalog_workspace_root,
+        skill_dirs=skill_dirs,
+        skill_annotations=github_annotations,
+        failures=failures,
+        execution_failures=execution_failures,
+        id_conflicts=id_conflicts,
+        id_failures=id_failures,
+        discovery_problems=discovery_problems,
+    )
     _print_catalog_summary(len(skill_dirs), failures, output_dir)
     _print_metadata_id_conflicts(id_conflicts)
     if failures:
@@ -1857,6 +2190,7 @@ def _validate_catalog_parallel(
     *,
     skill_dirs: list[Path],
     catalog_root: Path,
+    workspace_root: Path | None = None,
     output_dir: Path,
     workers: int,
     discovery_problems: dict[Path, str] | None = None,
@@ -1871,6 +2205,7 @@ def _validate_catalog_parallel(
         _print_catalog_summary(0, [], output_dir)
         return
 
+    catalog_workspace_root = workspace_root or _report_roots(catalog_root)["repository_root"]
     workdir = str(Path.cwd())
     make_view_console().print(
         f"[dim]Validating {len(skill_dirs)} skills with {workers} worker"
@@ -1883,20 +2218,40 @@ def _validate_catalog_parallel(
             "argv": _catalog_child_argv_from_ctx(ctx, skill_dir, output_dir / skill_name, catalog_root=catalog_root),
             "cwd": workdir,
             "output_dir": str(output_dir / skill_name),
+            "workspace_root": str(catalog_workspace_root),
         }
         for skill_dir in skill_dirs
         if skill_dir not in discovery_problems
         for skill_name in [skill_dir.relative_to(catalog_root).as_posix()]
     ]
     failures = [(path.relative_to(catalog_root).as_posix(), reason) for path, reason in discovery_problems.items()]
+    execution_failures: set[str] = set()
     worker_reports: dict[str, str | None] = {}
+    worker_annotations: dict[str, list[dict]] = {}
     with ProcessPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(_run_catalog_skill_worker, job) for job in jobs]
+        futures = {}
+        for job in jobs:
+            try:
+                futures[executor.submit(_run_catalog_skill_worker, job)] = job["skill_name"]
+            except Exception as exc:
+                detail = redact_printable_text(str(exc), max_len=1024, max_input_chars=16_384)
+                failures.append((job["skill_name"], f"worker could not start ({type(exc).__name__}: {detail})"))
+                execution_failures.add(job["skill_name"])
         for future in as_completed(futures):
-            skill_name, passed, reason, json_report_name = future.result()
+            try:
+                skill_name, reason, execution_failed, json_report_name, annotations = future.result()
+            except Exception as exc:
+                skill_name = futures[future]
+                detail = redact_printable_text(str(exc), max_len=1024, max_input_chars=16_384)
+                failures.append((skill_name, f"worker returned no result ({type(exc).__name__}: {detail})"))
+                execution_failures.add(skill_name)
+                continue
             worker_reports[skill_name] = json_report_name
-            if not passed:
+            worker_annotations[skill_name] = annotations
+            if reason is not None:
                 failures.append((skill_name, reason))
+            if execution_failed:
+                execution_failures.add(skill_name)
 
     id_conflicts, id_failures = _catalog_metadata_id_conflicts(
         policy,
@@ -1919,6 +2274,18 @@ def _validate_catalog_parallel(
         for skill_name in (skill_dir.relative_to(catalog_root).as_posix() for skill_dir in skill_dirs)
     ]
     _write_catalog_summary(output_dir, skill_entries, metadata_id_conflicts=id_conflicts)
+    _print_catalog_github_annotations(
+        ctx,
+        catalog_root=catalog_root,
+        workspace_root=catalog_workspace_root,
+        skill_dirs=skill_dirs,
+        skill_annotations=worker_annotations,
+        failures=failures,
+        execution_failures=execution_failures,
+        id_conflicts=id_conflicts,
+        id_failures=id_failures,
+        discovery_problems=discovery_problems,
+    )
     _print_catalog_summary(len(skill_dirs), failures, output_dir)
     _print_metadata_id_conflicts(id_conflicts)
     if failures:
@@ -1975,7 +2342,7 @@ def _finish_pipeline_view(
         details += (context.coverage.text, *context.coverage.details)
     details += (f"Publication eligibility: {context.publication_label}",)
 
-    ext = {"html": ".html", "json": ".json", "markdown": ".md", "sarif": ".sarif.json"}
+    ext = _FILE_REPORT_EXTENSIONS
     links: list[tuple[str, str]] = [
         ("report" if fmt == "html" else fmt, str(output_dir / f"{basename}{ext[fmt]}"))
         for fmt in report_formats
@@ -1992,9 +2359,11 @@ def _finish_pipeline_view(
         advisory_failed = any(block.status == "fail" and block.number in {2, 3} for block in view.blocks)
         if advisory_failed:
             details += ("advisory tier reported findings (see report)",)
+        if any(block.status == "incomplete" and block.number in {2, 3} for block in view.blocks):
+            details += ("advisory tier did not complete (see report)",)
         lift = summary.get("overall_lift")
         if agent_eval and isinstance(lift, int | float) and not isinstance(lift, bool) and math.isfinite(lift):
-            details += (f"skill lift {lift:+.2f}",)
+            details += (reword(f"skill lift {lift:+.2f}"),)
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
@@ -2002,7 +2371,11 @@ def _finish_pipeline_view(
     if len(failed) == 1:
         only = failed[0]
         tier_no = (only.metadata.get("gating") or {}).get("tier")
-        state = "didn't run" if only.is_incomplete else "failed"
+        from skillevaluator.reporting.console_ui import _scanner_setup_issue
+
+        state = "failed"
+        if context.result_statuses[id(only)] == "incomplete":
+            state = "didn't run" if _scanner_setup_issue(only) else "was incomplete"
         headline = f"{only.validator_name or 'validation'} {state}" + (
             f" in Tier {tier_no}" if tier_no is not None else ""
         )
@@ -2012,10 +2385,10 @@ def _finish_pipeline_view(
             by_tier.setdefault((result.metadata.get("gating") or {}).get("tier"), []).append(result)
         parts = []
         for tier_no, results in by_tier.items():
-            broken = sum(1 for r in results if not r.is_incomplete)
+            broken = sum(1 for r in results if context.result_statuses[id(r)] != "incomplete")
             counts = [
                 f"{broken} failed" if broken else "",
-                f"{len(results) - broken} didn't run" if broken < len(results) else "",
+                f"{len(results) - broken} incomplete" if broken < len(results) else "",
             ]
             parts.append((f"Tier {tier_no}: " if tier_no is not None else "") + ", ".join(c for c in counts if c))
         headline = " · ".join(parts) or "validation failed"
@@ -2081,7 +2454,8 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_RUN_GROUP,
     help="Compatibility alias for all three tiers with autopilot (already the default for skills). "
-    "Explicit tier selection and disable flags take precedence.",
+    "Explicit tier selection and disable flags take precedence. A bundle runs its bundle workflow, "
+    "without autopilot.",
 )
 @click.option(
     "--verbose",
@@ -2182,8 +2556,24 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     help=_SKILLSPECTOR_BASELINE_HELP,
 )
 @click.option(
+    "--skillspector-baseline-for",
+    type=(str, click.Path(exists=True, dir_okay=False, readable=True, path_type=Path)),
+    metavar="UNIT FILE",
+    multiple=True,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Apply a reviewed SkillSpector baseline to one bundle unit. Repeat for '.' or exact member paths.",
+)
+@click.option(
+    "--hook-waivers",
+    type=HOOK_WAIVERS_PATH,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help=_HOOK_WAIVERS_HELP,
+)
+@click.option(
     "--min-score",
-    type=int,
+    type=click.IntRange(0, 100),
     default=QUALITY_DEFAULT_MIN_SCORE,
     show_default=True,
     cls=GroupedOption,
@@ -2197,6 +2587,14 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_TIER1_GROUP,
     help="Override the packaged quality-default.yaml with a custom YAML file.",
+)
+@click.option(
+    "--plugin-quality-config",
+    type=PLUGIN_QUALITY_CONFIG_PATH,
+    default=None,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Override the packaged plugin-quality-default.yaml (a plugin's own report-only score); plugin targets only.",
 )
 @click.option(
     "--pii-waivers",
@@ -2270,7 +2668,8 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     default=None,
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
-    help="Run Tier 3 live agent evaluation. On by default for skills; --no-tier3 also disables dataset generation.",
+    help="Run Tier 3 live agent evaluation. On by default for skills; --no-tier3 also disables dataset generation. "
+    "A bundle runs the live bundle workflow of tier3 evaluate-plugin, only when requested.",
 )
 @click.option(
     "--block-on-agent-eval/--no-block-on-agent-eval",
@@ -2285,7 +2684,8 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
     help="Reuse the evaluation dataset or generate one when missing. On by default for skills; "
-    "--no-autopilot requires an existing dataset. Explicit --no-tier3 or --tiers can exclude Tier 3.",
+    "--no-autopilot requires an existing dataset. Explicit --no-tier3 or --tiers can exclude Tier 3. "
+    "Not for a bundle: asking for it with Tier 3 is a usage error.",
 )
 @click.option(
     "-a",
@@ -2294,7 +2694,7 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
     help=(
-        "Comma-separated Harbor agents (hermes is experimental, Docker/NVIDIA Build only). Default follows the provider: "
+        "Comma-separated Harbor agents (hermes is experimental, Docker/NVIDIA Build only; pi is experimental). Default follows the provider: "
         "NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
@@ -2345,6 +2745,32 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     cls=GroupedOption,
     help_group=_TIER3_GROUP,
     help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+)
+@click.option(
+    "--case",
+    "case_ids",
+    multiple=True,
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help=(
+        "Run only cases whose ids match this pattern (repeatable; shell-style globs such as 'api-*'). "
+        "Unknown ids are listed and the run stops. Mutually exclusive with --max-cases and --rerun-failed. "
+        "A partial run is not publication evidence."
+    ),
+)
+@click.option(
+    "--rerun-failed",
+    metavar="RUN",
+    default=None,
+    cls=GroupedOption,
+    help_group=_TIER3_GROUP,
+    help=(
+        "Rerun with-skill cases that failed, errored, or were unscored in RUN (a retained run id, a path, "
+        "or latest, the newest completed run of any kind including a previous --case or --rerun-failed run). "
+        "The baseline arm reruns too unless --skip-baseline is set. Fails with an 'Unknown failed case id' "
+        "error if the dataset changed and dropped a prior failed case. Mutually exclusive with --case and "
+        "--max-cases. A partial run is not publication evidence."
+    ),
 )
 @click.option(
     "--n-attempts",
@@ -2474,6 +2900,7 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
         "execution timeout; its baseline and uplift are not reported [default: disabled]."
     ),
 )
+@bundle_run_options(cls=GroupedOption, help_group=_TIER3_GROUP)
 @click.option(
     "--evaluated-source-repository",
     default=None,
@@ -2495,6 +2922,28 @@ def _print_run_banner(target_path: Path, content_type: str, profile: str | None)
     help_group=_RUN_GROUP,
     help="Digest-pinned evaluator image reference recorded beside the evaluated source.",
 )
+@click.option(
+    "--repo-root",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Repository root for same-repository component references.",
+)
+@click.option(
+    "--resolve-endpoints",
+    is_flag=True,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Opt into bounded DNS and redirect checks on declared endpoints.",
+)
+@click.option(
+    "--claude-validate",
+    is_flag=True,
+    cls=GroupedOption,
+    help_group=_TIER1_GROUP,
+    help="Also run the installed Claude Code manifest validator.",
+)
+@_plugin_context_options(grouped=True)
 @_report_options
 def validate(
     target_path: Path,
@@ -2510,8 +2959,11 @@ def validate(
     llm: bool,
     llm_verify: bool,
     skillspector_baseline: Path | None,
+    skillspector_baseline_for: tuple[tuple[str, Path], ...],
+    hook_waivers: Path | None,
     min_score: int,
     quality_config: Path | None,
+    plugin_quality_config: Path | None,
     pii_waivers: Path | None,
     profile: str | None,
     external: bool,
@@ -2528,6 +2980,8 @@ def validate(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None,
+    case_ids: tuple[str, ...],
+    rerun_failed: str | None,
     n_attempts: int | None,
     max_agent_tokens: int | None,
     max_judge_calls: int | None,
@@ -2555,6 +3009,12 @@ def validate(
     output_dir: Path,
     harness: str | None = None,
     harness_profiles: Path | None = None,
+    repo_root: Path | None = None,
+    resolve_endpoints: bool = False,
+    claude_validate: bool = False,
+    max_chunks: int | None = None,
+    max_scalar_comparisons: int | None = None,
+    **bundle_run: Any,
 ) -> None:
     """Validate a skill through all three tiers, with automatic dataset preparation.
 
@@ -2564,25 +3024,33 @@ def validate(
     Use --tiers 1,2 to omit live evaluation, or --block-on-agent-eval to make
     Tier 3 gate the exit code. Reports follow --report and --output-dir.
 
-    Rules, workflows, and plugins retain Tier 1/2 by default; their Tier 3
-    evaluation requires an explicit --tier3, --autopilot, or --full request.
+    Rules and workflows run Tier 3 only when you ask (--tiers 1,3, --tier3,
+    --autopilot, or --full) and use the skill engine. A bundle (a directory
+    with a supported manifest) runs Tier 3 only when you ask (--tiers 1,3,
+    --tier3, or --full), and then runs the live bundle workflow of 'tier3
+    evaluate-plugin' on the unchanged tree: a paid run, advisory unless
+    --block-on-agent-eval. Autopilot does not apply to a bundle.
 
-    A plugin (a bundle-reference ``agent_plugin.yaml``/``.yml`` manifest or a
-    contained ``.claude-plugin/plugin.json`` manifest) is auto-detected and
-    validated against its public contract. Quality/lint/version checks are
-    skill-only and skipped for plugins.
+    Supported plugin manifests select component and bundled-skill checks.
     """
+    _reject_conflicting_case_selection(case_ids, rerun_failed, max_cases)
     _record_validate_json_report(None)
-    if harness:
-        from skillevaluator.harness import load_profiles
+    require_probe_for_grants(click.get_current_context(), bundle_run)
+    requested_path = target_path
+    from skillevaluator.cli_validation_scope import (
+        plan_validation_scope,
+        select_validation_target,
+        validate_harness_profiles,
+    )
 
-        try:
-            load_profiles(harness, harness_profiles)
-        except ValueError as exc:
-            raise click.BadParameter(str(exc), param_hint="--harness") from exc
+    validate_harness_profiles(harness, harness_profiles)
     if dedup:
         _reject_linked_tier2_root(target_path)
-    target_path = target_path.resolve()
+    selection = select_validation_target(requested_path, content_type)
+    target_path, resolved_type = selection.path, selection.content_type
+    if dedup:
+        for root in selection.tier2_roots:
+            _reject_linked_tier2_root(root)
     from skillevaluator.publication_identity import publication_target_name
 
     # A case- or normalization-insensitive filesystem lets an alias such as
@@ -2595,17 +3063,15 @@ def validate(
         evaluator_container_revision,
     )
 
-    from skillevaluator.cli_core import detect_content_type
     from skillevaluator.constants import (
-        CONTENT_TYPE_PLUGIN,
         CONTENT_TYPE_RULES,
         CONTENT_TYPE_SKILL,
         CONTENT_TYPE_WORKFLOWS,
     )
     from skillevaluator.reporting import CLIReporter
     from skillevaluator.reporting.naming import REPORT_PREFIX
-    from skillevaluator.utils.helpers import make_timestamped_basename, resolve_git_remote_url, resolve_git_root
-    from skillevaluator.validators.policy import apply_policy, resolve_policy
+    from skillevaluator.utils.helpers import make_timestamped_basename, resolve_git_remote_url
+    from skillevaluator.validators.policy import apply_policy, fails_under_policy, resolve_policy
 
     if external and profile and profile not in {"default", "external"}:
         raise click.ClickException(f"--external conflicts with --profile {profile}; pass one or the other.")
@@ -2618,14 +3084,69 @@ def validate(
     block_on_dedup_effective = True if block_on_dedup is None else block_on_dedup
     block_on_agent_eval_effective = False if block_on_agent_eval is None else block_on_agent_eval
 
-    resolved_type = content_type if content_type != "auto" else detect_content_type(target_path)
-    # Only skills own an evals/ task source. Plugins, rules, and workflows can
-    # still run Tier 3, but must bypass the skill-directory source preflight.
+    plugin_scan = resolved_type == CONTENT_TYPE_PLUGIN
+    if plugin_quality_config is not None and not plugin_scan:
+        # No skill run reads the plugin's rules, so a skill or a catalog is refused before any job starts.
+        raise click.UsageError(
+            "--plugin-quality-config requires a plugin target (--type plugin); "
+            "a skill, or each skill of a catalog, takes --quality-config."
+        )
+    scoped_baselines = dict(skillspector_baseline_for)
+    if scoped_baselines:
+        if not plugin_scan:
+            raise click.UsageError("--skillspector-baseline-for requires a plugin target.")
+        if len(scoped_baselines) != len(skillspector_baseline_for):
+            raise click.UsageError("--skillspector-baseline-for names a scan unit more than once.")
+        if skillspector_baseline is not None or hook_waivers is not None:
+            raise click.UsageError(
+                "--skillspector-baseline-for cannot be combined with --skillspector-baseline or --hook-waivers."
+            )
+    if hook_waivers is not None:
+        review_target = requested_path
+        if plugin_scan and not requested_path.is_dir():
+            from skillevaluator.plugin_manifest import PluginManifestPathError, locate_plugin_manifest
+
+            try:
+                selected_manifest = locate_plugin_manifest(requested_path)
+            except PluginManifestPathError as exc:
+                raise click.UsageError(f"--hook-waivers requires a secure packaged plugin: {exc}") from exc
+            if selected_manifest is not None:
+                review_target = selected_manifest.root
+        _require_hook_review_target(review_target)
+    if not plugin_scan and (
+        repo_root is not None
+        or resolve_endpoints
+        or claude_validate
+        or max_chunks is not None
+        or max_scalar_comparisons is not None
+    ):
+        raise click.UsageError("Component and bundle context controls require a plugin target (--type plugin).")
+    # Only skills own an evals/ task source and the skill-directory preflight. Rules and
+    # workflows still run Tier 3 through the skill engine; a bundle's Tier 3 is its own workflow.
     preflight_tier3_source = resolved_type == CONTENT_TYPE_SKILL
+    scan_source, tier3_target = selection.scan_source, selection.tier3_target
+    static_options = {}
+    tier2_options = {}
+    if plugin_scan:
+        static_options = {
+            "repo_root": repo_root,
+            "resolve_endpoints": resolve_endpoints,
+            "claude_validate": claude_validate,
+        }
+        if scoped_baselines:
+            static_options["skillspector_baselines"] = scoped_baselines
+        tier2_options = {
+            "content_type": CONTENT_TYPE_PLUGIN,
+            "max_chunks": max_chunks,
+            "max_scalar_comparisons": max_scalar_comparisons,
+        }
+    elif content_type != "auto":
+        tier2_options = {"content_type": content_type}
 
     # Skill validation is the complete workflow. Keep the old flags as aliases,
     # while explicit disable flags and the authoritative --tiers selector still
     # let callers narrow the work. Resolve per child for catalog validation.
+    autopilot_requested = autopilot is True
     if agent_eval is None:
         agent_eval = preflight_tier3_source or full or autopilot is True
     if autopilot is None:
@@ -2641,31 +3162,36 @@ def validate(
         # --tiers is authoritative in both directions: an explicit selection
         # turns Tier 3 off even when --full/--autopilot/--tier3 turned it on.
         agent_eval = "3" in selected
-    autopilot = autopilot and agent_eval
-    tier3_path = target_path.parent if preflight_tier3_source and target_path.is_file() else target_path
+    # A bundle never gets a generated dataset: its cases come from evals/ or its member skills.
+    autopilot = autopilot and agent_eval and not plugin_scan
+    tier3_path = tier3_target.parent if preflight_tier3_source and tier3_target.is_file() else tier3_target
+    plugin_options = check_bundle_tier3_request(
+        click.get_current_context(),
+        plugin_scan=plugin_scan,
+        agent_eval=agent_eval,
+        autopilot_requested=autopilot_requested,
+        include_skills=include_skills,
+        copy_repo=copy_repo,
+        skip_baseline=skip_baseline,
+        bundle_run=bundle_run,
+        repo_root=repo_root,
+        policy=policy,
+    )
 
-    from skillevaluator.constants import CONTENT_TYPE_UNKNOWN, SKILL_MANIFEST_VARIANTS
-    from skillevaluator.utils.helpers import find_skills_in_directory
-
-    catalog_skill_dirs: list[Path] = []
-    discovery_problems: dict[Path, str] = {}
-    if (
-        resolved_type in (CONTENT_TYPE_SKILL, CONTENT_TYPE_UNKNOWN)
-        and target_path.is_dir()
-        and not any(
-            (target_path / name).exists() or (target_path / name).is_symlink() for name in SKILL_MANIFEST_VARIANTS
-        )
-    ):
-        catalog_skill_dirs = find_skills_in_directory(target_path, problems=discovery_problems)
+    scope = plan_validation_scope(
+        selection, checks=checks, skip=skip, dedup=dedup, agent_eval=agent_eval, previous_version=previous_version
+    )
+    catalog_skill_dirs, discovery_problems = scope.catalog_skills, scope.discovery_problems
     is_catalog = bool(catalog_skill_dirs)
     # Quiet (default) swaps the implicit CLI reporter for HTML+JSON, while an
-    # explicit -r cli is a no-file contract. Skills and catalogs additionally
-    # require storage for their compulsory BENCHMARK.md output.
+    # explicit -r cli normally writes no report files. Skill, catalog, and
+    # three-tier bundle validation also write a publication card.
     quiet = not verbose and not logging.getLogger().isEnabledFor(logging.DEBUG)
     file_report_required = any(report_format in _FILE_REPORT_EXTENSIONS for report_format in report_formats) or (
         quiet and not _report_formats_explicit()
     )
-    report_output_required = resolved_type == CONTENT_TYPE_SKILL or is_catalog or file_report_required
+    write_card = resolved_type == CONTENT_TYPE_SKILL or (plugin_scan and agent_eval)
+    report_output_required = write_card or is_catalog or file_report_required
     if report_output_required:
         output_dir = _resolve_report_output_location(target_path, output_dir)
         _reject_copy_repo_root_output(
@@ -2749,7 +3275,12 @@ def validate(
                 click.echo(f"Warning: {autopilot_error}", err=True)
 
     view.tier_start(0)
-    check_lineup = enabled_check_lineup(checks)
+    check_lineup = enabled_check_lineup(
+        checks,
+        content_type=resolved_type,
+        resolve_endpoints=plugin_scan and (resolve_endpoints or bool(policy and policy.resolve_endpoints)),
+        claude_validate=claude_validate,
+    )
     checks_done: list[str] = []
 
     def _on_check(name: str) -> None:
@@ -2757,13 +3288,15 @@ def validate(
         checks_done.append(name)
 
     results = run_validation(
-        target_path,
+        scan_source,
         checks=checks,
         use_llm=llm,
         llm_verify=llm_verify,
         skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
         min_score=min_score,
         quality_config=quality_config,
+        plugin_quality_config=plugin_quality_config,
         pii_waivers=pii_waivers,
         previous_version=previous_version,
         policy=policy,
@@ -2774,16 +3307,23 @@ def validate(
         on_check=_on_check if quiet else None,
         harness=harness,
         harness_profiles=harness_profiles,
+        harness_target=selection.harness_target,
+        skill_member_scope=scope.member_scope,
         skip=skip,
+        **static_options,
     )
-    # The raw pass/fail signal drives --fail-fast identically in both modes;
-    # the DISPLAYED tier summary must reflect policy-finalized severities or
+    # --fail-fast skips Tier 2 only when a Tier 1 result still fails under the policy.
+    # The DISPLAYED tier summary must also reflect policy-finalized severities or
     # the tier blocks can contradict the verdict panel (apply_policy is
     # idempotent, so emit_reports re-applying it later is a no-op).
-    tier1_raw_failed = any(not r.passed for r in results)
+    tier1_failed = fail_fast and not continue_on_failure and any(fails_under_policy(r, policy) for r in results)
     if quiet:
         apply_policy(results, policy)
-    tier1_ok, tier1_rows = summarize_tier1(results, lineup=check_lineup)
+    # The compact view carries coverage notes when it is the only terminal report.
+    effective_formats = _effective_report_formats(report_formats, quiet=quiet)
+    tier1_ok, tier1_rows = summarize_tier1(
+        results, lineup=check_lineup, show_coverage_notes="cli" not in effective_formats
+    )
     harness_rows = harness_block(results)
     if harness_rows:
         view.set_harness(harness_panel(harness_rows, width=view.width, verbose=verbose), harness_note(harness_rows))
@@ -2791,19 +3331,26 @@ def validate(
     tier1_gate_results = list(results)
     tier2_gate_results: list[ValidationResult] = []
 
-    if dedup and not (fail_fast and not continue_on_failure and tier1_raw_failed):
+    if dedup and not tier1_failed:
         if not quiet:
             _print_tier_banner(_TIER_BANNERS["tier2"])
         view.tier_start(tier2_index)
-        view.tier_progress(tier2_index, [stage_hint_row("stages", "chunk · embed · cluster · llm-judge")])
-        tier2_results = _run_dedup_or_skip(target_path)
+        stages = "bundle dependencies · bundled skill context" if plugin_scan else "chunk · embed · cluster · llm-judge"
+        view.tier_progress(tier2_index, [stage_hint_row("stages", stages)])
+        tier2_results = _run_dedup_or_skip(scan_source, **tier2_options)
         results.extend(tier2_results)
         tier2_gate_results.extend(tier2_results)
         if quiet:
             apply_policy(tier2_results, policy)
-        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results)
+        tier2_ran, tier2_ok, tier2_rows, tier2_skip = summarize_tier2(tier2_results, bundle=plugin_scan)
         if tier2_ran:
-            view.tier_done(tier2_index, failed=not tier2_ok, rows=tier2_rows)
+            incomplete = False
+            if plugin_scan and not tier2_ok:
+                from skillevaluator.reporting.run_status import Status, result_status
+
+                statuses = {result_status(result) for result in tier2_results}
+                incomplete = Status.INCOMPLETE in statuses and Status.FAILED not in statuses
+            view.tier_done(tier2_index, failed=not tier2_ok, incomplete=incomplete, rows=tier2_rows)
         else:
             view.tier_skip(tier2_index, tier2_skip)
     elif dedup:
@@ -2829,6 +3376,9 @@ def validate(
     # advisory note when it cannot run.
     tier3_result: ValidationResult | None = None
     if agent_eval:
+        if plugin_scan:
+            # The bundle's wording covers its Tier 3 rows, summary and reports, and ends with the command.
+            click.get_current_context().with_resource(bundle_run_wording(True))
         if not quiet:
             _print_tier_banner(_TIER_BANNERS["tier3"])
         view.tier_start(tier3_index)
@@ -2849,7 +3399,12 @@ def validate(
 
         view.tier_progress(
             tier3_index,
-            [*tier3_config_rows, stage_hint_row("status", "running with-skill and baseline trials…")],
+            [
+                *tier3_config_rows,
+                stage_hint_row(
+                    "status", "running bundle trials…" if plugin_scan else "running with-skill and baseline trials…"
+                ),
+            ],
         )
 
         from threading import Lock
@@ -2876,10 +3431,15 @@ def validate(
                 on_cases=_on_case_rows,
                 pass_threshold=pass_threshold,
                 progress_reporter=view.progress_reporter,
+                bundle=plugin_scan,
             )
             if quiet
             else None
         )
+        # A bundle's run facts and the lines its run announces go where the view writes, so they land above it.
+        facts: dict[str, Any] = {}
+        printer = console_printer(view.console if quiet else console)
+        bundle = BundleTier3(plugin_options, publication_name, printer, facts.update) if plugin_scan else None
         repo_context_exclude_paths = [output_dir] if report_output_required else []
         catalog_report_root = click.get_current_context().meta.get("skillevaluator_catalog_report_root")
         if isinstance(catalog_report_root, Path) and not paths_refer_to_same_location(
@@ -2888,7 +3448,8 @@ def validate(
         ):
             repo_context_exclude_paths.append(catalog_report_root)
         tier3_result = _run_agent_eval_or_skip(
-            tier3_path,
+            # A bundle keeps the path as given, as Tier 1 and Tier 2 do: it may name a manifest file.
+            scan_source if plugin_scan else tier3_path,
             agents=agents,
             env_mode=env_mode,
             environment_kwarg=environment_kwarg,
@@ -2896,6 +3457,8 @@ def validate(
             n_concurrent=n_concurrent,
             max_agents=max_agents,
             max_cases=max_cases,
+            case_ids=case_ids,
+            rerun_failed=rerun_failed,
             n_attempts=n_attempts,
             max_agent_tokens=max_agent_tokens,
             max_judge_calls=max_judge_calls,
@@ -2918,9 +3481,18 @@ def validate(
             validate_source=preflight_tier3_source,
             evaluated_source=evaluated_source,
             progress_reporter=reporter,
-            repo_context_exclude_paths=tuple(repo_context_exclude_paths),
+            repo_context_exclude_paths=() if plugin_scan else tuple(repo_context_exclude_paths),
+            **({"bundle": bundle} if plugin_scan else {}),
         )
         results.append(tier3_result)
+        if plugin_scan and not quiet and facts:
+            print_run_facts(printer, facts, source=target_path, probe_mcp=bundle_run.get("probe_mcp") is True)
+            if print_incomplete_package(printer, facts.get("plugin_provenance")):
+                printer(
+                    "--block-on-agent-eval is set, so this run exits with status 1."
+                    if block_on_agent_eval_effective
+                    else "Pass --block-on-agent-eval to fail a run in this state."
+                )
         if autopilot_error:
             # Invalid/missing sources may be reported as a failed Tier 3 check,
             # rather than a skip. Preserve the preparation diagnostic in both
@@ -2945,7 +3517,19 @@ def validate(
             tier3_result.metadata["skip_reason"] = report_skip_reason
             tier3_skip = sanitize_tier3_console_text(report_skip_reason)
         if tier3_ran:
-            view.tier_done(tier3_index, failed=not tier3_ok, rows=[*tier3_config_rows[3:], *tier3_rows])
+            from skillevaluator.reporting.run_status import Status, result_status
+
+            bundle_detail_rows = (
+                [detail_row(label, text, fit="wrap") for label, text in bundle_rows(facts)] if plugin_scan else []
+            )
+            # A completed run is stored as passed whatever its verdict, so the block follows its status.
+            tier3_status = result_status(tier3_result)
+            view.tier_done(
+                tier3_index,
+                failed=not tier3_ok or tier3_status == Status.FAILED,
+                incomplete=tier3_ok and tier3_status == Status.INCOMPLETE,
+                rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows],
+            )
         else:
             view.tier_skip(tier3_index, tier3_skip)
 
@@ -2992,15 +3576,7 @@ def validate(
         CONTENT_TYPE_PLUGIN: "Plugin",
     }.get(resolved_type, "Skill")
     target_display = resolve_git_remote_url(target_path) or str(target_path)
-    sarif_repository_root = resolve_git_root(target_path)
-    if sarif_repository_root is None:
-        sarif_repository_root = target_path if target_path.is_dir() else target_path.parent
 
-    # Quiet mode defaults the reports to html+json (the terminal shows only
-    # the summary; the files carry the findings) and points at them from the
-    # footer. An EXPLICIT -r is a contract and is honored exactly — including
-    # "cli", which renders the full Rich report below the pipeline view.
-    effective_formats = _effective_report_formats(report_formats, quiet=quiet)
     report_basename_value = make_timestamped_basename(f"{REPORT_PREFIX}-output")
     from skillevaluator.reporting.presentation import build_final_render_context
 
@@ -3024,17 +3600,15 @@ def validate(
         explicit_skill_name=publication_name if resolved_type == CONTENT_TYPE_SKILL and target_path.is_dir() else None,
         content_label=content_label,
         announce_paths=not quiet,
-        sarif_scan_root=target_path,
-        sarif_repository_root=sarif_repository_root,
+        **_report_roots(target_path),
+        catalog_root=catalog_root,
     )
     _record_validate_json_report(f"{report_basename_value}.json" if "json" in effective_formats else None)
     if harness_rows and "json" in effective_formats:
         write_json_block(output_dir / f"{report_basename_value}.json", harness_rows)
 
-    # BENCHMARK.md is generated compulsorily for skills (matches SkillEvaluator), even on
-    # failure, so the publication card always reflects the latest evaluation --
-    # now including Tier 3 results when --agent-eval ran.
-    if resolved_type == CONTENT_TYPE_SKILL:
+    # Write the card even on failure so it reflects this invocation.
+    if write_card:
         from skillevaluator.reporting import BenchmarkReporter
         from skillevaluator.reporting.naming import BENCHMARK_FILENAME
         from skillevaluator.source_identity import EvaluatedSourceConflict
@@ -3046,7 +3620,7 @@ def validate(
         # carriers it is handed, and a producer can record one after the fact.
         try:
             BenchmarkReporter(skill_name=publication_name, evaluator_version=__version__).save(
-                results, output_dir / BENCHMARK_FILENAME
+                results, output_dir / BENCHMARK_FILENAME, **({"plugin_runtime": True} if plugin_scan else {})
             )
         except EvaluatedSourceConflict as exc:
             # Publication fails closed on a contradictory identity, so report which
@@ -3081,7 +3655,7 @@ def validate(
     if harness_rows and not quiet:
         console.print(harness_panel(harness_rows, verbose=True))
     if gate_failed:
-        raise click.ClickException("validation failed")
+        raise _ValidationGateFailure("validation failed")
 
 
 # Intro text shown under the grouped Tier 3 options in ``validate --help``.
@@ -3094,7 +3668,7 @@ validate.help_group_descriptions = {
 
 
 @cli.command("harness-check")
-@_target_argument
+@click.argument("target_path", type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--harness",
     default="all",
@@ -3155,9 +3729,10 @@ def harness_check(
     headless: bool,
     harness_versions: tuple[str, ...],
 ) -> None:
-    """Show whether each agent harness loads, degrades or drops a skill (advisory; exits 0)."""
+    """Show static skill and plugin compatibility with each harness (advisory; exits 0)."""
+    from skillevaluator.cli_validation_scope import standalone_harness_target
     from skillevaluator.harness.overlay import profile_names
-    from skillevaluator.harness.report import run_harness_check
+    from skillevaluator.harness.report import run_harness_check, schema_hints
     from skillevaluator.reporting.console_ui import make_view_console
 
     try:
@@ -3175,22 +3750,22 @@ def harness_check(
                 f"unknown harness {', '.join(unknown)}; choose from {', '.join(sorted(known))}",
                 param_hint="--harness-version",
             )
+        target, skill_manifest = standalone_harness_target(target_path)
         block = run_harness_check(
-            target_path, harness, harness_profiles, console=make_view_console(), verbose=verbose, config=config
+            target,
+            harness,
+            harness_profiles,
+            console=make_view_console(),
+            verbose=verbose,
+            config=config,
+            skill_manifest=skill_manifest,
         )
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--harness") from exc
     if not block:
-        raise click.ClickException(f"No skills found in {target_path}")
-    from skillevaluator.validators.schema import SchemaValidator
-
-    for skill in block:
-        schema = SchemaValidator().validate(Path(skill))
-        if not schema.passed and schema.errors:
-            click.echo(
-                f"Tier 1 schema also fails for {Path(skill).name}: {schema.errors[0].split(' in /', 1)[0]}. "
-                "Run `skillevaluator validate --tiers 1` for details."
-            )
+        raise click.ClickException(f"No skills or plugins found in {target_path.resolve()}")
+    for hint in schema_hints(block, target, skill_manifest):
+        click.echo(hint)
     if json_path is not None:
         json_path.write_text(json.dumps({"harness_compatibility": block}, indent=2), encoding="utf-8")
 
@@ -3204,7 +3779,7 @@ def _split_harness_version(value: str) -> tuple[str, str]:
 
 @cli.command("quality-check")
 @_target_argument
-@click.option("--min-score", type=int, default=QUALITY_DEFAULT_MIN_SCORE, show_default=True)
+@click.option("--min-score", type=click.IntRange(0, 100), default=QUALITY_DEFAULT_MIN_SCORE, show_default=True)
 @click.option(
     "--quality-config",
     type=QUALITY_CONFIG_PATH,
@@ -3226,13 +3801,15 @@ def quality_check(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("quality"),
+        json_target_path=str(target_path),
+        **_report_roots(target_path),
     ):
         raise click.ClickException("quality check failed")
 
 
 @cli.command("rubric-eval")
 @_target_argument
-@click.option("--min-score", type=int, default=QUALITY_DEFAULT_MIN_SCORE, show_default=True)
+@click.option("--min-score", type=click.IntRange(0, 100), default=QUALITY_DEFAULT_MIN_SCORE, show_default=True)
 @_report_options
 def rubric_eval(target_path: Path, min_score: int, report_formats: tuple[str, ...], output_dir: Path) -> None:
     """Run LLM-as-judge rubric evaluation for a skill."""
@@ -3242,35 +3819,70 @@ def rubric_eval(target_path: Path, min_score: int, report_formats: tuple[str, ..
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("rubric"),
+        json_target_path=str(target_path),
+        **_report_roots(target_path),
     ):
         raise click.ClickException("rubric evaluation failed")
 
 
 @cli.command("security-scan")
-@_target_argument
+@_validate_target_argument
 @click.option("--llm/--no-llm", default=False, show_default=True, help="Enable LLM security analysis.")
 @click.option("--llm-verify", is_flag=True, help="Use LLM verification to reduce false positives.")
 @click.option(
     "--skillspector-baseline", type=SKILLSPECTOR_BASELINE_PATH, default=None, help=_SKILLSPECTOR_BASELINE_HELP
 )
+@click.option("--hook-waivers", type=HOOK_WAIVERS_PATH, help=_HOOK_WAIVERS_HELP)
 @_report_options
 def security_scan(
     target_path: Path,
     llm: bool,
     llm_verify: bool,
     skillspector_baseline: Path | None,
+    hook_waivers: Path | None,
     report_formats: tuple[str, ...],
     output_dir: Path,
 ) -> None:
     """Scan for security vulnerabilities."""
-    output_dir = _resolve_file_report_output_location(target_path.resolve(), output_dir, report_formats)
+    if hook_waivers is not None:
+        _require_hook_review_target(target_path)
+    target_path = target_path.resolve()
+    output_dir = _resolve_file_report_output_location(target_path, output_dir, report_formats)
     if not emit_reports(
-        run_security_scan(target_path, use_llm=llm, llm_verify=llm_verify, skillspector_baseline=skillspector_baseline),
+        run_security_scan(
+            target_path,
+            use_llm=llm,
+            llm_verify=llm_verify,
+            skillspector_baseline=skillspector_baseline,
+            hook_waivers=hook_waivers,
+        ),
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("security"),
+        json_target_path=str(target_path),
+        **_report_roots(target_path),
     ):
         raise click.ClickException("security scan failed")
+
+
+@cli.command("draft-hook-waivers")
+@click.argument("report", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=Path))
+@click.option("--output", required=True, type=click.Path(dir_okay=False, path_type=Path), help="Write a new YAML file.")
+def draft_hook_waiver_file(report: Path, output: Path) -> None:
+    """Draft hook review waivers from the JSON report of a packaged artifact."""
+    from skillevaluator.utils.atomic_publish import write_new_text_file
+    from skillevaluator.validators.hook_waivers import render_hook_waiver_draft
+
+    try:
+        draft = render_hook_waiver_draft(report)
+        write_new_text_file(output, draft)
+    except FileExistsError as exc:
+        raise click.ClickException(f"The output already exists: {strip_terminal_controls(str(output))}") from exc
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(strip_terminal_controls(str(exc))) from exc
+    click.echo(
+        f"Wrote {strip_terminal_controls(str(output))}. Review the packaged files and fill in owner, reason, and dates."
+    )
 
 
 @cli.command("pii-scan")
@@ -3292,6 +3904,8 @@ def pii_scan(
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("pii"),
+        json_target_path=str(target_path),
+        **_report_roots(target_path),
     ):
         raise click.ClickException("PII scan failed")
 
@@ -3307,13 +3921,84 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("script-lint"),
+        json_target_path=str(target_path),
+        **_report_roots(target_path),
     ):
         raise click.ClickException("script lint failed")
 
 
+@cli.command("watch", context_settings=CONTEXT_SETTINGS)
+@click.argument("paths", nargs=-1, type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--min-score",
+    type=click.IntRange(0, 100),
+    default=QUALITY_DEFAULT_MIN_SCORE,
+    show_default=True,
+    help="Minimum quality score (0-100).",
+)
+@click.option(
+    "--interval",
+    type=_FiniteFloatRange(min=0, max=MAX_INTERVAL_SECONDS, min_open=True),
+    default=DEFAULT_INTERVAL_SECONDS,
+    show_default=True,
+    help=f"Seconds between polls (up to {int(MAX_INTERVAL_SECONDS)}). Edits within one interval trigger one run.",
+)
+@click.option(
+    "--quality-config",
+    type=QUALITY_CONFIG_PATH,
+    default=None,
+    help="Override the packaged quality-default.yaml when the quality check runs.",
+)
+def watch(paths: tuple[Path, ...], min_score: int, interval: float, quality_config: Path | None) -> None:
+    """Rerun offline Tier 1 checks when skill files change.
+
+    Runs quality, schema, and script lint once, then polls file mtimes and
+    sizes and reruns those checks for each skill folder that changed.
+    Ctrl-C exits 0.
+    """
+    from skillevaluator.watch import resolve_watch_paths, watch_loop
+
+    # A file outside every skill is a bad PATHS argument like a missing path:
+    # report it on stderr with exit 2 before any check runs.
+    watch_paths, error = resolve_watch_paths(paths)
+    if error is not None:
+        raise click.BadParameter(error, param_hint="'[PATHS]...'")
+    raise SystemExit(
+        watch_loop(watch_paths, interval=interval, min_score=min_score, quality_config=quality_config, console=console)
+    )
+
+
+@cli.command("precommit-run", hidden=True)
+@click.option(
+    "--min-score",
+    type=click.IntRange(0, 100),
+    default=QUALITY_DEFAULT_MIN_SCORE,
+    show_default=True,
+    help="Minimum quality score (0-100) when the quality check runs.",
+)
+@click.option(
+    "--quality-config",
+    type=QUALITY_CONFIG_PATH,
+    default=None,
+    help="Override the packaged quality-default.yaml when the quality check runs.",
+)
+@click.argument("check", type=click.Choice(list(CHECKS)))
+@click.argument("paths", nargs=-1, type=str)
+def precommit_run(min_score: int, quality_config: Path | None, check: str, paths: tuple[str, ...]) -> None:
+    """Map changed files to skill roots and run one offline Tier 1 check per skill."""
+    from skillevaluator.precommit import run_precommit
+
+    code, lines = run_precommit(check, paths, min_score=min_score, quality_config=quality_config)
+    for line in lines:
+        click.echo(line)
+    raise SystemExit(code)
+
+
 @cli.command("similarity-check")
 @click.argument("content_path", type=click.Path(exists=True, path_type=Path))
-@click.option("--type", "content_type", default="auto", type=click.Choice(["skill", "rules", "workflows", "auto"]))
+@click.option(
+    "--type", "content_type", default="auto", type=click.Choice(["skill", "rules", "workflows", "plugin", "auto"])
+)
 @click.option("--threshold", type=float, default=0.75, show_default=True, callback=_validate_similarity_threshold)
 @click.option("--full-body", is_flag=True, help="Embed full file bodies instead of descriptions.")
 @click.option("--model", default=None, help="Embedding model override.")
@@ -3335,7 +4020,7 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
     "--catalog",
     type=click.Path(file_okay=True, dir_okay=False, path_type=Path),
     default=None,
-    help="Compare exactly one skill against a local catalog.",
+    help="Compare one target against a local catalog.",
 )
 @click.option(
     "--save-catalog",
@@ -3345,6 +4030,8 @@ def lint_scripts(target_path: Path, report_formats: tuple[str, ...], output_dir:
 )
 @click.option("--cache", type=click.Path(path_type=Path), default=None, hidden=True)
 @click.option("--save-cache", type=click.Path(path_type=Path), default=None, hidden=True)
+@click.option("--llm", "llm_verdict", is_flag=True, help="Request advisory LLM verdicts for plugin catalog matches.")
+@click.option("--llm-model", default=None, help="Model override for advisory catalog verdicts.")
 @_report_options
 def similarity_check(
     content_path: Path,
@@ -3360,6 +4047,8 @@ def similarity_check(
     save_cache: Path | None,
     report_formats: tuple[str, ...],
     output_dir: Path,
+    llm_verdict: bool = False,
+    llm_model: str | None = None,
 ) -> None:
     """Detect duplicate content with embedding similarity."""
     from skillevaluator.tier2.commands import run_similarity_check
@@ -3373,8 +4062,10 @@ def similarity_check(
     if resolved_catalog and resolved_save_catalog:
         raise click.UsageError("--catalog and --save-catalog cannot be used together")
 
-    _reject_linked_tier2_root(content_path)
-    output_dir = _resolve_file_report_output_location(content_path.resolve(), output_dir, report_formats)
+    report_target, plugin_scan = _tier2_report_target(content_path, content_type)
+    if (llm_verdict or llm_model is not None) and not plugin_scan:
+        raise click.UsageError("Catalog verdict controls require a plugin target (--type plugin).")
+    output_dir = _resolve_file_report_output_location(report_target.resolve(), output_dir, report_formats)
     similarity_basename = report_basename("similarity")
     _reject_catalog_report_collisions(
         resolved_catalog,
@@ -3399,23 +4090,28 @@ def similarity_check(
         max_scalar_comparisons=max_scalar_comparisons,
         catalog=resolved_catalog,
         save_catalog=resolved_save_catalog,
+        **({"llm_verdict": llm_verdict, "llm_model": llm_model} if plugin_scan else {}),
     )
-    sanitize_tier2_results(results, content_path, resolved_catalog, resolved_save_catalog)
+    sanitize_tier2_results(results, report_target, content_path, resolved_catalog, resolved_save_catalog)
 
     if not emit_reports(
         results,
         report_formats=report_formats,
         output_dir=output_dir,
         basename=similarity_basename,
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
+        **_report_roots(report_target),
     ):
         raise click.ClickException("similarity check failed")
 
 
 @cli.command("context-optimization-check")
 @_tier2_skill_argument
+@click.option("--type", "content_type", default="auto", type=click.Choice(["skill", "plugin", "auto"]))
 @click.option("--threshold", type=float, default=0.80, show_default=True, callback=_validate_similarity_threshold)
 @click.option("--model", default=None, help="Embedding model override.")
 @click.option("--llm-model", default=None, help="LLM model override.")
+@_plugin_context_options()
 @_report_options
 def context_optimization_check(
     skill_path: Path,
@@ -3424,28 +4120,52 @@ def context_optimization_check(
     llm_model: str | None,
     report_formats: tuple[str, ...],
     output_dir: Path,
+    content_type: str = "auto",
+    max_chunks: int | None = None,
+    max_scalar_comparisons: int | None = None,
 ) -> None:
-    """Detect redundant content within one skill."""
+    """Detect redundant content within a skill or bundled skills."""
     from skillevaluator.tier2.commands import run_context_optimization_check
 
-    _reject_linked_tier2_root(skill_path)
-    output_dir = _resolve_file_report_output_location(skill_path.resolve(), output_dir, report_formats)
-    results = run_context_optimization_check(skill_path, threshold=threshold, model=model, llm_model=llm_model)
-    sanitize_tier2_results(results, skill_path)
+    report_target, plugin_scan = _tier2_report_target(skill_path, content_type)
+    if not plugin_scan and (max_chunks is not None or max_scalar_comparisons is not None):
+        raise click.UsageError("Bundle context controls require a plugin target (--type plugin).")
+    output_dir = _resolve_file_report_output_location(report_target.resolve(), output_dir, report_formats)
+    results = run_context_optimization_check(
+        skill_path,
+        threshold=threshold,
+        model=model,
+        llm_model=llm_model,
+        **({"content_type": content_type} if content_type != "auto" else {}),
+        **({"max_chunks": max_chunks, "max_scalar_comparisons": max_scalar_comparisons} if plugin_scan else {}),
+    )
+    sanitize_tier2_results(results, report_target, skill_path)
     if not emit_reports(
         results,
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("context"),
+        explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
+        **_report_roots(report_target),
     ):
         raise click.ClickException("context optimization check failed")
 
 
 @cli.command("dedup-scan")
 @_tier2_skill_argument
+@click.option("--type", "content_type", default="auto", type=click.Choice(["skill", "plugin", "auto"]))
 @click.option("--threshold", type=float, default=0.80, show_default=True, callback=_validate_similarity_threshold)
 @click.option("--llm-model", default=None, help="LLM model override.")
 @click.option("--model", default=None, help="Embedding model override.")
+@click.option(
+    "--catalog",
+    type=click.Path(file_okay=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Compare bundled components against a local catalog.",
+)
+@click.option("--llm", "llm_verdict", is_flag=True, help="Request advisory LLM verdicts for plugin catalog matches.")
+@_plugin_context_options()
 @_report_options
 def dedup_scan(
     skill_path: Path,
@@ -3454,24 +4174,51 @@ def dedup_scan(
     model: str | None,
     report_formats: tuple[str, ...],
     output_dir: Path,
+    content_type: str = "auto",
+    catalog: Path | None = None,
+    llm_verdict: bool = False,
+    max_chunks: int | None = None,
+    max_scalar_comparisons: int | None = None,
 ) -> None:
-    """Detect semantically redundant content within one skill."""
+    """Detect semantically redundant content within a skill or bundle."""
     from skillevaluator.tier2.commands import run_dedup_scan
 
-    _reject_linked_tier2_root(skill_path)
-    output_dir = _resolve_file_report_output_location(skill_path.resolve(), output_dir, report_formats)
+    report_target, plugin_scan = _tier2_report_target(skill_path, content_type)
+    if not plugin_scan and (
+        catalog is not None or llm_verdict or max_chunks is not None or max_scalar_comparisons is not None
+    ):
+        raise click.UsageError("Bundle context and catalog controls require a plugin target (--type plugin).")
+    output_dir = _resolve_file_report_output_location(report_target.resolve(), output_dir, report_formats)
+    dedup_basename = report_basename("dedup")
+    _reject_catalog_report_collisions(
+        catalog, report_formats=report_formats, output_dir=output_dir, basename=dedup_basename
+    )
     results = run_dedup_scan(
         skill_path,
         threshold=threshold,
         llm_model=llm_model,
         model=model,
+        **({"content_type": content_type} if content_type != "auto" else {}),
+        **(
+            {
+                "catalog": catalog,
+                "llm_verdict": llm_verdict,
+                "max_chunks": max_chunks,
+                "max_scalar_comparisons": max_scalar_comparisons,
+            }
+            if plugin_scan
+            else {}
+        ),
     )
-    sanitize_tier2_results(results, skill_path)
+    sanitize_tier2_results(results, report_target, skill_path, catalog)
     if not emit_reports(
         results,
         report_formats=report_formats,
         output_dir=output_dir,
-        basename=report_basename("dedup"),
+        basename=dedup_basename,
+        explicit_skill_name=None if plugin_scan else skill_path.resolve().name,
+        **({"content_label": "Plugin", "html_target_label": report_target.name} if plugin_scan else {}),
+        **_report_roots(report_target),
     ):
         raise click.ClickException("dedup scan failed")
 
@@ -3536,6 +4283,7 @@ def _workflow_report_options(func):
 @click.option(
     "--skillspector-baseline", type=SKILLSPECTOR_BASELINE_PATH, default=None, help=_SKILLSPECTOR_BASELINE_HELP
 )
+@click.option("--hook-waivers", type=HOOK_WAIVERS_PATH, help=_HOOK_WAIVERS_HELP)
 @_workflow_report_options
 def _tier1_workflow(
     skill_path: Path,
@@ -3549,6 +4297,7 @@ def _tier1_workflow(
     policy_path: Path | None,
     previous_version: str | None,
     skillspector_baseline: Path | None,
+    hook_waivers: Path | None,
     report_formats: tuple[str, ...],
     output_dir: Path,
 ) -> None:
@@ -3560,7 +4309,13 @@ def _tier1_workflow(
         policy = resolve_policy(profile=profile, policy_path=policy_path)
     except (FileNotFoundError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
-    _offer_scanner_install(checks, skip)
+    # Validators build finding paths from this root, so it is made absolute, as
+    # validate does: a relative root leaves finding paths relative to the working
+    # directory, and the report roots would then prefix the skill folder twice.
+    target_label = str(skill_path)
+    if hook_waivers is not None:
+        _require_hook_review_target(skill_path)
+    skill_path = skill_path.resolve()
     results = run_tier1_workflow(
         skill_path,
         checks=checks,
@@ -3572,16 +4327,19 @@ def _tier1_workflow(
         profile=policy,
         previous_version=previous_version,
         skillspector_baseline=skillspector_baseline,
+        hook_waivers=hook_waivers,
+        prepare_scanners=lambda: _offer_scanner_install(checks, skip),
     )
     # Resolved after the run so configuration errors still leave no output.
-    output_dir = _resolve_file_report_output_location(skill_path.resolve(), output_dir, report_formats)
+    output_dir = _resolve_file_report_output_location(skill_path, output_dir, report_formats)
     if not emit_reports(
         results,
         report_formats=report_formats,
         output_dir=output_dir,
         basename=report_basename("tier1"),
         policy=policy,
-        target_path=str(skill_path),
+        target_path=target_label,
+        **_report_roots(skill_path),
     ):
         raise click.ClickException("Tier 1 checks failed or were incomplete")
 
@@ -3651,6 +4409,7 @@ def _tier2_workflow(
         output_dir=resolved_output_dir,
         basename=basename,
         target_path=str(skill_path),
+        **_report_roots(skill_path),
     ):
         raise click.ClickException("Tier 2 checks failed or were incomplete")
 
@@ -3664,8 +4423,8 @@ def _tier2_workflow(
     "--agents",
     default=None,
     help=(
-        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only). Default follows the provider: "
-        "NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
+        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+        "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
 @click.option("--env-mode", default="docker", show_default=True, type=ENV_MODE_CHOICE)
@@ -3749,6 +4508,28 @@ def _tier2_workflow(
     type=click.IntRange(min=1),
     default=None,
     help="Run only the first N eval cases (default: every case); a partial run is not publication evidence.",
+)
+@click.option(
+    "--case",
+    "case_ids",
+    multiple=True,
+    help=(
+        "Run only cases whose ids match this pattern (repeatable; shell-style globs such as 'api-*'). "
+        "Unknown ids are listed and the run stops. Mutually exclusive with --max-cases and --rerun-failed. "
+        "A partial run is not publication evidence."
+    ),
+)
+@click.option(
+    "--rerun-failed",
+    metavar="RUN",
+    default=None,
+    help=(
+        "Rerun with-skill cases that failed, errored, or were unscored in RUN (a retained run id, a path, "
+        "or latest, the newest completed run of any kind including a previous --case or --rerun-failed run). "
+        "The baseline arm reruns too unless --skip-baseline is set. Fails with an 'Unknown failed case id' "
+        "error if the dataset changed and dropped a prior failed case. Mutually exclusive with --case and "
+        "--max-cases. A partial run is not publication evidence."
+    ),
 )
 @click.option("--model", default=None, help="Global agent model override.")
 @click.option("--agent-model", multiple=True, help="Per-agent model override, AGENT=MODEL.")
@@ -3835,6 +4616,8 @@ def evaluate(
     n_concurrent: int | None,
     max_agents: int | None,
     max_cases: int | None,
+    case_ids: tuple[str, ...],
+    rerun_failed: str | None,
     model: str | None,
     agent_model: tuple[str, ...],
     custom_dockerfile_mode: str | None,
@@ -3856,11 +4639,17 @@ def evaluate(
     progress: str,
     progress_interval: float | None,
     verbose: bool,
+    *,
+    plugin_options: PluginOptions | None = None,
+    on_result: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     """Run Tier 3 live agent evaluation."""
+    # ``plugin_options`` and ``on_result`` are not command-line options: only the Tier 3 command for a
+    # prepared runtime package passes them, and both default to off, which leaves this command unchanged.
     from skillevaluator.evaluation import EvaluationOptions, EvaluationService
     from skillevaluator.tier3.harbor.progress import create_progress_reporter
 
+    _reject_conflicting_case_selection(case_ids, rerun_failed, max_cases)
     if skip_baseline and skip_with_skill:
         # Reject before --autopilot can spend a generation call on a run that cannot start.
         raise click.UsageError("--skip-baseline and --skip-with-skill are mutually exclusive (no arm would run)")
@@ -3870,8 +4659,13 @@ def evaluate(
         raise click.UsageError("--compare-to is mutually exclusive with --skip-with-skill")
     from skillevaluator.tier3.evals_config import EvalsConfigError, load_evals_config
 
+    evaluation_root = skill_path
+    if plugin_options is not None:
+        from skillevaluator.cli_core import resolve_plugin_path
+
+        evaluation_root = resolve_plugin_path(skill_path)
     try:
-        merged_config, _ = load_evals_config(skill_path)
+        merged_config, _ = load_evals_config(evaluation_root)
     except EvalsConfigError as exc:
         raise click.UsageError(str(exc)) from exc
     harbor_config = merged_config.get("harbor", {})
@@ -3925,6 +4719,8 @@ def evaluate(
         n_concurrent=n_concurrent,
         max_agents=max_agents,
         max_cases=max_cases,
+        case_ids=list(case_ids) if case_ids else None,
+        rerun_failed=rerun_failed,
         model=model,
         agent_model=agent_model,
         custom_dockerfile_mode=custom_dockerfile_mode,
@@ -3978,7 +4774,7 @@ def evaluate(
                 console.print(
                     Panel(
                         Text(
-                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.25.0 single-pod "
+                            "Intended for trusted skills and least-privilege service accounts. Harbor 0.27.0 single-pod "
                             "GKE execution shares the pod service account and metadata server with evaluated skill commands.",
                             style="yellow",
                         ),
@@ -3992,7 +4788,11 @@ def evaluate(
             stream=click.get_text_stream("stderr"),
             refresh_interval=progress_interval,
         )
-        engine_result = service.evaluate(options, progress_reporter=progress_reporter)
+        engine_result = (
+            service.evaluate_plugin(options, plugin_options=plugin_options, progress_reporter=progress_reporter)
+            if plugin_options is not None
+            else service.evaluate(options, progress_reporter=progress_reporter)
+        )
         failure = service.failure_reason(engine_result)
         display_result = engine_result
         if failure and (
@@ -4007,11 +4807,21 @@ def evaluate(
         if isinstance(display_result, dict):
             from skillevaluator.tier3.result_display import render_evaluation_result
 
-            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=skill_path)
+            render_evaluation_result(display_result, console=console, verbose=verbose, skill_path=evaluation_root)
+        if on_result is not None and isinstance(engine_result, dict):
+            on_result(engine_result)
         if failure:
             raise click.exceptions.Exit(1)
     except (click.ClickException, click.exceptions.Exit):
         raise
+    except ImportError as exc:
+        from skillevaluator.tier3.extras import is_missing_tier3_extra
+
+        if not is_missing_tier3_extra(exc):
+            raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(
+            "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
+        ) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -4024,6 +4834,11 @@ def evaluate(
     help="Generate the full bucket set (up to four cases; template mode omits negative without eval guidance).",
 )
 @click.option("--no-llm", is_flag=True, help="Use local templates only.")
+@click.option(
+    "--require-llm",
+    is_flag=True,
+    help="Exit 1 without writing a dataset when LLM generation or refinement would fall back to templates.",
+)
 @click.option("--dry-run", is_flag=True, help="Preview without writing.")
 @click.option("--force", is_flag=True, help="Overwrite existing evals/evals.json.")
 @click.option(
@@ -4052,6 +4867,7 @@ def create_dataset(
     skill_path: Path,
     full: bool,
     no_llm: bool,
+    require_llm: bool,
     dry_run: bool,
     force: bool,
     prompt: Path | None,
@@ -4063,6 +4879,8 @@ def create_dataset(
     """Create eval datasets from author guidance, retained traces, or explicit skill grounding."""
     from skillevaluator.evaluation import DatasetGenerationError, DatasetOptions, EvaluationService
 
+    if require_llm and no_llm:
+        raise click.UsageError("--require-llm and --no-llm are mutually exclusive")
     try:
         EvaluationService().create_dataset(
             DatasetOptions(
@@ -4076,6 +4894,7 @@ def create_dataset(
                 refine=refine,
                 from_results=from_results,
                 results_dir=results_dir,
+                require_llm=require_llm,
             )
         )
     except DatasetGenerationError as exc:
@@ -4235,6 +5054,11 @@ def _doctor_tier_options(*, timeout_help: str):
     return decorate
 
 
+def _json_option(func):
+    """Add ``--json`` shared by doctor, health-check, and tier3 doctor."""
+    return click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")(func)
+
+
 def _tier3_doctor_options(func):
     """Add the Tier 3 options shared by doctor and tier3 doctor."""
     func = click.option(
@@ -4257,8 +5081,8 @@ def _tier3_doctor_options(func):
         "--agents",
         default=None,
         help=(
-            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only). Default follows the provider: "
-            "NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
+            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+            "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
         ),
     )(func)
 
@@ -4275,6 +5099,7 @@ def _run_doctor(
     agent_model: tuple[str, ...] = (),
     verify_models: bool = False,
     backend: str = "harbor",
+    as_json: bool = False,
 ) -> int:
     """Validate every option before any probe, then check each selected tier in order."""
     selected_tiers = ("1", "2", "3") if tier == "all" else (tier,)
@@ -4299,29 +5124,74 @@ def _run_doctor(
     )
 
     # Tiers are independent: a failed tier never hides the readiness of the next.
+    if as_json:
+        from rich.console import Console as _LogConsole
+
+        route_logs_to(_LogConsole(stderr=True, emoji=False))
+    collected: list[tuple[str, list[tuple[str, str, str]]]] = []
     exit_codes = []
-    for selected in selected_tiers:
-        if selected == "3":
-            from skillevaluator.tier3.commands import doctor as tier3_doctor
+    try:
+        for selected in selected_tiers:
+            if selected == "3":
+                try:
+                    if as_json:
+                        from skillevaluator.tier3.commands import readiness_rows as collect_tier3
+                    else:
+                        from skillevaluator.tier3.commands import doctor as collect_tier3
+                except ImportError as exc:
+                    from skillevaluator.tier3.extras import is_missing_tier3_extra
 
-            exit_codes.append(
-                tier3_doctor(
-                    agents=agents,
-                    env_mode=env_mode,
-                    environment_kwarg=environment_kwarg,
-                    verify_models=verify_models,
-                    agent_model=agent_model,
-                    environment_kwargs=parsed_environment_kwargs,
-                    backend=backend,
-                )
-            )
-        else:
-            from skillevaluator.doctor import doctor as lower_tier_doctor
+                    if not is_missing_tier3_extra(exc):
+                        raise
+                    if as_json:
+                        collected.append(("3", list(TIER3_EXTRA_MISSING_ROWS)))
+                    else:
+                        click.echo(TIER3_EXTRA_MISSING, err=True)
+                    exit_codes.append(1)
+                    continue
 
-            exit_codes.append(
-                lower_tier_doctor(tier=selected, checks=checks, verify_models=verify_models, timeout=timeout)
+                tier3_options = {
+                    "agents": agents,
+                    "env_mode": env_mode,
+                    "environment_kwarg": environment_kwarg,
+                    "verify_models": verify_models,
+                    "agent_model": agent_model,
+                    "environment_kwargs": parsed_environment_kwargs,
+                    "backend": backend,
+                }
+                if as_json:
+                    rows = collect_tier3(**tier3_options)
+                    collected.append(("3", rows))
+                    exit_codes.append(1 if failed_readiness(rows) else 0)
+                else:
+                    exit_codes.append(collect_tier3(**tier3_options))
+            else:
+                if as_json:
+                    from skillevaluator.doctor import readiness_rows as collect_lower
+                else:
+                    from skillevaluator.doctor import doctor as collect_lower
+
+                lower_options = {
+                    "tier": selected,
+                    "checks": checks,
+                    "verify_models": verify_models,
+                    "timeout": timeout,
+                }
+                if as_json:
+                    rows = collect_lower(**lower_options)
+                    collected.append((selected, rows))
+                    exit_codes.append(1 if failed_readiness(rows) else 0)
+                else:
+                    exit_codes.append(collect_lower(**lower_options))
+        if as_json:
+            payload = readiness_payload(command=ctx.command.name, tiers=collected)
+            click.echo(
+                json.dumps(payload, ensure_ascii=json_needs_ascii(payload, getattr(sys.stdout, "encoding", None)))
             )
-    return 1 if any(exit_codes) else 0
+        return 1 if any(exit_codes) else 0
+    finally:
+        if as_json:
+            route_logs_to(None)
 
 
 @cli.command()
@@ -4337,6 +5207,7 @@ def _run_doctor(
         "Tier 2 sends one embedding and one chat request."
     ),
 )
+@_json_option
 @click.pass_context
 def doctor(ctx: click.Context, **options: Any) -> None:
     """Check live-evaluation readiness, or select another tier with --tier."""
@@ -4350,6 +5221,7 @@ def doctor(ctx: click.Context, **options: Any) -> None:
     is_flag=True,
     help="Check resolved agent-model catalog reachability with a live credential-bearing request.",
 )
+@_json_option
 @click.pass_context
 def tier3_doctor_command(ctx: click.Context, **options: Any) -> None:
     """Check live-evaluation runtime readiness."""
@@ -4371,6 +5243,7 @@ def tier3_doctor_command(ctx: click.Context, **options: Any) -> None:
     multiple=True,
     help="Harbor environment constructor kwarg, KEY=VALUE. Repeat for multiple values; never pass secrets.",
 )
+@_json_option
 @click.pass_context
 def health_check(ctx: click.Context, **options: Any) -> None:
     """Quick readiness check for the CLI and selected live-eval backend, or another tier with --tier."""
@@ -4498,7 +5371,7 @@ def tier3_history(
                 raise click.UsageError("--output must end in .json, .csv or .md")
             if any(
                 output.resolve().is_relative_to(root.resolve())
-                for root in iter_candidate_results_roots(skill_path, results_dir)
+                for root in iter_candidate_results_roots(skill_path, results_dir, bundle_aware=True)
             ):
                 raise click.UsageError("--output must be outside the results roots (history is read-only)")
         history = collect_history(skill_path, results_dir, agent)
@@ -4565,6 +5438,27 @@ tier3.add_command(init_harbor_task, "init-harbor-task")
 tier3.add_command(compare, "compare")
 tier3.add_command(view, "view")
 tier3.add_command(tier3_doctor_command, "doctor")
+tier3.add_command(
+    build_evaluate_plugin_command(
+        evaluate,
+        console=console,
+        command_class=tier3.command_class,
+        context_settings=CONTEXT_SETTINGS,
+    )
+)
+tier3.add_command(
+    build_report_plugin_command(
+        report_options=_report_options,
+        console=console,
+        resolve_output_dir=_resolve_report_output_location,
+        command_class=tier3.command_class,
+        context_settings=CONTEXT_SETTINGS,
+    )
+)
+
+from skillevaluator.cli_report_diff import build_report_diff_command
+
+cli.add_command(build_report_diff_command(cli.command_class, CONTEXT_SETTINGS))
 
 from skillevaluator.tier3.decoy_commands import select_decoys_command
 from skillevaluator.tier3.grader_validation import validate_grader

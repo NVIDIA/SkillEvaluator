@@ -19,12 +19,17 @@ from types import SimpleNamespace
 
 import pytest
 from harbor.environments.base import BaseEnvironment, ExecResult
+from harbor.environments.factory import EnvironmentFactory
 from harbor.environments.gke import GKEEnvironment
+from harbor.models.task.config import EnvironmentConfig
+from harbor.models.trial.config import EnvironmentConfig as TrialEnvironmentConfig
+from harbor.models.trial.paths import TrialPaths
 from kubernetes import client as k8s_client
 from kubernetes.client.rest import ApiException
 
 import skillevaluator.tier3.harbor.gke_environment as gke_env_mod
 from skillevaluator.tier3.harbor.gke_environment import (
+    SECURE_GKE_ENV_IMPORT_PATH,
     SkillEvaluatorGKEEnvironment,
     _build_in_pod_metadata_isolation_probe_script,
     _build_metadata_blocking_network_policy,
@@ -99,12 +104,6 @@ def make_gke_env(monkeypatch: pytest.MonkeyPatch) -> Callable[..., SkillEvaluato
         env.pod_name = "pod-under-test"
         env.namespace = namespace
         env._compose_mode = compose_mode
-        kwargs: dict[str, str] = {}
-        if allow_workload_identity:
-            kwargs["allow_workload_identity"] = "1"
-        if autopilot is not None:
-            kwargs["autopilot"] = str(autopilot)
-        env._kwargs = kwargs
         env._allow_workload_identity = allow_workload_identity
         env._autopilot = autopilot
         env._persistent_env = {}
@@ -1503,13 +1502,64 @@ def test_gke_environment_preflight_normalizes_multipath_kubeconfig(
     missing_kc = tmp_path / "missing_kubeconfig"
     monkeypatch.setenv("KUBECONFIG", f"{missing_kc}{os.pathsep}{valid_kc}")
 
-    # Split KUBECONFIG with one valid file succeeds where stock GKEEnvironment.preflight() would fail
-    SkillEvaluatorGKEEnvironment.preflight()
+    config_options = {
+        "cluster_name": "test-cluster",
+        "region": "us-central1",
+        "namespace": "evaluation",
+        "registry_location": "us",
+        "registry_name": "skills",
+        "allow_workload_identity": "1",
+        "autopilot": "no",
+    }
+    EnvironmentFactory.run_preflight(type=None, import_path=SECURE_GKE_ENV_IMPORT_PATH, kwargs=config_options)
 
     # All-missing KUBECONFIG raises SystemExit
     monkeypatch.setenv("KUBECONFIG", str(missing_kc))
     with pytest.raises(SystemExit, match="Kubernetes credentials"):
-        SkillEvaluatorGKEEnvironment.preflight()
+        EnvironmentFactory.run_preflight(type=None, import_path=SECURE_GKE_ENV_IMPORT_PATH, kwargs=config_options)
+
+
+@pytest.mark.parametrize(
+    ("operator_options", "workload_identity", "autopilot"),
+    [
+        ({"allow_workload_identity": 1, "autopilot": "no"}, True, False),
+        ({"allow_workload_identity": 1.0, "autopilot": 0.0}, False, True),
+    ],
+)
+def test_gke_environment_validates_and_applies_operator_options(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    operator_options: dict[str, str | int | float],
+    workload_identity: bool,
+    autopilot: bool,
+) -> None:
+    monkeypatch.delenv(gke_env_mod.GKE_ALLOW_WORKLOAD_IDENTITY_ENV, raising=False)
+    monkeypatch.setenv(gke_env_mod.GKE_AUTOPILOT_ENV, "1")
+    config = TrialEnvironmentConfig(
+        import_path=SECURE_GKE_ENV_IMPORT_PATH,
+        kwargs={
+            "cluster_name": "test-cluster",
+            "region": "us-central1",
+            "namespace": "evaluation",
+            "project_id": "test-project",
+            "registry_location": "us",
+            "registry_name": "skills",
+            **operator_options,
+        },
+    )
+    EnvironmentFactory.validate_options(config)
+    (tmp_path / "Dockerfile").write_text("FROM alpine:3\n", encoding="utf-8")
+    environment = SkillEvaluatorGKEEnvironment(
+        environment_dir=tmp_path,
+        environment_name="gke-options",
+        session_id="gke-options",
+        trial_paths=TrialPaths(tmp_path / "trial"),
+        task_env_config=EnvironmentConfig(docker_image="alpine:3"),
+        **config.kwargs,
+    )
+
+    assert environment._is_workload_identity_enabled() is workload_identity
+    assert environment._is_autopilot_cluster() is autopilot
 
 
 def test_gke_environment_exec_handles_harbor_024_stream_closed_and_pod_not_found(
@@ -1559,4 +1609,3 @@ def test_gke_environment_exec_handles_harbor_024_stream_closed_and_pod_not_found
         asyncio.run(env_obj.exec("echo hi"))
     assert secret_val not in str(pod_exc_info.value)
     assert "<redacted>" in str(pod_exc_info.value)
-

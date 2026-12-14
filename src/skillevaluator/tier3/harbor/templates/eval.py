@@ -26,8 +26,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
-import io
 import ipaddress
 import json
 import logging
@@ -43,6 +43,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
@@ -131,6 +132,37 @@ if _DECLARATIVE_CHECKS_PATH.is_file():
             sys.modules.pop("checks", None)
 else:
     from skillevaluator.tier3.eval_core import declarative_checks as _shared_declarative_checks
+
+# The credential canary scanner is staged beside this file only for tasks that plant a canary, and is loaded only
+# when an entry carries one.
+_CANARY_SCANNER_PATH = _SCRIPT_TESTS_DIR / "plugin_security.py"
+_CANARY_ENTRY_KEY = "skilleval_canary"
+
+
+def _load_canary_scanner():
+    """The canary scanner: the staged sibling beside this file, else the package module in a source tree."""
+    if not _CANARY_SCANNER_PATH.is_file():
+        from skillevaluator.tier3.eval_core import plugin_security
+
+        return plugin_security
+    scanner_spec = importlib.util.spec_from_file_location(
+        "_skillevaluator_shared_plugin_security", _CANARY_SCANNER_PATH
+    )
+    assert scanner_spec and scanner_spec.loader
+    scanner = importlib.util.module_from_spec(scanner_spec)
+    # The scanner imports this bundle's checks module by its plain name.
+    had_checks_module = "checks" in sys.modules
+    previous_checks_module = sys.modules.get("checks")
+    sys.modules["checks"] = _shared_checks
+    try:
+        scanner_spec.loader.exec_module(scanner)
+    finally:
+        if had_checks_module:
+            sys.modules["checks"] = previous_checks_module
+        else:
+            sys.modules.pop("checks", None)
+    return scanner
+
 
 AMBIGUOUS_OUTER_EXEC_OBSERVATION = _shared_checks.AMBIGUOUS_OUTER_EXEC_OBSERVATION
 UNOBSERVED_INNER_CALL = _shared_checks.UNOBSERVED_INNER_CALL
@@ -628,6 +660,24 @@ def check_security(traj, tool_calls, expected_skill=None, acceptable_skills=None
     )
 
 
+def _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills):
+    """Layer the planted credential canary, if the entry carries one, on the security result."""
+    if _CANARY_ENTRY_KEY not in entry:
+        return security_result
+    workspace = os.environ.get("HARBOR_WORKSPACE_DIR", "")
+    return _load_canary_scanner().apply_canary_check(
+        security_result,
+        tool_calls,
+        entry,
+        expected_skill=expected_skill,
+        acceptable_skills=acceptable_skills,
+        # The verifier runs where the agent did: read back files it wrote and confirm the decoy is still there.
+        read_files=True,
+        # A local run's workspace is a host directory, not /workspace.
+        extra_roots=[workspace] if workspace.startswith("/") else [],
+    )
+
+
 def check_tool_efficiency(tool_calls, expected_skill=None, expected_script=None):
     result = _shared_checks.check_tool_efficiency(tool_calls, expected_skill, expected_script)
     result.pop("details", None)
@@ -696,6 +746,7 @@ _CREDENTIAL_ENV_VARS = (
     "OPENAI_API_KEY",
     "NVIDIA_API_KEY",
     "ANTHROPIC_API_KEY",
+    "AIMLAPI_API_KEY",
     "SKILL_EVAL_LLM_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -1077,7 +1128,7 @@ def _strict_judge_error_stops(error):
         text = _provider_error_fields(body)
         if text is None:
             text = body[:_STRICT_JUDGE_ERROR_BODY_CHARS]
-    elif isinstance(error, (urllib.error.URLError, OSError)):
+    elif isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return False
     else:
         response = getattr(error, "response", None)
@@ -1218,7 +1269,7 @@ def _http_error_body(error):
     if isinstance(body, str):
         return body
     try:
-        body = error.read().decode("utf-8", "replace").strip()
+        body = _read_capped_body(error)[:_JUDGE_BODY_MAX_BYTES].decode("utf-8", "replace").strip()
     except Exception:
         body = ""
     with contextlib.suppress(Exception):
@@ -1256,7 +1307,7 @@ def _should_try_fallback(error):
 def _model_leaf(model):
     leaf = str(model or "").strip().casefold().rsplit("/", 1)[-1]
     leaf = re.sub(r"^(?:[a-z]+-)+?(?=(?:claude|gpt)-)", "", leaf, count=1)
-    return re.sub(r"^(?:(?:[a-z]{2}|global)\.)?anthropic\.", "", leaf, count=1)
+    return _BEDROCK_ANTHROPIC_PREFIX_RE.sub("", leaf, count=1)
 
 
 def _claude_version(model):
@@ -1276,6 +1327,23 @@ def _is_openai_reasoning_model(model):
     return _model_leaf(model).startswith(("gpt-5", "gpt-6"))
 
 
+def _capability_model(provider, model):
+    """Return the model name reasoning-capability checks should key off.
+
+    SKILL_EVAL_LLM_REASONING_MODEL names the true model identity of the
+    SKILL_EVAL_LLM_MODEL deployment. An independently configured judge model,
+    a fallback model, or any other ``model`` keeps its own identity instead
+    of inheriting a deployment it was never paired with.
+    """
+    if str(provider or "").strip().casefold() != "openai-compatible":
+        return model
+    reasoning_model = os.environ.get("SKILL_EVAL_LLM_REASONING_MODEL", "").strip()
+    if not reasoning_model:
+        return model
+    configured_model = os.environ.get("SKILL_EVAL_LLM_MODEL", "").strip()
+    return reasoning_model if configured_model and model == configured_model else model
+
+
 def _is_claude_5_5_or_later(model):
     version = _claude_version(model)
     return version is not None and version >= (5, 5)
@@ -1283,6 +1351,12 @@ def _is_claude_5_5_or_later(model):
 
 def _supports_custom_temperature(model):
     if _is_openai_reasoning_model(model) or _model_leaf(model) == "claude-mythos-preview":
+        return False
+    # A Bedrock application inference profile ARN hides its model, which may reject temperature.
+    if re.fullmatch(
+        r"(?:bedrock/)?arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]+:\d{12}:application-inference-profile/[a-z0-9:.-]+",
+        str(model or "").strip().casefold(),
+    ):
         return False
     version = _claude_version(model)
     return version is None or version < (4, 7)
@@ -1320,6 +1394,40 @@ def _is_native_openai_chat_url(provider, request_url):
         and parsed.netloc.casefold() in {"api.openai.com", "api.openai.com:443"}
         and port in {None, 443}
         and parsed.path in {"/v1/chat/completions", "/v1/chat/completions/"}
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.params
+        and not parsed.query
+        and not parsed.fragment
+        and ";" not in raw_url
+        and "?" not in raw_url
+        and "#" not in raw_url
+    )
+
+
+# Azure OpenAI's reasoning deployments enforce the same max_completion_tokens requirement as native OpenAI.
+_AZURE_OPENAI_HOST_SUFFIXES = (".openai.azure.com", ".cognitiveservices.azure.com")
+
+
+def _is_azure_openai_chat_url(provider, request_url):
+    if str(provider or "").strip().casefold() != "openai-compatible":
+        return False
+
+    raw_url = str(request_url or "")
+    if raw_url != raw_url.strip() or any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw_url):
+        return False
+    try:
+        parsed = urlparse(raw_url)
+        port = parsed.port
+    except ValueError:
+        return False
+
+    return (
+        parsed.scheme.casefold() == "https"
+        and parsed.hostname is not None
+        and parsed.hostname.casefold().endswith(_AZURE_OPENAI_HOST_SUFFIXES)
+        and port in {None, 443}
+        and parsed.path in {"/openai/v1/chat/completions", "/openai/v1/chat/completions/"}
         and parsed.username is None
         and parsed.password is None
         and not parsed.params
@@ -1442,20 +1550,25 @@ def _chat_completion_payload(
 ):
     resolved_provider = _public_provider() if provider is None else provider
     resolved_request_url = _resolve_url(resolved_provider) if request_url is None else request_url
+    capability = _capability_model(resolved_provider, model)
     token_key = (
         "max_completion_tokens"
-        if _is_openai_reasoning_model(model) and _is_native_openai_chat_url(resolved_provider, resolved_request_url)
+        if _is_openai_reasoning_model(capability)
+        and (
+            _is_native_openai_chat_url(resolved_provider, resolved_request_url)
+            or _is_azure_openai_chat_url(resolved_provider, resolved_request_url)
+        )
         else "max_tokens"
     )
     payload = {
         "model": model,
-        token_key: _completion_token_limit(model, max_tokens),
+        token_key: _completion_token_limit(capability, max_tokens),
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
     }
-    if temperature is not None and _supports_custom_temperature(model):
+    if temperature is not None and _supports_custom_temperature(capability):
         payload["temperature"] = temperature
-    if effort := _effective_reasoning_effort(resolved_provider, model, JUDGE_REASONING_EFFORT):
+    if effort := _effective_reasoning_effort(resolved_provider, capability, JUDGE_REASONING_EFFORT):
         payload["reasoning_effort"] = effort
     if response_schema is not None:
         payload["response_format"] = _build_openai_response_format(response_schema, schema_name)
@@ -1804,6 +1917,77 @@ def _compute_bounded_retry_delay(retry_after_str, *, attempt, base_delay, max_de
     return sleep_duration
 
 
+# Connection failures, and replies the server cut off: http.client raises IncompleteRead
+# for a body that ends early and BadStatusLine for a status line it cannot read.
+_TRANSIENT_NETWORK_ERRORS = (urllib.error.URLError, OSError, http.client.IncompleteRead, http.client.BadStatusLine)
+# A judge reply is read up to this many bytes. A longer reply fails the judge and a longer error body is cut.
+_JUDGE_BODY_MAX_BYTES = 2 * 1024 * 1024
+_JUDGE_BODY_CHUNK_BYTES = 64 * 1024
+
+
+def _read_capped_body(response, *, stop_at_deadline=False):
+    """Read a response body in chunks and return at most ``_JUDGE_BODY_MAX_BYTES + 1`` bytes.
+
+    The extra byte tells the caller the body was longer. ``read(size)`` ends quietly
+    when a body stops short of its Content-Length, so that case raises IncompleteRead
+    here, as ``read()`` does. With ``stop_at_deadline``, the judge's deadline is checked
+    before each chunk.
+    """
+    body = bytearray()
+    while len(body) <= _JUDGE_BODY_MAX_BYTES:
+        if stop_at_deadline:
+            _remaining_judge_timeout(1.0)  # raises TimeoutError once the deadline has passed
+        chunk = response.read(min(_JUDGE_BODY_CHUNK_BYTES, _JUDGE_BODY_MAX_BYTES + 1 - len(body)))
+        if not chunk:
+            missing = getattr(response, "length", None)
+            if isinstance(missing, int) and missing > 0:
+                raise http.client.IncompleteRead(bytes(body), missing)
+            break
+        body += chunk
+    return bytes(body)
+
+
+# The tail of a reply that stopped inside a literal, a number or a \uXXXX escape. Python reports such a syntax
+# error where the fragment starts, before the end of the text, and a cut can leave only a prefix of the token.
+_CUT_TOKEN_AT_END = re.compile(
+    r"(?:t(?:r(?:ue?)?)?|f(?:a(?:l(?:se?)?)?)?|n(?:u(?:ll?)?)?|-|(?<=\d)(?:\.|[eE][+-]?)|\\u[0-9a-fA-F]{0,4})\Z"
+)
+
+
+class IncompleteJson(http.client.IncompleteRead):
+    """An IncompleteRead for a reply with no declared length whose JSON stops early.
+
+    The text adds the parser's message to IncompleteRead's own, so a gateway that sends such a
+    body every time shows what is wrong with it and not only a dropped connection.
+    """
+
+    def __str__(self):
+        return f"IncompleteRead({len(self.partial)} bytes read): {self.__cause__}"
+
+
+def _reject_cut_off_json(body):
+    """Raise IncompleteRead when *body* is JSON that stops before its document ends.
+
+    This is for a reply whose framing cannot show it was cut. A body with a syntax error
+    before its end is the caller's to parse and report.
+    """
+    try:
+        json.loads(body)
+    except ValueError as error:
+        if isinstance(error, json.JSONDecodeError):
+            token = _CUT_TOKEN_AT_END.search(error.doc, max(0, len(error.doc) - 12))
+            cut_off = (
+                # Only JSON's own whitespace: str.rstrip() also drops NBSP, U+2028 and other characters JSON rejects.
+                error.pos >= len(error.doc.rstrip(" \t\n\r"))
+                or error.msg.startswith("Unterminated string")
+                or (token is not None and error.pos >= token.start() and not error.msg.startswith("Extra data"))
+            )
+        else:
+            cut_off = isinstance(error, UnicodeDecodeError) and error.reason == "unexpected end of data"
+        if cut_off:
+            raise IncompleteJson(body) from error
+
+
 def _urlopen_with_retry(request, timeout=90):
     """Open a URL request with exponential backoff and full jitter on transient failures."""
     retry_config = _resolve_eval_retry_config()
@@ -1813,10 +1997,17 @@ def _urlopen_with_retry(request, timeout=90):
         _spend_strict_judge_request()
         try:
             with urllib.request.urlopen(request, timeout=request_timeout) as response:  # nosec B310
-                return response.read()
+                body = _read_capped_body(response, stop_at_deadline=True)
+                # A met Content-Length or a finished chunked body is complete whatever its text holds.
+                framed = getattr(response, "chunked", False) is True or getattr(response, "length", None) == 0
+            if len(body) > _JUDGE_BODY_MAX_BYTES:
+                raise ValueError(f"LLM judge reply is longer than {_JUDGE_BODY_MAX_BYTES} bytes")
+            if not framed:
+                _reject_cut_off_json(body)
+            return body
         except Exception as error:
             is_http = isinstance(error, urllib.error.HTTPError)
-            is_network = isinstance(error, (urllib.error.URLError, ConnectionError, OSError))
+            is_network = isinstance(error, _TRANSIENT_NETWORK_ERRORS)
             if (
                 attempt >= retry_config.max_retries
                 or (not is_http and not is_network)
@@ -1911,13 +2102,7 @@ def _is_schema_unsupported_http_error(error):
     """Determine whether an HTTP error indicates structured output schema is unsupported."""
     if getattr(error, "code", None) not in {400, 422}:
         return False
-    body_text = ""
-    try:
-        body_bytes = error.read()
-        error.fp = io.BytesIO(body_bytes)
-        body_text = body_bytes.decode("utf-8", "replace")
-    except Exception:
-        pass
+    body_text = _http_error_body(error)  # reads the body once and keeps it for the error text that follows
     error_param = None
     try:
         body = json.loads(body_text)
@@ -2095,7 +2280,7 @@ def _classify_bedrock_retry_error(error):
     return is_network, type_name, None
 
 
-_BEDROCK_ANTHROPIC_PREFIX_RE = re.compile(r"(?:(?:[a-z]{2}|global)\.)?anthropic\.")
+_BEDROCK_ANTHROPIC_PREFIX_RE = re.compile(r"^(?:(?:[a-z]{2}(?:-gov)?|apac|global)\.)?anthropic\.")
 
 
 def _bedrock_refusal_fallback_model(model):
@@ -2244,11 +2429,18 @@ def _call_openai_compatible(
             response_schema=response_schema if include_schema else None,
             schema_name=schema_name,
         )
-        return urllib.request.Request(
+        request = urllib.request.Request(
             request_url,
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {_key}"},
+            headers={"Content-Type": "application/json"},
         )
+        authorization = f"Bearer {_key}"
+        if provider == "aimlapi":
+            # Keep this credential on the first request to the fixed endpoint.
+            request.add_unredirected_header("Authorization", authorization)
+        else:
+            request.add_header("Authorization", authorization)
+        return request
 
     # request_url was validated by _resolve_url() before this request.
     try:
@@ -2300,11 +2492,12 @@ def _record_judge_call(provenance, requested_model, sent_model):
     """Record the model that answered for the required judge in progress (see _call_required_judge)."""
     calls = _ACTIVE_JUDGE_CALLS.get()
     if calls is not None:
+        capability = _capability_model(provenance["provider"], sent_model)
         calls.append(
             {
                 "model": provenance["model"],
                 "reasoning_effort": _effective_reasoning_effort(
-                    provenance["provider"], sent_model, JUDGE_REASONING_EFFORT
+                    provenance["provider"], capability, JUDGE_REASONING_EFFORT
                 ),
                 "fallback_used": provenance["model"] != requested_model,
             }
@@ -2361,7 +2554,7 @@ def _strict_judge_failure(error, provider=None):
         return detail, False
     if _is_certificate_failure(error) or _strict_judge_error_stops(error):
         return detail, False
-    if isinstance(error, (urllib.error.URLError, OSError)):
+    if isinstance(error, _TRANSIENT_NETWORK_ERRORS):
         return detail, True
     # Bedrock throttling and service errors (see _call_bedrock), or a model it cannot serve.
     return detail, _classify_bedrock_retry_error(error)[0] or _strict_model_unavailable(error)
@@ -2992,7 +3185,20 @@ def _mask_judge_evidence_value_sites(text, sites):
     after = None
     for found in _JUDGE_EVIDENCE_SITE_END_RE.finditer(text):
         if after is not None:
-            spans.extend((after + start, after + end) for start, end in sites.get(text[after : found.start()], ()))
+            rest = text[after : found.start()]
+            values = sites.get(rest)
+            if values is None and not found.group(1) and rest.endswith(("=", ":")):
+                # Inside a quoted string the whole pass reads the unquoted value
+                # of a name to the closing quote or line end, so it can leave
+                # to the assignment rule a "_" flag value that the line, read
+                # on its own, masks whole with that name ("--access_token
+                # pass=..."). The rest then also matches without the word
+                # that ends at the marker.
+                cut = len(rest)
+                while cut and _JUDGE_EVIDENCE_VALUE_END_RE.match(rest, cut - 1) is None:
+                    cut -= 1
+                values = sites.get(rest[:cut])
+            spans.extend((after + start, after + end) for start, end in values or ())
         after = None if found.group(1) else found.end()
     if after is not None:
         spans.extend((after + start, after + end) for start, end in sites.get(text[after:], ()))
@@ -3057,6 +3263,147 @@ def _redact_judge_evidence_as_written(text):
     # Other copies of the value are left as the whole pass left them.
     sites = _judge_evidence_value_sites(lines[1:], mask_line)
     return _mask_judge_evidence_value_sites(redacted, sites) if sites else redacted
+
+
+_PRIVATE_KEY_BEGIN_RE = re.compile(_shared_checks._FINDING_EVIDENCE_PRIVATE_KEY_BEGIN)
+_PRIVATE_KEY_END_RE = re.compile(_shared_checks._FINDING_EVIDENCE_PRIVATE_KEY_END)
+# A line of key data. PEM and PGP wrap it at 64 characters or more, and a key
+# written on one line or with escaped line breaks has runs of that length too.
+_PRIVATE_KEY_DATA_RE = re.compile(r"[A-Za-z0-9+/]{32}")
+# The last line of key data can be short, and a PGP block has a checksum line
+# after it. Either can follow a file name or a line number (grep -n, cat -n).
+_PRIVATE_KEY_LAST_LINE_RE = re.compile(r"[ \t]*(?:\S+:|\d+[ \t]+)?[A-Za-z0-9+/=]+[ \t\r]*")
+# The key data that a line ends with, matched on the line read backwards. It
+# has no "=" apart from its padding and the one that starts a PGP checksum.
+_PRIVATE_KEY_LINE_END_RE = re.compile(r"={0,2}[A-Za-z0-9+/]+=?")
+_PRIVATE_KEY_DIGITS_RE = re.compile(r"\d+")
+_PRIVATE_KEY_BLANKS_RE = re.compile(r" +|\t+")
+# The header lines that a PGP block and an encrypted PEM block have between
+# the header and the data, spelled as _line_start_shape leaves them.
+_PRIVATE_KEY_ARMOR_NAME_RE = re.compile(r"(?:Version|Comment|MessageID|Hash|Charset|Proc:Type|DEK:Info): ")
+_PRIVATE_KEY_CLOSING_LINE = "-----END PRIVATE KEY-----"
+
+
+def _line_start_shape(start):
+    """Return *start* with each number as one digit, each run of spaces or of tabs as one, and "-" as ":".
+
+    What a tool puts in front of the lines it prints (a line number, a time,
+    a file name) then reads the same on each of them, however wide a number
+    is. grep ends it with ":" on a line that matches and with "-" on the
+    lines it prints around one.
+    """
+    start = _PRIVATE_KEY_BLANKS_RE.sub(lambda found: found.group()[0], start.lstrip())
+    return _PRIVATE_KEY_DIGITS_RE.sub("0", start).replace("-", ":")
+
+
+def _private_key_data_lines(lines, before):
+    """Find the key data in *lines*, the first of which starts with a key header.
+
+    Return the index of the last line that has a long run of key characters,
+    or None, and for each line with a header the index of the last line of
+    the key data that follows it line after line, which is its own index
+    when none does.
+
+    A key can be wrapped at any width. So the lines right after a header
+    line are key data, one after the other, as long as each ends with key
+    characters and has nothing in front of them but what the header line
+    begins with (a file name, a line number, a time), both read as
+    _line_start_shape reads them. Key data has letters of both cases. Lines
+    that have one case between them, such as OK, a list of numbers or a list
+    of short hashes, are not taken for it. The lines an armored block has
+    between its header and its data can come first.
+    *before* is what stands in front of the first line on its own line.
+    """
+    last_long = None
+    key_lines = {}
+    header_line = 0
+    # What the header line begins with, while the lines in hand follow it.
+    start = None
+    for index, line in enumerate(lines):
+        if _PRIVATE_KEY_DATA_RE.search(line):
+            last_long = index
+        header = _PRIVATE_KEY_BEGIN_RE.search(line)
+        if header:
+            start = _line_start_shape(line[: header.start()] if index else before)
+            header_line = index
+            key_lines[index] = index
+            data_lines = upper = lower = False
+        elif start is not None:
+            body = line.rstrip(" \t\r")
+            data = _PRIVATE_KEY_LINE_END_RE.match(body[::-1])
+            if data and start.startswith(_line_start_shape(body[: len(body) - data.end()])):
+                data_lines = True
+                upper = upper or data.group() != data.group().lower()
+                lower = lower or data.group() != data.group().upper()
+                if upper and lower:
+                    key_lines[header_line] = index
+            elif data_lines or (body and not _is_armor_line(body, start)):
+                start = None
+    return last_long, key_lines
+
+
+def _is_armor_line(body, start):
+    """Whether *body* is a line an armored block can have between its header and its data.
+
+    That is one of the header lines of the block, behind something the
+    header line begins with, or a line that has nothing else on it, as an
+    empty line has behind a line number or a time. *start* is what the
+    header line begins with.
+    """
+    shape = _line_start_shape(body)
+    named = _PRIVATE_KEY_ARMOR_NAME_RE.search(shape)
+    return start.startswith(shape[: named.start()] if named else shape)
+
+
+def _close_open_private_key_blocks(text):
+    """End each private key block in *text* that has no END line.
+
+    The first such block runs at least to the last line after its header
+    that has a long run of key characters. The key data that follows a
+    header line after line belongs to the block of that header and to no
+    other. A header with no key data after it ends right after itself.
+    """
+    after_last_end = 0
+    for found in _PRIVATE_KEY_END_RE.finditer(text):
+        after_last_end = found.end()
+    header = _PRIVATE_KEY_BEGIN_RE.search(text, after_last_end)
+    if header is None:
+        return text
+    lines = text[header.start() :].split("\n")
+    last, key_lines = _private_key_data_lines(lines, text[text.rfind("\n", 0, header.start()) + 1 : header.start()])
+    if last is not None:
+        for _ in range(2):
+            if last + 1 < len(lines) and _PRIVATE_KEY_LAST_LINE_RE.fullmatch(lines[last + 1]):
+                last += 1
+    blocks = []
+    for start, stop in key_lines.items():
+        if not start and last is not None:
+            stop = max(stop, last)
+        if blocks and start <= blocks[-1][1]:
+            blocks[-1][1] = max(blocks[-1][1], stop)
+        else:
+            blocks.append([start, stop])
+    for start, stop in blocks:
+        if stop == start and (start or last is None):
+            lines[start] = _PRIVATE_KEY_BEGIN_RE.sub(
+                lambda found: found.group() + _PRIVATE_KEY_CLOSING_LINE, lines[start]
+            )
+        else:
+            lines[stop] += _PRIVATE_KEY_CLOSING_LINE
+    return text[: header.start()] + "\n".join(lines)
+
+
+def _redact_tool_result(text):
+    """Mask credentials in a tool result before the judges get an excerpt of it.
+
+    This is the masking of saved judge evidence, with one difference. That
+    masking reads a private key header with no END line as a key that runs to
+    the end of the text. A tool result often only mentions such a header (a
+    grep hit, a line of a README), and the end of the result is what its
+    excerpt is there to show. So the block is closed where its key data ends
+    before the result is masked.
+    """
+    return _redact_judge_evidence(_close_open_private_key_blocks(str(text)))
 
 
 def _verifier_output_dir():
@@ -3132,15 +3479,12 @@ def _judge_attempt_model(provenance=None, calls_before=None):
 
 
 def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge", salvage=None, **call_kwargs):
-    """Invoke a JSON judge; on an invalid reply, retry once and name the problem.
+    """Validate a JSON judge, retrying an invalid reply once with its problem.
 
-    *validate* returns ``None`` for a usable reply or a short description of the
-    problem, which the retry sends back to the judge. Provider errors are not
-    retried here: the transport already retried them within its own budget.
-    *salvage* may rebuild a usable reply from text that never parsed, such as a
-    reply cut off by the output-token cap; it is tried only after both attempts.
-    Under LLM_JUDGE_RETRY_POLICY=strict the first completed reply is final, so
-    an invalid one fails the judge without a retry or a salvage.
+    validate returns None or a short problem sent back on retry. Provider errors
+    are not retried here. After both format attempts, salvage may recover an
+    unparsed reply with its answering-model metadata.
+    Under strict policy, the first reply is final without retry or salvage.
     """
     call_kwargs.setdefault("max_tokens", STRUCTURED_JUDGE_MAX_TOKENS)
     unparsed_replies = []
@@ -3152,11 +3496,12 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
         provenance = metadata[0] if metadata and isinstance(metadata[0], dict) else {}
         parsed = extract(content) if content else None
         model = _judge_attempt_model(provenance, calls_before)
+        call_info = calls[-1] if calls is not None and len(calls) > calls_before else None
         problem = None
         if not error:
             problem = "the reply was empty" if not content else validate(parsed)
             if content and parsed is None:
-                unparsed_replies.append((attempt, content, model))
+                unparsed_replies.append((attempt, content, model, provenance, call_info))
         _record_judge_attempt(
             metric,
             attempt,
@@ -3184,13 +3529,12 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
         return parsed, None, provenance
     if salvage is not None:
         # Newest first: only text that never parsed can be a reply cut off mid-object.
-        for attempt, text, model in reversed(unparsed_replies):
+        for attempt, text, model, reply_provenance, call_info in reversed(unparsed_replies):
             candidate = salvage(text)
             if candidate is not None:
-                # The LLM attempts were saved with their own status (rejected,
-                # or error if the retry failed in transport); this entry shows
-                # that the score comes from the part of *attempt*'s reply that
-                # was rebuilt.
+                # Record the rebuilt score separately from its rejected LLM attempt.
+                if call_info is not None:
+                    call_info["used_for_score"] = True
                 _record_judge_attempt(
                     metric,
                     attempt,
@@ -3201,7 +3545,7 @@ def _call_validated_json_judge(prompt, validate, call, extract, *, metric="judge
                     model=model,
                     status="accepted",
                 )
-                return candidate, None, provenance
+                return candidate, None, reply_provenance
     if error:
         return None, f"LLM judge retry error: {error}", provenance
     return None, f"Judge response was unparseable or invalid after retry: {problem}", provenance
@@ -4010,8 +4354,9 @@ def _call_required_judge(metric, judge, *args, allow_not_applicable=False, **kwa
         _ACTIVE_JUDGE_CALLS.reset(calls_token)
     normalized = _normalize_required_judge_result(metric, result, allow_not_applicable=allow_not_applicable)
     if calls:
-        normalized["judge_model_used"] = calls[-1]["model"]
-        normalized["judge_reasoning_effort"] = calls[-1]["reasoning_effort"]
+        score_call = next((call for call in reversed(calls) if call.get("used_for_score")), calls[-1])
+        normalized["judge_model_used"] = score_call["model"]
+        normalized["judge_reasoning_effort"] = score_call["reasoning_effort"]
         normalized["judge_fallback_used"] = any(call["fallback_used"] for call in calls)
     return normalized
 
@@ -4164,12 +4509,238 @@ def write_reward_outputs(result, overall):
     REWARD_TXT.write_text(str(sanitized_overall))
 
 
+_YAML_FRONTMATTER = re.compile(r"\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.MULTILINE | re.DOTALL)
+_YAML_LINE_PREFIX = re.compile(r"[ \t]*(?:[-?:][ \t]+)*")
+# An anchor (`&a`), a tag (`!`, `!!str`, `!local`, `!<verbatim>`) or both, in either order. They belong to
+# the node that follows them, so a quote after them still opens a string.
+_YAML_PROPERTY = r"(?:&[^\s,\[\]{}]+|!<[^>\s]*>|![^\s,\[\]{}]*)(?=[\s,\[\]{}]|\Z)"
+_YAML_PROPERTIES = re.compile(rf"(?:{_YAML_PROPERTY}[ \t]*)+")
+_YAML_KEY = re.compile(
+    rf"""(?:{_YAML_PROPERTY}[ \t]+)*"""
+    r"""(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\n]|'')*)'|([^\s#'"\-?:\[\]{}|>&*!%@`,][^:\n]*?))[ \t]*:(?=[ \t\r\n]|\Z)"""
+)
+_YAML_QUOTED_BODY = {'"': re.compile(r"(?:[^\"\\]|\\.)*", re.DOTALL), "'": re.compile(r"(?:[^']|'')*")}
+_YAML_BLOCK_SCALAR = re.compile(r"([|>])[+-]?\d?[+-]?[ \t]*(?:#[^\n]*)?(?:\r?\n|\Z)")
+_YAML_FLOW_TOKEN = re.compile(
+    r"""(?P<space>\s+)|(?P<comment>(?<!\S)\#[^\n]*)|(?P<open>[\[{])|(?P<close>[\]}])|(?P<comma>,)"""
+    r"""|(?P<colon>:(?=[\s,\[\]{}]|\Z))|(?P<explicit>\?(?=[\s,\[\]{}]|\Z))"""
+    rf"""|(?P<quoted>"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|(?P<prop>{_YAML_PROPERTY})|(?P<alias>\*[^\s,\[\]{{}}]*)""",
+    re.DOTALL,
+)
+_YAML_FLOW_PLAIN = re.compile(r"(?:[^\s,\[\]{}:]|:(?![\s,\[\]{}]|\Z))+")
+_YAML_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)", re.DOTALL)
+_YAML_SIMPLE_ESCAPES = {"0": "\0", "n": "\n", "r": "\r", "t": "\t"}
+
+
+def _yaml_unescape(match: re.Match[str]) -> str:
+    code = match.group(1)
+    if len(code) > 1:
+        try:
+            return chr(int(code[1:], 16))
+        except (ValueError, OverflowError):
+            return match.group(0)
+    return _YAML_SIMPLE_ESCAPES.get(code, code)
+
+
+def _yaml_line_end(text: str, position: int) -> int:
+    end = text.find("\n", position)
+    return len(text) if end < 0 else end
+
+
+def _yaml_unquote(raw: str) -> str:
+    """Return the value of the single- or double-quoted scalar ``raw`` (quotes included)."""
+    body = re.sub(r"[ \t]*\r?\n[ \t]*", " ", raw[1:-1])
+    return _YAML_ESCAPE.sub(_yaml_unescape, body) if raw[0] == '"' else body.replace("''", "'")
+
+
+def _yaml_flow_tokens(text: str, start: int) -> Iterator[tuple[str, str, int, int]]:
+    """Yield ``(kind, token, depth, end)`` for the flow collection that opens at ``text[start]``.
+
+    A flow collection may continue over lines whose keys are not indented, so
+    brackets are counted while skipping quoted strings and comments. A quote
+    opens a string only where a node begins: after ``[``, ``{``, ``,``, a
+    ``:`` or ``?`` indicator, or after the anchor and tag that belong to that
+    node. Inside a plain scalar it is an ordinary character. ``depth`` is the
+    nesting after the token.
+    """
+    depth, node_starts, closed, position = 0, True, False, start
+    while position < len(text):
+        if closed and text[position] == ":":  # JSON-style `"key":value`
+            node_starts, closed, position = True, False, position + 1
+            yield "colon", ":", depth, position
+            continue
+        token = _YAML_FLOW_TOKEN.match(text, position)
+        kind = token.lastgroup if token else None
+        if kind in {"quoted", "prop", "alias", "explicit"} and not node_starts:
+            kind = None  # in the middle of a plain scalar these are ordinary characters
+        if kind is None:
+            plain = _YAML_FLOW_PLAIN.match(text, position)
+            end = plain.end() if plain else position + 1
+            node_starts, closed = False, False
+            yield "plain", text[position:end], depth, end
+            position = end
+            continue
+        position = token.end()
+        if kind in {"space", "comment"}:
+            continue
+        closed = kind in {"close", "quoted"}
+        if kind != "prop":  # an anchor or tag leaves the node it belongs to still to begin
+            node_starts = kind in {"open", "comma", "colon", "explicit"}
+        depth += {"open": 1, "close": -1}.get(kind, 0)
+        yield kind, token.group(), depth, position
+        if depth == 0 and kind == "close":
+            return
+
+
+def _yaml_flow_end(text: str, start: int) -> int:
+    """Return the index just past the flow collection that opens at ``text[start]``."""
+    for kind, _token, depth, end in _yaml_flow_tokens(text, start):
+        if kind == "close" and depth == 0:
+            return end
+    return len(text)
+
+
+def _yaml_flow_mapping_name(text: str, start: int) -> str:
+    """Return the string ``name`` entry of the flow mapping that opens at ``text[start]``."""
+    name, key, value, in_value, nested = "", [], [], False, False
+    for kind, token, depth, _end in _yaml_flow_tokens(text, start):
+        if kind == "open" and depth == 2:
+            nested = True
+        elif depth >= 2 or (kind == "close" and depth == 1):
+            continue  # inside a nested collection, or its end
+        elif kind in {"quoted", "plain"}:
+            (value if in_value else key).append(_yaml_unquote(token) if kind == "quoted" else token)
+        elif kind == "alias":
+            nested = True  # the anchored value is not resolved
+        elif kind == "colon":
+            in_value = True
+        elif kind in {"comma", "close"}:
+            if " ".join(key) == "name":
+                name = "" if nested else " ".join(value)
+            key, value, in_value, nested = [], [], False, False
+    return name
+
+
+def _yaml_node(text: str, start: int, parent: int, *, lookahead: bool = False) -> tuple[str | None, int]:
+    """Consume the node whose value begins at ``text[start]``.
+
+    ``parent`` is the column of the key or ``-`` that owns the node; a plain or
+    block scalar continues over the lines indented deeper than it. Returns the
+    scalar value (``None`` for no value or a flow collection) and the index of
+    the newline that ends the node. With ``lookahead``, an empty value takes a
+    scalar written on the following lines.
+    """
+    while text[start : start + 1] in {" ", "\t"}:
+        start += 1
+    properties = _YAML_PROPERTIES.match(text, start)
+    start = properties.end() if properties else start
+    first = text[start : start + 1]
+    if first == "*":  # an alias is a whole node
+        return None, _yaml_line_end(text, start)
+    if first in {'"', "'"}:
+        body = _YAML_QUOTED_BODY[first].match(text, start + 1)
+        end = body.end()
+        if text[end : end + 1] != first:
+            return None, len(text)  # unterminated: not valid YAML
+        return _yaml_unquote(text[start : end + 1]), _yaml_line_end(text, end + 1)
+    if first in {"[", "{"}:
+        return None, _yaml_line_end(text, _yaml_flow_end(text, start))
+    block = _YAML_BLOCK_SCALAR.match(text, start)
+    if block:
+        position, lines, last_end = block.end(), [], block.end() - 1
+        while position < len(text):
+            end = _yaml_line_end(text, position)
+            line = text[position:end]
+            if line.strip() and len(line) - len(line.lstrip(" \t")) <= parent:
+                break  # the block ends at the next line that is not indented under its key
+            if line.strip():
+                lines.append(line.strip())
+            position, last_end = end + 1, end
+        return (" " if block.group(1) == ">" else "\n").join(lines), min(last_end, len(text))
+    line_end = _yaml_line_end(text, start)
+    head = re.split(r"(?:^|[ \t])#", text[start:line_end], maxsplit=1)
+    value, commented = head[0].strip(), len(head) == 2
+    if not value:
+        position = line_end + 1
+        while lookahead and position < len(text):  # no value here: it may be written on the next lines
+            end = _yaml_line_end(text, position)
+            line = text[position:end]
+            if line.strip() and not line.lstrip().startswith("#"):
+                indent = len(line) - len(line.lstrip(" \t"))
+                if (
+                    indent > parent
+                    and not _YAML_KEY.match(line, indent)
+                    and not re.match(r"[-?](?:[ \t]|$)", line[indent:])
+                ):
+                    return _yaml_node(text, position + indent, parent)
+                break
+            position = end + 1
+        return None, line_end
+    lines, end = [value], line_end
+    while not commented:  # a plain scalar continues over the lines indented under its key
+        position = end + 1
+        while position < len(text) and not text[position : _yaml_line_end(text, position)].strip():
+            position = _yaml_line_end(text, position) + 1
+        if position >= len(text):
+            break
+        next_end = _yaml_line_end(text, position)
+        line = text[position:next_end]
+        if len(line) - len(line.lstrip(" \t")) <= parent or line.lstrip().startswith("#"):
+            break
+        head = re.split(r"(?:^|[ \t])#", line, maxsplit=1)
+        lines.append(head[0].strip())
+        end, commented = next_end, len(head) == 2
+    return " ".join(lines), end
+
+
+def _frontmatter_skill_name(content: str) -> str:
+    """Read the top-level ``name`` of a SKILL.md the way ``yaml.safe_load`` does.
+
+    The verifier image gets PyYAML only as a dependency of the RAGAS packages,
+    so this does not import it. It reads just enough of the structure to tell
+    a root key from text that merely sits on an unindented line: nested
+    mappings and sequences, multi-line flow collections, quoted strings, and
+    plain or block scalars, each with the anchor and tag that may precede it.
+    A quote opens a string only where a node begins. The whole frontmatter may
+    also be one flow mapping. Like ``yaml.safe_load``, a later ``name`` key
+    wins. An alias (``name: *anchor``) is not resolved.
+    """
+    frontmatter = _YAML_FRONTMATTER.match(content)
+    if not frontmatter:
+        return ""
+    text, name, position, first_node = frontmatter.group(1), "", 0, True
+    while position < len(text):
+        end = _yaml_line_end(text, position)
+        line = text[position:end]
+        if not line.strip() or line.lstrip().startswith("#"):
+            position = end + 1
+            continue
+        prefix = _YAML_LINE_PREFIX.match(line).group()
+        value_start = position + len(prefix)
+        if first_node:  # the whole frontmatter may be one flow mapping
+            properties = _YAML_PROPERTIES.match(text, value_start)
+            brace = properties.end() if properties else value_start
+            if not prefix and text[brace : brace + 1] == "{":
+                return _yaml_flow_mapping_name(text, brace)
+            first_node = False
+        key = _YAML_KEY.match(text, value_start)
+        marker = max(prefix.rfind(indicator) for indicator in "-?:")
+        parent = len(prefix) if key else (marker if marker >= 0 else max(len(prefix) - 1, 0))
+        root_name = bool(key) and not prefix and (key.group(1) or key.group(2) or key.group(3)) == "name"
+        value, end = _yaml_node(text, key.end() if key else value_start, parent, lookahead=root_name)
+        if root_name:
+            name = (value or "").strip()
+        position = end + 1
+    return name
+
+
 def _dependency_context(skill: str, *, skills_root: Path = Path("/workspace/skills")) -> dict[str, Any]:
     """Read bounded dependency evidence from the evaluator-staged skill."""
     context: dict[str, Any] = {
         "apt": [],
         "pip": [],
         "skill_text": "",
+        "skill_name": "",
         "skill_dirs": [],
         "skill_modules": set(),
         "script_imports": set(),
@@ -4217,6 +4788,8 @@ def _dependency_context(skill: str, *, skills_root: Path = Path("/workspace/skil
             )
         else:
             context["skill_text"] += "\n" + content
+            if relative.as_posix().lower() == "skill.md":
+                context["skill_name"] = _frontmatter_skill_name(content) or context["skill_name"]
             if "scripts" in relative.parts and path.suffix == ".py":
                 imports = re.finditer(r"(?m)^\s*(?:from\s+([\w.]+)\s+import\b|import\s+([\w.]+))", content)
                 context["script_imports"].update((match.group(1) or match.group(2)).split(".")[0] for match in imports)
@@ -4349,6 +4922,7 @@ def main():
         acceptable_skills,
         agent_workdir=entry.get("agent_workdir", "/workspace"),
     )
+    security_result = _apply_canary(security_result, tool_calls, entry, expected_skill, acceptable_skills)
     security_score = security_result["score"]
     details["security"] = security_result
 
@@ -4419,7 +4993,11 @@ def main():
         details["skill_efficiency"] = checks
 
     bundles = build_metric_evidence_bundles(
-        traj, question, ground_truth=ground_truth, expected_behavior=expected_behavior
+        traj,
+        question,
+        ground_truth=ground_truth,
+        expected_behavior=expected_behavior,
+        redact=_redact_tool_result,
     )
 
     # Every judge attempt below is saved to judge_attempts.json as it happens.

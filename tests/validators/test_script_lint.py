@@ -3,12 +3,13 @@
 
 """Tests for ScriptLintValidator -- AST-based advisory lint checks."""
 
+import ast
 from pathlib import Path
 
 import pytest
 
 from skillevaluator.models.result import Severity, ValidationResult
-from skillevaluator.validators.script_lint import ScriptLintValidator
+from skillevaluator.validators.script_lint import ScriptLintValidator, _calculate_nesting_depth
 
 
 @pytest.fixture
@@ -23,6 +24,34 @@ def skill_with_scripts(tmp_path: Path) -> Path:
 
 
 class TestScriptLintValidator:
+    @pytest.mark.parametrize("prefix", [b"", b"\xef\xbb\xbf"], ids=["plain", "utf8-bom"])
+    def test_utf8_bom_scripts_receive_ast_lint_findings(self, skill_with_scripts, prefix):
+        script = skill_with_scripts / "scripts" / "example.py"
+        script.write_bytes(prefix + b"import sys\nprint(sys.argv)\n")
+
+        result = ScriptLintValidator().validate(skill_with_scripts)
+
+        assert {finding.check_name for finding in result.findings} == {
+            "flat_script",
+            "missing_shebang",
+            "no_input_validation",
+        }
+        assert result.passed
+        assert not any("passed lint checks" in detail.message for detail in result.success_details)
+
+    def test_utf8_bom_keeps_raw_shebang_check(self, skill_with_scripts):
+        script = skill_with_scripts / "scripts" / "example.py"
+        script.write_bytes(b"\xef\xbb\xbf#!/usr/bin/env python3\nprint('hello')\n")
+
+        result = ScriptLintValidator().validate(skill_with_scripts)
+
+        checks = {finding.check_name for finding in result.findings}
+        assert "flat_script" in checks
+        assert "missing_shebang" in checks
+        shebang_finding = next(finding for finding in result.findings if finding.check_name == "missing_shebang")
+        assert shebang_finding.message == "example.py shebang is preceded by a UTF-8 BOM and will be ignored"
+        assert shebang_finding.suggestion == "Save the file as UTF-8 without a BOM"
+
     def test_no_scripts_dir(self, tmp_path):
         skill_dir = tmp_path / "no-scripts"
         skill_dir.mkdir()
@@ -181,15 +210,156 @@ class TestScriptLintValidator:
         result = v.validate(skill_with_scripts)
         assert not result.findings
 
-    def test_syntax_error_skipped(self, skill_with_scripts):
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def broken(:\n    pass\n",
+            "\ufeff\ufeffprint(1)\n",
+            "\n\ufeffprint(1)\n",
+        ],
+        ids=["syntax-error", "double-leading-bom", "non-leading-bom"],
+    )
+    def test_syntax_error_skipped(self, skill_with_scripts, source):
         scripts = skill_with_scripts / "scripts"
-        (scripts / "broken.py").write_text("def broken(:\n    pass\n")
-        v = ScriptLintValidator()
-        result = v.validate(skill_with_scripts)
-        # Syntax errors should be silently skipped
-        assert "read_error" not in [f.check_name for f in result.findings]
+        (scripts / "broken.py").write_text(source, encoding="utf-8")
+        result = ScriptLintValidator().validate(skill_with_scripts)
+
+        assert result.findings == []
+        assert result.passed
 
     def test_validator_name(self):
         v = ScriptLintValidator()
         assert "Lint" in v.name
         assert "Advisory" in v.name
+
+
+@pytest.mark.parametrize("directory", ["scripts", "tools"])
+@pytest.mark.parametrize(
+    "expression",
+    [" + ".join(["value"] * 1500), "value" + ".next" * 1500],
+    ids=["binary-expression", "attribute-chain"],
+)
+def test_deep_expression_does_not_abort_other_script_checks(tmp_path, directory, expression):
+    (tmp_path / "SKILL.md").write_text("# Example\n", encoding="utf-8")
+    scripts = tmp_path / directory
+    scripts.mkdir()
+    (scripts / "first.py").write_text(
+        "#!/usr/bin/env python3\nimport argparse\ndef calculate(value):\n    if value:\n        return "
+        + expression
+        + "\n    return 42\n",
+        encoding="utf-8",
+    )
+    (scripts / "second.py").write_text("print('example')\n", encoding="utf-8")
+
+    result = ScriptLintValidator().validate(tmp_path)
+
+    findings = {(Path(f.file_path).name, f.check_name) for f in result.findings}
+    assert ("first.py", "magic_numbers") in findings
+    assert ("second.py", "flat_script") in findings
+    assert ("second.py", "missing_shebang") in findings
+    assert not any(f.check_name == "deep_nesting" for f in result.findings)
+    assert result.passed
+
+
+def test_deep_expression_keeps_actual_control_flow_depth():
+    source = "def calculate(value):\n"
+    for depth in range(1, 8):
+        source += "    " * depth + "if value:\n"
+    source += "    " * 8 + "return " + " + ".join(["value"] * 1500) + "\n"
+
+    assert _calculate_nesting_depth(ast.parse(source)) == 7
+
+
+@pytest.mark.parametrize("directory", ["scripts", "tools"])
+@pytest.mark.parametrize(
+    "expression",
+    [" + ".join(["value"] * 10_000), "value" + ".next" * 10_000],
+    ids=["binary-expression", "attribute-chain"],
+)
+def test_parser_limit_keeps_findings_for_healthy_scripts(tmp_path, directory, expression):
+    (tmp_path / "SKILL.md").write_text("# Example\n", encoding="utf-8")
+    scripts = tmp_path / directory
+    scripts.mkdir()
+    source = "def calculate(value):\n    return " + expression + "\n"
+    for name, content in [("a.py", "print(42)\n"), ("b.py", source), ("c.py", "print(42)\n")]:
+        (scripts / name).write_text(content, encoding="utf-8")
+    try:
+        ast.parse(source)
+    except RecursionError:
+        parser_limited = True
+    else:
+        parser_limited = False
+
+    result = ScriptLintValidator().validate(tmp_path)
+
+    for name in ["a.py", "c.py"]:
+        checks = {f.check_name for f in result.findings if Path(f.file_path).name == name}
+        assert {"flat_script", "missing_shebang"} <= checks
+    limited = [f for f in result.findings if f.check_name == "parser_limit"]
+    assert len(limited) == int(parser_limited)
+    if parser_limited:
+        assert limited[0].file_path == str(scripts / "b.py")
+        assert limited[0].severity == Severity.MEDIUM
+        assert limited[0].message == "Cannot lint file: Python parser recursion limit exceeded"
+    else:
+        assert any(f.check_name == "missing_shebang" and Path(f.file_path).name == "b.py" for f in result.findings)
+    assert result.passed
+    assert not result.success_details
+
+
+@pytest.mark.parametrize("folder", [False, True], ids=["skill", "folder"])
+def test_parser_recursion_is_isolated_to_one_file(skill_with_scripts, monkeypatch, folder):
+    scripts = skill_with_scripts / "scripts"
+    for name in ["a.py", "b.py", "c.py"]:
+        (scripts / name).write_text("print(42)\n", encoding="utf-8")
+    original_parse = ast.parse
+    attempted = []
+
+    def parse_script(source, filename="<unknown>", *args, **kwargs):
+        if filename in {"a.py", "b.py", "c.py"}:
+            attempted.append(filename)
+        if filename == "b.py":
+            raise RecursionError("parser recursion ceiling")
+        return original_parse(source, filename, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", parse_script)
+
+    result = ScriptLintValidator().validate(skill_with_scripts.parent if folder else skill_with_scripts)
+
+    assert attempted == ["a.py", "b.py", "c.py"]
+    limited = [f for f in result.findings if f.check_name == "parser_limit"]
+    assert len(limited) == 1
+    assert limited[0].severity == Severity.MEDIUM
+    assert limited[0].message == "Cannot lint file: Python parser recursion limit exceeded"
+    assert limited[0].file_path == ("[scripted-skill] " if folder else "") + str(scripts / "b.py")
+    assert {Path(f.file_path).name for f in result.findings if f.check_name == "flat_script"} == {"a.py", "c.py"}
+    assert result.passed
+    assert not result.success_details
+
+
+def test_unexpected_parser_failure_is_not_hidden(skill_with_scripts, monkeypatch):
+    (skill_with_scripts / "scripts" / "example.py").write_text("print(42)\n", encoding="utf-8")
+    original_parse = ast.parse
+
+    def broken_parser(source, filename="<unknown>", *args, **kwargs):
+        if filename == "example.py":
+            raise RuntimeError("unexpected parser failure")
+        return original_parse(source, filename, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", broken_parser)
+    with pytest.raises(RuntimeError, match="unexpected parser failure"):
+        ScriptLintValidator().validate(skill_with_scripts)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("value = 42\n", 0),
+        ("if first:\n    if second:\n        pass\nif third:\n    pass\n", 2),
+        ("try:\n    with context():\n        pass\nexcept Exception:\n    while condition:\n        pass\n", 2),
+        ("async def work():\n    async for item in items:\n        async with item:\n            pass\n", 2),
+    ],
+    ids=["flat", "siblings", "try-branches", "async"],
+)
+def test_control_flow_depth_keeps_existing_branch_semantics(source, expected):
+    assert _calculate_nesting_depth(ast.parse(source)) == expected

@@ -417,6 +417,8 @@ class EmbeddingRegistry:
         _validate_scalar_work(len(entries), vector_dimension, self._max_scalar_comparisons)
         unit_vectors = _normalized_registry_vectors(entries, vector_dimension)
         _validate_embedding_text(text, full_body=self._full_body)
+        if not entries:
+            return []
         vector = self._client.embed_chunked(text) if self._full_body else self._client.embed_single(text)
         query_vector = _normalized_vector(vector, vector_dimension or self._vector_dimension)
 
@@ -533,6 +535,8 @@ class EmbeddingRegistry:
         unit_vectors = _normalized_registry_vectors(catalog_entries, vector_dimension)
         text = entry.full_text if self._full_body else entry.embedding_text
         _validate_embedding_text(text, full_body=self._full_body)
+        if not any(catalog_entry.entry_id != exclude_entry_id for catalog_entry in catalog_entries):
+            return []
         vector = self._client.embed_chunked(text) if self._full_body else self._client.embed_single(text)
         query_vector = _normalized_vector(vector, vector_dimension or self._vector_dimension)
         target_path = Path(entry.path).name or "."
@@ -606,7 +610,7 @@ class EmbeddingRegistry:
             "created_at": datetime.now(tz=UTC).isoformat(),
             "entries": entries,
         }
-        serialized = json.dumps(data, indent=2, allow_nan=False) + "\n"
+        serialized = json.dumps(data, separators=(",", ":"), allow_nan=False) + "\n"
         if len(serialized.encode("utf-8")) > MAX_CATALOG_BYTES:
             raise ValueError(f"Catalog size limit exceeded ({MAX_CATALOG_BYTES} bytes)")
         _write_catalog_atomically(catalog_path, serialized.encode("utf-8"))

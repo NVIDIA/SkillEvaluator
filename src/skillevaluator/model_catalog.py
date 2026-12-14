@@ -36,6 +36,9 @@ _MAX_MODEL_ID_LENGTH = 512
 _MAX_MODEL_RECORDS = 10_000
 _RESPONSE_READ_CHUNK_BYTES = 64 * 1024
 _DNS_RESOLVER_SLOT = BoundedSemaphore(1)
+# AI/ML API lists one record per model and endpoint, so chat models are the
+# records whose ``type`` names the Chat Completions endpoint.
+_AIMLAPI_CHAT_ENDPOINT = "openai/chat-completions"
 _NON_CHAT_MARKERS = (
     "dall-e",
     "embedding",
@@ -389,6 +392,8 @@ def fetch_model_records(config: ProviderConfig, timeout_seconds: float = 15.0) -
         for item in data:
             if not isinstance(item, dict):
                 continue
+            if config.provider == "aimlapi" and item.get("type") != _AIMLAPI_CHAT_ENDPOINT:
+                continue
             model_id = item.get("id")
             if not isinstance(model_id, str):
                 continue
@@ -526,7 +531,7 @@ def _request_settings(config: ProviderConfig) -> tuple[str, dict[str, str]]:
             "bedrock does not expose this HTTP catalog; use skillevaluator doctor --verify-models",
             kind=ModelCatalogFailureKind.UNSUPPORTED,
         )
-    if config.provider not in {"nv_build", "openai", "openai-compatible", "anthropic"}:
+    if config.provider not in {"nv_build", "openai", "openai-compatible", "anthropic", "aimlapi"}:
         raise ModelCatalogError(
             f"{config.provider} does not expose a supported HTTP model catalog",
             kind=ModelCatalogFailureKind.UNSUPPORTED,

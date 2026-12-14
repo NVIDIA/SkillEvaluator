@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from rich.console import Console
 
 from skillevaluator.reporting import JSONReporter, MarkdownReporter
 from skillevaluator.reporting.cli import CLIReporter
+from skillevaluator.reporting.github_reporter import GitHubReporter
 from skillevaluator.reporting.sarif_reporter import SARIFReporter
 from skillevaluator.utils.tool_runner import Severity, ToolResult, Tools
 from skillevaluator.validators.base import ValidationResult
@@ -592,6 +594,49 @@ def test_folder_run_audits_every_skill_after_a_critical_advisory(tmp_path, pip_a
     (overlaid,) = apply_policy([result], policy)
     assert not overlaid.passed
     assert overlaid.summary.high_count == 1
+
+
+def test_folder_run_lists_the_advisory_of_a_skill_whose_audit_passes(tmp_path, pip_audit):
+    """A medium advisory leaves its skill passing, but the folder report lists it and a policy can raise it."""
+    advisories, _ = pip_audit
+    advisories["pyyaml"] = [{**PYYAML_ADVISORY, "severity": "medium"}]
+    root = tmp_path / "skills"
+    root.mkdir()
+    _skill(root, {"requirements.txt": "pyyaml==5.3\n"}, name="a-skill")
+    _skill(root, {"requirements.txt": "numpy==1.0\n"}, name="b-skill")
+
+    result = DependencySecurityValidator(use_safety=False).validate(root)
+
+    assert result.passed
+    assert [(finding.file_path, finding.check_name, finding.severity) for finding in result.findings] == [
+        ("[a-skill] requirements.txt", "PYSEC-2020-176", Severity.MEDIUM)
+    ]
+    assert (result.summary.medium_count, result.summary.warnings) == (1, 1)
+    policy = ValidationPolicy(profile="reviewed", severity_overrides={"DEPENDENCY.PYSEC-2020-176": Severity.HIGH})
+    (overlaid,) = apply_policy([result], policy)
+    assert not overlaid.passed
+    # SARIF locates the advisory at the file of its own skill, or keeps the label without a scan root.
+    sarif = json.loads(SARIFReporter(include_timestamp=False, workspace_root=root, scan_root=root).render_all([result]))
+    (spot,) = [r["locations"][0]["physicalLocation"] for r in sarif["runs"][0]["results"]]
+    assert (spot["artifactLocation"]["uri"], spot["region"]["startLine"]) == ("a-skill/requirements.txt", 1)
+    assert "%5Ba-skill%5D%20requirements.txt" in SARIFReporter(include_timestamp=False).render_all([result])
+    # GitHub annotates that file and line too, relative to the workspace root or else the scanned folder. With no scan
+    # root, or a path that leaves the repository, it names no file but keeps the skill's name; a finding that names the
+    # skill folder itself is annotated at that skill's manifest.
+    github = GitHubReporter(workspace_root=root, scan_root=root)
+    finding = result.findings[0]
+    located = "::error file=a-skill/requirements.txt,line=1,title="
+    assert located in github.render_all([result]) and located in GitHubReporter(scan_root=root).render_all([result])
+    unplaced = "::error title=check/PYSEC-2020-176::a-skill: "
+    assert unplaced in GitHubReporter().render_all([result])
+    for artifact_path, expected in (
+        ("../../outside.txt", unplaced),
+        (str(tmp_path / "outside.txt"), unplaced),
+        (".", "::error file=a-skill/SKILL.md,title="),
+        ("", "::error file=a-skill/SKILL.md,title="),
+    ):
+        moved = replace(finding, metadata={**finding.metadata, "artifact_path": artifact_path})
+        assert expected in github.render_all([ValidationResult(findings=[moved])])
 
 
 def test_safety_skips_an_advisory_pip_audit_already_reported(tmp_path, pip_audit, safety):

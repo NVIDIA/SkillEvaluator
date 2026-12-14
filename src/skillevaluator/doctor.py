@@ -13,7 +13,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from rich.box import SIMPLE
@@ -21,7 +21,7 @@ from rich.console import Console
 from rich.table import Table
 
 from skillevaluator import __version__
-from skillevaluator.utils.rich_markup import escape_markup
+from skillevaluator.utils.rich_markup import escape_markup, strip_terminal_controls
 
 Row = tuple[str, str, str]
 
@@ -47,9 +47,13 @@ _MINIMUM_SCANNER_VERSIONS: dict[str, tuple[int, int, int]] = {
 _SCANNER_LABELS = {"skillspector": "SkillSpector"}
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _PROBE_TEXT = "SkillEvaluator readiness check"
+_STATUS_RANK = {"pass": 0, "warn": 1, "fail": 2}
 
 # emoji=False: ":name:" codes in configuration values must print literally.
 console = Console(emoji=False)
+
+TIER3_EXTRA_MISSING = "Tier 3 dependencies are not installed. Install skillevaluator[tier3] and try again."
+TIER3_EXTRA_MISSING_ROWS: list[Row] = [("Tier 3 extra", "fail", TIER3_EXTRA_MISSING)]
 
 
 def _probe_run_options(command: str) -> dict[str, Any]:
@@ -75,7 +79,18 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     version_args = ["version"] if tool.command == "gitleaks" else ["--version"]
     result = tool.run(version_args, timeout=timeout, log_command=False, **_probe_run_options(tool.command))
     if result.error_message:
-        return (label, "fail", result.error_message)
+        detail = result.error_message
+        if result.managed_install_failed:
+            from skillevaluator.utils.scanner_install import is_rejected_scanner_download
+
+            if is_rejected_scanner_download(detail):
+                # A manual install does not check what it fetches against the pin.
+                detail = (
+                    f"{detail}. No manual install is suggested for a download that fails this check. Try again later"
+                )
+            else:
+                detail = f"{detail}. {tool.get_install_hint()}"
+        return (label, "fail", detail)
     location = tool.path
     if tool.resolution_source.startswith("override:"):
         location += f" (from {tool.override_env})"
@@ -99,6 +114,49 @@ def _scanner_row(tool: Any, timeout: float) -> Row:
     return (label, "pass", f"{match.group(0)} at {location}")
 
 
+def _skillspector_cli_provider_row() -> Row | None:
+    """Report a local CLI provider selected for the ``--llm`` security stage.
+
+    Only the CLI binary is located. It is not started, so a pass claims
+    neither a verified login nor a CLI version that SkillSpector accepts. The
+    static scan does not use the provider, so a CLI that cannot run here is a
+    warning, not a failure.
+    """
+    from skillevaluator.validators.security import _skillspector_cli_provider_status
+
+    cli = _skillspector_cli_provider_status()
+    if cli is None:
+        return None
+    label = "SkillSpector LLM provider"
+    if cli.ci_marker is not None:
+        return (
+            label,
+            "warn",
+            f"{cli.provider} runs on a local {cli.binary} login and is refused in CI ({cli.ci_marker} is set); "
+            "--llm needs an API-key provider here",
+        )
+    if cli.binary_issue is not None:
+        # No scan is known here, so only a CLI that resolves relative to this directory is caught.
+        return (
+            label,
+            "warn",
+            f"{cli.provider}: the {cli.binary} on PATH {cli.binary_issue} and is not used; "
+            "--llm security analysis cannot run",
+        )
+    if cli.binary_path is None:
+        return (label, "warn", f"{cli.provider}: {cli.binary} not found on PATH; --llm security analysis cannot run")
+    unchecked = "not checked here"
+    if cli.provider == "opencode_cli":
+        # SkillSpector checks the OpenCode version itself when the stage runs.
+        unchecked = "login and OpenCode version not checked here; SkillSpector accepts only releases it has verified"
+    return (
+        label,
+        "pass",
+        f"{cli.provider}: {cli.binary} at {cli.binary_path}; uses that CLI's own login ({unchecked}), "
+        "no API key is forwarded by SkillEvaluator",
+    )
+
+
 def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
     from skillevaluator.tier1.commands import RECOGNIZED_CHECKS, enabled_check_lineup
     from skillevaluator.utils.tool_runner import Tools
@@ -110,7 +168,10 @@ def _tier1_rows(checks: str | None, timeout: float) -> list[Row]:
     names = dict.fromkeys(name for check in lineup for name in _SCANNERS_BY_CHECK.get(check, ()))
     if not names:
         return [("Tier 1 scanners", "pass", "the selected checks run no external scanner")]
-    return [_scanner_row(getattr(Tools, name), timeout) for name in names]
+    rows = [_scanner_row(getattr(Tools, name), timeout) for name in names]
+    if "skillspector" in names and (cli_row := _skillspector_cli_provider_row()) is not None:
+        rows.append(cli_row)
+    return rows
 
 
 def _module_available(module: str) -> bool:
@@ -149,11 +210,12 @@ def _embedding_failure(exc: Exception) -> str:
 
 
 def _probe_chat(http_client: Any, timeout: float) -> str:
-    from skillevaluator.constants import CONTENT_DEDUP_LLM_REASONING_EFFORT
+    from skillevaluator.constants import CONTENT_DEDUP_LLM_MAX_TOKENS, CONTENT_DEDUP_LLM_REASONING_EFFORT
     from skillevaluator.inference.client import LLMClient
 
     # The same client settings as Tier 2 duplicate analysis, without retries.
     client = LLMClient(
+        max_tokens=CONTENT_DEDUP_LLM_MAX_TOKENS,
         reasoning_effort=CONTENT_DEDUP_LLM_REASONING_EFFORT,
         max_retries=0,
         http_client=http_client,
@@ -230,6 +292,59 @@ def readiness_rows(
     return rows
 
 
+def failed_readiness(rows: Sequence[Row]) -> bool:
+    """Return True when any readiness row failed."""
+    return any(status == "fail" for _, status, _ in rows)
+
+
+def worst_readiness_status(statuses: Iterable[str]) -> str:
+    """Return the worst of ``pass``, ``warn``, and ``fail``."""
+    worst = "pass"
+    for status in statuses:
+        if _STATUS_RANK[status] > _STATUS_RANK[worst]:
+            worst = status
+    return worst
+
+
+def print_readiness_table(rows: Sequence[Row], *, title: str, output: Console | None = None) -> None:
+    """Print the doctor table. Default human output uses this renderer."""
+    table = Table(title=title, box=SIMPLE, show_edge=False)
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Details", overflow="fold")
+    status_styles = {"pass": "green", "warn": "yellow", "fail": "red"}
+    for name, status, detail in rows:
+        style = status_styles[status]
+        table.add_row(escape_markup(str(name)), f"[{style}]{status}[/{style}]", escape_markup(str(detail)))
+    (output or console).print(table)
+
+
+def readiness_payload(*, command: str, tiers: Sequence[tuple[str, Sequence[Row]]]) -> dict[str, Any]:
+    """Build the stable ``--json`` object for doctor and health-check."""
+    encoded = []
+    for tier, rows in tiers:
+        encoded.append(
+            {
+                "tier": tier,
+                "status": worst_readiness_status(status for _, status, _ in rows),
+                "checks": [
+                    {
+                        "check": strip_terminal_controls(str(name)),
+                        "status": status,
+                        "detail": strip_terminal_controls(str(detail)),
+                    }
+                    for name, status, detail in rows
+                ],
+            }
+        )
+    return {
+        "schema_version": 1,
+        "command": command,
+        "tiers": encoded,
+        "status": worst_readiness_status(item["status"] for item in encoded),
+    }
+
+
 def doctor(
     *,
     tier: str,
@@ -239,13 +354,5 @@ def doctor(
 ) -> int:
     """Print Tier 1 or Tier 2 readiness and return 1 when any check failed."""
     rows = readiness_rows(tier=tier, checks=checks, verify_models=verify_models, timeout=timeout)
-    table = Table(title=f"SkillEvaluator Doctor (Tier {tier})", box=SIMPLE, show_edge=False)
-    table.add_column("Check", style="bold")
-    table.add_column("Status")
-    table.add_column("Details")
-    status_styles = {"pass": "green", "warn": "yellow", "fail": "red"}
-    for name, status, detail in rows:
-        style = status_styles[status]
-        table.add_row(escape_markup(name), f"[{style}]{status}[/{style}]", escape_markup(detail))
-    console.print(table)
-    return 1 if any(status == "fail" for _, status, _ in rows) else 0
+    print_readiness_table(rows, title=f"SkillEvaluator Doctor (Tier {tier})")
+    return 1 if failed_readiness(rows) else 0

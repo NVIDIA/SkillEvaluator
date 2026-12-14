@@ -79,9 +79,16 @@ All notable changes to SkillEvaluator are documented in this file.
   a baseline stored by an earlier release to compare its tokens like for like.
 - Docker runtime preflight reports missing agent output without assuming that
   Docker file sharing failed. Real agent checks still require usable output.
+- A Docker image build failure in the runtime preflight is reported as a short
+  cause: a failed Dockerfile step with its exit code, a pip or APT download
+  failure, a Dockerfile syntax error, a base image that could not be pulled,
+  or a lost engine connection. It showed the start of the Compose log, which
+  ended before the failing step.
 - Generated default Docker images allow 120 seconds for a pip socket read
   during dependency installation. This helps on slow networks and leaves
-  pip settings in custom Dockerfiles and running containers unchanged.
+  pip settings in custom Dockerfiles and running containers unchanged. The
+  new option changes the generated Dockerfile, so these images and the shared
+  base image rebuild their dependency layer once after the upgrade.
 
 ## 1.5.0 - 2026-12-14
 

@@ -1480,7 +1480,7 @@ A missing Tier 3 extra is a tier `3` entry with status `fail` and that detail, n
 
 ## health-check
 
-Quick readiness check for the CLI and the selected live-eval backend. Use it as an install smoke test or a fast CI preflight. It differs from [doctor](#doctor) by two flags: `health-check` has no `--agent-model` and no `--verify-models`, so it never sends a live provider request. `--tier` and `--checks` work as in `doctor`, and `--timeout` bounds only the Tier 1 scanner probes.
+Quick readiness check for the CLI and the selected live-eval backend. Use it as an install smoke test or a fast CI preflight. It differs from [doctor](#doctor) by four options: `health-check` has no `--agent-model` and no `--verify-models`, so it never sends a live provider request, and no `--skill` and no `--verify-setup`, so it never starts a skill's Docker setup. `--tier` and `--checks` work as in `doctor`, and `--timeout` bounds only the Tier 1 scanner probes.
 
 ```bash title="Quick readiness check"
 skillevaluator health-check

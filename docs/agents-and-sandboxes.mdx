@@ -689,10 +689,14 @@ The check stages the first selected with-skill case and runs
 `harbor.pre_agent_setup` (alias `setup_commands`) from the evaluation config
 or the native Harbor task's health check. A missing check or failed command
 returns a nonzero exit code. Add `--json` for a machine-readable result.
-The temporary task and job files are removed after the check.
+The temporary task and job files are removed after the check. On a timeout
+or Ctrl+C, the check waits up to 30 seconds for Harbor to remove the container
+it started.
 
-For the default generated Dockerfile, the setup check allows 30 minutes to
-build the image unless `harbor.timeout_multiplier` is set. An explicit
+For a case generated from `evals.json` with the default Dockerfile, the setup
+check allows 30 minutes to build the image unless `harbor.timeout_multiplier`
+is set. A custom Dockerfile and a native Harbor task keep Harbor's 10-minute
+build limit. An explicit
 multiplier scales Harbor's timeouts. The setup check caps the Harbor run
 at 35 minutes for the default build extension or when the multiplier
 exceeds one. Otherwise the cap is 15 minutes. The overall cap can end the

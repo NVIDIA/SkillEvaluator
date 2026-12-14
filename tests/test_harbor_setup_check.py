@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from skillevaluator.tier3.evals_config import load_evals_config
-from skillevaluator.tier3.harbor import runner, setup_check
+from skillevaluator.tier3.harbor import runner, runtime_preflight, setup_check
 
 
 @pytest.fixture
@@ -368,3 +368,48 @@ def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
     )
     assert result.output_exceeded
     assert marker.exists() == (grace is not None)
+
+
+def test_native_task_keeps_harbor_build_limit(skill, monkeypatch):
+    (skill / "evals/evals.json").unlink()
+    _native_task(skill, '[environment]\n[environment.healthcheck]\ncommand = "true"\n')
+    (skill / "evals/config.yml").write_text(
+        "schema_version: 1\nharbor:\n  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n"
+    )
+
+    def launch(command, **_kwargs):
+        assert "--environment-build-timeout-multiplier" not in command
+        raise runner._HarborRunTimeoutError("private")
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    assert setup_check.setup_readiness_rows(skill)[-1][2] == "Harbor setup timed out after 900s."
+
+
+def test_only_a_compose_build_failure_is_summarized():
+    prefix = "Docker compose command failed for environment example. Command: docker compose -f private "
+    output = '. Return code: 1. Stdout: failed to solve: process "private" did not complete successfully: exit code: 23'
+    assert runtime_preflight._docker_build_summary(prefix + "build" + output) is not None
+    assert runtime_preflight._docker_build_summary(prefix + "up -d" + output) is None
+    assert runtime_preflight._docker_build_summary("Unrelated failure. Return code: 1. Stdout: failed to solve") is None
+
+
+@pytest.mark.parametrize(
+    ("end", "expected"),
+    [
+        ("failed to solve: dockerfile parse error on line 2: unknown instruction: PRIVATE", "syntax error"),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            "pull access denied, repository does not exist or may require authorization",
+            "base image could not be pulled",
+        ),
+        ("failed to solve: docker.io/library/private:9: manifest unknown", "base image could not be pulled"),
+    ],
+)
+def test_build_summary_names_a_bad_dockerfile_or_base_image(end, expected):
+    message = (
+        "Docker compose command failed for environment example. Command: docker compose -f private build. "
+        "Return code: 1. Stdout: " + "progress\n" * 50 + "target main: " + end + "\n. Stderr: None."
+    )
+    summary = runtime_preflight._docker_build_summary(message)
+    assert summary is not None and expected in summary
+    assert "private" not in summary.lower() and "progress" not in summary

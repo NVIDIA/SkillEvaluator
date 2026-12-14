@@ -536,7 +536,8 @@ and on `testsuites` counts it while `tests` stays the same. A run made
 incomplete only by an incomplete scanner (a bundle whose prepared package was
 incomplete) keeps a passing summary case, and the scanner's case is the
 skipped one; when the run did not complete either, both are skipped. Where
-Tier 3 blocks, such a run fails its `gate_failure` case.
+Tier 3 blocks, a run that did not complete fails its `gate_failure` case, or
+the `error` case of its incomplete scanner when it has one.
 
 ## GitHub annotations
 

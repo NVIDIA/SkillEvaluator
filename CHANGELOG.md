@@ -47,6 +47,9 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   is a usage error, as is the option on a target that is not a plugin. Skill
   quality scores do not change.
   See [Tier 1 reference](docs/tier1-reference.mdx#the-checks).
+- Set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` on compatible NeMo Gym workers
+  to use the verifier's overall score as the rollout reward for generated Tier 3
+  tasks. The pinned worker keeps the existing dataset format by default.
 - `aimlapi` provider for AI/ML API: set `SKILL_EVAL_LLM_PROVIDER=aimlapi` and
   `AIMLAPI_API_KEY` to run Tier 1 LLM checks, Tier 2 analysis and embeddings,
   and model discovery against the fixed `https://api.aimlapi.com/v1` endpoint.

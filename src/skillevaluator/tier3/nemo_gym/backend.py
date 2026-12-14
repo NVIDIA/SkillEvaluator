@@ -24,6 +24,7 @@ MODEL_API_KEY_ENV = "SKILL_EVAL_NEMO_GYM_MODEL_API_KEY"
 MODEL_URL_ENV = "SKILL_EVAL_NEMO_GYM_MODEL_URL"
 RUN_TIMEOUT_ENV = "SKILL_EVAL_NEMO_GYM_TIMEOUT_S"
 DEFAULT_RUN_TIMEOUT_S = 21600.0
+REWARD_KEY_ENV = "SKILL_EVAL_NEMO_GYM_REWARD_KEY"
 _GYM_HELP_TIMEOUT_S = 15.0
 _GYM_HELP_MAX_OUTPUT_BYTES = 256 * 1024
 NEMO_GYM_AGENTS = {
@@ -262,6 +263,14 @@ def nemo_gym_harbor_only_option_errors(options: Mapping[str, object], *, from_co
     return errors
 
 
+def nemo_gym_reward_key() -> str | None:
+    """Opt in to Gym reward selection for generated tasks on compatible workers."""
+    key = os.environ.get(REWARD_KEY_ENV, "").strip()
+    if key and key != "overall":
+        raise ValueError(f"{REWARD_KEY_ENV} must be overall or unset")
+    return key or None
+
+
 def nemo_gym_timeout_s() -> float:
     """Return ``SKILL_EVAL_NEMO_GYM_TIMEOUT_S`` in seconds, or raise ``ValueError``."""
     raw = os.environ.get(RUN_TIMEOUT_ENV, "").strip()
@@ -285,6 +294,10 @@ def nemo_gym_sandbox_error() -> str | None:
 def nemo_gym_settings_errors() -> list[str]:
     """Reject invalid ``SKILL_EVAL_NEMO_GYM_*`` settings, before any dataset work."""
     errors: list[str] = []
+    try:
+        nemo_gym_reward_key()
+    except ValueError as exc:
+        errors.append(str(exc))
     if sandbox_error := nemo_gym_sandbox_error():
         errors.append(sandbox_error)
     try:

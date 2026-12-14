@@ -49,6 +49,7 @@ from skillevaluator.tier3.nemo_gym.backend import (
     nemo_gym_capability_errors,
     nemo_gym_cli_error,
     nemo_gym_harbor_only_option_errors,
+    nemo_gym_reward_key,
     nemo_gym_sandbox_error,
     nemo_gym_timeout_s,
     nemo_gym_version,
@@ -1008,6 +1009,11 @@ def run_nemo_gym_eval(
     for name, value in (("cpus", override_cpus), ("memory_mb", override_memory_mb)):
         if value is not None and value <= 0:
             errors.append(f"--override-{name.replace('_', '-')} must be greater than 0")
+    reward_key = None
+    try:
+        reward_key = nemo_gym_reward_key()
+    except ValueError as exc:
+        errors.append(str(exc))
     timeout_s = DEFAULT_RUN_TIMEOUT_S
     try:
         timeout_s = nemo_gym_timeout_s()
@@ -1174,6 +1180,10 @@ def run_nemo_gym_eval(
                             task_paths,
                             max_cases=max_cases,
                         )
+                    if task_source == "evals_json" and reward_key:
+                        # The generated manifest is fresh per arm. Native verifiers may only emit reward.txt.
+                        with (arm_dir / "dataset.toml").open("a", encoding="utf-8") as manifest:
+                            manifest.write(f'\n[gym.defaults]\nreward_key = "{reward_key}"\n')
                     stage_for_gym(
                         arm_dir,
                         judge_job_env,

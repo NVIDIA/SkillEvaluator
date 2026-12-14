@@ -100,6 +100,9 @@ class DatasetOptions:
     refine: bool = False
     from_results: Path | None = None
     results_dir: Path | None = None
+    # Fail instead of writing template cases when LLM generation or refinement cannot be used.
+    # Appended to keep positional order stable.
+    require_llm: bool = False
 
     def engine_kwargs(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "skill_path"}

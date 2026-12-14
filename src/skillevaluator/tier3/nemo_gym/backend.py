@@ -440,8 +440,23 @@ def native_mcp_servers_error(skill_path: Path, agents: Sequence[str], max_cases:
             environment = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8")).get("environment") or {}
         except (OSError, ValueError):
             continue
-        if isinstance(environment, dict) and (error := task_mcp_error(environment.get("mcp_servers"), agents)):
-            return error
+        servers = environment.get("mcp_servers") if isinstance(environment, dict) else None
+        while True:
+            if error := task_mcp_error(servers, agents):
+                return error
+            if not servers:
+                break
+            # Staging re-renders task.toml with ``toml`` several times, and each pass can rewrite an escape
+            # (a literal ``\x24`` becomes ``$``). Check every form until the value stops changing.
+            try:
+                import toml
+
+                staged = tomllib.loads(toml.dumps({"mcp_servers": servers}))["mcp_servers"]
+            except Exception:
+                break  # Staging reports a task it cannot re-render.
+            if staged == servers:
+                break
+            servers = staged
     return None
 
 

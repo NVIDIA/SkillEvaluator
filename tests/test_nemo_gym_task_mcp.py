@@ -86,6 +86,24 @@ def test_gym_mcp_checks_only_selected_native_tasks(
     assert len(env_log.read_text().splitlines()) == 2
 
 
+@pytest.mark.parametrize("arg", [r"\x24{OPENAI_API_KEY}", r"\\x24{OPENAI_API_KEY}"])
+def test_gym_preflight_checks_native_mcp_values_as_staging_renders_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arg: str
+) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import nemo_gym_config_errors
+
+    config = "schema_version: 1\nharbor:\n  task_source: native_harbor\ngrading:\n  mode: custom_only\n"
+    skill, _env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    monkeypatch.setenv(TASK_MCP_ENV, "1")
+    # Staging re-renders task.toml, which turns these literal strings into ${OPENAI_API_KEY}.
+    server = f"name='orders'\ntransport='stdio'\ncommand='orders'\nargs=['--token','{arg}']\n"
+    _native_task(skill, "\n[[environment.mcp_servers]]\n" + server)
+    errors = nemo_gym_config_errors(skill, agents=["codex"])
+    assert errors and "OPENAI_API_KEY" not in str(errors)
+    assert _run_fake_gym(skill, tmp_path)["error"] == errors
+    assert not (tmp_path / "results").exists()
+
+
 @pytest.mark.parametrize("content", ["", "# No servers configured\n"])
 def test_gym_accepts_empty_mcp_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
     from skillevaluator.tier3.nemo_gym.backend import nemo_gym_config_errors
@@ -101,35 +119,47 @@ def test_gym_accepts_empty_mcp_configuration(tmp_path: Path, monkeypatch: pytest
     assert len(env_log.read_text().splitlines()) == 2
 
 
+_ORDERS = '[[mcp_servers]]\nname="orders"\ncommand="orders"\n'
+
+
 @pytest.mark.parametrize(
-    "bad", ["[[mcp_servers]", '[[mcp_servers]]\nname="unusable"', '[[mcp_servers]]\ncommand="secret-value"']
+    "content",
+    [
+        _ORDERS + "[[mcp_servers]",
+        _ORDERS + '[[mcp_servers]]\nname="unusable"',
+        _ORDERS + '[[mcp_servers]]\ncommand="secret-value"',
+        '[[mcp_server]]\nname="orders"\ncommand="secret-value"\n',
+        '[mcp_servers]\nname="orders"\ncommand="secret-value"\n',
+    ],
 )
 def test_opted_in_gym_never_drops_a_malformed_mcp_grant(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, bad: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, content: str
 ) -> None:
     from skillevaluator.tier3.nemo_gym.backend import mcp_servers_error
 
     monkeypatch.setenv(TASK_MCP_ENV, "1")
     mcp = tmp_path / "evals" / "environment" / "mcp_servers.toml"
     mcp.parent.mkdir(parents=True)
-    mcp.write_text('[[mcp_servers]]\nname="orders"\ncommand="orders"\n' + bad)
+    mcp.write_text(content)
     error = mcp_servers_error(tmp_path, ["codex"])
     assert error and "secret-value" not in error and "secret-value" not in caplog.text
 
 
-@pytest.mark.parametrize("setting", ["0", "true"])
-def test_gym_mcp_requires_explicit_opt_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
+@pytest.mark.parametrize("setting", [None, "0", "true"])
+def test_gym_mcp_requires_explicit_opt_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str | None) -> None:
     from skillevaluator.tier3.nemo_gym.backend import nemo_gym_settings_errors
 
     skill, env_log = _fake_gym_skill(tmp_path, monkeypatch)
-    monkeypatch.setenv(TASK_MCP_ENV, setting)
+    if setting is not None:
+        monkeypatch.setenv(TASK_MCP_ENV, setting)
     mcp = skill / "evals" / "environment" / "mcp_servers.toml"
     mcp.parent.mkdir()
     mcp.write_text('[[mcp_servers]]\nname="orders"\ncommand="orders"\n')
     result = _run_fake_gym(skill, tmp_path)
-    assert TASK_MCP_ENV in str(result["error"])
+    assert f"{TASK_MCP_ENV}=1" in str(result["error"])
     assert not env_log.exists()
-    assert bool(nemo_gym_settings_errors()) == (setting != "0")
+    assert (f"{TASK_MCP_ENV} must be 0 or 1" in str(result["error"])) == (setting == "true")
+    assert bool(nemo_gym_settings_errors()) == (setting == "true")
 
 
 @pytest.mark.parametrize(
@@ -137,6 +167,8 @@ def test_gym_mcp_requires_explicit_opt_in(tmp_path: Path, monkeypatch: pytest.Mo
     [
         {"name": "orders", "transport": "stdio", "command": "server", "env": {"KEY": "secret-value"}},
         {"name": "orders", "transport": "stdio", "command": "server", "args": ["${OPENAI_API_KEY}"]},
+        {"name": "orders", "transport": "stdio", "command": "server", "args": ["${ORDERS_REGION}"]},
+        {"name": "orders", "transport": "stdio", "command": " "},
         {"name": "orders", "transport": "stdio", "command": "server", "url": "https://orders"},
         {"name": "orders", "transport": "streamable-http", "url": "http://orders", "headers": {"A": "secret-value"}},
         {"name": "orders", "transport": "streamable-http", "url": "https://operator:secret-value@orders"},
@@ -144,17 +176,21 @@ def test_gym_mcp_requires_explicit_opt_in(tmp_path: Path, monkeypatch: pytest.Mo
         {"name": "orders", "transport": "streamable-http", "url": "https:operator:secret-value@orders.example/mcp"},
         {"name": "orders", "transport": "streamable-http", "url": "file:///secret-value"},
         {"name": "orders", "transport": "streamable-http", "url": "https://orders?api_key=secret-value"},
+        {"name": "orders", "transport": "streamable-http", "url": "https://orders", "command": "server"},
+        {"name": "orders", "transport": "streamable-http", "url": "https://orders", "args": ["--verbose"]},
         {"name": "orders", "transport": "unknown", "url": "https://orders"},
         {"name": "orders.lookup", "transport": "stdio", "command": "server"},
         {"name": "orders lookup", "transport": "stdio", "command": "server"},
+        {"name": "-orders", "transport": "stdio", "command": "server"},
     ],
 )
 def test_gym_task_mcp_rejects_unusable_grants_without_exposing_values(
     monkeypatch: pytest.MonkeyPatch, server: dict
 ) -> None:
     monkeypatch.setenv(TASK_MCP_ENV, "1")
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "ORDERS_REGION")
     error = task_mcp_error([server], ["codex"])
-    assert error and "secret-value" not in error and "OPENAI_API_KEY" not in error
+    assert error and not any(value in error for value in ("secret-value", "OPENAI_API_KEY", "ORDERS_REGION"))
 
 
 @pytest.mark.parametrize("agent_args", [[], ["--agents", "codex"]])
@@ -196,6 +232,9 @@ def test_gym_task_mcp_checks_all_agents_and_server_names(monkeypatch: pytest.Mon
     assert task_mcp_error([sse], ["hermes"])
     assert task_mcp_error([sse], ["pi"])
     assert task_mcp_error([{**stdio, "name": "orders.lookup"}], ["pi"])
+    assert task_mcp_error([{**stdio, "name": "o" * 62}], ["pi"]) is None
+    assert "62" in str(task_mcp_error([{**stdio, "name": "o" * 63}], ["pi"]))
+    assert task_mcp_error([{**stdio, "name": "o" * 63}], ["codex"]) is None
 
 
 @pytest.mark.parametrize(

@@ -154,8 +154,9 @@ def _native_skill_error(gym_bin: str, agents: Sequence[str]) -> str | None:
         # Prefer the actual entry point's interpreter. A sibling Python can belong to a different install.
         python = interpreters[0]
         try:
+            # Keep the worker's user site available, while excluding cwd and Python environment overrides.
             probe = subprocess.run(
-                [str(python), "-I", "-B", "-c", _TASK_SKILL_PROBE, *(NEMO_GYM_AGENTS[a] for a in required)],
+                [str(python), "-E", "-P", "-B", "-c", _TASK_SKILL_PROBE, *(NEMO_GYM_AGENTS[a] for a in required)],
                 cwd=python.parent,
                 env=gym_launch_environment({}),
                 stdin=subprocess.DEVNULL,

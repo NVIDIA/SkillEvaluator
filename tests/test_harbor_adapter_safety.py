@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -663,7 +664,6 @@ def test_write_task_toml_writes_mcp_servers_json_and_headers(
 @pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash")
 @pytest.mark.parametrize("changed", [True, False])
 def test_setup_repairs_only_new_venv_with_external_pip(tmp_path: Path, changed: bool) -> None:
-    # Simulate the post-setup login in an isolated, pip-free venv.
     venv = tmp_path / "new env"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
     bin_dir = venv / "bin"
@@ -673,8 +673,7 @@ def test_setup_repairs_only_new_venv_with_external_pip(tmp_path: Path, changed: 
     (external / "pip").chmod(0o755)
     env = {"PATH": os.pathsep.join([str(bin_dir), str(external), os.defpath]), "HOME": str(tmp_path)}
     initial = external if changed else bin_dir
-    script = TEMPLATES_DIR / "setup_venv_pip.sh"
-    subprocess.run(["bash", str(script), str(initial / "python")], check=True, env=env)
+    subprocess.run(["bash", TEMPLATES_DIR / "setup_venv_pip.sh", initial / "python"], check=True, env=env)
     assert (bin_dir / "pip").exists() is changed
     if changed:
         for command in (["python", "-m", "pip"], ["pip"]):
@@ -683,6 +682,7 @@ def test_setup_repairs_only_new_venv_with_external_pip(tmp_path: Path, changed: 
 
 def test_pre_agent_setup_preserves_healthcheck_failure() -> None:
     assert not _pre_agent_setup_command([])
-    assert "ensurepip" in _pre_agent_setup_command(["echo ready"])
+    _, _, script = shlex.split(_pre_agent_setup_command(["exit 23"]))
+    assert "ensurepip" in script
     if shutil.which("bash"):
-        assert subprocess.run(["bash", "-c", _pre_agent_setup_command(["exit 23"])]).returncode == 23
+        assert subprocess.run(["bash", "--noprofile", "-c", script], env={"PATH": os.defpath}).returncode == 23

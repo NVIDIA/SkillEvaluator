@@ -288,8 +288,19 @@ def test_missing_chart_asset_keeps_the_report_and_visible_fallbacks(monkeypatch)
         def read_text(self, **_kwargs):
             raise FileNotFoundError("chart.umd.min.js")
 
+    real_files = html_module.resources.files
+
+    class Package:
+        """Package files without the chart assets. Templates still load, so no earlier render is needed."""
+
+        def __init__(self, package: str) -> None:
+            self.real = real_files(package)
+
+        def joinpath(self, *parts):
+            return Missing() if parts[0] == "assets" else self.real.joinpath(*parts)
+
     html_module._load_chart_assets.cache_clear()
-    monkeypatch.setattr(html_module.resources, "files", lambda _package: Missing())
+    monkeypatch.setattr(html_module.resources, "files", Package)
     try:
         html = _tier3_html()
     finally:

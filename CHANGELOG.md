@@ -13,6 +13,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Added
 
+- `doctor --skill PATH --verify-setup` and `tier3 doctor` can check the first
+  selected task's setup in Harbor Docker without a model or grading.
+  [Docker setup check](docs/agents-and-sandboxes.mdx#verify-skill-setup)
+
 - `skillevaluator watch [PATHS...]` reruns the offline quality, schema, and
   script-lint checks when skill files change. It polls mtimes and sizes (no
   extra dependency), skips the same excluded directories as the pre-commit

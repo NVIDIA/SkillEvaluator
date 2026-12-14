@@ -675,6 +675,28 @@ own container, and both arms of the comparison are staged from the same
 environment definition — the baseline image differs only by not containing
 the skill — so the skill stays the only variable.
 
+### Verify skill setup
+
+Available from the GitHub checkout. Use this option only with a skill you trust.
+It builds or starts a Docker environment and runs commands supplied by the skill,
+which can use the network and declared runtime variables.
+
+```bash title="Check one skill without a model"
+skillevaluator doctor --env-mode docker --skill ./my-skill --verify-setup
+```
+
+The check stages the first selected with-skill case and runs
+`harbor.pre_agent_setup` (alias `setup_commands`) from the evaluation config
+or the native Harbor task's health check. A missing check or failed command
+returns a nonzero exit code. Add `--json` for a machine-readable result.
+The temporary task and job files are removed after the check.
+
+A pass confirms setup for the named case. It does not check model credentials,
+run an evaluation agent or grader, or establish that a later shell will use
+the same Python interpreter. Run plain `doctor` separately for provider
+readiness. Keep `--skip-baseline` on actual evaluations that use
+`harbor.pre_agent_setup`.
+
 ### Windows hosts
 
 On native Windows, use Docker Desktop with Linux containers. Keep the Windows

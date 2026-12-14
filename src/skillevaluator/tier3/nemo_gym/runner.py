@@ -975,8 +975,12 @@ def run_nemo_gym_eval(
         errors.append(_MISSING_EVALS_DATASET_ERROR)
     if setting_error := task_mcp_setting_error():
         errors.append(setting_error)
-    errors.extend(task_mcp_config_errors(skill_path, agents, task_source, max_cases))
     pre_agent_setup = list(harbor_config.get("pre_agent_setup") or [])
+    errors.extend(
+        task_mcp_config_errors(
+            skill_path, agents, task_source, max_cases, grading_mode=effective_grading, pre_agent_setup=pre_agent_setup
+        )
+    )
     if pre_agent_setup and not skip_baseline:
         if skip_with_skill:
             errors.append(

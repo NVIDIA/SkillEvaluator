@@ -30,6 +30,7 @@ import tomllib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -5725,11 +5726,8 @@ def _ensure_native_skills_dir(task_dir: Path) -> None:
     _mutate_native_task_toml(task_dir / "task.toml", update)
 
 
-def _ensure_skill_evaluator_verifier_env(task_dir: Path, *, verifier_env: dict[str, str] | None) -> None:
+def _ensure_skill_evaluator_verifier_env(task_dir: Path, *, env_names: tuple[str, ...]) -> None:
     """Ensure staged native tasks forward configured public provider variables."""
-    env_names = _verifier_env_vars(verifier_env)
-    if not env_names:
-        return
 
     def update(data: dict[str, Any]) -> None:
         verifier_missing = "verifier" not in data
@@ -5762,11 +5760,7 @@ def _ensure_environment_env(task_dir: Path, runtime_env: dict[str, str]) -> None
     _mutate_native_task_toml(task_dir / "task.toml", update)
 
 
-def _ensure_pre_agent_setup_healthcheck(task_dir: Path, pre_agent_setup: list[str]) -> None:
-    command = _pre_agent_setup_command(pre_agent_setup)
-    if not command:
-        return
-
+def _ensure_pre_agent_setup_healthcheck(task_dir: Path, *, command: str) -> None:
     task_toml = task_dir / "task.toml"
 
     def update(data: dict[str, Any]) -> None:
@@ -5791,14 +5785,20 @@ def _ensure_pre_agent_setup_healthcheck(task_dir: Path, pre_agent_setup: list[st
         ) from exc
 
 
-def _ensure_runtime_env_and_pre_agent_setup(
-    task_dir: Path,
+def _native_task_toml_updates(
     *,
-    runtime_env: dict[str, str] | None,
+    grading_mode: str,
+    verifier_names: tuple[str, ...],
     pre_agent_setup: list[str] | None,
-) -> None:
-    _ensure_environment_env(task_dir, runtime_env or {})
-    _ensure_pre_agent_setup_healthcheck(task_dir, pre_agent_setup or [])
+    runtime_env: dict[str, str] | None = None,
+) -> Iterator[Callable[[Path], None]]:
+    """Each staged update re-renders task.toml once. Gym preflight follows this same sequence."""
+    yield _ensure_native_skills_dir
+    yield partial(_ensure_environment_env, runtime_env=runtime_env or {})
+    if command := _pre_agent_setup_command(pre_agent_setup):
+        yield partial(_ensure_pre_agent_setup_healthcheck, command=command)
+    if grading_mode in ("default", "default_plus_custom") and verifier_names:
+        yield partial(_ensure_skill_evaluator_verifier_env, env_names=verifier_names)
 
 
 def _load_entries_by_id(skill_path: Path) -> dict[str, dict[str, Any]]:
@@ -6004,16 +6004,17 @@ def _stage_native_harbor_tasks_into(
             verifier_env=verifier_env,
             sanitize_verifier_compose=True,
         )
-        _ensure_native_skills_dir(task_dir)
         entry = entries_by_id.get(entry_id)
         if grading_mode in ("default", "default_plus_custom") and entry is None:
             raise ValueError(f"Native Harbor task '{entry_id}' has no matching entry in evals/evals.json")
 
-        _ensure_runtime_env_and_pre_agent_setup(
-            task_dir,
+        for update in _native_task_toml_updates(
+            grading_mode=grading_mode,
             runtime_env=runtime_env,
+            verifier_names=_verifier_env_vars(verifier_env if verifier_env is not None else runtime_env),
             pre_agent_setup=pre_agent_setup,
-        )
+        ):
+            update(task_dir)
 
         tests_dir = task_dir / "tests"
         tests_dir.mkdir(parents=True, exist_ok=True)
@@ -6035,10 +6036,6 @@ def _stage_native_harbor_tasks_into(
             custom_grader = _copy_custom_grader(task_dir, skill_path, grading_mode, evals_dir=evals_dir)
 
         if grading_mode in ("default", "default_plus_custom"):
-            _ensure_skill_evaluator_verifier_env(
-                task_dir,
-                verifier_env=verifier_env if verifier_env is not None else runtime_env,
-            )
             _write_entry_json(
                 task_dir,
                 entry or {"id": entry_id},

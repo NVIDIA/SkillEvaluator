@@ -425,11 +425,18 @@ def mcp_servers_error(skill_path: Path, agents: Sequence[str] = ()) -> str | Non
     return task_mcp_error(servers, agents, disabled_error=MCP_SERVERS_ERROR)
 
 
-def native_mcp_servers_error(skill_path: Path, agents: Sequence[str], max_cases: int | None = None) -> str | None:
+def native_mcp_servers_error(
+    skill_path: Path,
+    agents: Sequence[str],
+    max_cases: int | None = None,
+    *,
+    grading_mode: str = "default",
+    pre_agent_setup: list[str] | None = None,
+) -> str | None:
     """Validate the selected native task grants before staging either arm."""
     import tomllib
 
-    from skillevaluator.tier3.harbor.adapter import _NATIVE_SOURCE_IGNORE, _native_task_dirs
+    from skillevaluator.tier3.harbor.adapter import _NATIVE_SOURCE_IGNORE, _native_task_dirs, _native_task_toml_updates
 
     native_dir = skill_path / "evals" / "harbor"
     if not native_dir.is_dir():
@@ -441,13 +448,17 @@ def native_mcp_servers_error(skill_path: Path, agents: Sequence[str], max_cases:
         except (OSError, ValueError):
             continue
         servers = environment.get("mcp_servers") if isinstance(environment, dict) else None
-        while True:
-            if error := task_mcp_error(servers, agents):
-                return error
-            if not servers:
-                break
-            # Staging re-renders task.toml with ``toml`` several times, and each pass can rewrite an escape
-            # (a literal ``\x24`` becomes ``$``). Check every form until the value stops changing.
+        if error := task_mcp_error(servers, agents):
+            return error
+        if not servers:
+            continue
+        # The Gym judge always supplies the provider template. Only the names affect which
+        # updates run. Each TOML round trip can change an escape in an otherwise untouched arg.
+        for _ in _native_task_toml_updates(
+            grading_mode=grading_mode,
+            verifier_names=("SKILL_EVAL_LLM_PROVIDER",),
+            pre_agent_setup=pre_agent_setup,
+        ):
             try:
                 import toml
 
@@ -457,17 +468,27 @@ def native_mcp_servers_error(skill_path: Path, agents: Sequence[str], max_cases:
             if staged == servers:
                 break
             servers = staged
+            if error := task_mcp_error(servers, agents):
+                return error
     return None
 
 
 def task_mcp_config_errors(
-    skill_path: Path, agents: Sequence[str], task_source: object, max_cases: int | None = None
+    skill_path: Path,
+    agents: Sequence[str],
+    task_source: object,
+    max_cases: int | None = None,
+    *,
+    grading_mode: str = "default",
+    pre_agent_setup: list[str] | None = None,
 ) -> list[str]:
     """Validate task grants against the selected agents and task source."""
     if max_cases is not None and (isinstance(max_cases, bool) or not isinstance(max_cases, int) or max_cases < 1):
         return ["max_cases must be >= 1"]
     if uses_native_harbor_tasks(skill_path, task_source):
-        error = native_mcp_servers_error(skill_path, agents, max_cases)
+        error = native_mcp_servers_error(
+            skill_path, agents, max_cases, grading_mode=grading_mode, pre_agent_setup=pre_agent_setup
+        )
     else:
         error = mcp_servers_error(skill_path, agents)
     return [error] if error else []
@@ -519,7 +540,17 @@ def nemo_gym_config_errors(
     max_cases = (run_options or {}).get("max_cases")
     if max_cases is None:
         max_cases = harbor.get("max_cases")
-    errors.extend(task_mcp_config_errors(skill_path, agents, harbor.get("task_source", "auto"), max_cases))
+    grading_mode = (run_options or {}).get("grading_mode") or (config.get("grading") or {}).get("mode", "default")
+    errors.extend(
+        task_mcp_config_errors(
+            skill_path,
+            agents,
+            harbor.get("task_source", "auto"),
+            max_cases,
+            grading_mode=grading_mode,
+            pre_agent_setup=harbor.get("pre_agent_setup"),
+        )
+    )
     if "storage_mb" in (harbor.get("resources") or {}):
         errors.append("harbor.resources.storage_mb is not supported with --backend nemo-gym")
     return errors

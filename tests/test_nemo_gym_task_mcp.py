@@ -104,6 +104,60 @@ def test_gym_preflight_checks_native_mcp_values_as_staging_renders_them(
     assert not (tmp_path / "results").exists()
 
 
+@pytest.mark.usefixtures("keep_staged_tasks")
+@pytest.mark.parametrize(
+    ("mode", "override", "setup", "slashes", "accepted"),
+    [
+        ("custom_only", None, False, 4, True),
+        ("default", "custom_only", False, 4, True),
+        ("custom_only", "default", False, 4, False),
+        ("custom_only", None, True, 4, False),
+        ("custom_only", None, True, 8, True),
+        ("default", None, False, 8, True),
+        ("default_plus_custom", None, False, 4, False),
+        ("default", None, True, 8, False),
+    ],
+)
+def test_gym_native_mcp_preflight_matches_only_the_selected_staging_rewrites(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    override: str | None,
+    setup: bool,
+    slashes: int,
+    accepted: bool,
+) -> None:
+    import tomllib
+
+    from skillevaluator.tier3.nemo_gym.backend import nemo_gym_config_errors
+
+    config = "schema_version: 1\nharbor:\n  task_source: native_harbor\n"
+    if setup:
+        config += "  pre_agent_setup: ['echo ready']\n"
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config + f"grading:\n  mode: {mode}\n")
+    monkeypatch.setenv(TASK_MCP_ENV, "1")
+    # Each rewrite halves the backslashes. A valid regex becomes a forbidden placeholder one pass later.
+    arg = "\\" * slashes + "x24{2}"
+    server = f"name='orders'\ntransport='stdio'\ncommand='orders'\nargs=['{arg}']\n"
+    task = _native_task(skill, "\n[[environment.mcp_servers]]\n" + server)
+    metadata = skill / "evals" / "evals.json"
+    metadata.write_text(metadata.read_text().replace("calc-001", task.name))
+    options = {"grading_mode": override, "skip_baseline": setup}
+    errors = nemo_gym_config_errors(skill, agents=["codex"], run_options=options)
+    assert (not errors) == accepted
+    result = _run_fake_gym(skill, tmp_path, **options)
+    if not accepted:
+        assert "Invalid NeMo Gym MCP" in str(errors)
+        assert result["error"] == errors
+        assert not env_log.exists() and not (tmp_path / "results").exists()
+        return
+    assert "error" not in result
+    arms = ("with",) if setup else ("with", "without")
+    for arm in arms:
+        staged = Path(result["run_dir"]) / "_harbor-tasks" / "codex" / arm / task.name / "task.toml"
+        assert tomllib.loads(staged.read_text())["environment"]["mcp_servers"][0]["args"] == [r"\x24{2}"]
+
+
 @pytest.mark.parametrize("content", ["", "# No servers configured\n"])
 def test_gym_accepts_empty_mcp_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
     from skillevaluator.tier3.nemo_gym.backend import nemo_gym_config_errors

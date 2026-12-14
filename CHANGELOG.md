@@ -31,6 +31,9 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   reads larger reports within limits specific to report parsing.
   [Command reference](docs/cli-reference.mdx#draft-hook-waivers)
 
+- Tier 3 can delegate skill discovery to NeMo Gym with
+  `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
+  The pinned worker keeps its existing staging behavior by default.
 - Tier 1 plugin validation reports a quality score for the plugin's own parts,
   on the scale of the skill quality score: the same four categories and weights,
   100 points per category, and A to F grades. Its 19 rules cover the manifest

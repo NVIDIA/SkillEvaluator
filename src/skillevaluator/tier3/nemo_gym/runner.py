@@ -862,7 +862,6 @@ def run_nemo_gym_eval(
         find_evals_file,
         generate_harbor_tasks,
         stage_native_harbor_tasks,
-        workspace_only_task_skills,
     )
     from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle
     from skillevaluator.tier3.harbor.collector import (
@@ -896,6 +895,7 @@ def run_nemo_gym_eval(
         _write_final_result,
     )
     from skillevaluator.tier3.results_location import publish_latest_results
+    from skillevaluator.tier3.runtime_projection import workspace_only_task_skills
 
     started_at = time.monotonic()
     publication_target = publication_target_from_path(skill_path)

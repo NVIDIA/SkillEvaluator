@@ -296,8 +296,11 @@ def nemo_gym_settings_errors() -> list[str]:
     if sandbox_error := nemo_gym_sandbox_error():
         errors.append(sandbox_error)
     try:
-        nemo_gym_timeout_s()
         nemo_gym_task_skills_enabled()
+    except ValueError as exc:
+        errors.append(str(exc))
+    try:
+        nemo_gym_timeout_s()
     except ValueError as exc:
         errors.append(str(exc))
     url = os.environ.get(MODEL_URL_ENV, "").strip()

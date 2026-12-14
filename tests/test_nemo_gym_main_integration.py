@@ -135,8 +135,28 @@ def test_gym_task_skills_require_an_explicit_opt_in(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "0")
     assert not nemo_gym_task_skills_enabled()
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", " 1 ")
+    assert nemo_gym_task_skills_enabled()
+    # Each bad setting is reported, not only the first one.
     monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "yes")
-    assert "SKILL_EVAL_NEMO_GYM_TASK_SKILLS must be 0 or 1" in nemo_gym_settings_errors()
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TIMEOUT_S", "abc")
+    errors = nemo_gym_settings_errors()
+    assert "SKILL_EVAL_NEMO_GYM_TASK_SKILLS must be 0 or 1" in errors
+    assert any("SKILL_EVAL_NEMO_GYM_TIMEOUT_S" in error for error in errors)
+
+
+@pytest.mark.usefixtures("keep_staged_tasks")
+def test_gym_default_run_keeps_agent_skill_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tomllib
+
+    skill, _ = _fake_gym_skill(tmp_path, monkeypatch)
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", raising=False)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1)
+    assert "native_task_skill_agents" not in result["run_config"]["execution_backend"]
+    for arm in ("with", "without"):
+        (task,) = (Path(result["run_dir"]) / "_harbor-tasks" / "codex" / arm).glob("*/task.toml")
+        assert "skills_dir" not in tomllib.loads(task.read_text())["environment"]
+        assert "COPY skills/ /root/.agents/skills/" in (task.parent / "environment" / "Dockerfile").read_text()
 
 
 @pytest.mark.parametrize(

@@ -338,6 +338,8 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Fixed
 
+- Docker runtime preflight reports missing agent output without assuming that
+  Docker file sharing failed. Real agent checks still require usable output.
 - The plugin quality score no longer deducts `hooks_file_unwrapped` from a
   Claude Code mod. A mod's `hooks/hooks.json` names its hooks module under
   `"modules"` and needs no `"hooks"` key; the rule read that list as a hook

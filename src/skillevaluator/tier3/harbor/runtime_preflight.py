@@ -1161,12 +1161,9 @@ def validate_harbor_agent_only_job_result(
         _has_visible_artifact(agent_dir, root=job_dir) for agent_dir in agent_artifact_dirs
     ):
         return False, (
-            f"Harbor reported a completed agent run but left no agent artifacts under {job_dir}, "
-            "so the results directory is not visible to the Docker daemon. Container writes go to a "
-            "bind mount whose source the daemon resolves on its own machine, so a path outside the "
-            "daemon's shared roots becomes an empty directory there and no reward or agent file ever "
-            "reaches the host. Use a results directory the daemon shares -- colima and Lima mount only "
-            "$HOME by default -- or add this path to the daemon's file sharing configuration."
+            f"Harbor completed the trial, but no usable agent artifacts were found under {job_dir}. "
+            "Check whether the selected agent writes output (the nop agent does not), then check the "
+            "agent logs and confirm Docker can write to the results directory through the bind mount."
         )
 
     return True, ""

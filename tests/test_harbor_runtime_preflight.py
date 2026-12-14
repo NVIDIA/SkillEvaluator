@@ -4235,9 +4235,9 @@ def test_agent_only_validation_accepts_visible_multistep_agent_artifacts_in_dock
 
 
 def test_agent_only_validation_rejects_invisible_agent_artifacts_in_docker_mode(tmp_path: Path) -> None:
-    """An empty host-side agent tree means the daemon never shared the results directory."""
+    """An empty agent tree alone cannot establish a Docker file-sharing failure."""
     result_path = _write_harbor_0132_unscored_result(tmp_path / "jobs")
-    # Harbor creates the mount points, but a daemon-side bind source leaves them empty.
+    # A no-op trial can leave these directories empty even with a working mount.
     (result_path.parent / "case-001__attempt" / "agent" / "setup").mkdir(parents=True)
 
     ok, detail = runtime_preflight.validate_harbor_agent_only_job_result(
@@ -4245,7 +4245,10 @@ def test_agent_only_validation_rejects_invisible_agent_artifacts_in_docker_mode(
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
+    assert "nop" in detail
+    assert "bind mount" in detail
+    assert "not visible to the Docker daemon" not in detail
 
 
 def test_agent_only_validation_skips_mount_check_outside_docker_mode(tmp_path: Path) -> None:
@@ -4269,7 +4272,7 @@ def test_agent_only_validation_ignores_empty_files_when_checking_visibility(tmp_
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
 
 
 def _write_multistep_agent_only_result(jobs_dir: Path, step_name: str) -> Path:
@@ -4316,7 +4319,7 @@ def test_agent_only_validation_rejects_empty_nested_step_agent_directory(tmp_pat
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
 
 
 def test_agent_only_validation_ignores_step_names_that_escape_the_trial(tmp_path: Path) -> None:
@@ -4331,7 +4334,7 @@ def test_agent_only_validation_ignores_step_names_that_escape_the_trial(tmp_path
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
 
 
 def test_agent_only_validation_does_not_follow_agent_authored_symlinks(tmp_path: Path) -> None:
@@ -4348,7 +4351,7 @@ def test_agent_only_validation_does_not_follow_agent_authored_symlinks(tmp_path:
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
 
 
 def test_agent_only_validation_does_not_follow_symlinked_agent_directory(tmp_path: Path) -> None:
@@ -4365,7 +4368,7 @@ def test_agent_only_validation_does_not_follow_symlinked_agent_directory(tmp_pat
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
 
 
 def test_agent_only_validation_does_not_follow_nested_step_ancestor_symlink(tmp_path: Path) -> None:
@@ -4384,7 +4387,7 @@ def test_agent_only_validation_does_not_follow_nested_step_ancestor_symlink(tmp_
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
 
 
 def test_visible_artifact_scan_stops_enumerating_at_entry_limit(monkeypatch, tmp_path: Path) -> None:
@@ -4418,7 +4421,7 @@ def test_agent_only_validation_does_not_follow_symlinked_agent_subdirectories(tm
     )
 
     assert ok is False
-    assert "not visible to the Docker daemon" in detail
+    assert "no usable agent artifacts" in detail
 
 
 def test_is_vertex_openapi_endpoint():

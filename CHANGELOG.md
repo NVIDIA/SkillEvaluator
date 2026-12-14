@@ -4,6 +4,68 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
+  generated and native tasks on compatible NeMo Gym workers. Set
+  `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
+  SkillEvaluator checks for conflicting server names before launch.
+  The default remains off for the pinned worker.
+
+- Tier 3 can delegate skill discovery to NeMo Gym with
+  `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
+  The pinned worker keeps its existing staging behavior by default.
+
+- Record each agent's reasoning effort in `run_config.json`. An `agents` entry
+  now holds `reasoning_effort` next to the model: the effort SkillEvaluator
+  pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5
+  and later, or `null` for an agent that runs at its CLI's default effort, so
+  two runs can be compared by hand. Baseline reuse, `--compare-to`,
+  `tier3 compare-versions` and `tier3 history` now compare the effort with the
+  model, so runs with different efforts, or a pinned and an unpinned run, no
+  longer match. A run recorded before this change has no `reasoning_effort`
+  key and still matches on its model when both runs come from the same
+  evaluator version. With the `nv_build` provider, the NVIDIA Build bridge
+  that runs Codex and Claude Code does not forward the effort to the model.
+  [Tier 3 runtime](docs/tier3-runtime.mdx)
+
+### Fixed
+
+- The verdict panel under the compact view names a blocking Tier 3 run
+  stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
+  NEUTRAL read `Changes required: validation failed`, and an inconclusive run
+  or one its budget stopped after it scored some attempts read
+  `Incomplete: validation failed`, both without the `fix` row. They now read
+  `Changes required: AGENT_EVAL failed in Tier 3` and
+  `Incomplete: AGENT_EVAL was incomplete in Tier 3`, with the `fix` row, as a
+  run whose execution failed does. With a failure in another tier as well,
+  the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
+  in place of `SCHEMA failed in Tier 1`.
+- The JUnit report lists an advisory Tier 3 run that did not complete (its
+  budget left planned attempts not run, or the skill never activated) as a
+  skipped test case with the reason, as it does an advisory scanner that did
+  not complete, instead of as a passing test case. `skipped` on the
+  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
+  `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
+  as before. Exit codes do not change.
+- The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does
+  the other advisory failures: the summary case's `system-out` starts with
+  `Advisory, does not gate: Tier 3 verdict FAIL`. It read only
+  `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
+  gets apart from the verdict. The case still passes, and the counts, blocking
+  runs and exit codes do not change.
+- A multi-step OpenCode trial keeps its cached tokens when one step read
+  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
+  step, and the merged trial lost its cached total, so token usage counted
+  every cached token as uncached and overstated the efficiency tokens of the
+  trial. A left-out count reads as 0 only for OpenCode, when another step of
+  the trial counts cached tokens and the calls of the step show no cache
+  reads; otherwise, and for a resumed step or a step whose count was invalid,
+  the total stays unknown. The fix applies when a run is collected, so re-run
+  a baseline stored by an earlier release to compare its tokens like for like.
+
+## 1.5.0 - 2026-12-14
+
 ### Skill Validator Demo
 
 Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
@@ -80,8 +142,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   HarnessCheck is enabled, preserving individual quality details in JSON and
   retained HTML alongside the aggregate summary. Duplicate member names use
   consistent relative paths across checks and retained reports.
-  Standalone JSON keys now identify source paths; group package rows by
-  `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+  **JSON compatibility:** PyPI 1.4.0 groups standalone plugin results under
+  `<root> (plugin)`. Package results now use the selected source paths as keys.
+  Group `artifact_type: "plugin"` rows by `plugin_root` and keep each harness's
+  verdict. See the [migration example](docs/harness-check.mdx#migrate-plugin-json).
+
+- Installation guides now distinguish PyPI 1.4.0 features and dependency pins
+  from changes available on GitHub main.
 
 - The Tier 1 reusable workflow accepts `incomplete: fail|report` (default
   `fail`). With `enforcement-mode: advisory`, opt-in `report` keeps an
@@ -250,12 +317,6 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   its digest.
   [Tier 1 reference](docs/tier1-reference.mdx#the-checks)
 
-- Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
-  generated and native tasks on compatible NeMo Gym workers. Set
-  `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
-  SkillEvaluator checks for conflicting server names before launch.
-  The default remains off for the pinned worker.
-
 ### Changed
 
 - The Markdown report's Finding Reconciliation table shows the source location
@@ -339,6 +400,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Fixed
 
+- The plugin quality score no longer deducts `hooks_file_unwrapped` from a
+  Claude Code mod. A mod's `hooks/hooks.json` names its hooks module under
+  `"modules"` and needs no `"hooks"` key; the rule read that list as a hook
+  event. An event list at the top level of a hooks file still fires the rule.
 - Tier 1 invisible-Unicode detection scans TypeScript (`.ts`) files. They were
   skipped on hosts whose MIME table maps `.ts` to a video type. The scanned-file
   count no longer includes files skipped as binary.
@@ -348,6 +413,21 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   accepts Python 3.12 or 3.13. Checksum and size rejections report the reason without
   suggesting manual installation. Interrupted and invalid HTTP replies are
   reported as failed downloads.
+- The terminal reports show a result stored as passed by its status, as the
+  Markdown report does. A completed Tier 3 run is stored as passed whatever
+  its verdict, so with `--block-on-agent-eval` a run with verdict FAIL printed
+  `[PASS] Validation passed` and an `[OK]` line above `[FAIL] Changes
+  required`, and its table row could read `FAIL` with `1 checks passed`. The
+  full report (`-r cli`) now prints `[FAIL] Validation failed` with the
+  details unmarked, also for an advisory run listed under
+  `Non-blocking Findings`. The compact view closes the Tier 3 block as failed
+  for a FAIL verdict and as incomplete for an inconclusive run or one its
+  budget stopped, instead of with a pass mark. The plain progress line then
+  reads `Tier 3: failed` or `Tier 3: incomplete` instead of
+  `Tier 3: complete`, and an advisory run adds
+  `advisory tier reported findings (see report)` or
+  `advisory tier did not complete (see report)` to the verdict panel. Exit
+  codes do not change.
 - Tier 3 Harbor progress reports each agent's start and result in the order
   they happened. It no longer reports the next agent as running before the
   previous agent's result when the agents run one at a time
@@ -603,6 +683,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   `--url` query before its `#fragment`. They were appended after the
   fragment, so `--url "https://api.example.com/items#top"` with
   `--params '{"limit": 5}'` requested `/items` without `limit=5`.
+- The api-caller reference skill's `call_api.py` reports an unknown
+  `--operation` with its usual JSON error and exit code 1 when the spec's
+  `paths` is `null` or not an object. It stopped with an `AttributeError`
+  traceback. `parse_openapi.py` already lists such a spec with no operations.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI
@@ -614,6 +698,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   non-ASCII character was reported as a failure with a decode error and no
   body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
   decoded as UTF-8 whatever charset it declares.
+- The api-caller reference skill reads a JSON response or OpenAPI spec that
+  starts with a UTF-8 byte order mark. `json.loads` rejects the mark, so
+  `call_api.py` returned such a JSON body as a string and reported
+  `Failed to fetch OpenAPI spec` for such a spec, and `parse_openapi.py`
+  failed with `Unexpected UTF-8 BOM`. The caller also removes a leading
+  UTF-8 byte order mark from plain text and other non-JSON response bodies,
+  including error responses.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -685,6 +776,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - The text-analyzer reference skill rejects `--file ""` with a usage error
   and exit code 2. An empty path fell through to the inline-text branch and
   stopped with an `AttributeError` traceback.
+- The text-analyzer reference skill ignores a UTF-8 byte order mark at the
+  start of a `--file`, as Windows editors and PowerShell 5 write it. The mark
+  previously split `hello hello world` into two separate entries for `hello`
+  with one occurrence each. It also inflated the character count and average
+  word length.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.
@@ -849,6 +945,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   versions reject a report written by this one, so update a separately pinned
   evaluator image and CI tools together.
 
+- The repository link for a report target keeps the port of an HTTPS `origin`
+  that carries credentials, such as
+  `https://user:token@gitlab.example.com:8443/group/repo.git`. It read the URL
+  as an SSH `user@host:path` remote and linked to
+  `https://gitlab.example.com/8443/group/repo`.
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit
@@ -857,6 +958,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- Tier 3 runs Codex with `reasoning_effort=high` only for GPT-5 and GPT-6
+  models, chosen from the model name, or with the `openai-compatible` provider
+  from `SKILL_EVAL_LLM_REASONING_MODEL` for the deployment in
+  `SKILL_EVAL_LLM_MODEL`. Every other model, such as Qwen
+  behind an OpenAI-compatible gateway, runs at Codex's default effort, so its
+  Codex results are not comparable with earlier releases. A model that rejects
+  `high` failed every trial before the agent started, so no attempt was scored.
 - A policy overlay that lowers one Bandit finding, such as
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that

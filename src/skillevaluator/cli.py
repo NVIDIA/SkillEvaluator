@@ -2326,6 +2326,7 @@ def _finish_pipeline_view(
     presentation_context: FinalRenderContext | None = None,
 ) -> None:
     """Render the quiet-mode verdict panel and report footer."""
+    from skillevaluator.reporting.base import passes_required_gate
     from skillevaluator.reporting.console_ui import MUTED, Verdict, _is_skipped, first_fix
     from skillevaluator.reporting.harbor_viewer import harbor_job_links
     from skillevaluator.reporting.presentation import build_final_render_context
@@ -2367,7 +2368,9 @@ def _finish_pipeline_view(
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
-    failed = [result for result in tier_gate_results if not result.passed and not _is_skipped(result)]
+    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL or
+    # NEUTRAL verdict, or when its budget stopped it.
+    failed = [result for result in tier_gate_results if not passes_required_gate(result) and not _is_skipped(result)]
     if len(failed) == 1:
         only = failed[0]
         tier_no = (only.metadata.get("gating") or {}).get("tier")
@@ -3517,11 +3520,18 @@ def validate(
             tier3_result.metadata["skip_reason"] = report_skip_reason
             tier3_skip = sanitize_tier3_console_text(report_skip_reason)
         if tier3_ran:
+            from skillevaluator.reporting.run_status import Status, result_status
+
             bundle_detail_rows = (
                 [detail_row(label, text, fit="wrap") for label, text in bundle_rows(facts)] if plugin_scan else []
             )
+            # A completed run is stored as passed whatever its verdict, so the block follows its status.
+            tier3_status = result_status(tier3_result)
             view.tier_done(
-                tier3_index, failed=not tier3_ok, rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows]
+                tier3_index,
+                failed=not tier3_ok or tier3_status == Status.FAILED,
+                incomplete=tier3_ok and tier3_status == Status.INCOMPLETE,
+                rows=[*tier3_config_rows[3:], *tier3_rows, *bundle_detail_rows],
             )
         else:
             view.tier_skip(tier3_index, tier3_skip)

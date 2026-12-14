@@ -63,7 +63,7 @@ from skillevaluator.tier3.output_provenance import (
     validate_provenance_key_outside,
     write_generated_output_marker,
 )
-from skillevaluator.tier3.runtime_projection import runtime_cache_entry_is_excluded
+from skillevaluator.tier3.runtime_projection import runtime_cache_entry_is_excluded, task_skill_copy_lines
 from skillevaluator.tier3.toml_utils import extract_toml_metadata_entry_id, toml_quote
 from skillevaluator.utils.path_security import (
     find_git_repo_root,
@@ -3648,12 +3648,6 @@ def _verifier_install_lines(extra_requirements: Sequence[str] = (), *, import_ch
     return lines
 
 
-_WORKSPACE_SKILL_PATH = "COPY skills/ /workspace/skills/"
-_AGENT_SKILL_PATHS = [
-    "COPY skills/ /root/.claude/skills/",
-    "COPY skills/ /root/.agents/skills/",
-    "COPY skills/ /root/.config/opencode/skills/",
-]
 _RUNTIME_SKILL_DIRS = (
     "/tmp/hermes/skills",
     "/root/.hermes/skills",
@@ -3922,8 +3916,7 @@ def _runtime_copy_lines(
         _RUNTIME_ROOT_PREFLIGHT,
         *_runtime_skill_reset_lines(agent_workdir),
         *_RUNTIME_REPO_RESET_LINES,
-        _WORKSPACE_SKILL_PATH,
-        *_AGENT_SKILL_PATHS,
+        *task_skill_copy_lines(),
         *agent_config_lines,
     ]
     if include_repo:
@@ -3954,8 +3947,7 @@ def _append_task_input_projection(
         [
             "RUN " + json.dumps(["/bin/sh", "-c", _RUNTIME_PROJECTION_OVERLAP_PREFLIGHT]),
             "RUN " + json.dumps(["/bin/sh", "-c", _PROJECT_SKILL_ANCESTOR_RESET]),
-            _WORKSPACE_SKILL_PATH,
-            *_AGENT_SKILL_PATHS,
+            *task_skill_copy_lines(),
             *agent_config_lines,
             _RUNTIME_LOADER_ENV_RESET,
             _RUNTIME_POLICY_ENV_RESET,
@@ -3984,8 +3976,7 @@ def _extend_task_input_projection(lines: list[str], *, include_input: bool, agen
         [
             "RUN " + json.dumps(["/bin/sh", "-c", _RUNTIME_PROJECTION_OVERLAP_PREFLIGHT]),
             "RUN " + json.dumps(["/bin/sh", "-c", _PROJECT_SKILL_ANCESTOR_RESET]),
-            _WORKSPACE_SKILL_PATH,
-            *_AGENT_SKILL_PATHS,
+            *task_skill_copy_lines(),
             *agent_config_lines,
             _RUNTIME_LOADER_ENV_RESET,
             _RUNTIME_POLICY_ENV_RESET,

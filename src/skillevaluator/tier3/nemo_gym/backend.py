@@ -22,6 +22,7 @@ DEFAULT_EXECUTION_BACKEND = HARBOR_BACKEND
 NEMO_GYM_BIN_ENV = "SKILL_EVAL_NEMO_GYM_BIN"
 MODEL_API_KEY_ENV = "SKILL_EVAL_NEMO_GYM_MODEL_API_KEY"
 MODEL_URL_ENV = "SKILL_EVAL_NEMO_GYM_MODEL_URL"
+TASK_MCP_ENV = "SKILL_EVAL_NEMO_GYM_TASK_MCP"
 RUN_TIMEOUT_ENV = "SKILL_EVAL_NEMO_GYM_TIMEOUT_S"
 DEFAULT_RUN_TIMEOUT_S = 21600.0
 _GYM_HELP_TIMEOUT_S = 15.0
@@ -354,6 +355,12 @@ def nemo_gym_sandbox_error() -> str | None:
     return None
 
 
+def task_mcp_setting_error() -> str | None:
+    if os.environ.get(TASK_MCP_ENV, "").strip() not in {"", "0", "1"}:
+        return f"{TASK_MCP_ENV} must be 0 or 1"
+    return None
+
+
 def nemo_gym_settings_errors() -> list[str]:
     """Reject invalid ``SKILL_EVAL_NEMO_GYM_*`` settings, before any dataset work."""
     errors: list[str] = []
@@ -367,6 +374,8 @@ def nemo_gym_settings_errors() -> list[str]:
         nemo_gym_timeout_s()
     except ValueError as exc:
         errors.append(str(exc))
+    if error := task_mcp_setting_error():
+        errors.append(error)
     url = os.environ.get(MODEL_URL_ENV, "").strip()
     if url and not os.environ.get(MODEL_API_KEY_ENV, "").strip():
         errors.append(f"{MODEL_URL_ENV} is set, so also set {MODEL_API_KEY_ENV} (use EMPTY for a keyless server)")
@@ -402,43 +411,169 @@ def uses_native_harbor_tasks(skill_path: Path, task_source: object) -> bool:
     return not has_evals_file and (skill_path / "evals" / "harbor").is_dir()
 
 
-MCP_SERVERS_ERROR = "evals/environment/mcp_servers.toml is not supported with --backend nemo-gym yet"
+MCP_SERVERS_ERROR = (
+    f"evals/environment/mcp_servers.toml requires {TASK_MCP_ENV}=1 and a Gym worker with task MCP grants"
+)
 NATIVE_MCP_SERVERS_ERROR = (
-    "[[environment.mcp_servers]] in a native task.toml is not supported with --backend nemo-gym yet"
+    f"[[environment.mcp_servers]] requires {TASK_MCP_ENV}=1 and a Gym worker with task MCP grants"
 )
 
 
-def mcp_servers_error(skill_path: Path) -> str | None:
+def task_mcp_error(
+    servers: object, agents: Sequence[str], *, disabled_error: str = NATIVE_MCP_SERVERS_ERROR
+) -> str | None:
+    """Check the declarations that Gym hands to each agent as required tool grants."""
+    if servers is None or servers == []:
+        return None
+    if os.environ.get(TASK_MCP_ENV, "").strip() != "1":
+        return disabled_error
+
+    from harbor.models.task.config import MCPServerConfig
+    from pydantic import AnyHttpUrl
+
+    from skillevaluator.tier3.harbor.adapter import _extract_mcp_env_refs, validate_mcp_server_declarations
+    from skillevaluator.validators.url_policy import url_credentials
+
+    if set(agents) - {"codex", "claude-code", "opencode", "pi", "hermes"}:
+        return "NeMo Gym task MCP requires an agent with task tool grants"
+    if not isinstance(servers, list) or not all(isinstance(server, dict) for server in servers):
+        return "NeMo Gym requires an array of MCP server tables"
+    names: set[str] = set()
+    try:
+        validate_mcp_server_declarations(servers)
+        if _extract_mcp_env_refs(servers):
+            return "NeMo Gym task MCP grants do not expand environment variables"
+        for raw in servers:
+            # The task loader only grants these fields. Do not silently lose headers or env.
+            if raw.keys() - {"name", "transport", "url", "command", "args"}:
+                return "NeMo Gym task MCP servers support only name, transport, url, command and args"
+            server = MCPServerConfig.model_validate(raw)
+            if server.name in names or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", server.name):
+                return "NeMo Gym requires unique, valid MCP server names"
+            names.add(server.name)
+            if {"codex", "pi"}.intersection(agents) and "." in server.name:
+                return "Codex and Pi MCP server names cannot contain dots"
+            if "pi" in agents and len(server.name) > 62:
+                return "Pi MCP server names must be at most 62 characters"
+            if server.transport == "stdio":
+                if server.url is not None or not (server.command or "").strip():
+                    return "NeMo Gym stdio MCP servers require a command and no URL"
+                continue
+            if server.command is not None or server.args:
+                return "NeMo Gym remote MCP servers cannot take a command or arguments"
+            url = AnyHttpUrl(server.url or "")
+            # Both arms get the declared text, and clients disagree on where its authority ends.
+            if any(url_credentials(form, userinfo_rule="any") for form in (server.url or "", str(url))):
+                return "NeMo Gym MCP URLs cannot contain credentials"
+            if server.transport == "sse" and set(agents) - {"claude-code", "opencode"}:
+                return "NeMo Gym SSE MCP requires Claude Code or OpenCode 1. Use streamable-http for other agents."
+    except ValueError:
+        # Schema errors can include URLs, arguments and unredacted credentials.
+        return "Invalid NeMo Gym MCP server declaration. Check transport, endpoint and credential policy."
+    if "hermes" in agents and len({re.sub(r"[^A-Za-z0-9_]", "_", name) for name in names}) != len(names):
+        return "Hermes MCP server names must remain distinct after replacing dots and hyphens with underscores."
+    if {"opencode", "pi"}.intersection(agents):
+        # Gym separates the grant and tool names with an underscore. OpenCode also normalizes dots.
+        keys = {name.replace(".", "_") for name in names}
+        if len(keys) != len(names) or any(
+            key[:index] in keys for key in keys for index, character in enumerate(key) if character == "_"
+        ):
+            return (
+                "OpenCode and Pi MCP server names must remain distinct after replacing dots with underscores. "
+                "A server name followed by an underscore cannot start another server name."
+            )
+    if "claude-code" in agents and len({re.sub(r"[^A-Za-z0-9_-]", "_", name) for name in names}) != len(names):
+        return "Claude Code MCP server names must remain distinct after replacing dots with underscores."
+    return None
+
+
+def mcp_servers_error(skill_path: Path, agents: Sequence[str] = ()) -> str | None:
     """Return why ``evals/environment/mcp_servers.toml`` blocks a Gym run, or None when it does not."""
     from skillevaluator.tier3.harbor.adapter import _load_mcp_servers
 
     if not (skill_path / "evals" / "environment" / "mcp_servers.toml").is_file():
         return None
     try:
-        declared = bool(_load_mcp_servers(skill_path))
+        servers = _load_mcp_servers(skill_path, strict=os.environ.get(TASK_MCP_ENV, "").strip() == "1")
     except Exception as exc:
         # The message can quote raw field values, including credentials: name only the error type.
         return f"evals/environment/mcp_servers.toml is invalid ({type(exc).__name__})"
-    return MCP_SERVERS_ERROR if declared else None
+    return task_mcp_error(servers, agents, disabled_error=MCP_SERVERS_ERROR)
 
 
-def native_mcp_servers_declared(skill_path: Path) -> bool:
-    """Return True when a native ``evals/harbor/*/task.toml`` declares ``[[environment.mcp_servers]]``."""
+def native_mcp_servers_error(
+    skill_path: Path,
+    agents: Sequence[str],
+    max_cases: int | None = None,
+    *,
+    grading_mode: str = "default",
+    pre_agent_setup: list[str] | None = None,
+) -> str | None:
+    """Validate the selected native task grants before staging either arm."""
     import tomllib
 
-    for task_toml in sorted((skill_path / "evals" / "harbor").glob("*/task.toml")):
+    from skillevaluator.tier3.harbor.adapter import _NATIVE_SOURCE_IGNORE, _native_task_dirs, _native_task_toml_updates
+
+    native_dir = skill_path / "evals" / "harbor"
+    if not native_dir.is_dir():
+        return None
+    task_dirs = _native_task_dirs(native_dir, ignore=_NATIVE_SOURCE_IGNORE)
+    for task_dir in task_dirs[:max_cases]:
         try:
-            environment = tomllib.loads(task_toml.read_text(encoding="utf-8")).get("environment") or {}
+            environment = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8")).get("environment") or {}
         except (OSError, ValueError):
             continue
-        if isinstance(environment, dict) and environment.get("mcp_servers"):
-            return True
-    return False
+        servers = environment.get("mcp_servers") if isinstance(environment, dict) else None
+        if error := task_mcp_error(servers, agents):
+            return error
+        if not servers:
+            continue
+        # The Gym judge always supplies the provider template. Only the names affect which
+        # updates run. Each TOML round trip can change an escape in an otherwise untouched arg.
+        for _ in _native_task_toml_updates(
+            grading_mode=grading_mode,
+            verifier_names=("SKILL_EVAL_LLM_PROVIDER",),
+            pre_agent_setup=pre_agent_setup,
+        ):
+            try:
+                import toml
+
+                staged = tomllib.loads(toml.dumps({"mcp_servers": servers}))["mcp_servers"]
+            except Exception:
+                break  # Staging reports a task it cannot re-render.
+            if staged == servers:
+                break
+            servers = staged
+            if error := task_mcp_error(servers, agents):
+                return error
+    return None
+
+
+def task_mcp_config_errors(
+    skill_path: Path,
+    agents: Sequence[str],
+    task_source: object,
+    max_cases: int | None = None,
+    *,
+    grading_mode: str = "default",
+    pre_agent_setup: list[str] | None = None,
+) -> list[str]:
+    """Validate task grants against the selected agents and task source."""
+    if max_cases is not None and (isinstance(max_cases, bool) or not isinstance(max_cases, int) or max_cases < 1):
+        return ["max_cases must be >= 1"]
+    if uses_native_harbor_tasks(skill_path, task_source):
+        error = native_mcp_servers_error(
+            skill_path, agents, max_cases, grading_mode=grading_mode, pre_agent_setup=pre_agent_setup
+        )
+    else:
+        error = mcp_servers_error(skill_path, agents)
+    return [error] if error else []
 
 
 def nemo_gym_config_errors(
     skill_path: Path,
     *,
+    agents: Sequence[str] = (),
     stop_on_pass: bool | None = None,
     timeout_multiplier: float | None = None,
     agent_runtime_preflight: bool | None = None,
@@ -478,12 +613,20 @@ def nemo_gym_config_errors(
     errors.extend(
         f"plugin.{name} is not supported with --backend nemo-gym" for name in sorted(config.get("plugin") or {})
     )
-    if mcp_error := mcp_servers_error(skill_path):
-        errors.append(mcp_error)
-    if uses_native_harbor_tasks(skill_path, harbor.get("task_source", "auto")) and native_mcp_servers_declared(
-        skill_path
-    ):
-        errors.append(NATIVE_MCP_SERVERS_ERROR)
+    max_cases = (run_options or {}).get("max_cases")
+    if max_cases is None:
+        max_cases = harbor.get("max_cases")
+    grading_mode = (run_options or {}).get("grading_mode") or (config.get("grading") or {}).get("mode", "default")
+    errors.extend(
+        task_mcp_config_errors(
+            skill_path,
+            agents,
+            harbor.get("task_source", "auto"),
+            max_cases,
+            grading_mode=grading_mode,
+            pre_agent_setup=harbor.get("pre_agent_setup"),
+        )
+    )
     if "storage_mb" in (harbor.get("resources") or {}):
         errors.append("harbor.resources.storage_mb is not supported with --backend nemo-gym")
     return errors

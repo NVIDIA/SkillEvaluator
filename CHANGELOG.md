@@ -6,6 +6,12 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
+  generated and native tasks on compatible NeMo Gym workers. Set
+  `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
+  SkillEvaluator checks for conflicting server names before launch.
+  The default remains off for the pinned worker.
+
 - Tier 3 can delegate skill discovery to NeMo Gym with
   `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
   The pinned worker keeps its existing staging behavior by default.

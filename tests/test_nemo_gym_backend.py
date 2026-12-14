@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
@@ -639,6 +640,11 @@ def _fake_gym_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
     from skillevaluator.provider_config import ProviderConfig
     from skillevaluator.tier3.eval_core import llm_judge
 
+    # These modules bind the provider resolver by name. Import them before it is patched below,
+    # or a first import during the test keeps the fake provider for every later test.
+    for module in ("skillevaluator.tier3.commands", "skillevaluator.tier3.harbor.runner"):
+        importlib.import_module(module)
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_MCP", raising=False)
     # Keep report parsing/rendering real while replacing unrelated remote advice requests.
     monkeypatch.setattr(llm_judge, "call_public_llm", lambda *_args, **_kwargs: ("[]", None))
     monkeypatch.setattr(
@@ -2598,9 +2604,12 @@ def test_published_turn_diagnostics_mask_configured_credentials(
     assert stdout.splitlines()[::2] == ["start", "end"]
 
 
-def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, nemo_gym_config_errors
+def test_malformed_mcp_servers_toml_is_handled_as_on_harbor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import MCP_SERVERS_ERROR, TASK_MCP_ENV, nemo_gym_config_errors
 
+    monkeypatch.delenv(TASK_MCP_ENV, raising=False)
     skill = tmp_path / "calc"
     (skill / "evals" / "environment").mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: calc\ndescription: Adds numbers.\n---\n# Calc\n")

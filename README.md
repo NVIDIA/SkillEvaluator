@@ -172,12 +172,11 @@ Eligible NVIDIA Developer Program members can use NVIDIA-hosted endpoints for
 python -m pip install "skillevaluator[all]"
 export SKILL_EVAL_LLM_PROVIDER=nv_build
 export NVIDIA_API_KEY='nvapi-...'
-export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 skillevaluator validate ./my-skill
 ```
 
-`validate` runs all three tiers. The embedding override is needed on PyPI 1.2.1.
-Add `--llm` for Tier 1 model checks. For uv or GitHub, use the matching
+`validate` runs all three tiers. Add `--llm` for Tier 1 model checks.
+For uv or GitHub, use the matching
 [all-tier install](https://docs.nvidia.com/skills/skillevaluator/installation#all-tiers).
 Tier 3 uses Docker by default. Use `--tiers 1,2` to skip it. See
 [Run the combined pipeline](#run-the-combined-pipeline), the

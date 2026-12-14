@@ -1104,15 +1104,22 @@ def test_harness_output_prints_skill_and_profile_text_literally(tmp_path: Path, 
 
     assert result.exit_code == 0, result.output
     assert "pwned" not in result.output and "\x1b[2J" not in result.output and "\r" not in result.output
-    assert "ac[/bold]me" in result.output and "Skill demo has [/red] text." in result.output
+
+    def squash(text: str) -> str:
+        """Drop panel borders and all whitespace: validate sizes its panel from the console it made at
+        import, so a line can wrap anywhere and the text must be found at any terminal width."""
+        return "".join(text.replace("│", "").split())
+
+    shown = squash(result.output)
+    assert "ac[/bold]me" in shown and squash("Skill demo has [/red] text.") in shown
     if command[0] == "harness-check":
-        assert "Tier 1 schema also fails for demo-skill" in result.output
+        assert squash("Tier 1 schema also fails for demo-skill") in shown
     if hint:
         # Each command names its own option: validate has no -v.
-        assert hint in result.output
+        assert squash(hint) in shown
     else:
-        assert "→ Read [link=https://example.test]this[/link]." in result.output
-        assert "cut to 60 chars  “Use when [/bold] asked for [link=x]this[/link]”" in result.output
+        assert squash("→ Read [link=https://example.test]this[/link].") in shown
+        assert squash("cut to 60 chars “Use when [/bold] asked for [link=x]this[/link]”") in shown
 
 
 @pytest.mark.parametrize("verbose", [False, True], ids=["compact", "verbose"])

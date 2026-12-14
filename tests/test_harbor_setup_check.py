@@ -98,6 +98,53 @@ def test_docker_unavailable_does_not_stage(skill, monkeypatch):
     assert setup_check.setup_readiness_rows(skill) == [("Docker prerequisite", "fail", "Docker unavailable")]
 
 
+@pytest.mark.parametrize(
+    ("end", "expected", "returncode"),
+    [
+        ('failed to solve: process "private" did not complete successfully: exit code: 23', "exit code 23", 0),
+        (
+            "pip._vendor.urllib3.exceptions.ReadTimeoutError: read timed out\n"
+            'failed to solve: process "private" did not complete successfully: exit code: 2',
+            "pip timed out",
+            0,
+        ),
+        (
+            "W: Failed to fetch private\n"
+            'failed to solve: process "apt-get update" did not complete successfully: exit code: 100',
+            "APT could not fetch",
+            0,
+        ),
+        ("rpc error: code = Unavailable desc = error reading from server: EOF", "docker info", 1),
+        ("Cannot connect to the Docker daemon at unix://private", "docker info", 0),
+        ("failed to solve: private", "Check the Docker build log", 0),
+    ],
+)
+def test_build_failure_uses_terminal_error_without_printing_commands(skill, monkeypatch, end, expected, returncode):
+    def launch(command, **kwargs):
+        job = Path(command[command.index("--jobs-dir") + 1]) / "doctor-setup"
+        trial = job / "trial"
+        trial.mkdir(parents=True)
+        stats = dict.fromkeys(
+            ["n_completed_trials", "n_running_trials", "n_cancelled_trials", "n_pending_trials", "n_retries"], 0
+        )
+        stats["n_errored_trials"] = 1
+        (job / "result.json").write_text(json.dumps({"n_total_trials": 1, "stats": stats}))
+        message = (
+            "Docker compose command failed for environment example. Command: docker compose -f private build. "
+            "Return code: 1. Stdout: " + "progress\n" * 2000 + end + "\n. Stderr: None."
+        )
+        error = {"exception_type": "RuntimeError", "exception_message": message}
+        (trial / "result.json").write_text(json.dumps({"exception_info": error}))
+        return runner._BoundedHarborProcessResult(returncode, "", False)
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    _, status, detail = setup_check.setup_readiness_rows(skill)[-1]
+    assert status == "fail" and "Docker image build failed" in detail
+    assert expected in detail
+    assert "private" not in detail and "progress" not in detail
+    assert ("docker info" in detail) == (expected == "docker info")
+
+
 @pytest.mark.parametrize("failure", ["exception", "output_limit", "no_result", "timeout", "nonzero"])
 def test_fails_closed_and_redacts_failed_setup(skill, failure, monkeypatch):
     def launch(*args, **kwargs):

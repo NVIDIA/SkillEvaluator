@@ -887,6 +887,32 @@ def _redact_detail(value: str, environment: Mapping[str, str]) -> str:
     return redact_progress_detail(value, secret_values=_credential_values(environment, every_value=True))[-2000:]
 
 
+def _docker_build_summary(message: str) -> str | None:
+    """Extract a build failure before truncation, without echoing Dockerfile commands."""
+    if not message.startswith("Docker compose command failed for environment "):
+        return None
+    command, separator, output = message.partition(". Return code: ")
+    if not separator or not command.endswith(" build"):
+        return None
+    # BuildKit puts its terminal error after the progress log. Never include
+    # arbitrary build output or the command it quotes in a readiness report.
+    tail = output[-8192:]
+    failure = tail.rsplit("failed to solve: ", 1)[-1]
+    step = re.search(r"did not complete successfully: exit code: ([0-9]{1,3})\b", failure)
+    if step:
+        if "pip._vendor.urllib3.exceptions.ReadTimeoutError:" in tail:
+            return f"Docker image build failed. pip timed out downloading a package (exit code {step[1]})."
+        if "apt-get" in failure and "Failed to fetch " in tail:
+            return f"Docker image build failed. APT could not fetch package data (exit code {step[1]})."
+        return f"Docker image build failed. A Dockerfile step returned exit code {step[1]}."
+    if "Cannot connect to the Docker daemon" in failure or (
+        "rpc error: code = Unavailable" in failure
+        and ("error reading from server: EOF" in failure or "transport is closing" in failure)
+    ):
+        return "Docker image build failed. Check the Docker engine connection with 'docker info' before retrying."
+    return "Docker image build failed. Check the Docker build log for the failed step."
+
+
 def _first_trial_exception_detail(job_dir: Path) -> str:
     """Return a bounded first exception from Harbor's retained trial results."""
     try:
@@ -914,6 +940,8 @@ def _first_trial_exception_detail(job_dir: Path) -> str:
                 continue
             exception_type = exception_info.get("exception_type")
             exception_message = exception_info.get("exception_message")
+            if isinstance(exception_message, str):
+                exception_message = _docker_build_summary(exception_message) or exception_message
             parts = [
                 part.strip() for part in (exception_type, exception_message) if isinstance(part, str) and part.strip()
             ]

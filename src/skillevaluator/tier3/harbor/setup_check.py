@@ -101,6 +101,8 @@ def _check_task(task: Path, jobs: Path, env: dict[str, str]) -> Row:
         # It can contain literals that a credential-based redactor cannot identify.
         if "HealthcheckError" in detail:
             reason = "HealthcheckError. Check the setup commands and declared runtime variables."
+        elif "Docker image build failed." in detail:
+            reason = detail.rsplit(" | ", 1)[-1]
         elif result.returncode:
             reason = f"Harbor exited with code {result.returncode}. Check the Docker build and startup."
         else:

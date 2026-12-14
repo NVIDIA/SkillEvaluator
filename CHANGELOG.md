@@ -333,6 +333,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Fixed
 
+- The plugin quality score no longer deducts `hooks_file_unwrapped` from a
+  Claude Code mod. A mod's `hooks/hooks.json` names its hooks module under
+  `"modules"` and needs no `"hooks"` key; the rule read that list as a hook
+  event. An event list at the top level of a hooks file still fires the rule.
 - Tier 1 invisible-Unicode detection scans TypeScript (`.ts`) files. They were
   skipped on hosts whose MIME table maps `.ts` to a video type. The scanned-file
   count no longer includes files skipped as binary.

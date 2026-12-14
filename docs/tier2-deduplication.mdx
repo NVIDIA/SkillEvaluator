@@ -28,7 +28,7 @@ export NVIDIA_API_KEY='nvapi-...'
 export SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b
 ```
 
-Set this model explicitly on SkillEvaluator 1.2.1 because the hosted endpoint
+PyPI 1.4.0 uses this model by default. Set it explicitly on 1.2.1 because the hosted endpoint
 for that release's NVIDIA Build embedding default has retired.
 
   </Tab>
@@ -143,7 +143,7 @@ An early setup error can stop before a report is written; fix the terminal error
 
 ## Check plugin overlap
 
-Use the [GitHub source option for Tier 2](/skills/skillevaluator/installation#add-tier-2-dependencies)
+Use the [Tier 2 installation](/skills/skillevaluator/installation#add-tier-2-dependencies)
 and the provider setup above. Start with the candidate from
 [Tier 1 plugin validation](/skills/skillevaluator/tier1-validation#validate-a-plugin-bundle).
 Place the existing plugin bundles you want to compare in `./plugins`, each

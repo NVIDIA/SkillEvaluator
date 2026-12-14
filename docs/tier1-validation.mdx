@@ -95,7 +95,11 @@ LLM stages are skipped in this walkthrough. The quality threshold defaults to
 ## Validate a plugin bundle
 
 Use a [current GitHub source install](/skills/skillevaluator/installation#install)
-for this workflow. Point validation at your candidate plugin folder, here
+for integrated plugin compatibility and quality reports. On PyPI 1.4.0,
+run [Harness Check separately](/skills/skillevaluator/harness-check#plugin-compatibility)
+to check plugin loading.
+
+Point validation at your candidate plugin folder, here
 `./candidate-plugin`. For a Claude Code bundle, that folder contains
 `.claude-plugin/plugin.json` and can contain member skills such as
 `skills/summarize-notes/SKILL.md`.
@@ -108,7 +112,9 @@ skillevaluator validate ./candidate-plugin --tiers 1 --no-llm \
 The validation reports under `reports/tier1-plugin` include the component
 inventory and applicable checks on bundled skills. In the HTML report, the
 Tier 1 scope view groups bundle-level checks and shows member checks under
-each effective skill path. Read the Harness Check panel for Claude Code's
+each effective skill path. The **Plugin quality score (report-only)** section
+grades the plugin's own manifest, descriptions, hooks and README; it does not
+change whether the plugin passes. Read the Harness Check panel for Claude Code's
 predicted loading behavior. To run the same static compatibility assessment
 on its own, use `skillevaluator harness-check ./candidate-plugin --harness claude-code`.
 [Supported manifests and policy options](/skills/skillevaluator/tier1-reference#content-types)

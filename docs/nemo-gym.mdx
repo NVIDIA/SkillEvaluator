@@ -173,7 +173,9 @@ tasks or `[[environment.mcp_servers]]` in each native task's `task.toml`.
 Use `streamable-http` for an endpoint reachable from Docker or `stdio`
 for a trusted command installed inside the sandbox. SSE requires Claude
 Code or OpenCode 1. OpenCode 2 requires `streamable-http`. Use unique
-server names starting with a letter or digit. Codex disallows dots.
+server names starting with a letter or digit. Codex and Pi disallow dots.
+OpenCode names must stay distinct after replacing dots with underscores.
+For OpenCode and Pi, a name followed by an underscore cannot start another name.
 Gym task grants support `name`, `transport`, `url`, `command` and `args`.
 SkillEvaluator rejects headers, environment entries, variable references
 and URLs containing credentials on this path.

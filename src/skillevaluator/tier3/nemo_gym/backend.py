@@ -393,6 +393,16 @@ def task_mcp_error(
     except ValueError:
         # Schema errors can include URLs, arguments and unredacted credentials.
         return "Invalid NeMo Gym MCP server declaration. Check transport, endpoint and credential policy."
+    if {"opencode", "pi"}.intersection(agents):
+        # Gym separates the grant and tool names with an underscore. OpenCode also normalizes dots.
+        keys = {name.replace(".", "_") for name in names}
+        if len(keys) != len(names) or any(
+            key[:index] in keys for key in keys for index, character in enumerate(key) if character == "_"
+        ):
+            return (
+                "OpenCode and Pi MCP server names must remain distinct after replacing dots with underscores. "
+                "A server name followed by an underscore cannot start another server name."
+            )
     return None
 
 
@@ -422,6 +432,18 @@ def native_mcp_servers_error(skill_path: Path, agents: Sequence[str]) -> str | N
         if isinstance(environment, dict) and (error := task_mcp_error(environment.get("mcp_servers"), agents)):
             return error
     return None
+
+
+def task_mcp_config_errors(skill_path: Path, agents: Sequence[str], task_source: object) -> list[str]:
+    """Validate task grants against the selected agents and task source."""
+    errors: list[str] = []
+    if error := mcp_servers_error(skill_path, agents):
+        errors.append(error)
+    if uses_native_harbor_tasks(skill_path, task_source) and (
+        error := native_mcp_servers_error(skill_path, agents)
+    ):
+        errors.append(error)
+    return errors
 
 
 def nemo_gym_config_errors(
@@ -467,12 +489,7 @@ def nemo_gym_config_errors(
     errors.extend(
         f"plugin.{name} is not supported with --backend nemo-gym" for name in sorted(config.get("plugin") or {})
     )
-    if mcp_error := mcp_servers_error(skill_path, agents):
-        errors.append(mcp_error)
-    if uses_native_harbor_tasks(skill_path, harbor.get("task_source", "auto")) and (
-        native_error := native_mcp_servers_error(skill_path, agents)
-    ):
-        errors.append(native_error)
+    errors.extend(task_mcp_config_errors(skill_path, agents, harbor.get("task_source", "auto")))
     if "storage_mb" in (harbor.get("resources") or {}):
         errors.append("harbor.resources.storage_mb is not supported with --backend nemo-gym")
     return errors

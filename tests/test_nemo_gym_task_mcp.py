@@ -103,6 +103,33 @@ def test_gym_task_mcp_rejects_unusable_grants_without_exposing_values(
     assert error and "secret-value" not in error and "OPENAI_API_KEY" not in error
 
 
+@pytest.mark.parametrize("agent_args", [[], ["--agents", "codex"]])
+def test_gym_mcp_rejects_an_unsupported_transport_before_dataset_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent_args: list[str]
+) -> None:
+    from click.testing import CliRunner
+
+    from skillevaluator.cli import cli
+    from skillevaluator.tier3 import workflow
+
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    (skill / "evals" / "evals.json").unlink()
+    mcp = skill / "evals" / "environment" / "mcp_servers.toml"
+    mcp.parent.mkdir()
+    mcp.write_text('[[mcp_servers]]\nname="orders"\ntransport="sse"\nurl="https://orders.example/sse"\n')
+    monkeypatch.setenv(TASK_MCP_ENV, "1")
+    monkeypatch.setattr(
+        workflow, "_prepare_dataset", lambda *_args, **_kwargs: pytest.fail("invalid task was prepared")
+    )
+    result = CliRunner().invoke(
+        cli,
+        ["tier3", str(skill), "--backend", "nemo-gym", "--model", "test-model", *agent_args],
+    )
+    assert result.exit_code == 2, (result.output, result.exception)
+    assert "SSE MCP requires Claude Code or OpenCode 1" in result.output
+    assert not env_log.exists()
+
+
 def test_gym_task_mcp_checks_all_agents_and_server_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(TASK_MCP_ENV, "1")
     sse = {"name": "orders", "url": "https://orders/sse", "transport": "sse"}
@@ -115,3 +142,28 @@ def test_gym_task_mcp_checks_all_agents_and_server_names(monkeypatch: pytest.Mon
     assert task_mcp_error([sse], ["hermes"])
     assert task_mcp_error([sse], ["pi"])
     assert task_mcp_error([{**stdio, "name": "orders.lookup"}], ["pi"])
+
+
+@pytest.mark.parametrize(
+    ("agent", "first", "second", "usable"),
+    [
+        ("opencode", "orders", "orders_history", False),
+        ("opencode", "orders.history", "orders_history", False),
+        ("opencode", "orders", "orders-history", True),
+        ("opencode", "orders", "fulfillment", True),
+        ("pi", "orders", "orders_history", False),
+        ("pi", "orders", "orders-history", True),
+    ],
+)
+def test_gym_task_mcp_checks_agent_tool_names(
+    monkeypatch: pytest.MonkeyPatch, agent: str, first: str, second: str, usable: bool
+) -> None:
+    monkeypatch.setenv(TASK_MCP_ENV, "1")
+    server = {"name": first, "transport": "stdio", "command": "orders"}
+    servers = [server, {**server, "name": second}]
+    assert task_mcp_error(servers, ["claude-code"]) is None
+    error = task_mcp_error(servers, ["claude-code", agent])
+    if usable:
+        assert error is None
+    else:
+        assert error and "OpenCode and Pi" in error

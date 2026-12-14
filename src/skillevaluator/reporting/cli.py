@@ -328,7 +328,8 @@ class CLIReporter(ReporterBase):
         if agent_eval:
             self._print_agent_eval_tables(agent_eval, console)
 
-        if result_status(result) == Status.SKIPPED:
+        status = result_status(result)
+        if status == Status.SKIPPED:
             label = (
                 "Live evaluation did not run"
                 if self._is_advisory_agent_eval_skip(result)
@@ -336,12 +337,12 @@ class CLIReporter(ReporterBase):
             )
             console.print(f"[yellow][SKIP] {label}[/yellow]\n")
             self._print_summary_stats(result, console)
-        elif result_status(result) == Status.INCOMPLETE:
+        elif status == Status.INCOMPLETE:
             console.print(f"[yellow][INCOMPLETE] {_rich_incomplete_detail(result)}[/yellow]\n")
             self._print_reference_summary(result, console)
             self._print_summary_stats(result, console)
             self._print_findings(result, console)
-        elif result.passed:
+        elif status == Status.PASSED:
             console.print("[green][PASS] Validation passed[/green]\n")
             self._print_summary_stats(result, console)
             self._print_success_details(result, console)
@@ -351,6 +352,9 @@ class CLIReporter(ReporterBase):
             console.print("[red][FAIL] Validation failed[/red]\n")
             self._print_reference_summary(result, console)
             self._print_summary_stats(result, console)
+            if result.passed:
+                # Stored as passed, but a verdict, a gate or a blocking finding sets another status.
+                self._print_success_details(result, console, ok=False)
             self._print_findings(result, console)
 
     @staticmethod
@@ -359,7 +363,7 @@ class CLIReporter(ReporterBase):
         from skillevaluator.skillspector_references import reference_summary_message
 
         summary = reference_summary_message(result.metadata.get("skillspector_reference_summary"))
-        if summary and not result.passed:
+        if summary and result_status(result) != Status.PASSED:
             console.print(f"  {escape_markup(summary)}", soft_wrap=True, highlight=False)
             console.print()
 
@@ -788,14 +792,14 @@ class CLIReporter(ReporterBase):
                 console.print(f"  • Warnings: {s.warnings}")
         console.print()
 
-    def _print_success_details(self, result: ValidationResult, console: Console) -> None:
-        """Print success details."""
+    def _print_success_details(self, result: ValidationResult, console: Console, *, ok: bool = True) -> None:
+        """Print what the checks reported, marked [OK] only when the result's status is PASSED."""
         if not result.success_details:
             # Fall back to legacy messages
             if result.messages:
                 console.print("[dim]Details:[/dim]")
                 for msg in result.messages:
-                    console.print(f"  {escape_markup(str(msg))}")
+                    console.print(f"  {escape_markup(str(msg) if ok else str(msg).removeprefix('[OK] '))}")
             return
 
         console.print("[dim]Details:[/dim]")
@@ -806,8 +810,7 @@ class CLIReporter(ReporterBase):
                 if meta_parts:
                     meta_str = f" ({', '.join(meta_parts)})"
             console.print(
-                "  [green][OK][/green] "
-                f"{escape_markup(str(detail.check_name))}: "
+                ("  [green][OK][/green] " if ok else "  ") + f"{escape_markup(str(detail.check_name))}: "
                 f"{escape_markup(str(detail.message))}{escape_markup(meta_str)}",
                 highlight=False,
             )
@@ -929,7 +932,7 @@ class CLIReporter(ReporterBase):
                     counts.append(f"{s.warnings} warnings")
                 if counts:
                     details += f" ({', '.join(counts)})"
-            elif result.passed:
+            elif outcome in ("passed", "pass"):
                 if result.metadata.get("skipped"):
                     details = "Skipped (see warnings)"
                 elif static_test_evidence:

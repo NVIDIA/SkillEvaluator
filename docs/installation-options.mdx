@@ -54,21 +54,22 @@ when you want to retain their support.
 
 ## Release and source differences
 
-The current [PyPI release is 1.2.1](https://pypi.org/project/skillevaluator/1.2.1/).
+See [PyPI](https://pypi.org/project/skillevaluator/) for the latest release.
 Check both the installation source and `skillevaluator --version` when
 following a guide. GitHub main may include unreleased changes under the same
 package version.
 
 | Installation | Managed SkillSpector | Capabilities and setup |
 | --- | --- | --- |
+| GitHub main | 2.13.7 | Runs HarnessCheck on plugins inside Tier 1 `validate`. Review the [plugin JSON migration](/skills/skillevaluator/harness-check#migrate-plugin-json) before updating report consumers. |
+| [PyPI 1.4.0](https://pypi.org/project/skillevaluator/1.4.0/) | 2.13.7 | Includes the [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi), [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) and the active NVIDIA Build embedding model by default. Use `harness-check` for plugin compatibility. |
 | PyPI 1.2.1 | 2.13.6 | Includes Harness Check and JUnit reports. The experimental NeMo Gym integration uses the Tier 3 extra and its own [runtime setup](/skills/skillevaluator/nemo-gym). Set the [active NVIDIA Build embedding model](/skills/skillevaluator/configuration#embeddings) explicitly for Tier 2. |
 | PyPI 1.2.0 | 2.13.6 | Includes Harness Check and JUnit reports. See the [all-tier CI guide](/skills/skillevaluator/advanced-ci) for differences between committed 1.2.0 and 1.2.1 workflow pins. |
 | PyPI 1.0.1 | 2.13.4 | Includes Harness Check, JUnit reports, Bandit, and uv. |
 | PyPI 0.9.0 | 2.13.3 | Includes the direct tier workflows. Install Bandit via `[security]` or `[all]` and install uv separately if needed. |
-| GitHub main | 2.13.7 | Defaults to the active NVIDIA Build embedding model and includes the experimental [pi adapter](/skills/skillevaluator/agents-and-sandboxes#experimental-pi). Use this source for [Tier 3 bundle evaluation](/skills/skillevaluator/bundle-evaluation) with `tier3 evaluate-plugin`, `validate --tiers 1,3` on a bundle, `--plugin-load`, and `tier3 report-plugin`. |
 
-PyPI 1.2.1 pins Harbor 0.25.0 for Tier 3. GitHub main pins Harbor 0.27.0
-and requires MCP SDK 2.
+PyPI 1.4.0 and GitHub main pin Harbor 0.27.0 for Tier 3 and require MCP SDK 2
+for that runtime. PyPI 1.2.1 pins Harbor 0.25.0.
 
 ## Other installation methods
 
@@ -213,15 +214,15 @@ Missing required scanner evidence is reported as `INCOMPLETE`.
   Tier 1 verifies the SHA-256 checksums of its downloaded scanners. See
   [the version table](#release-and-source-differences) for the SkillSpector pin.
   These versions pin Gitleaks 8.30.0. Starting in 1.0.1,
-  uv is installed with SkillEvaluator. PyPI 1.2.0, PyPI 1.2.1, and GitHub main run managed
-  SkillSpector in a separate Python 3.12 or 3.13 environment. An existing uv
+  uv is installed with SkillEvaluator. PyPI 1.2.0, 1.2.1, 1.4.0 and GitHub main run
+  managed SkillSpector in a separate Python 3.12 or 3.13 environment. An existing uv
   on `PATH` takes precedence.
 
-  GitHub main accepts automatically discovered plain `X.Y.Z` SkillSpector
-  releases 2.13.7 or newer and otherwise uses its managed pin. An absolute
+  PyPI 1.4.0 and GitHub main accept automatically discovered plain `X.Y.Z` SkillSpector
+  releases 2.13.7 or newer. Otherwise they use the managed pin. An absolute
   executable path in `SKILLEVALUATOR_SKILLSPECTOR_PATH` bypasses automatic
-  selection. To preinstall for GitHub main, use the commands below. For a PyPI
-  release, replace the SkillSpector tag with the pin from the version table.
+  selection. The commands below match PyPI 1.4.0 and GitHub main. For older
+  releases, use the SkillSpector tag in the version table.
 
   ```bash title="Optional scanner installation"
   uv tool install semgrep

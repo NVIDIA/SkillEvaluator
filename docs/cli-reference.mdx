@@ -545,14 +545,13 @@ Show versioned static compatibility findings for skills and plugins. This runs
 the keyless Tier 1 `harness` check on its own, without agent execution or inference.
 `TARGET_PATH` can be a skill folder, a collection of skills and plugins, or a plugin folder with a
 [supported manifest](/skills/skillevaluator/harness-check#plugin-compatibility).
-A plugin gets its own compatibility panel; child-skill rows retain the package
-loading prerequisite. Passing an explicit manifest file
+A plugin gets its own compatibility panel. On GitHub main, child-skill rows
+also show whether the package can load. Passing an explicit manifest file
 such as `.claude-plugin/plugin.json` checks the owning plugin even when the
 manifest folder is itself a plugin. Passing the folder checks the nested plugin
 if the folder has an independent manifest. Without an independent manifest,
 the folder selects the owning plugin only when it contains the expected file,
-such as `plugin.json` in `.claude-plugin/`. Use the plugin root with
-SkillEvaluator 1.2.1 or earlier.
+such as `plugin.json` in `.claude-plugin/`. Pass the plugin root to check the whole bundle.
 See [Harness Check](/skills/skillevaluator/harness-check) for example output and
 [Tier 1: Validation](/skills/skillevaluator/tier1-validation) for the rules.
 
@@ -569,7 +568,7 @@ skillevaluator harness-check ./my-skill --context-tokens 200000 --headless
 | `--harness TEXT` | `all` | Comma-separated harnesses to check, for example `codex,claude-code`. |
 | `--harness-profiles DIRECTORY` | packaged profiles | Directory of harness profile YAMLs to use instead of the packaged ones. |
 | `-v, --verbose` | off | List every harness with its verified version and date. |
-| `--json FILE` | unset | Also write the `harness_compatibility` block to this JSON file. |
+| `--json FILE` | unset | Write `harness_compatibility` to this JSON file. See [plugin keys and migration from PyPI 1.4.0](/skills/skillevaluator/harness-check#migrate-plugin-json). |
 | `--context-tokens INTEGER` | `0` | Context window of your model in tokens, for the loader limits that depend on it. `0` means unknown, so the smallest window is assumed, except that with `--custom-provider` OpenClaw assumes 128,000 tokens. A value you pass is always used as given. |
 | `--custom-provider` | off | Your model is served through a custom or OpenAI-compatible provider, or is a model the harness ships no metadata for. With an unknown context window, OpenClaw then assumes 128,000 tokens instead of the smallest. |
 | `--explicit-invocation` | off | Skills are activated by an explicit mention (for example Codex `$skill`), not opened by the model. |
@@ -914,8 +913,8 @@ The report keeps runtime evidence alongside the scores. This command runs on
 Harbor and uses the [same provider and agent credential setup as `tier3 evaluate`](#tier3-evaluate).
 See [Evaluate a Bundle](/skills/skillevaluator/bundle-evaluation) for a walkthrough.
 
-Use the [all-tier GitHub source install](/skills/skillevaluator/installation#all-tiers).
-This command and `--plugin-load` are unreleased as of PyPI 1.2.1. Run
+PyPI 1.4.0 includes this command and `--plugin-load`. Use the
+[all-tier install](/skills/skillevaluator/installation#all-tiers). Run
 `skillevaluator tier3 evaluate-plugin --help` to verify your installation.
 
 ```bash title="Evaluate a bundle in Docker, keeping results outside it"
@@ -1007,8 +1006,8 @@ the results location and how to read the evidence.
 ## tier3 report-plugin
 
 Render a retained `plugin_runtime_report.json` snapshot from a run directory.
-Use the [GitHub source install](/skills/skillevaluator/installation#install)
-with the base dependencies. This command is unreleased as of PyPI 1.2.1.
+The [base installation](/skills/skillevaluator/installation#install) of
+PyPI 1.4.0 supports this command.
 Replay reports the saved observations from the self-contained snapshot.
 Canonical scores and publication eligibility are unavailable in the snapshot.
 

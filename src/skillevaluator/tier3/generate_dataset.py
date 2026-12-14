@@ -1387,6 +1387,19 @@ def _has_authored_ground_truth(value: Any) -> bool:
     return value is not None and (not isinstance(value, str) or bool(value.strip()))
 
 
+def _auto_trace_outcome_review_reason(outcome: Any, skill: dict[str, Any]) -> str | None:
+    skill_names = skill.get("_generation_auto_trace_skill_names", ())
+    if not skill_names:
+        return None
+    strings, truncated = evals_spec._string_leaves(outcome)
+    if truncated:
+        return "observed expected output could not be fully checked for skill use"
+    scripts = _script_file_names(skill)
+    if any(evals_spec._skill_use_match(text, name, scripts) for text in strings for name in skill_names):
+        return "observed expected output describes skill use"
+    return None
+
+
 def _refined_outcome_source(authored_outcome: Any, final_message: str) -> str:
     """Name the expected outcome LLM refinement saves for a case.
 
@@ -1433,7 +1446,7 @@ async def _refine_with_llm(
     except ProviderConfigurationError as exc:
         if require_llm:
             raise _llm_required_error("refinement", "public LLM provider is not configured") from exc
-        if skill.get("_generation_auto_trace"):
+        if skill.get("_generation_auto_trace_skill_names"):
             skill["_generation_mode"] = "template_fallback"
             skill["_generation_fallback_reason"] = "public LLM provider is not configured"
             print("  Public LLM provider is not configured. Applying template-based refinement.")
@@ -1534,8 +1547,7 @@ Return ONLY the refined JSON array. No other text."""
                     return False
                 if json.dumps(outcome, sort_keys=True) != json.dumps(authored_outcome, sort_keys=True):
                     return False
-            # A proposed outcome qualifies on its own only when the merge below saves it: the saved case keeps an
-            # authored outcome, and without one takes the agent's final message.
+            # Credit a proposed outcome only when neither refinement nor the auto trace check discards it.
             trajectory = trajectories.get(case_id)
             final_message = _extract_agent_final_message(trajectory) if trajectory is not None else ""
             new_outcome = (
@@ -1543,6 +1555,7 @@ Return ONLY the refined JSON array. No other text."""
                 and bool(normalize_expected_behaviors([outcome]))  # Not blank and not a placeholder such as "N/A".
                 and not (isinstance(given_outcome, str) and outcome.strip() == given_outcome.strip())
                 and _refined_outcome_source(authored_outcome, final_message) == "reply"
+                and _auto_trace_outcome_review_reason(outcome, skill) is None
             )
             added.append(
                 new_outcome or any(step not in ignored_behaviors for step in normalize_expected_behaviors(behaviors))
@@ -1655,7 +1668,7 @@ Return ONLY the refined JSON array. No other text."""
 
             reason = str(e) if isinstance(e, _ReplyAddedNothing) else llm_failure_diagnostic(e)
             raise _llm_required_error("refinement", reason) from e
-        if skill.get("_generation_auto_trace"):
+        if skill.get("_generation_auto_trace_skill_names"):
             from skillevaluator.inference.diagnostics import llm_failure_diagnostic
 
             diagnostic = llm_failure_diagnostic(e)
@@ -2200,7 +2213,8 @@ Agent-refined mode (--refine):
             output_path.chmod(original_mode)
 
     skill["grounding"] = grounding
-    skill["_generation_auto_trace"] = auto_evidence is not None
+    if auto_evidence is not None:
+        skill["_generation_auto_trace_skill_names"] = tuple(dict.fromkeys((skill_path.name, skill["name"])))
     skill["_generation_mode"] = "template_requested" if args.no_llm else "llm"
     skill["_generation_require_llm"] = args.require_llm
     print(f"Skill: {skill['name']}")
@@ -2338,23 +2352,12 @@ Agent-refined mode (--refine):
             if auto_authored_dataset is not None
             else {}
         )
-        skill_names = dict.fromkeys((skill_path.name, skill["name"]))
-        skill_scripts = _script_file_names(skill)
         for case in cases:
             if _has_authored_ground_truth(authored_references.get(case["id"])):
                 continue
-            observed_strings, truncated = evals_spec._string_leaves(case.get("ground_truth"))
-            if truncated or any(
-                evals_spec._skill_use_match(observed, name, skill_scripts)
-                for observed in observed_strings
-                for name in skill_names
-            ):
+            reason = _auto_trace_outcome_review_reason(case.get("ground_truth"), skill)
+            if reason:
                 case["ground_truth"] = ""
-                reason = (
-                    "observed expected output could not be fully checked for skill use"
-                    if truncated
-                    else "observed expected output describes skill use"
-                )
                 _mark_case_for_review(case, f"{reason}; supply an independent outcome")
 
     if auto_authored_dataset is not None:

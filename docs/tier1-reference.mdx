@@ -426,12 +426,12 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     The static `harness` check predicts whether each agent loads, degrades, or
     drops the skill. It reports the rule IDs behind each verdict, the verified
-    harness version, and the verification date. PyPI 1.2.1 includes profiles
-    for `claude-code`, `codex`, `copilot-cli`, `hermes`, `openclaw`, and
-    `opencode`. The current GitHub source adds `pi`. See
+    harness version, and the verification date. PyPI 1.4.0 includes profiles
+    for `claude-code`, `codex`, `copilot-cli`, `hermes`, `openclaw`,
+    `opencode` and `pi`. See
     [Harness Check](/skills/skillevaluator/harness-check) for example output.
 
-    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. Plugin targets receive the same static compatibility assessment in Tier 1. The public bundle validator retains its mandatory schema check even with `--checks harness`. The standalone `harness-check PLUGIN_ROOT` uses the same evaluator; see [plugin compatibility](/skills/skillevaluator/harness-check#plugin-compatibility).
+    On skill targets, `validate` runs the packaged profiles by default and lists its findings in the HTML, JSON and SARIF reports. JSON reports also get a `harness_compatibility` block. Use `--checks harness` to run it alone and `--harness codex,claude-code` to narrow the harnesses. On PyPI 1.4.0, run `harness-check PLUGIN_ROOT` separately. GitHub main also checks plugin compatibility in Tier 1. The public bundle validator retains its mandatory schema check even with `--checks harness`. See [plugin compatibility](/skills/skillevaluator/harness-check#plugin-compatibility).
 
     The profiles ship with the package and come from repeated runs of each harness in which the request sent to the model was captured. The check doesn't change pass/fail: its findings are MEDIUM (`not_loaded`), LOW (`degraded`) or INFO (`advisory`), so it never fails a run unless a policy raises those severities. Install-location rules apply only when the skill sits under a harness root such as `.claude/skills` or `.agents/skills`. Use `--harness-profiles DIR` to try newer profile YAMLs without a release.
 
@@ -453,7 +453,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Gate rules: Hermes `platforms` and OpenClaw `metadata.openclaw.requires` hide the skill on hosts that don't match.
 
-    Plugins also receive the `harness` check in Tier 1, including when selected explicitly with `--checks harness`. The standalone `harness-check` command uses the same evaluation. Package rows cover format acceptance and component discovery; child-skill rows preserve the parent loading prerequisite. Manifest-declared paths and inline components are checked alongside the format's defaults. Missing, unsafe or unreadable components and unassessed formats produce explicit findings; they are not evidence of successful loading. See [Check a plugin](/skills/skillevaluator/harness-check#plugin-compatibility) for commands and report examples.
+    On GitHub main, Tier 1 runs the plugin `harness` check by default and when selected explicitly with `--checks harness`. The standalone `harness-check` command uses the same evaluation. Package rows cover format acceptance and component discovery. Child-skill rows preserve the parent loading prerequisite. Manifest-declared paths and inline components are checked alongside the format's defaults. Missing, unsafe or unreadable components and unassessed formats produce explicit findings; they are not evidence of successful loading. See [Check a plugin](/skills/skillevaluator/harness-check#plugin-compatibility) for commands and report examples.
 
     `harness-check` shows a plugin compatibility panel when the target folder has a recognized plugin manifest. A folder containing only default components such as `.mcp.json` does not trigger the panel. The panel provides static compatibility estimates for each harness and runs separately from the Tier 1 schema check. It flags bundles with no declared or discovered components.
 
@@ -467,7 +467,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
 
     Plugin component rules cover skill namespacing, Codex's plugin-skill cap and Agent Plugins hooks, Copilot CLI MCP server names, disabled plugins, and components that did not reach the model or run when tested. In the repository checkout, a component kind that was not tested on a harness gets a note instead of a degraded status.
 
-    In source checkouts with this unreleased update, the "adds nothing" note (`…-PLUGIN-NO-COMPONENTS`) applies to folders that contain only descriptive JSON manifests and optional documentation such as a README or license. A native Hermes manifest may configure components whose delivery this check cannot verify. Unrecognized files or fields and unreadable folders also leave the bundle's contents uncertain. Components supplied from outside the folder, such as by a marketplace entry, are outside the check's scope. Claude Code's row counts servers declared at the top level of `.mcp.json`, a shape it documents. Other harnesses get an untested-format note. See [installation options](/skills/skillevaluator/installation-options) for the published release.
+    The "adds nothing" note (`…-PLUGIN-NO-COMPONENTS`) applies to folders that contain only descriptive JSON manifests and optional documentation such as a README or license. A native Hermes manifest may configure components whose delivery this check cannot verify. Unrecognized files or fields and unreadable folders also leave the bundle's contents uncertain. Components supplied from outside the folder, such as by a marketplace entry, are outside the check's scope. Claude Code's row counts servers declared at the top level of `.mcp.json`, a shape it documents. Other harnesses get an untested-format note. See [installation options](/skills/skillevaluator/installation-options) for the published release.
 
     The Claude Code row counts usable endpoints from the default `.mcp.json` and applicable manifest declarations, including a default file linked within the bundle. It reports `not_loaded` with `CC-PLUGIN-MCP-MANIFEST` when the Claude Code manifest schema rejects the `mcpServers` declaration. This rule has medium confidence and is based on static schema inspection. If a configuration exceeds inspection limits, the panel reports incomplete discovery and labels any count as partial.
 
@@ -1078,7 +1078,7 @@ For `validate`, the default set is `schema`, `version`, `security`, `pii`, `lice
     | Efficiency | `context_cost_high` | 15 | The plugin's own always-on text exceeds an estimated 5,000 tokens. The estimate for this rule excludes bundled skills and their hooks, and a hooks file that Claude Code does not load |
     | Efficiency | `hook_matcher_broad` | 10 | A `PreToolUse` or `PostToolUse` hook has no matcher (or `""`, `"*"`, `".*"`) and no `if` condition, so it runs on every tool call |
 
-    A rule deducts its points once, however many places it fires in; the message names up to three of them. The description comes from the manifest, or from the marketplace entry when the manifest has none. The hook rules read hooks files and inline manifest hooks of a Claude Code manifest (`.claude-plugin/plugin.json`). For a manifest of another client they are listed under `not_applicable` and deduct nothing, as is `author_missing` for an OpenClaw manifest, which has no author field. Hooks in the frontmatter of a skill or command are not scored. Claude Code does not load a hooks file without the `"hooks"` wrapper, so only `hooks_file_unwrapped` reads it: the other hook rules and the context estimate leave it out, also when `hooks_file_unwrapped` is turned off.
+    A rule deducts its points once, however many places it fires in; the message names up to three of them. The description comes from the manifest, or from the marketplace entry when the manifest has none. The hook rules read hooks files and inline manifest hooks of a Claude Code manifest (`.claude-plugin/plugin.json`). For a manifest of another client they are listed under `not_applicable` and deduct nothing, as is `author_missing` for an OpenClaw manifest, which has no author field. Hooks in the frontmatter of a skill or command are not scored. Claude Code does not load a hooks file that holds its event map without the `"hooks"` wrapper, so only `hooks_file_unwrapped` reads it: the other hook rules and the context estimate leave it out, also when `hooks_file_unwrapped` is turned off. A mod's hooks file names its hooks module under `"modules"` and needs no `"hooks"` key. That list is not read as an event, so `hooks_file_unwrapped` does not fire on it. Any other list at the top level of the same file, such as an event's, still fires it.
 
     **Where to read it.** The Tier 1 panel shows a `plugin` row with the grade and score. The CLI, Markdown and HTML reports add a **Plugin quality score (report-only)** section to the static plugin evidence, with one row per deduction. The JSON report has a root `plugin_quality` object, next to the `quality_summary` list of the bundled skills' scores: `overall_score`, `grade`, `dimensions` (each with `score`, `weight` and `issues`, and each issue with its `rule`), `error_rules`, `not_applicable`, `gating` (`report_only`), `min_score`, `meets_min_score`, and `config` (the source, file name and digest of the rules). Leave the score out with `--skip quality` or a `--checks` list without `quality`.
 
@@ -1307,15 +1307,15 @@ It runs as a separate executable in its own uv environment on Python 3.12 or
 3.13, so its dependencies and Python requirement do not constrain a
 SkillEvaluator install, which also supports Python 3.14.
 
-The current GitHub source accepts automatically discovered SkillSpector
+PyPI 1.4.0 and GitHub main accept automatically discovered SkillSpector
 versions that report a plain `X.Y.Z` at 2.13.7 or newer. It falls back to the
 managed 2.13.7 runtime for an older, suffixed, or unreadable version. The
-released 1.2.1 CI image pins SkillSpector 2.13.6. Use
+1.4.0 CI image also pins SkillSpector 2.13.7. Use
 `skillevaluator doctor --tier 1 --checks security,code-integrity,dependency`
 to check all scanner versions including pip-audit. The readiness command
 reports missing Semgrep as a failure even when validation would skip it. It
-provisions a missing SkillSpector or Gitleaks as the first run does, and names
-the command to install the scanner yourself when that download fails. A
+provisions a missing SkillSpector or Gitleaks as the first run does. On
+GitHub main, it also suggests an install command when that download fails. A
 download that arrives but fails its checksum or exceeds the size limit gets
 no command.
 

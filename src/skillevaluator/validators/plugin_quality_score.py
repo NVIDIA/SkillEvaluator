@@ -257,10 +257,11 @@ class PluginQualityScorer:
                 continue
             if member.path.endswith("#hooks"):
                 continue
-            bare_event_map = "hooks" not in member.config and any(isinstance(v, list) for v in member.config.values())
-            if member.path != manifest and bare_event_map:
-                unwrapped.add(report_text(member.path, 120))
-                rejected_sources.add(member.name)
+            if member.path != manifest and "hooks" not in member.config:
+                # A mod's hooks file names its hooks module under "modules"; that list is not an event.
+                if any(isinstance(value, list) for key, value in member.config.items() if key != "modules"):
+                    unwrapped.add(report_text(member.path, 120))
+                    rejected_sources.add(member.name)
                 continue
             for event, group, matcher, index, handler in iter_hook_handlers(member.config):
                 if not isinstance(handler, dict):

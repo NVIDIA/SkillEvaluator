@@ -1243,7 +1243,7 @@ def _nemo_gym_doctor_rows(
                 "public nemo-gym 0.7.0 is incompatible and the candidate source still needs runtime qualification",
             )
         )
-    elif cli_error := nemo_gym_cli_error(gym):
+    elif cli_error := nemo_gym_cli_error(gym, agents=agents):
         rows.append(("NeMo Gym CLI", "fail", cli_error))
     elif version := nemo_gym_version(gym):
         rows.append(("NeMo Gym CLI", "pass", f"{gym} (nemo-gym {version})"))

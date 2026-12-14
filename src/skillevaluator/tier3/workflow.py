@@ -285,8 +285,9 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         nemo_gym_settings_errors,
     )
 
+    agents = parse_agents(params.get("agents"))
     errors = nemo_gym_capability_errors(
-        agents=parse_agents(params["agents"]) if params.get("agents") else [],
+        agents=agents,
         env_mode=params["env_mode"],
         grading_mode=params.get("grading_mode"),
         harbor_keep_jobs=bool(params.get("harbor_keep_jobs")),
@@ -322,7 +323,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         if config_agents is not None and (
             missing := [
                 agent
-                for agent in parse_agents(params["agents"])
+                for agent in agents
                 if not overrides.get(agent) and not (config_agents.get(agent) or {}).get("model")
             ]
         ):
@@ -337,7 +338,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
     gym = nemo_gym_bin()
     if gym is None:
         errors.append("--backend nemo-gym needs the NeMo Gym CLI: set SKILL_EVAL_NEMO_GYM_BIN to its `gym` executable")
-    elif not errors and (cli_error := nemo_gym_cli_error(gym)):
+    elif not errors and (cli_error := nemo_gym_cli_error(gym, agents=agents)):
         errors.append(cli_error)
     return errors
 

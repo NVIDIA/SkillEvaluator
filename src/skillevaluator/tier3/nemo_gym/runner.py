@@ -41,6 +41,7 @@ from skillevaluator.tier3.nemo_gym.backend import (
     NEMO_GYM_AGENTS,
     NEMO_GYM_BACKEND,
     NEMO_GYM_BIN_ENV,
+    NEMO_GYM_NATIVE_SKILL_AGENTS,
     RUN_TIMEOUT_ENV,
     mcp_servers_error,
     model_url_credential_error,
@@ -917,7 +918,7 @@ def run_nemo_gym_eval(
         )
     if skip_baseline and skip_with_skill:
         return _config_failure("skip_baseline and skip_with_skill are mutually exclusive (no arm would run)")
-    if cli_error := nemo_gym_cli_error(gym):
+    if cli_error := nemo_gym_cli_error(gym, agents=agents):
         return _config_failure(cli_error)
     try:
         provider = resolve_llm_provider()
@@ -1046,7 +1047,7 @@ def run_nemo_gym_eval(
     gym_version = nemo_gym_version(gym)
     sandbox = os.environ.get(SANDBOX_ENV, "docker").strip() or "docker"
     execution_backend: dict[str, Any] = {"name": NEMO_GYM_BACKEND, "version": gym_version, "sandbox": sandbox}
-    native_task_skill_agents = {agent for agent in agents if use_native_by_default or agent in {"hermes", "pi"}}
+    native_task_skill_agents = {agent for agent in agents if use_native_by_default or agent in NEMO_GYM_NATIVE_SKILL_AGENTS}
     if native_task_skill_agents:
         execution_backend["native_task_skill_agents"] = sorted(native_task_skill_agents)
     resolved_models: dict[str, dict[str, str]] = {}

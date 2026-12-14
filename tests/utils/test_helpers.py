@@ -133,6 +133,11 @@ class TestSshToHttps:
                 "https://oauth2:some-token-value@github.com/org/project",
                 "https://github.com/org/project",
             ),
+            # HTTPS with credentials and a port keeps the port
+            (
+                "https://gitlab-ci-token:example-token@gitlab.example.com:8443/group/repo.git",
+                "https://gitlab.example.com:8443/group/repo",
+            ),
             # Plain HTTPS without credentials (unchanged)
             (
                 "https://github.com/example/project.git",
@@ -147,6 +152,11 @@ class TestSshToHttps:
                 "ssh://git@github.com/example/project.git",
                 "https://github.com/example/project",
             ),
+            # Git accepts an empty SSH port. Both forms link to the same web path.
+            ("ssh://git@host:/group/repo.git", "https://host/group/repo"),
+            ("ssh://git@host:2222/group/repo.git", "https://host/group/repo"),
+            ("ssh://git@host:bad/group/repo.git", None),
+            ("me@box/dir:x", None),
             # git@ shorthand
             (
                 "git@github.com:example/project.git",

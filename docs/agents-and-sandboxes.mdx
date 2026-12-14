@@ -91,10 +91,10 @@ with Hermes and pi available as explicit experimental options:
 | Agent | Notes |
 | --- | --- |
 | `claude-code` | Anthropic's Claude Code CLI. `claude` is an accepted alias. Harbor installs Claude Code 2.1.292. Claude 5.5 and later models run with `reasoning_effort=medium`; older models keep Claude Code's default effort. |
-| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. |
+| `codex` | OpenAI's Codex CLI. The OpenAI and OpenAI-compatible provider default. Harbor installs Codex 0.161.0. Runs GPT-5 and GPT-6 models, chosen from the model name or, with the `openai-compatible` provider, `SKILL_EVAL_LLM_REASONING_MODEL`, with `reasoning_effort=high` so scores and cost stay comparable across Harbor releases. Every other model runs at Codex's default effort, so its Codex results are not comparable with earlier releases. |
 | `opencode` | The OpenCode CLI. Harbor installs OpenCode 1.19.5. |
 | `hermes` | Experimental. Hermes v2026.9.24, Docker with NVIDIA Build only; no OpenRouter fallback. |
-| `pi` | Experimental, available from GitHub source. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
+| `pi` | Experimental, included in PyPI 1.4.0. pi Coding Agent 1.6.0 for local mode and Harbor environments. |
 
 ### Experimental Hermes
 
@@ -257,8 +257,8 @@ See the two credential roles in [Providers & Credentials](/skills/skillevaluator
 
 ### Experimental pi
 
-The experimental Earendil Works pi Coding Agent is available with a
-[GitHub source install](/skills/skillevaluator/installation#install). Select
+The experimental Earendil Works pi Coding Agent adapter is included in
+[PyPI 1.4.0 with Tier 3 dependencies](/skills/skillevaluator/installation#all-tiers). Select
 `--agents pi` in Docker, [local mode](#local-mode), or a Harbor environment
 such as GKE, Daytona, or E2B. Managed backends have their own prerequisites
 and may require setup for the selected agent. SkillEvaluator pins pi 1.6.0
@@ -360,9 +360,9 @@ Anthropic evaluator with `opencode` also does not support local mode.
 
 SkillEvaluator exposes 27 environment modes: 26 Harbor-native backends,
 including Docker, plus SkillEvaluator's own `local` host-execution mode.
-Docker is the default. On GitHub main, the `tier3` extra installs
+Docker is the default. On PyPI 1.4.0 and GitHub main, the `tier3` extra installs
 `harbor[gke]==0.27.0`, including GKE/ACK dependencies. The matrix shows the
-extras for that source build. With a PyPI install, use the Harbor version
+extras for Harbor 0.27.0. For other releases, use the Harbor version
 pinned by your [SkillEvaluator release](/skills/skillevaluator/installation-options#release-and-source-differences)
 when adding a backend extra.
 

@@ -22,6 +22,7 @@ import click
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
 from skillevaluator.cli_plugin_evaluation import (
+    NEMO_GYM_AGENTS_HELP,
     BundleTier3,
     build_evaluate_plugin_command,
     bundle_rows,
@@ -4417,7 +4418,7 @@ def _tier2_workflow(
     default=None,
     help=(
         "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
-        "Harbor Hermes requires Docker and NVIDIA Build. NeMo Gym uses its configured model endpoint. "
+        f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
         "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
@@ -5076,7 +5077,7 @@ def _tier3_doctor_options(func):
         default=None,
         help=(
             "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
-            "Harbor Hermes requires Docker and NVIDIA Build. NeMo Gym uses its configured model endpoint. "
+            f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
             "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
         ),
     )(func)

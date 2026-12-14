@@ -276,6 +276,19 @@ def test_gym_dispatch_passes_max_agents(monkeypatch, tmp_path):
     assert calls["nemo-gym"]["max_agents"] == 3
 
 
+@pytest.mark.parametrize(("agents", "unknown"), [("Pi", "Pi"), ("pi,bogus", "bogus")])
+def test_gym_unknown_agent_error_lists_the_agents_gym_supports(monkeypatch, tmp_path, agents, unknown):
+    with pytest.raises(ValueError) as gym_error:
+        _evaluate(monkeypatch, tmp_path, backend="nemo-gym", agents=agents)
+    assert str(gym_error.value) == (
+        f"Unknown agent(s): {unknown}. Supported agents: claude-code, codex, hermes, opencode, pi"
+    )
+    # The default backend rejects the same names and keeps its own list.
+    with pytest.raises(ValueError) as harbor_error:
+        _evaluate(monkeypatch, tmp_path, agents=agents)
+    assert str(harbor_error.value) == f"Unknown agent(s): {unknown}. Supported agents: claude-code, codex, opencode"
+
+
 @pytest.fixture
 def gym_worker(tmp_path, monkeypatch):
     """A tiny worker installation with the same version before and after native skill support."""

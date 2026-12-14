@@ -718,7 +718,12 @@ def evaluate(
     environment_kwargs: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run a live-agent evaluation for a skill on the selected execution backend."""
-    from skillevaluator.tier3.nemo_gym.backend import NEMO_GYM_BACKEND, nemo_gym_capability_errors, normalize_backend
+    from skillevaluator.tier3.nemo_gym.backend import (
+        NEMO_GYM_AGENTS,
+        NEMO_GYM_BACKEND,
+        nemo_gym_capability_errors,
+        normalize_backend,
+    )
 
     env_mode = _engine_env_mode(env_mode)
     execution_backend = normalize_backend(backend)
@@ -761,7 +766,9 @@ def evaluate(
             raise ValueError("--compare-to is mutually exclusive with --skip-with-skill")
         unknown = validate_agents(agent_list)
         if unknown:
-            supported = ", ".join(sorted(HARBOR_AGENTS_SUPPORTED))
+            # Name the agents of the selected backend: the Gym adapter also maps Hermes and Pi.
+            supported_agents = NEMO_GYM_AGENTS if execution_backend == NEMO_GYM_BACKEND else HARBOR_AGENTS_SUPPORTED
+            supported = ", ".join(sorted(supported_agents))
             raise ValueError(f"Unknown agent(s): {', '.join(unknown)}. Supported agents: {supported}")
 
         if agents is not None:

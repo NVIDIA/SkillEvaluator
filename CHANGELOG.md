@@ -361,6 +361,18 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   `advisory tier reported findings (see report)` or
   `advisory tier did not complete (see report)` to the verdict panel. Exit
   codes do not change.
+- The verdict panel under the compact view names a blocking Tier 3 run
+  stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL
+  read `Changes required: validation failed`, and an inconclusive run or one
+  its budget stopped read `Incomplete: validation failed`, both without the
+  `fix` row. They now read `Changes required: AGENT_EVAL failed in Tier 3`
+  and `Incomplete: AGENT_EVAL was incomplete in Tier 3`, with the `fix` row,
+  as a run whose execution failed does.
+- The JUnit report lists an advisory Tier 3 run that did not complete (its
+  budget left planned attempts not run, or the skill never activated) as a
+  skipped test case with the reason, as it does an advisory scanner that did
+  not complete, instead of as a passing test case. Where Tier 3 blocks, the
+  run still fails its `gate_failure` case. Exit codes do not change.
 - Tier 3 Harbor progress reports each agent's start and result in the order
   they happened. It no longer reports the next agent as running before the
   previous agent's result when the agents run one at a time

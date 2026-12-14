@@ -273,12 +273,15 @@ def test_independent_error_without_an_incomplete_scan_stays_a_failure() -> None:
 def test_advisory_execution_errors_are_not_errors() -> None:
     result = ValidationResult(validator_name="CONTENT_DEDUP")
     result.add_error("Embedding provider error: connection refused")
+    result.add_success("exact_duplicates", "No exact duplicate sections")
     result.mark_scan_incomplete("embedding-provider")
     result.metadata["gating"] = {"tier": 2, "blocking": False}
 
     root = ET.fromstring(JUnitReporter().render_all([result]))
     cases = {case.attrib["name"]: case for case in _cases(root)}
     assert all(case.find("failure") is None and case.find("error") is None for case in cases.values())
+    # A check that ran keeps its passing case: only a Tier 3 run that did not complete is skipped.
+    assert cases["exact_duplicates"].find("skipped") is None
     out = cases["error"].find("system-out")
     assert out is not None
     assert out.text == "Advisory, does not gate: Embedding provider error: connection refused"
@@ -480,6 +483,40 @@ def test_advisory_tier3_verdict_is_not_a_failure() -> None:
     root = ET.fromstring(JUnitReporter().render_all([_scored_tier3("fail", blocking=False)]))
     assert all(case.find("failure") is None for case in _cases(root))
     assert int(root.attrib["failures"]) == 0
+    _assert_counts_match(root)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "reason"),
+    [
+        ("incomplete", "run budget left 1 of 4 planned attempts not run"),
+        ("inconclusive", "Evaluation completed. Skill never activated"),
+    ],
+)
+@pytest.mark.parametrize("summary_case", [True, False])
+def test_advisory_tier3_run_that_did_not_complete_is_skipped(verdict: str, reason: str, summary_case: bool) -> None:
+    result = _scored_tier3(verdict, blocking=False)
+    if verdict == "incomplete":
+        result.metadata["agent_eval"]["verdict_reason"] = reason
+    if not summary_case:
+        # A retained report keeps no success details.
+        result.success_details.clear()
+
+    root = ET.fromstring(JUnitReporter().render_all([result]))
+    [case] = _cases(root)
+    skipped = case.find("skipped")
+    assert skipped is not None
+    assert skipped.attrib["message"] == skipped.text == reason
+    assert (int(root.attrib["skipped"]), int(root.attrib["failures"]), int(root.attrib["errors"])) == (1, 0, 0)
+    _assert_counts_match(root)
+
+    # Where Tier 3 blocks, the run fails the gate as before.
+    result.metadata["gating"]["blocking"] = True
+    root = ET.fromstring(JUnitReporter().render_all([result]))
+    failure = {case.attrib["name"]: case for case in _cases(root)}["gate_failure"].find("failure")
+    assert failure is not None
+    assert failure.attrib["message"] == f"Tier 3 verdict {verdict.upper()} does not pass the required gate"
+    assert all(case.find("skipped") is None for case in _cases(root))
     _assert_counts_match(root)
 
 

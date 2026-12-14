@@ -252,6 +252,46 @@ def test_compact_view_closes_the_tier3_block_by_the_run_status(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
+    ("verdict", "headline"),
+    [
+        ("fail", "Changes required: AGENT_EVAL failed in Tier 3"),
+        ("inconclusive", "Incomplete: AGENT_EVAL was incomplete in Tier 3"),
+        ("incomplete", "Incomplete: AGENT_EVAL was incomplete in Tier 3"),
+    ],
+)
+def test_verdict_panel_names_a_blocking_tier3_run_stored_as_passed(tmp_path, monkeypatch, verdict, headline):
+    from click.testing import CliRunner
+
+    import skillevaluator.cli as cli_module
+
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: skill\ndescription: Use when testing.\n---\n# Skill\n", encoding="utf-8"
+    )
+    result = ValidationResult(validator_name="AGENT_EVAL")
+    result.metadata["agent_eval"] = {
+        "execution_status": "succeeded",
+        "verdict": verdict,
+        "summary": {"verdict": verdict},
+    }
+    result.add_success("agent_eval", f"Tier 3 evaluation complete: verdict {verdict.upper()}")
+    monkeypatch.setattr(cli_module, "run_validation", lambda _path, **_kwargs: [])
+    monkeypatch.setattr(cli_module, "_ensure_autopilot_dataset", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli_module, "_run_agent_eval_or_skip", lambda *_args, **_kwargs: result)
+    monkeypatch.setenv("COLUMNS", "120")
+
+    args = ["validate", str(skill), "--tiers", "1,3", "--no-autopilot", "--block-on-agent-eval"]
+    outcome = CliRunner().invoke(cli_module.cli, [*args, "-o", str(tmp_path / "out")])
+
+    # The run is stored as passed, but Tier 3 blocks and fails the gate: the panel names it and says what to do.
+    assert outcome.exit_code == 1, outcome.output
+    output = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", outcome.output).split())
+    assert f"{headline} · exit 1" in output
+    assert "fix see what to fix above, then rerun" in output
+
+
+@pytest.mark.parametrize(
     ("verdict", "heading", "mark"),
     [
         ("fail", "### ❌ AGENT_EVAL", ""),
@@ -291,9 +331,12 @@ def test_markdown_and_terminal_mark_a_retained_tier3_message_by_its_status(verdi
 
 @pytest.mark.parametrize("blocking", [False, True])
 def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_load(blocking, monkeypatch):
+    import xml.etree.ElementTree as ET
+
     from skillevaluator.evaluation.tier3_report import _validation_result_from_payload, build_agent_eval_payload
     from skillevaluator.reporting.cli import CLIReporter
     from skillevaluator.reporting.json_reporter import JSONReporter
+    from skillevaluator.reporting.junit_reporter import JUnitReporter
     from skillevaluator.reporting.retained import RetainedReportError, retained_results
     from skillevaluator.tier3.harbor.metrics import DEFAULT_METRICS
     from skillevaluator.tier3.harbor.run_budget import BudgetController
@@ -326,6 +369,11 @@ def test_a_budget_stopped_tier3_run_reads_incomplete_and_older_reports_still_loa
     monkeypatch.setenv("COLUMNS", "200")
     cli = re.sub(r"\x1b\[[0-9;]*m", "", CLIReporter().render_all([result]))
     assert "planned attempts not run" in " ".join(cli.split())
+    # JUnit skips the run, with the budget's reason, where Tier 3 is advisory, and fails it where Tier 3 blocks.
+    junit = ET.fromstring(JUnitReporter().render_all([result]))
+    outcomes = [child for case in junit.iter("testcase") for child in case if child.tag != "system-out"]
+    assert [child.tag for child in outcomes] == ["failure" if blocking else "skipped"]
+    assert blocking or "planned attempts not run" in outcomes[0].attrib["message"]
 
     report = json.loads(JSONReporter().render_all([result]))
     assert report["results"][0]["status"] == "incomplete"

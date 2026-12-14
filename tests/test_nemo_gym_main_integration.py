@@ -115,6 +115,7 @@ def test_gym_task_skills_use_only_the_managed_workspace_in_both_arms(
         task_file.write_text(task_file.read_text().replace('skills_dir = "/workspace/skills"', ""))
     monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "1")
     result = _run_fake_gym(skill, tmp_path, agents=[agent], max_cases=1)
+    assert result["run_config"]["execution_backend"]["native_task_skill_agents"] == [agent]
     tasks = Path(result["run_dir"]) / "_harbor-tasks" / agent
     for arm in ("with", "without"):
         (task,) = (tasks / arm).glob("*/task.toml")

@@ -1045,7 +1045,9 @@ def run_nemo_gym_eval(
 
     gym_version = nemo_gym_version(gym)
     sandbox = os.environ.get(SANDBOX_ENV, "docker").strip() or "docker"
-    execution_backend = {"name": NEMO_GYM_BACKEND, "version": gym_version, "sandbox": sandbox}
+    execution_backend: dict[str, Any] = {"name": NEMO_GYM_BACKEND, "version": gym_version, "sandbox": sandbox}
+    if native_task_skills:
+        execution_backend["native_task_skill_agents"] = sorted(agents)
     resolved_models: dict[str, dict[str, str]] = {}
     endpoints: dict[str, tuple[str, str, str]] = {}
     # _model_endpoint falls back to the provider key exactly when the policy has none of its own.

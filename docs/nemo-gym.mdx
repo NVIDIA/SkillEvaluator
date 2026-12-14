@@ -213,7 +213,8 @@ always require native task skills, regardless of this setting.
 When enabled, SkillEvaluator keeps `skills_dir = "/workspace/skills"` in the
 task and lets Gym install the skills in each agent session. It skips the extra
 Dockerfile copies into agent home and project directories. Both arms keep the
-same inputs. Only the with-skill arm receives the target skill.
+same inputs. Only the with-skill arm receives the target skill. The run
+configuration records the agents using native staging.
 
   </Accordion>
   <Accordion title="Claude Code model routing and skill discovery">

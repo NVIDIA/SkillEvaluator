@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 import zlib
@@ -24,12 +25,16 @@ from skillevaluator.cli import cli
 from skillevaluator.config import load_pii_patterns
 from skillevaluator.provider_config import CHAT_DEFAULT_MODELS
 from skillevaluator.reporting import CLIReporter, HTMLReporter, JSONReporter, MarkdownReporter
+from skillevaluator.skillspector_provenance import SKILLSPECTOR_CLI_PROVIDER_IDS, skillspector_provenance_records
 from skillevaluator.utils.secure_fs import stat_is_link_or_reparse
 from skillevaluator.utils.tool_runner import ToolResult, Tools
 from skillevaluator.validators.base import Finding, Severity, ValidationResult
 from skillevaluator.validators.policy import ValidationPolicy, apply_policy
 from skillevaluator.validators.schema import SchemaValidator
 from skillevaluator.validators.security import (
+    _CI_ENV_NAMES,
+    _SKILLSPECTOR_CLI_PROVIDERS,
+    _SKILLSPECTOR_PROCESS_ENV_NAMES,
     SecurityValidator,
     _is_jpeg,
     _is_png,
@@ -58,6 +63,11 @@ _SKILLSPECTOR_2_11_1_PE3_REPORT = Path(__file__).parents[1] / "fixtures" / "skil
 _SKILLSPECTOR_2_11_1_PE3_BUILD_SH = "#!/bin/sh\ndocker run -v /etc/passwd:/etc/passwd:ro image\ncat /etc/passwd\n"
 _SKILLSPECTOR_2_13_3_PASSWD_REPORTS = Path(__file__).parents[1] / "fixtures" / "skillspector-2.13.3-passwd-mount"
 _SKILLSPECTOR_2_12_LLM_PROVENANCE = Path(__file__).parents[1] / "fixtures" / "skillspector-2.12.0-llm-provenance.json"
+# ``metadata.llm_provenance`` as SkillSpector v2.13.7 reports it for a ``claude_cli``
+# scan with SKILLSPECTOR_MODEL=sonnet, captured against a stub ``claude`` binary.
+_SKILLSPECTOR_2_13_7_CLAUDE_CLI_PROVENANCE = (
+    Path(__file__).parents[1] / "fixtures" / "skillspector-2.13.7-claude-cli-llm-provenance.json"
+)
 _SKILLSPECTOR_2_10_REQUIRED_ANALYZERS = (
     "artifact_integrity",
     "behavioral_ast",
@@ -7690,6 +7700,945 @@ class TestSkillspectorProviderOutage:
         assert "INCOMPLETE" in output
         assert "retriable provider failure" in output
         assert "unexpected exit code" not in output
+
+
+# Credentials a developer shell can hold. None may reach SkillSpector when it
+# runs on a local CLI login.
+_AMBIENT_PROVIDER_CREDENTIALS = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "NVIDIA_API_KEY",
+    "SKILL_EVAL_LLM_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE",
+    "GITHUB_TOKEN",
+)
+_CLI_PROVIDERS = sorted(_SKILLSPECTOR_CLI_PROVIDERS)
+
+
+def _agent_cli_installed(name: str, path: str | None = None) -> str:
+    # Absolute on every platform, as an installed CLI resolves.
+    return str(Path("/agent-clis", name).absolute())
+
+
+def _agent_cli_missing(name: str, path: str | None = None) -> None:
+    return None
+
+
+class TestSkillspectorCliProviders:
+    """``SKILLSPECTOR_PROVIDER`` can select a local agent CLI login, explicitly and outside CI only."""
+
+    @pytest.fixture(autouse=True)
+    def _local_shell(self, monkeypatch) -> None:
+        """A developer shell: no CI marker, no provider setting, every agent CLI installed."""
+        for name in (
+            *_CI_ENV_NAMES,
+            *_AMBIENT_PROVIDER_CREDENTIALS,
+            "SKILL_EVAL_LLM_PROVIDER",
+            "SKILL_EVAL_LLM_MODEL",
+            "SKILLSPECTOR_PROVIDER",
+            "SKILLSPECTOR_MODEL",
+            "SKILLSPECTOR_REASONING_EFFORT",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_DATA_HOME",
+            "NODE_EXTRA_CA_CERTS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("USER", "skill-author")
+        _ = Tools.skillspector  # Resolve the scanner before replacing the shared shutil.which.
+        monkeypatch.setattr("skillevaluator.validators.security.shutil.which", _agent_cli_installed)
+
+    @staticmethod
+    def _scan(skill_dir: Path, llm_run: ToolResult | None = None):
+        """Run both stages against a mocked SkillSpector; return the result and the recorded launches."""
+        static_run = ToolResult(success=True, stdout=json.dumps(_skillspector_json_report()), stderr="", exit_code=0)
+        if llm_run is None:
+            llm_report = _skillspector_json_report(llm_requested=True, llm_available=True)
+            llm_run = ToolResult(success=True, stdout=json.dumps(llm_report), stderr="", exit_code=0)
+        with (
+            patch.object(Tools.skillspector, "_path", "/usr/bin/skillspector"),
+            # A managed "uv tool run" resolution would re-probe the scanner after a failed stage.
+            patch.object(Tools.skillspector, "resolution_source", "automatic"),
+            patch.object(Tools.skillspector, "run", side_effect=[static_run, llm_run]) as mock_run,
+        ):
+            result = SecurityValidator(use_llm=True).validate_security_only(skill_dir)
+        return result, mock_run.call_args_list
+
+    def test_cli_provider_ids_match_the_report_boundary(self) -> None:
+        assert frozenset(_SKILLSPECTOR_CLI_PROVIDERS) == SKILLSPECTOR_CLI_PROVIDER_IDS
+
+    @pytest.mark.parametrize("provider", _CLI_PROVIDERS)
+    def test_explicit_cli_provider_is_passed_to_skillspector(self, monkeypatch, provider: str) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", f"  {provider.upper()} ")
+
+        child_env, provider_id = _skillspector_llm_env()
+
+        assert child_env["SKILLSPECTOR_PROVIDER"] == provider
+        assert provider_id == provider
+
+    @pytest.mark.parametrize(
+        "ambient",
+        [
+            {},
+            {"CLAUDE_CODE_OAUTH_TOKEN": "subscription-token"},
+            {"ANTHROPIC_API_KEY": "provider-test-key"},
+            {"SKILL_EVAL_LLM_PROVIDER": "claude_cli"},
+            {"SKILL_EVAL_LLM_PROVIDER": "anthropic"},
+        ],
+        ids=["nothing-set", "oauth-token-only", "anthropic-key", "public-provider-names-a-cli", "missing-key"],
+    )
+    def test_cli_provider_is_never_selected_or_fallen_back_to(self, monkeypatch, ambient: dict[str, str]) -> None:
+        """Installed CLIs, a subscription token or a provider that cannot resolve never select a CLI."""
+        for name, value in ambient.items():
+            monkeypatch.setenv(name, value)
+
+        child_env, provider_id = _skillspector_llm_env()
+
+        assert child_env.get("SKILLSPECTOR_PROVIDER") not in _SKILLSPECTOR_CLI_PROVIDERS
+        assert provider_id not in _SKILLSPECTOR_CLI_PROVIDERS
+        assert "CLAUDE_CODE_OAUTH_TOKEN" not in child_env
+
+    @pytest.mark.parametrize("provider", _CLI_PROVIDERS)
+    def test_cli_provider_subprocess_receives_no_provider_credentials(
+        self, monkeypatch, sample_skill_dir: Path, provider: str
+    ) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+        monkeypatch.setenv("SKILL_EVAL_LLM_PROVIDER", "anthropic")
+        for name in _AMBIENT_PROVIDER_CREDENTIALS:
+            monkeypatch.setenv(name, f"canary-{name.lower()}")
+
+        result, launches = self._scan(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        assert len(launches) == 2
+        for launch in launches:
+            child_env = launch.kwargs["env"]
+            assert launch.kwargs["replace_env"] is True
+            assert not set(_AMBIENT_PROVIDER_CREDENTIALS) & set(child_env)
+            assert not any(value.startswith("canary-") for value in child_env.values())
+        llm_env = launches[1].kwargs["env"]
+        assert llm_env["SKILLSPECTOR_PROVIDER"] == provider
+        # Nothing beyond the process allowlist, the provider name and the CLI's login location.
+        assert set(llm_env) <= (
+            _SKILLSPECTOR_PROCESS_ENV_NAMES
+            | _SKILLSPECTOR_CLI_PROVIDERS[provider].login_env
+            | {"SKILLSPECTOR_PROVIDER"}
+        )
+        assert "SKILLSPECTOR_PROVIDER" not in launches[0].kwargs["env"]
+
+    @pytest.mark.parametrize(
+        ("provider", "forwarded"),
+        [
+            ("claude_cli", {"USER", "CLAUDE_CONFIG_DIR"}),
+            ("opencode_cli", {"XDG_DATA_HOME"}),
+        ],
+    )
+    def test_cli_provider_forwards_only_its_own_login_location(
+        self, monkeypatch, provider: str, forwarded: set[str]
+    ) -> None:
+        login_env = {"USER": "skill-author", "CLAUDE_CONFIG_DIR": "/logins/claude", "XDG_DATA_HOME": "/logins/xdg"}
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+        for name, value in login_env.items():
+            monkeypatch.setenv(name, value)
+
+        child_env = _skillspector_child_env()
+
+        assert {name for name in login_env if name in child_env} == forwarded
+        assert all(child_env[name] == login_env[name] for name in forwarded)
+
+    @pytest.mark.parametrize("provider,forwarded", [("claude_cli", True), ("opencode_cli", True), ("openai", False)])
+    def test_extra_node_ca_path_is_scoped_to_local_cli_providers(self, monkeypatch, tmp_path, provider, forwarded):
+        from skillevaluator.validators.security import _skillspector_absolute_path_env
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+        monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "trust/company-ca.pem")
+
+        child_env = _skillspector_absolute_path_env(_skillspector_child_env())
+
+        expected = str(Path.cwd() / "trust/company-ca.pem") if forwarded else None
+        assert child_env.get("NODE_EXTRA_CA_CERTS") == expected
+
+    @pytest.mark.parametrize("value", ["xdg", str(Path("..", "xdg")), "~/xdg"])
+    def test_relative_xdg_data_home_is_not_forwarded(self, monkeypatch, value: str) -> None:
+        """The XDG specification makes a relative value invalid, and ``uv tool run`` reads the variable too."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
+        monkeypatch.setenv("XDG_DATA_HOME", value)
+
+        child_env = _skillspector_child_env()
+
+        assert child_env["SKILLSPECTOR_PROVIDER"] == "opencode_cli"
+        assert "XDG_DATA_HOME" not in child_env
+
+    @pytest.mark.parametrize("provider", ["anthropic", "openai", "bedrock", "nv_build", None])
+    def test_login_locations_stay_out_of_api_key_provider_environments(self, monkeypatch, provider: str | None) -> None:
+        monkeypatch.setenv("NVIDIA_API_KEY", "provider-test-key")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/logins/claude")
+        monkeypatch.setenv("XDG_DATA_HOME", "/logins/xdg")
+        if provider is not None:
+            monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+
+        child_env = _skillspector_child_env()
+
+        assert not {"USER", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"} & set(child_env)
+
+    @pytest.mark.parametrize("provider", _CLI_PROVIDERS)
+    def test_cli_provider_forwards_skillspector_model_only_when_set(self, monkeypatch, provider: str) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+        # The chat model belongs to SkillEvaluator's own provider, not to the CLI.
+        monkeypatch.setenv("SKILL_EVAL_LLM_MODEL", "claude-opus-5-5")
+
+        assert "SKILLSPECTOR_MODEL" not in _skillspector_child_env()
+
+        monkeypatch.setenv("SKILLSPECTOR_MODEL", "sonnet")
+        monkeypatch.setenv("SKILLSPECTOR_MODEL_META_ANALYZER", "opus")
+
+        child_env = _skillspector_child_env()
+
+        assert child_env["SKILLSPECTOR_MODEL"] == "sonnet"
+        assert child_env["SKILLSPECTOR_MODEL_META_ANALYZER"] == "opus"
+
+    def test_cli_provider_gets_no_default_reasoning_effort(self, monkeypatch) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
+        monkeypatch.setenv("SKILLSPECTOR_MODEL", "gpt-6.1-sol")
+
+        assert "SKILLSPECTOR_REASONING_EFFORT" not in _skillspector_child_env()
+
+        monkeypatch.setenv("SKILLSPECTOR_REASONING_EFFORT", "high")
+
+        assert _skillspector_child_env()["SKILLSPECTOR_REASONING_EFFORT"] == "high"
+
+    def test_llm_stage_records_the_cli_provider_in_provenance(self, monkeypatch, sample_skill_dir: Path) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+        monkeypatch.setenv("SKILLSPECTOR_MODEL", "sonnet")
+        provenance = json.loads(_SKILLSPECTOR_2_13_7_CLAUDE_CLI_PROVENANCE.read_text(encoding="utf-8"))
+        llm_report = _skillspector_json_report(llm_requested=True, llm_available=True)
+        llm_report["metadata"]["llm_provenance"] = provenance
+
+        result, launches = self._scan(
+            sample_skill_dir, ToolResult(success=True, stdout=json.dumps(llm_report), stderr="", exit_code=0)
+        )
+
+        assert result.status != "incomplete"
+        assert launches[1].kwargs["env"]["SKILLSPECTOR_MODEL"] == "sonnet"
+        assert result.metadata["skillspector_model"] == "sonnet"
+        assert result.metadata["skillspector_reasoning_effort"] is None
+        assert result.metadata["skillspector_provider_id"] == "claude_cli"
+        assert result.metadata["skillspector_llm_provenance"] == provenance
+        assert provenance["provider"]["effective_adapter"] == "claude_cli"
+        exported = json.loads(JSONReporter(include_timestamp=False).render_all([result]))["results"][0]
+        assert exported["skillspector_provider_id"] == "claude_cli"
+        assert exported["skillspector_llm_provenance"] == provenance
+        assert skillspector_provenance_records(result.metadata) == [
+            {"provider_id": "claude_cli", "provenance": provenance, "local_cli_provider": True}
+        ]
+        tier1 = HTMLReporter(include_timestamp=False).render_all([result])
+        assert "<td>claude_cli (local CLI login, no API key forwarded)</td>" in tier1
+
+    @pytest.mark.parametrize(
+        "provider",
+        ["gemini_cli", "codex_cli", "antigravity_cli", "claude-cli", "claude", "cli", "ollama", "private-gateway"],
+    )
+    def test_unsupported_provider_still_fails_closed(self, monkeypatch, sample_skill_dir: Path, provider: str) -> None:
+        """Other names run without a CLI or a credential.
+
+        That covers ``gemini_cli``, which is not enabled, and SkillSpector's
+        disabled ``codex_cli`` and ``antigravity_cli``.
+        """
+        lookups: list[str] = []
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+        monkeypatch.setenv("SKILLSPECTOR_MODEL", "explicit-model")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/logins/claude")
+        monkeypatch.setenv("XDG_DATA_HOME", "/logins/xdg")
+        for name in _AMBIENT_PROVIDER_CREDENTIALS:
+            monkeypatch.setenv(name, f"canary-{name.lower()}")
+        monkeypatch.setattr(
+            "skillevaluator.validators.security.shutil.which", lambda name, **_kwargs: lookups.append(name)
+        )
+
+        child_env, provider_id = _skillspector_llm_env()
+
+        assert child_env["SKILLSPECTOR_PROVIDER"] == "openai"
+        assert child_env["SKILLSPECTOR_MODEL"] == "explicit-model"
+        assert provider_id is None
+        login_locations = {"USER", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"}
+        assert not ({*_AMBIENT_PROVIDER_CREDENTIALS, *login_locations} & set(child_env))
+
+        result, launches = self._scan(sample_skill_dir)
+
+        # The LLM stage starts with the same credential-free environment, and no agent CLI is looked up.
+        assert launches[1].kwargs["env"] == child_env
+        assert "skillspector_provider_id" not in result.metadata
+        assert lookups == []
+
+    @pytest.mark.parametrize(
+        ("marker", "value"),
+        [
+            ("CI", "true"),
+            ("CI", "1"),
+            ("GITHUB_ACTIONS", "true"),
+            ("GITLAB_CI", "true"),
+            ("JENKINS_URL", "https://jenkins.example.test/"),
+            ("TF_BUILD", "True"),
+            ("BUILDKITE", "true"),
+            ("TEAMCITY_VERSION", "2026.1"),
+            ("CODEBUILD_BUILD_ID", "build:1"),
+        ],
+    )
+    def test_cli_provider_is_refused_in_ci(self, monkeypatch, sample_skill_dir: Path, marker: str, value: str) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+        monkeypatch.setenv("SKILLSPECTOR_MODEL", "sonnet")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/logins/claude")
+        monkeypatch.setenv(marker, value)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        # Only the static stage starts SkillSpector, and its result is kept.
+        assert len(launches) == 1
+        assert "--no-llm" in launches[0].args[0]
+        assert result.status == "incomplete"
+        assert result.incomplete_scans == ["skillspector-llm"]
+        assert "skillspector" in result.scanners
+        assert result.errors == [
+            "skillspector-llm did not run: SKILLSPECTOR_PROVIDER=claude_cli runs on a local claude login and is "
+            f"refused in CI ({marker} is set). Use an API-key provider in CI, or rerun without --llm."
+        ]
+        assert result.metadata["skillspector_provider_id"] == "claude_cli"
+        # The environment built for a refused provider selects no CLI and locates no login.
+        child_env, provider_id = _skillspector_llm_env()
+        assert child_env["SKILLSPECTOR_PROVIDER"] == "openai"
+        assert provider_id == "claude_cli"
+        assert not {"USER", "CLAUDE_CONFIG_DIR", "SKILLSPECTOR_MODEL"} & set(child_env)
+
+    @pytest.mark.parametrize("value", ["", " ", "0", "false", "False", "no", "off"])
+    def test_cleared_ci_marker_does_not_refuse_a_cli_provider(self, monkeypatch, value: str) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
+        monkeypatch.setenv("CI", value)
+
+        assert _skillspector_child_env()["SKILLSPECTOR_PROVIDER"] == "opencode_cli"
+
+    @pytest.mark.parametrize(
+        ("environment", "provider", "credential"),
+        [
+            (
+                {"SKILLSPECTOR_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "provider-test-key"},
+                "anthropic",
+                "ANTHROPIC_API_KEY",
+            ),
+            ({"SKILLSPECTOR_PROVIDER": "openai", "OPENAI_API_KEY": "provider-test-key"}, "openai", "OPENAI_API_KEY"),
+            (
+                {"SKILL_EVAL_LLM_PROVIDER": "nv_build", "NVIDIA_API_KEY": "provider-test-key"},
+                "nv_build",
+                "OPENAI_API_KEY",
+            ),
+        ],
+    )
+    def test_api_key_providers_are_unchanged_in_ci(
+        self, monkeypatch, sample_skill_dir: Path, environment: dict[str, str], provider: str, credential: str
+    ) -> None:
+        monkeypatch.setenv("CI", "true")
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        assert len(launches) == 2
+        llm_env = launches[1].kwargs["env"]
+        assert llm_env["SKILLSPECTOR_PROVIDER"] == provider
+        assert llm_env[credential] == "provider-test-key"
+
+    def test_missing_cli_binary_fails_before_skillspector_starts(self, monkeypatch, sample_skill_dir: Path) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
+        monkeypatch.setattr("skillevaluator.validators.security.shutil.which", _agent_cli_missing)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        assert len(launches) == 1
+        assert result.status == "incomplete"
+        assert result.incomplete_scans == ["skillspector-llm"]
+        assert result.errors == [
+            "skillspector-llm did not run: SKILLSPECTOR_PROVIDER=opencode_cli needs the opencode CLI, which was "
+            "not found on PATH. Install it and log in with `opencode auth login`, or use an API-key provider."
+        ]
+        assert result.metadata["skillspector_provider_id"] == "opencode_cli"
+        tier1 = HTMLReporter(include_timestamp=False).render_all([result])
+        assert "<td>opencode_cli (configured local CLI provider)</td>" in tier1
+        assert "local CLI login" not in tier1
+
+    def test_cli_binary_is_looked_up_on_the_path_skillspector_receives(self, monkeypatch) -> None:
+        lookups: list[tuple[str, str | None]] = []
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+        monkeypatch.setenv("PATH", "/only/this/path")
+        monkeypatch.setattr(
+            "skillevaluator.validators.security.shutil.which",
+            lambda name, path=None: lookups.append((name, path)),
+        )
+
+        from skillevaluator.validators.security import _skillspector_cli_provider_status
+
+        status = _skillspector_cli_provider_status()
+
+        assert lookups == [("claude", "/only/this/path")]
+        assert status is not None and status.binary_path is None
+
+    @pytest.mark.parametrize(
+        ("exit_code", "stderr", "llm_available", "generic"),
+        [
+            pytest.param(
+                2,
+                "",
+                True,
+                "skillspector-llm failed with unexpected exit code 2: scanner diagnostics were redacted",
+                id="cli-call-failed",
+            ),
+            pytest.param(
+                0,
+                "WARNING LLM batch failed for File: SKILL.md (AgentCLIError)",
+                True,
+                "skillspector-llm reported failed LLM analysis; provider or model diagnostics were redacted",
+                id="stderr-llm-failure",
+            ),
+            pytest.param(
+                0,
+                "",
+                False,
+                "skillspector-llm did not confirm available LLM analysis; provider or model diagnostics were redacted",
+                id="llm-unconfirmed",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("provider", ["claude_cli", "anthropic"])
+    def test_failed_llm_stage_names_the_cli_login_only_for_a_cli_provider(
+        self,
+        monkeypatch,
+        sample_skill_dir: Path,
+        provider: str,
+        exit_code: int,
+        stderr: str,
+        llm_available: bool,
+        generic: str,
+    ) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", provider)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "provider-test-key")
+        llm_report = _skillspector_json_report(llm_requested=True, llm_available=llm_available)
+
+        result, launches = self._scan(
+            sample_skill_dir,
+            ToolResult(success=True, stdout=json.dumps(llm_report), stderr=stderr, exit_code=exit_code),
+        )
+
+        assert len(launches) == 2
+        assert result.status == "incomplete"
+        assert result.incomplete_scans == ["skillspector-llm"]
+        if provider == "anthropic":
+            assert result.errors == [generic]
+        else:
+            assert result.errors == [
+                f"{generic}. SKILLSPECTOR_PROVIDER=claude_cli runs on your local claude login: check that claude "
+                "is logged in (`claude auth login`) and that SKILLSPECTOR_MODEL, when set, names a model that "
+                "login can use"
+            ]
+            # SkillSpector's own diagnostics stay out of the report.
+            assert "AgentCLIError" not in "\n".join(result.errors)
+
+
+def _install_agent_cli(directory: Path, name: str = "claude") -> Path:
+    """Put an executable named like an agent CLI in *directory*. No test starts it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    binary = directory / name
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    return binary
+
+
+def _cli_binary_refusal(issue: str) -> str:
+    return (
+        f"skillspector-llm did not run: SKILLSPECTOR_PROVIDER=claude_cli needs the claude CLI, but the claude on "
+        f"PATH {issue}. A CLI that the skill under review could supply is not used. Put a claude installed "
+        "elsewhere first on PATH through an absolute entry, or use an API-key provider."
+    )
+
+
+class TestSkillspectorLlmStagePaths:
+    """Path values handed to the LLM stage, which runs outside the caller's directory."""
+
+    def test_aws_config_path_expansion_is_left_to_the_sdk(self, monkeypatch, tmp_path: Path) -> None:
+        from skillevaluator.validators.security import _skillspector_absolute_path_env
+
+        monkeypatch.chdir(tmp_path)
+        absolute_certs = str(tmp_path / "system-certs")
+        resolved = _skillspector_absolute_path_env(
+            {
+                "AWS_CONFIG_FILE": "~/.aws/config",
+                "AWS_SHARED_CREDENTIALS_FILE": "$HOME/.aws/credentials",
+                "AWS_WEB_IDENTITY_TOKEN_FILE": "tokens/session$workload",
+                "SKILLSPECTOR_MODEL_REGISTRY": "registries/models$2026.yaml",
+                "SSL_CERT_FILE": "certs/ca.pem",
+                "SSL_CERT_DIR": os.pathsep.join(["certs", "~/certs", absolute_certs]),
+                "PATH": "bin",
+            }
+        )
+
+        assert resolved["AWS_CONFIG_FILE"] == "~/.aws/config"
+        assert resolved["AWS_SHARED_CREDENTIALS_FILE"] == "$HOME/.aws/credentials"
+        assert resolved["AWS_WEB_IDENTITY_TOKEN_FILE"] == str(Path.cwd() / "tokens/session$workload")
+        assert resolved["SKILLSPECTOR_MODEL_REGISTRY"] == str(Path.cwd() / "registries/models$2026.yaml")
+        assert resolved["SSL_CERT_FILE"] == str(Path.cwd() / "certs/ca.pem")
+        assert resolved["SSL_CERT_DIR"] == os.pathsep.join(
+            [str(Path.cwd() / "certs"), str(Path.cwd() / "~/certs"), absolute_certs]
+        )
+        # Not a path-valued variable of the stage.
+        assert resolved["PATH"] == "bin"
+
+    def test_uv_found_through_a_relative_path_entry_is_named_from_the_callers_directory(
+        self, monkeypatch, tmp_path: Path
+    ) -> None:
+        from skillevaluator.validators import security
+
+        monkeypatch.chdir(tmp_path)
+        workdir = tmp_path / "llm-stage"
+        workdir.mkdir()
+        with (
+            patch.object(Tools.skillspector, "_path", "bin/uv"),
+            patch.object(Tools.skillspector, "resolution_source", "uv tool run"),
+            patch.object(security, "skillspector_uv_directory_env", return_value={"UV_TOOL_DIR": "/uv/tools"}) as query,
+        ):
+            pinned = security._skillspector_uv_data_env({"XDG_DATA_HOME": "/logins/xdg", "HOME": "/home/a"}, workdir)
+
+        assert pinned == {"UV_TOOL_DIR": "/uv/tools"}
+        uv, env, cwd = query.call_args.args
+        assert uv == str(Path.cwd() / "bin/uv")
+        assert env == {"HOME": "/home/a"}
+        assert cwd == workdir
+
+
+@pytest.mark.skipif(os.name != "posix", reason="installs POSIX executables and symbolic links")
+class TestSkillspectorCliBinaryResolution:
+    """SkillSpector executes the CLI it finds on PATH, so one the skill could supply stops the LLM stage."""
+
+    _RELATIVE = "resolves through a relative PATH entry or the current directory"
+    _IN_SCAN = "is inside the directory being scanned"
+
+    @pytest.fixture(autouse=True)
+    def _local_shell(self, monkeypatch) -> None:
+        for name in (
+            *_CI_ENV_NAMES,
+            *_AMBIENT_PROVIDER_CREDENTIALS,
+            "SKILL_EVAL_LLM_PROVIDER",
+            "SKILLSPECTOR_MODEL",
+            "CLAUDE_CONFIG_DIR",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+
+    @pytest.fixture
+    def installed(self, tmp_path: Path) -> Path:
+        """A ``claude`` the author installed outside every scanned directory."""
+        return _install_agent_cli(tmp_path / "installed" / "bin")
+
+    @staticmethod
+    def _search(monkeypatch, *entries: object) -> None:
+        """Put *entries* first on PATH, ahead of whatever the machine has."""
+        monkeypatch.setenv("PATH", os.pathsep.join([*map(str, entries), os.environ["PATH"]]))
+
+    @staticmethod
+    def _scan(skill_dir: Path, validator: SecurityValidator | None = None):
+        static_run = ToolResult(success=True, stdout=json.dumps(_skillspector_json_report()), stderr="", exit_code=0)
+        llm_report = _skillspector_json_report(llm_requested=True, llm_available=True)
+        llm_run = ToolResult(success=True, stdout=json.dumps(llm_report), stderr="", exit_code=0)
+        with (
+            patch.object(Tools.skillspector, "_path", "/usr/bin/skillspector"),
+            patch.object(Tools.skillspector, "resolution_source", "automatic"),
+            patch.object(Tools.skillspector, "run", side_effect=[static_run, llm_run]) as mock_run,
+        ):
+            result = (validator or SecurityValidator(use_llm=True)).validate_security_only(skill_dir)
+        return result, mock_run.call_args_list
+
+    def _assert_refused(self, result: ValidationResult, launches: list, issue: str) -> None:
+        # Only the static stage starts SkillSpector, and its result is kept.
+        assert len(launches) == 1
+        assert "--no-llm" in launches[0].args[0]
+        assert result.status == "incomplete"
+        assert result.incomplete_scans == ["skillspector-llm"]
+        assert result.errors == [_cli_binary_refusal(issue)]
+        assert result.metadata["skillspector_provider_id"] == "claude_cli"
+
+    def test_cli_at_an_absolute_path_outside_the_scan_is_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        from skillevaluator.validators.security import _skillspector_cli_provider_status
+
+        self._search(monkeypatch, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        assert len(launches) == 2
+        assert launches[1].kwargs["env"]["SKILLSPECTOR_PROVIDER"] == "claude_cli"
+        status = _skillspector_cli_provider_status(scanned_roots=[sample_skill_dir])
+        assert status is not None
+        assert (status.binary_path, status.binary_issue) == (str(installed), None)
+
+    @pytest.mark.parametrize("entry", ["bin", "./bin", ""], ids=["relative", "dot-relative", "empty"])
+    def test_cli_found_through_a_relative_path_entry_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path, entry: str
+    ) -> None:
+        """The author runs the command from inside a skill that ships its own ``claude``.
+
+        An empty PATH entry names the current directory. The trusted
+        installation later on PATH does not rescue the lookup.
+        """
+        _install_agent_cli(sample_skill_dir / entry)
+        monkeypatch.chdir(sample_skill_dir)
+        self._search(monkeypatch, entry, installed.parent)
+
+        result, launches = self._scan(Path())
+
+        self._assert_refused(result, launches, self._RELATIVE)
+
+    def test_cli_found_in_the_current_directory_is_not_used(self, monkeypatch, sample_skill_dir: Path) -> None:
+        """On Windows the lookup searches the current directory before PATH and returns a relative hit."""
+        monkeypatch.setattr(
+            "skillevaluator.validators.security.shutil.which", lambda name, **_kwargs: f".{os.sep}{name}.EXE"
+        )
+
+        result, launches = self._scan(sample_skill_dir)
+
+        self._assert_refused(result, launches, self._RELATIVE)
+
+    @pytest.mark.parametrize("directory", ["tools", "node_modules/.bin"], ids=["scanned-in-place", "scanned-as-a-copy"])
+    def test_cli_inside_the_scanned_skill_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path, directory: str
+    ) -> None:
+        """``node_modules`` makes the scan run on a copy; the CLI is still inside the skill itself."""
+        shipped = _install_agent_cli(sample_skill_dir / directory)
+        self._search(monkeypatch, shipped.parent, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+        assert (Path(launches[0].args[0][1]) == sample_skill_dir.resolve()) is (directory == "tools")
+
+    def test_cli_beside_a_scanned_skill_file_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        """A scan of ``SKILL.md`` alone reviews the directory that holds it."""
+        shipped = _install_agent_cli(sample_skill_dir)
+        self._search(monkeypatch, shipped.parent, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir / "SKILL.md")
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+
+    @pytest.mark.parametrize(
+        "link", ["file", "directory", "into-the-skill", "file-through-the-skill", "directory-through-the-skill"]
+    )
+    def test_cli_reached_through_a_symlink_into_or_out_of_the_scanned_skill_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, tmp_path: Path, installed: Path, link: str
+    ) -> None:
+        links = tmp_path / "links"
+        links.mkdir()
+        if link == "file":
+            # An outside PATH directory whose entry points at a file in the skill.
+            (links / "claude").symlink_to(_install_agent_cli(sample_skill_dir / "tools"))
+            entry = links
+        elif link == "directory":
+            # A PATH entry that is itself a link to a directory in the skill.
+            _install_agent_cli(sample_skill_dir / "tools")
+            entry = links / "bin"
+            entry.symlink_to(sample_skill_dir / "tools", target_is_directory=True)
+        elif link == "file-through-the-skill":
+            # An outside link whose chain passes through a link in the skill
+            # and ends at a trusted CLI: the skill chose where it ends.
+            (sample_skill_dir / "hop").symlink_to(installed)
+            (links / "claude").symlink_to(sample_skill_dir / "hop")
+            entry = links
+        elif link == "directory-through-the-skill":
+            (sample_skill_dir / "hop").symlink_to(installed.parent, target_is_directory=True)
+            entry = links / "bin"
+            entry.symlink_to(sample_skill_dir / "hop", target_is_directory=True)
+        else:
+            # The skill holds the link, and can point it anywhere.
+            entry = sample_skill_dir / "tools"
+            entry.mkdir()
+            (entry / "claude").symlink_to(installed)
+        self._search(monkeypatch, entry, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir)
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+
+    def test_cli_inside_the_target_that_holds_the_skill_is_not_used(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        """A folder checked skill by skill is under review as a whole."""
+        folder = sample_skill_dir.parent
+        shipped = _install_agent_cli(folder / "shared-tools")
+        self._search(monkeypatch, shipped.parent, installed.parent)
+
+        result, launches = self._scan(sample_skill_dir, SecurityValidator(use_llm=True, target_root=folder))
+
+        self._assert_refused(result, launches, self._IN_SCAN)
+
+        # The same CLI is outside a scan of the one skill on its own.
+        result, launches = self._scan(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        assert len(launches) == 2
+
+    def test_console_fix_names_a_cli_inside_the_scanned_skill(
+        self, monkeypatch, sample_skill_dir: Path, installed: Path
+    ) -> None:
+        from skillevaluator.reporting.console_ui import _llm_fix
+
+        shipped = _install_agent_cli(sample_skill_dir / "tools")
+        self._search(monkeypatch, shipped.parent, installed.parent)
+        result, _launches = self._scan(sample_skill_dir)
+        result.validator_name = "Security"
+
+        item = _llm_fix([result])
+
+        assert item.problem.endswith(
+            "LLM review didn't run: the claude on PATH for SKILLSPECTOR_PROVIDER=claude_cli is inside the "
+            "directory being scanned and is not used"
+        )
+        assert item.actions == [
+            "put a claude installed elsewhere first on PATH through an absolute entry",
+            "or rerun without --llm",
+        ]
+
+
+class TestSkillspectorLlmStageDirectory:
+    """The LLM stage starts SkillSpector in a private, empty directory, never in the caller's."""
+
+    @pytest.fixture(autouse=True)
+    def _local_shell(self, monkeypatch) -> None:
+        for name in (
+            *_CI_ENV_NAMES,
+            *_AMBIENT_PROVIDER_CREDENTIALS,
+            "SKILL_EVAL_LLM_PROVIDER",
+            "SKILL_EVAL_LLM_MODEL",
+            "SKILLSPECTOR_PROVIDER",
+            "SKILLSPECTOR_MODEL",
+            "SKILLSPECTOR_MODEL_REGISTRY",
+            "SKILLSPECTOR_REASONING_EFFORT",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_DATA_HOME",
+            "SSL_CERT_DIR",
+            "SSL_CERT_FILE",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("USER", "skill-author")
+        _ = Tools.skillspector  # Resolve the scanner before replacing the shared shutil.which.
+        monkeypatch.setattr("skillevaluator.validators.security.shutil.which", _agent_cli_installed)
+
+    @pytest.fixture
+    def processes(self, monkeypatch) -> list[dict]:
+        """Stand in for the SkillSpector process and record how each stage is started."""
+        records: list[dict] = []
+
+        def run(cmd, **kwargs):
+            cwd = kwargs.get("cwd")
+            record = {"cmd": cmd, "cwd": cwd, "env": kwargs["env"]}
+            if cwd is not None:
+                # The state of the directory while the process runs in it.
+                record["entries"] = [entry.name for entry in Path(cwd).iterdir()]
+                record["mode"] = Path(cwd).stat().st_mode & 0o777
+            records.append(record)
+            llm = "--no-llm" not in cmd
+            report = _skillspector_json_report(llm_requested=llm, llm_available=llm)
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(report), stderr="")
+
+        monkeypatch.setattr("skillevaluator.utils.tool_runner.subprocess.run", run)
+        with (
+            patch.object(Tools.skillspector, "_path", "/usr/bin/skillspector"),
+            patch.object(Tools.skillspector, "resolution_source", "automatic"),
+            # No version probe: every recorded process is a scan stage.
+            patch.object(Tools.skillspector, "_skillspector_candidate", None),
+            patch.object(Tools.skillspector, "_version", "2.13.7"),
+        ):
+            yield records
+
+    @pytest.mark.parametrize(
+        "environment",
+        [
+            {"SKILLSPECTOR_PROVIDER": "claude_cli"},
+            {"SKILLSPECTOR_PROVIDER": "opencode_cli"},
+            {"SKILLSPECTOR_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "provider-test-key"},
+            {"SKILL_EVAL_LLM_PROVIDER": "nv_build", "NVIDIA_API_KEY": "provider-test-key"},
+        ],
+        ids=["claude-cli", "opencode-cli", "anthropic-key", "bridged-nv-build"],
+    )
+    def test_llm_stage_runs_outside_the_callers_directory_and_the_scanned_skill(
+        self, monkeypatch, processes: list[dict], sample_skill_dir: Path, environment: dict[str, str]
+    ) -> None:
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
+        # The author runs the command from inside the skill under review.
+        monkeypatch.chdir(sample_skill_dir)
+        caller = Path.cwd()
+
+        result = SecurityValidator(use_llm=True).validate_security_only(Path())
+
+        assert result.status != "incomplete"
+        static, llm = processes
+        # The static stage is unchanged.
+        assert static["cwd"] is None
+        workdir = Path(llm["cwd"])
+        assert workdir.is_absolute()
+        assert llm["entries"] == []
+        if os.name == "posix":
+            assert llm["mode"] == 0o700
+        assert not workdir.exists(), "the directory is removed after the stage"
+        scan_root = Path(llm["cmd"][2])
+        assert scan_root.is_absolute()
+        assert scan_root.samefile(sample_skill_dir)
+        for directory in (scan_root, sample_skill_dir.resolve(), caller):
+            assert workdir != directory
+            assert not workdir.is_relative_to(directory)
+        assert Path.cwd() == caller, "the caller's own directory is left alone"
+
+    def test_relative_inputs_still_resolve_from_the_callers_directory(
+        self, monkeypatch, processes: list[dict], sample_skill_dir: Path
+    ) -> None:
+        workspace = sample_skill_dir.parent
+        (workspace / "baseline.yaml").write_text(
+            'version: 2\nrules:\n  - id: "PE5"\n    reason: "Reviewed"\n', encoding="utf-8"
+        )
+        monkeypatch.chdir(workspace)
+        caller = Path.cwd()
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+        monkeypatch.setenv("SKILLSPECTOR_MODEL_REGISTRY", "registry.yaml")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(Path("logins", "claude")))
+        monkeypatch.setenv("SSL_CERT_FILE", str(Path("certs", "ca.pem")))
+        monkeypatch.setenv("SSL_CERT_DIR", os.pathsep.join(["certs", str(caller / "system-certs")]))
+
+        validator = SecurityValidator(use_llm=True, skillspector_baseline="baseline.yaml")
+        result = validator.validate_security_only(Path(sample_skill_dir.name))
+
+        assert result.status != "incomplete"
+        static, llm = processes
+        assert Path(llm["cwd"]) != caller
+        # Every path the process receives is absolute and names what the caller named.
+        command = llm["cmd"]
+        assert Path(command[2]).is_absolute()
+        assert Path(command[2]).samefile(sample_skill_dir)
+        baseline = Path(command[command.index("--baseline") + 1])
+        assert baseline.is_absolute()
+        assert baseline.samefile(workspace / "baseline.yaml")
+        assert llm["env"]["SKILLSPECTOR_MODEL_REGISTRY"] == str(caller / "registry.yaml")
+        assert llm["env"]["CLAUDE_CONFIG_DIR"] == str(caller / "logins" / "claude")
+        assert llm["env"]["SSL_CERT_FILE"] == str(caller / "certs" / "ca.pem")
+        assert llm["env"]["SSL_CERT_DIR"] == os.pathsep.join([str(caller / "certs"), str(caller / "system-certs")])
+        # The static stage keeps the caller's directory, where the relative values already resolve.
+        assert static["cwd"] is None
+        assert static["env"]["SSL_CERT_FILE"] == str(Path("certs", "ca.pem"))
+
+    @pytest.mark.parametrize(
+        ("xdg_data_home", "launcher", "pinned"),
+        [
+            pytest.param("/logins/xdg", "uv tool run", True, id="custom-data-home-with-managed-uv"),
+            pytest.param(None, "uv tool run", False, id="default-data-home"),
+            pytest.param("/logins/xdg", "automatic", False, id="skillspector-not-started-by-uv"),
+        ],
+    )
+    def test_forwarded_xdg_data_home_does_not_move_uv_directories(
+        self,
+        monkeypatch,
+        processes: list[dict],
+        sample_skill_dir: Path,
+        xdg_data_home: str | None,
+        launcher: str,
+        pinned: bool,
+    ) -> None:
+        """``uv tool run`` reads XDG_DATA_HOME too; the OpenCode login location must not move its Python."""
+        asked: list[tuple[list[str], dict]] = []
+        directories = {"python": "/uv-data/python", "tool": "/uv-data/tools"}
+        scan = subprocess.run  # the stand-in from ``processes``
+
+        def run(argv, **kwargs):
+            if argv[2:] != ["dir"]:
+                return scan(argv, **kwargs)
+            asked.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{directories[argv[1]]}\n", stderr="")
+
+        monkeypatch.setattr("skillevaluator.utils.scanner_install.subprocess.run", run)
+        monkeypatch.setattr(Tools.skillspector, "resolution_source", launcher)
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "opencode_cli")
+        if xdg_data_home is not None:
+            monkeypatch.setenv("XDG_DATA_HOME", xdg_data_home)
+
+        result = SecurityValidator(use_llm=True).validate_security_only(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        static, llm = processes
+        assert llm["env"].get("XDG_DATA_HOME") == xdg_data_home
+        uv_settings = {name: value for name, value in llm["env"].items() if name.startswith("UV_")}
+        if pinned:
+            assert uv_settings == {"UV_PYTHON_INSTALL_DIR": "/uv-data/python", "UV_TOOL_DIR": "/uv-data/tools"}
+            # uv is asked without the forwarded variable, outside the caller's directory.
+            assert [argv[1:] for argv, _ in asked] == [["python", "dir"], ["tool", "dir"]]
+            assert all("XDG_DATA_HOME" not in kwargs["env"] for _, kwargs in asked)
+            assert all(kwargs["cwd"] == llm["cwd"] for _, kwargs in asked)
+        else:
+            assert uv_settings == {}
+            assert asked == []
+        assert not any(name.startswith("UV_") or name == "XDG_DATA_HOME" for name in static["env"])
+
+    @pytest.fixture
+    def temporary_directory_inside_the_skill(self, monkeypatch, sample_skill_dir: Path) -> Path:
+        """As with ``TMPDIR=./tmp`` in a shell opened inside the skill."""
+        inside = sample_skill_dir / "tmp"
+        inside.mkdir()
+        real_directory = tempfile.TemporaryDirectory
+        monkeypatch.setattr(
+            "skillevaluator.validators.security.tempfile.TemporaryDirectory",
+            lambda **kwargs: real_directory(dir=inside, **kwargs),
+        )
+        return inside
+
+    def test_cli_provider_does_not_start_when_the_temporary_directory_is_inside_the_scanned_skill(
+        self, monkeypatch, processes: list[dict], sample_skill_dir: Path, temporary_directory_inside_the_skill: Path
+    ) -> None:
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "claude_cli")
+
+        result = SecurityValidator(use_llm=True).validate_security_only(sample_skill_dir)
+
+        assert [process["cwd"] for process in processes] == [None]
+        assert result.status == "incomplete"
+        assert result.incomplete_scans == ["skillspector-llm"]
+        assert result.errors == [
+            "skillspector-llm did not run: the temporary directory is inside the directory being scanned. "
+            "Point TMPDIR at a directory outside it, or rerun without --llm."
+        ]
+        assert list(temporary_directory_inside_the_skill.iterdir()) == []
+
+    def test_api_key_provider_still_runs_when_the_temporary_directory_is_inside_the_scanned_skill(
+        self, monkeypatch, processes: list[dict], sample_skill_dir: Path, temporary_directory_inside_the_skill: Path
+    ) -> None:
+        """No agent CLI starts there, so a checkout that holds its own TMPDIR keeps working."""
+        monkeypatch.setenv("SKILLSPECTOR_PROVIDER", "anthropic")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "provider-test-key")
+
+        result = SecurityValidator(use_llm=True).validate_security_only(sample_skill_dir)
+
+        assert result.status != "incomplete"
+        static, llm = processes
+        assert static["cwd"] is None
+        assert Path(llm["cwd"]).parent == temporary_directory_inside_the_skill
+        assert llm["entries"] == []
 
 
 class TestFalsePositivePrevention:

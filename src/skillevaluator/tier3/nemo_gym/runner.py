@@ -1059,6 +1059,9 @@ def run_nemo_gym_eval(
         if url_error := model_url_credential_error(endpoints[agent][1]):
             return _config_failure(url_error)
 
+    if task_source == "evals_json" and reward_key:
+        execution_backend["reward_key"] = reward_key
+
     # Judge credentials reach only the verifier: tasks carry ${NAME} templates that the
     # Gym environment server resolves from its own process environment. Resolved before the
     # run folder is reserved, so a bad harbor.runtime_env leaves nothing behind, as on Harbor.

@@ -36,7 +36,8 @@ def test_reward_key_in_both_staged_arms(tmp_path: Path, monkeypatch, key, native
         staged[arm_dir.name] = tomllib.loads(manifest.read_text()) if manifest.exists() else {}
 
     monkeypatch.setattr(runner, "stage_for_gym", record)
-    _run_fake_gym(skill, tmp_path, max_cases=1)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1)
+    assert result["run_config"]["execution_backend"].get("reward_key") == expected
     assert set(staged) == {"with", "without"}
     for dataset in staged.values():
         if not native:

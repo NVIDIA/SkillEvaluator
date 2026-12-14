@@ -244,7 +244,8 @@ set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` to use the verifier's `overall` as
 Gym's rollout reward. Otherwise Gym can sum the individual metrics and the overall
 score together. This setting applies to both arms of generated `evals.json` tasks.
 Native Harbor tasks keep their own scoring contract. SkillEvaluator still reads
-the verifier files for its reports and lift calculation.
+the verifier files for its reports and lift calculation. The run configuration
+records the selected reward key for generated tasks.
 
 Leave the variable unset on the pinned worker. Unset or blank preserves the
 existing dataset format. Any value other than `overall` or blank fails validation.

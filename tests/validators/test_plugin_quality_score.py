@@ -217,14 +217,25 @@ MODULES = {"modules": ["./register.js"]}
         ({**MODULES, **hooks(command="scripts/fmt.sh")}, {"hook_without_plugin_root"}),
         # The module list is not an event: nothing in it is scored as a hook handler.
         ({"modules": [{"hooks": [{"type": "command", "command": "scripts/fmt.sh"}]}]}, set()),
-        # Event names at the top level are still not loaded, with or without a module list.
+        # Event lists at the top level are still not loaded, with or without a module list.
         ({**MODULES, **hooks()["hooks"]}, {"hooks_file_unwrapped"}),
         ({**MODULES, **hooks(command="scripts/fmt.sh")["hooks"]}, {"hooks_file_unwrapped"}),
+        # Only the key "modules" is exempt: any other top-level list still counts.
+        ({**MODULES, "other": []}, {"hooks_file_unwrapped"}),
+        ({"Modules": ["./register.js"]}, {"hooks_file_unwrapped"}),
     ],
 )
 def test_mod_hooks_file_with_a_module_list_needs_no_hooks_key(tmp_path, hooks_file, expected):
     root = plugin(tmp_path, **{"hooks/hooks.json": hooks_file, "hooks/register.js": "export default () => {};\n"})
     assert set(fired(score(root))) == expected
+
+
+def test_module_list_beside_a_bare_event_map_is_left_out_of_the_context_estimate(tmp_path):
+    guidance = hooks(event="SessionStart", matcher="startup", command="echo " + "plugin guidance " * 20)["hooks"]
+    root = plugin(tmp_path / "plugin", **{"hooks/hooks.json": {**MODULES, **guidance}})
+    config = tmp_path / "plugin-quality.yaml"
+    config.write_text("efficiency:\n  context_cost_high:\n    max_tokens: 20\n", encoding="utf-8")
+    assert set(fired(score(root, config))) == {"hooks_file_unwrapped"}
 
 
 @pytest.mark.parametrize(("points", "expected"), [(28.6, (90.0, "A", True)), (28.8, (89.9, "B", False))])

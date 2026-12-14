@@ -2373,9 +2373,11 @@ def _pre_agent_setup_command(pre_agent_setup: list[str] | None) -> str:
     check = (TEMPLATES_DIR / "setup_venv_pip.sh").read_text(encoding="utf-8")
     script = "\n".join(commands)
     # Keep setup failures intact, including a final failed conditional or exit.
+    # The no-op keeps a setup of comments only valid inside the subshell.
     wrapped = f"""set -euo pipefail
 before=$(type -P python || :)
 (
+:
 {script}
 )
 if [[ -f /.dockerenv ]]; then

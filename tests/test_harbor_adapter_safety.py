@@ -698,3 +698,74 @@ def test_pre_agent_setup_preserves_healthcheck_failure() -> None:
     assert "ensurepip" in script
     if shutil.which("bash"):
         assert subprocess.run(["bash", "--noprofile", "-c", script], env={"PATH": os.defpath}).returncode == 23
+
+
+def _external_pip(directory: Path) -> Path:
+    directory.mkdir()
+    (directory / "pip").write_text("#!/bin/sh\nexit 1\n")
+    (directory / "pip").chmod(0o755)
+    return directory
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash")
+@pytest.mark.parametrize(
+    ("selected_before_setup", "in_docker", "repaired"),
+    [(False, True, True), (True, True, False), (False, False, False)],
+)
+def test_setup_command_repairs_only_a_venv_that_setup_selected_in_docker(
+    tmp_path: Path, selected_before_setup: bool, in_docker: bool, repaired: bool
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    venv = home / "venv"
+    external = _external_pip(tmp_path / "system")
+    create = f"{shlex.quote(sys.executable)} -m venv --without-pip {shlex.quote(str(venv))}"
+    # A login shell reads this file, so the venv is selected in every shell started after it is written.
+    select = f"echo 'export PATH={venv}/bin:$PATH' >> ~/.bash_profile"
+    env = {"PATH": os.pathsep.join([str(external), os.defpath]), "HOME": str(home)}
+    if selected_before_setup:
+        subprocess.run(["bash", "-c", f"{create}\n{select}"], env=env, check=True)
+        setup = ["# nothing left to do"]
+    else:
+        # The repair still runs after a setup that ends early.
+        setup = [create, select, "exit 0"]
+    shell, flag, script = shlex.split(_pre_agent_setup_command(setup))
+    assert (shell, flag) == ("bash", "-lc")
+    marker = tmp_path / "dockerenv"
+    if in_docker:
+        marker.touch()
+    assert script.count("/.dockerenv") == 1
+    subprocess.run(["bash", "-lc", script.replace("/.dockerenv", str(marker))], env=env, check=True)
+    assert (venv / "bin" / "pip").exists() is repaired
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash")
+def test_setup_adds_both_bare_launchers_for_an_installed_pip_module(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    bin_dir = venv / "bin"
+    subprocess.run([bin_dir / "python", "-m", "ensurepip"], check=True)
+    for launcher in bin_dir.glob("pip*"):
+        launcher.unlink()
+    external = _external_pip(tmp_path / "system")
+    env = {"PATH": os.pathsep.join([str(bin_dir), str(external), os.defpath]), "HOME": str(tmp_path)}
+    subprocess.run(["bash", TEMPLATES_DIR / "setup_venv_pip.sh", external / "python"], check=True, env=env)
+    for name in ("pip", "pip3"):
+        assert str(venv) in subprocess.check_output([name, "--version"], env=env, text=True)
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash")
+def test_setup_that_cannot_be_repaired_still_passes_with_a_warning(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    bin_dir = venv / "bin"
+    subprocess.run([bin_dir / "python", "-m", "ensurepip"], check=True)
+    # A name that is taken but leads nowhere cannot be replaced by the launcher.
+    (bin_dir / "pip").symlink_to(tmp_path / "missing")
+    external = _external_pip(tmp_path / "system")
+    env = {"PATH": os.pathsep.join([str(bin_dir), str(external), os.defpath]), "HOME": str(tmp_path)}
+    done = subprocess.run(
+        ["bash", TEMPLATES_DIR / "setup_venv_pip.sh", external / "python"], env=env, capture_output=True, text=True
+    )
+    assert done.returncode == 0
+    assert f"Warning: could not give the virtual environment {venv} its own pip" in done.stderr

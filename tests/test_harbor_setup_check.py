@@ -167,3 +167,41 @@ def test_fails_closed_and_redacts_failed_setup(skill, failure, monkeypatch):
     assert "private-shell-command" not in row[2]
     if failure == "exception":
         assert "HealthcheckError" in row[2]
+
+
+@pytest.mark.parametrize(
+    ("location", "command", "has_setup"),
+    [
+        ("environment", "true", True),
+        ("steps", "true", True),
+        ("environment", " ", False),
+        ("steps", " ", False),
+    ],
+)
+def test_stage_native_healthcheck(skill, tmp_path, location, command, has_setup):
+    native = skill / "evals" / "harbor" / "native-case"
+    (native / "environment").mkdir(parents=True)
+    (native / "environment" / "Dockerfile").write_text("FROM python:3.13-slim\n")
+    (native / "instruction.md").write_text("Read the fixture.\n")
+    tests = native / "tests"
+    tests.mkdir()
+    (tests / "test.sh").write_text("#!/bin/sh\nexit 0\n")
+    toml = 'schema_version = "1.3"\n[task]\nname = "fixture/example"\n[environment]\n'
+    if location == "steps":
+        toml += '[[steps]]\nname = "first-step"\n'
+        step = native / "steps" / "first-step"
+        step.mkdir(parents=True)
+        (step / "instruction.md").write_text("Read the fixture.\n")
+    (native / "task.toml").write_text(toml + f"[{location}.healthcheck]\ncommand = {json.dumps(command)}\n")
+    (skill / "evals" / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  task_source: native_harbor\n"
+        "  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n"
+    )
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        if has_setup:
+            task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "native-staged", config, {})
+            assert task.name == native.name
+        else:
+            with pytest.raises(ValueError, match="No setup to verify"):
+                setup_check._stage_setup_task(skill, snapshot, tmp_path / "native-staged", config, {})

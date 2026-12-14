@@ -60,8 +60,12 @@ def _stage_setup_task(
     selected = match_case_ids(harbor["cases"], ids) if harbor.get("cases") else ids
     task = tasks[ids.index(selected[0])]
     with (task / "task.toml").open("rb") as stream:
-        healthcheck = tomllib.load(stream).get("environment", {}).get("healthcheck")
-    if not isinstance(healthcheck, dict) or not healthcheck.get("command"):
+        task_config = tomllib.load(stream)
+    healthchecks = [
+        task_config.get("environment", {}).get("healthcheck"),
+        *(step.get("healthcheck") for step in task_config.get("steps", [])),
+    ]
+    if not any(check and check.get("command", "").strip() for check in healthchecks):
         raise ValueError("No setup to verify. Define harbor.pre_agent_setup or a native task health check.")
     return task
 

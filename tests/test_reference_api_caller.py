@@ -287,7 +287,9 @@ def test_inline_boolean_schemas_preserve_operations(schema: bool) -> None:
     ],
     ids=["null-description", "null-schema"],
 )
-def test_inline_parameters_with_null_optional_fields_preserve_operations(parameter: dict, expected: dict) -> None:
+def test_inline_parameters_with_null_optional_fields_preserve_operations(
+    parameter: dict, expected: dict
+) -> None:
     parser = _load_script("parse_openapi")
     spec = {
         "openapi": "3.1.0",
@@ -493,14 +495,7 @@ def test_request_bodies_with_boolean_schemas_or_null_descriptions_preserve_opera
         ([], [{"name": "limit", "in": "query"}]),
         ([], []),
     ],
-    ids=[
-        "operation-references",
-        "path-reference",
-        "missing-identity",
-        "non-list-path-container",
-        "operation-only",
-        "empty",
-    ],
+    ids=["operation-references", "path-reference", "missing-identity", "non-list-path-container", "operation-only", "empty"],
 )
 def test_non_inline_parameter_lists_keep_operation_output(
     path_parameters: list[dict] | bool, operation_parameters: list[dict]

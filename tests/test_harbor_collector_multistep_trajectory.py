@@ -1592,6 +1592,34 @@ def test_merge_reads_a_left_out_cache_count_as_zero_only_beside_a_counted_step(
     assert merged["final_metrics"].get("total_cached_tokens") == expected
 
 
+@pytest.mark.parametrize("second_extra", ["500", None])
+def test_merge_never_reads_a_left_out_extra_cache_count_as_zero(tmp_path: Path, second_extra: str | None) -> None:
+    steps = []
+    for index, extra_count in enumerate((700, second_extra)):
+        trajectory = _trajectory(
+            f"session-{index}",
+            (f"step-{index}",),
+            prompt_tokens=4000,
+            completion_tokens=2,
+            reasoning_tokens=1,
+            cost_usd=0.1,
+        )
+        trajectory["agent"]["name"] = "opencode"
+        metrics = trajectory["final_metrics"]
+        metrics["total_cached_tokens"] = 3000
+        metrics["extra"]["total_prompt_tokens"] = 9
+        if extra_count is not None:
+            metrics["extra"]["total_cached_tokens"] = extra_count
+        steps.append((f"step-{index}", trajectory))
+    _write_multistep_trial(tmp_path, tuple(steps), resume_trajectory=False)
+
+    merged = _merged_step_trajectory(tmp_path)
+
+    assert merged is not None
+    assert merged["final_metrics"]["total_cached_tokens"] == 6000
+    assert "total_cached_tokens" not in merged["final_metrics"]["extra"]
+
+
 def test_merge_omits_metric_when_terminal_cumulative_fragment_is_unknown(tmp_path: Path) -> None:
     first = _trajectory(
         "session-1",

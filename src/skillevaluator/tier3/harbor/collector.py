@@ -3462,7 +3462,8 @@ def _sum_trajectory_metric_segments(
     # Harbor's OpenCode leaves out a cumulative cache count of zero. One agent runs every step, so once an
     # OpenCode step counts cached tokens, a step with a prompt count but no cache count read nothing from cache.
     cache_counted = (
-        key == "total_cached_tokens"
+        not from_extra
+        and key == "total_cached_tokens"
         and all(isinstance(agent := t.get("agent"), dict) and agent.get("name") == "opencode" for t in trajectories)
         and any(
             isinstance(metrics := t.get("final_metrics"), dict) and metrics.get(key) is not None for t in trajectories

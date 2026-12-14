@@ -663,21 +663,33 @@ def test_write_task_toml_writes_mcp_servers_json_and_headers(
 
 @pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash")
 @pytest.mark.parametrize("changed", [True, False])
-def test_setup_repairs_only_new_venv_with_external_pip(tmp_path: Path, changed: bool) -> None:
+@pytest.mark.parametrize("pip_module_installed", [True, False])
+def test_setup_repairs_only_new_venv_with_external_pip(
+    tmp_path: Path, changed: bool, pip_module_installed: bool
+) -> None:
     venv = tmp_path / "new env"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
     bin_dir = venv / "bin"
+    if pip_module_installed:
+        subprocess.run([bin_dir / "python", "-m", "ensurepip"], check=True)
+    assert not (bin_dir / "pip").exists()
     external = tmp_path / "system"
     external.mkdir()
     (external / "pip").write_text("#!/bin/sh\nexit 1\n")
     (external / "pip").chmod(0o755)
     env = {"PATH": os.pathsep.join([str(bin_dir), str(external), os.defpath]), "HOME": str(tmp_path)}
+    module_command = ["python", "-m", "pip", "--version"]
+    if pip_module_installed:
+        installed_version = subprocess.check_output(module_command, env=env, text=True)
     initial = external if changed else bin_dir
     subprocess.run(["bash", TEMPLATES_DIR / "setup_venv_pip.sh", initial / "python"], check=True, env=env)
     assert (bin_dir / "pip").exists() is changed
     if changed:
-        for command in (["python", "-m", "pip"], ["pip"]):
-            assert str(venv) in subprocess.check_output([*command, "--version"], env=env, text=True)
+        module_version = subprocess.check_output(module_command, env=env, text=True)
+        assert str(venv) in module_version
+        assert subprocess.check_output(["pip", "--version"], env=env, text=True) == module_version
+        if pip_module_installed:
+            assert module_version == installed_version
 
 
 def test_pre_agent_setup_preserves_healthcheck_failure() -> None:

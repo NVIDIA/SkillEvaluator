@@ -90,7 +90,8 @@ def main():
         # The read decides: Path.exists() and is_dir() report False for a
         # path they cannot stat on Python 3.14, which hid permission errors.
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            # utf-8-sig drops the byte order mark that Windows editors write first.
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
         except (FileNotFoundError, NotADirectoryError):
             print(f"Error: file not found: {args.file}", file=sys.stderr)
             sys.exit(1)

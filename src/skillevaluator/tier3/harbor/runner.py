@@ -2965,6 +2965,18 @@ def _is_operator_owned_runtime_name(name: str, *, env_mode: str = DEFAULT_ENV_MO
     return name.strip() not in McpSecurityPolicy.from_environ().allowed_secrets
 
 
+# Inspect and substitute the same tokens. A literal fallback may be empty.
+_RUNTIME_REFERENCE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^${}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b|%([A-Za-z_][A-Za-z0-9_]*)%"
+)
+
+
+def _runtime_replacement(match: re.Match[str]) -> str:
+    if match[2] is not None:
+        return os.environ.get(match[1]) or match[2]
+    return os.path.expandvars(match[0])
+
+
 def _resolve_runtime_env(
     templates: dict[str, str] | None,
     *,
@@ -2972,34 +2984,25 @@ def _resolve_runtime_env(
 ) -> tuple[dict[str, str], list[str]]:
     resolved: dict[str, str] = {}
     errors: list[str] = []
-    for name, template in (templates or {}).items():
+    for name, raw in (templates or {}).items():
+        template = str(raw)
         if _is_operator_owned_runtime_name(name, env_mode=env_mode):
             errors.append(f"harbor.runtime_env.{name} controls the host process and is not allowed")
             continue
-        template_value = str(template)
-        dollar_references = {
-            braced or plain
-            for braced, plain in re.findall(
-                r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)\b",
-                template_value,
-            )
-        }
-        percent_references = set(re.findall(r"%([A-Za-z_][A-Za-z0-9_]*)%", template_value))
-        references = dollar_references | percent_references
-        if is_sensitive_key(name) and not references:
-            errors.append(
-                f"harbor.runtime_env.{name} must reference an environment variable rather than a literal secret"
-            )
+        tokens = list(_RUNTIME_REFERENCE.finditer(template))
+        references = {m[1] or m[3] or m[4] for m in tokens}
+        references.update(re.findall(r"%([A-Za-z_][A-Za-z0-9_]*)%", template))
+        if is_sensitive_key(name) and (not references or any(m[2] for m in tokens)):
+            reason = "must reference an environment variable rather than a literal secret"
+            errors.append(f"harbor.runtime_env.{name} {reason}")
             continue
-        owned_references = sorted(
-            reference for reference in references if _is_operator_owned_runtime_name(reference, env_mode=env_mode)
-        )
+        owned_references = sorted(ref for ref in references if _is_operator_owned_runtime_name(ref, env_mode=env_mode))
         if owned_references:
             errors.append(
                 f"harbor.runtime_env.{name} references operator-owned credential(s): " + ", ".join(owned_references)
             )
             continue
-        value = os.path.expandvars(template_value)
+        value = _RUNTIME_REFERENCE.sub(_runtime_replacement, template)
         if "$" in value:
             errors.append(f"harbor.runtime_env.{name} references an unset environment variable")
         else:

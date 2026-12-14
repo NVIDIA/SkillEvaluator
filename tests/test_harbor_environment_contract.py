@@ -593,3 +593,42 @@ def test_pinned_harbor_loads_env_local_from_its_working_directory() -> None:
     assert ".env.local" in inspect.getsource(jobs)
     major, minor = (int(part) for part in version("python-dotenv").split(".")[:2])
     assert (major, minor) >= (1, 2)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, "public"), ("", "public"), ("local", "local")])
+def test_runtime_env_literal_defaults(monkeypatch: pytest.MonkeyPatch, value: str | None, expected: str) -> None:
+    monkeypatch.delenv("DATA_SOURCE", raising=False)
+    monkeypatch.delenv("DATA_MIRROR", raising=False)
+    if value is not None:
+        monkeypatch.setenv("DATA_SOURCE", value)
+    monkeypatch.setenv("DATA_PATH", "wheels")
+    resolved, errors = runner._resolve_runtime_env(
+        {
+            "SOURCE": "${DATA_SOURCE:-public}",
+            "MIRROR": "${DATA_MIRROR:-}",
+            "URL": "${DATA_MIRROR:-https://example.org}/$DATA_PATH/${DATA_SOURCE:-public}",
+        },
+        env_mode="docker",
+    )
+    assert not errors
+    assert resolved == {"SOURCE": expected, "MIRROR": "", "URL": f"https://example.org/wheels/{expected}"}
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "${OPENAI_API_KEY:-x}",
+        "${MISSING:-%OPENAI_API_KEY%}",
+        "${MISSING:-$OPENAI_API_KEY}",
+        "${MISSING:-${DATA_PATH}}",
+        "${DATA_PATH}",
+        "$MISSING",
+    ],
+)
+def test_runtime_env_defaults_do_not_expand_indirect_references(monkeypatch: pytest.MonkeyPatch, template: str) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "private-value")
+    monkeypatch.setenv("DATA_PATH", "$OPENAI_API_KEY")
+    monkeypatch.delenv("MISSING", raising=False)
+    resolved, errors = runner._resolve_runtime_env({"SOURCE": template}, env_mode="docker")
+    assert not resolved and errors
+    assert "private-value" not in str(errors)

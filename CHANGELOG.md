@@ -6,6 +6,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Harbor runtime environment mappings accept `${NAME:-default}` for missing
+  or empty values, including an empty default. [Run policy](docs/eval-datasets.mdx)
 - Record each agent's reasoning effort in `run_config.json`. An `agents` entry
   now holds `reasoning_effort` next to the model: the effort SkillEvaluator
   pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5

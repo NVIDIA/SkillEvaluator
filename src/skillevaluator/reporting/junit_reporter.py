@@ -274,15 +274,19 @@ def _incomplete_reason(result: ValidationResult, tool: str) -> str:
     return _xml_text(f"{tool} scan did not complete")
 
 
-def _tier3_run_unfinished(result: ValidationResult) -> bool:
-    """Whether the Tier 3 run itself did not complete: its verdict is incomplete or inconclusive."""
+def _tier3_verdicts(result: ValidationResult) -> set[str]:
+    """Return the Tier 3 verdicts *result* records on its payload and its summary, lowercased."""
     metadata = result.metadata if isinstance(result.metadata, dict) else {}
     payload = metadata.get("agent_eval")
     payload = payload if isinstance(payload, dict) else {}
     summary = payload.get("summary")
     summary = summary if isinstance(summary, dict) else {}
-    verdicts = {str(payload.get("verdict") or "").lower(), str(summary.get("verdict") or "").lower()}
-    return bool(verdicts & {"incomplete", "inconclusive"})
+    return {str(payload.get("verdict") or "").lower(), str(summary.get("verdict") or "").lower()}
+
+
+def _tier3_run_unfinished(result: ValidationResult) -> bool:
+    """Whether the Tier 3 run itself did not complete: its verdict is incomplete or inconclusive."""
+    return bool(_tier3_verdicts(result) & {"incomplete", "inconclusive"})
 
 
 def _tier3_incomplete_reason(result: ValidationResult) -> str:
@@ -358,6 +362,11 @@ def _cases_for_result(
         and (not result.incomplete_scans or _tier3_run_unfinished(result))
     )
     unfinished_reason = _tier3_incomplete_reason(result) if unfinished else ""
+    # An advisory Tier 3 verdict of FAIL has no failing case of its own, so its summary
+    # notes it the way the other advisory failures are kept.
+    advisory_verdict = (
+        "Advisory, does not gate: Tier 3 verdict FAIL" if advisory and "fail" in _tier3_verdicts(result) else ""
+    )
     for success in result.success_details:
         cases.append(
             _Case(
@@ -366,7 +375,7 @@ def _cases_for_result(
                 skipped=unfinished,
                 message=unfinished_reason,
                 body=unfinished_reason,
-                system_out=_xml_text(success.message),
+                system_out="\n".join(text for text in (advisory_verdict, _xml_text(success.message)) if text),
             )
         )
     gate_failures = set(result.gate_failures)
@@ -438,7 +447,7 @@ def _cases_for_result(
             _Case(name=validator, classname=classname, skipped=True, message=unfinished_reason, body=unfinished_reason)
         )
     elif not cases:
-        note = _failure_reason(result) if not result.passed else "passed"
+        note = advisory_verdict or (_failure_reason(result) if not result.passed else "passed")
         cases.append(_Case(name=validator, classname=classname, system_out=note))
     return cases
 

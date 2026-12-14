@@ -38,6 +38,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
   `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
   as before. Exit codes do not change.
+- The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does
+  the other advisory failures: the summary case's `system-out` starts with
+  `Advisory, does not gate: Tier 3 verdict FAIL`. It read only
+  `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
+  gets apart from the verdict. The case still passes, and the counts, blocking
+  runs and exit codes do not change.
 - A multi-step OpenCode trial keeps its cached tokens when one step read
   nothing from cache. Harbor's OpenCode leaves the cache count out for such a
   step, and the merged trial lost its cached total, so token usage counted

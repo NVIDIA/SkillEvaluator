@@ -962,8 +962,6 @@ def test_a_profile_the_code_cannot_read_is_a_usage_error_before_anything_runs(
         ("when: description_missing", 'when: "len(skill_name) > 3"', "rule FX-DESC has a when expression"),
         ("when: description_missing", "when: \"skill_name == 'a' or no_such_fact\"", "reads the fact 'no_such_fact'"),
         ("when: description_missing", 'when: "skill_md_bytes > None > no_such_fact"', "reads the fact 'no_such_fact'"),
-        # Given to a loose skill only, so a rule may not read it: a skill bundled in a plugin has no such fact.
-        ("when: description_missing", "when: user_copies", "reads the fact 'user_copies'"),
         # A rule that would fail only on some targets is found without one: every operand is evaluated.
         ("when: description_missing", 'when: "description_missing or skill_name > 3"', "cannot evaluate rule FX-DESC"),
         ("when: description_missing", 'when: "description_text.first"', "a str value has no attribute 'first'"),
@@ -1047,6 +1045,7 @@ def test_load_profiles_refuses_a_profile_the_code_cannot_read(tmp_path: Path, ol
         ("when: description_missing", "when: \"harness_version != ''\""),
         ("when: description_missing", 'when: "catalog_desc_chars > list_budget_chars"'),
         ("when: description_missing", "when: \"user_copy and user_copy_paths != ''\""),
+        ("when: description_missing", 'when: "not plugin_skill and user_copies"'),
         ("when: not fmt_claude", "when: \"always and components.skills > 0 and plugin_name != ''\""),
         ("when: not fmt_claude", "when: \"manifest_format in ['claude', 'codex'] and skill_namespace != 'p'\""),
         ("project: [.agents/skills], user: [~/.agents/skills]", "user: [], project_requires_trust: true"),
@@ -1055,6 +1054,7 @@ def test_load_profiles_refuses_a_profile_the_code_cannot_read(tmp_path: Path, ol
             "listing: {cut: 1024}",
             "listing: {dropped_when: pi_not_loaded, size_fact: census_size, chars_fact: census_desc_chars}",
         ),
+        ("listing: {cut: 1024}", "listing: {size_fact: trigger_end, chars_fact: trigger_end}"),
         (
             "listing: {cut: 1024}",
             "listing: {text_fact: claude_listing_text, name_only_over: 900, drop_over_utf16: 2048}",

@@ -1444,7 +1444,7 @@ def _utf16_units(value: Any) -> int:
 def listing_fact(profile: dict[str, Any], facts: dict[str, Any], key: str, default: str) -> str:
     """Fact name for this profile's catalog row counts (e.g. pi counts its own census)."""
     name = (profile.get("listing") or {}).get(key, default)
-    return name if name in facts else default
+    return name if facts.get(name) is not None else default
 
 
 def listed_description(profile: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
@@ -1656,6 +1656,7 @@ def _rule_context(
     roots = profile.get("roots", {})
     setup = model_config(profile, config)
     facts = {
+        "user_copies": [],
         **facts,
         "list_budget_chars": listing_budget_chars(profile, setup["context_tokens"]),
         "user_copy": False,

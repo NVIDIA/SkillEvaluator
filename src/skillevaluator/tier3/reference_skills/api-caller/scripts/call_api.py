@@ -17,9 +17,9 @@ _UNSET = object()
 
 
 def _decode_body(raw: bytes, headers) -> str:
-    """Decode a response body as UTF-8, or with its declared charset when it is not valid UTF-8."""
+    """Decode a response body as UTF-8 (dropping a leading BOM), or with its declared charset if it is not UTF-8."""
     try:
-        return raw.decode("utf-8")
+        return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         charset = headers.get_content_charset() if headers is not None else None
         if charset:

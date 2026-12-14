@@ -1484,6 +1484,32 @@ def test_reported_incomplete_scans_may_accompany_an_advisory_downgrade():
         publisher.validate_summary(payload)
 
 
+@pytest.mark.parametrize("receipt_on_validator", [False, True], ids=["aggregate", "validator"])
+def test_failed_rubric_execution_cannot_be_published_as_an_advisory_success(receipt_on_validator):
+    payload = failed_report()
+    payload["incomplete_scans"] = ["skillspector"]
+    payload["results"][0].update(
+        incomplete_scans=["skillspector"],
+        reported_incomplete_scans=["skillspector"],
+        scanners={"skillspector": "2.13.7"},
+    )
+    receipt = payload["results"][0] if receipt_on_validator else payload
+    receipt["rubric_eval"] = {"execution_status": "failed"}
+    run_summary = failed_summary(advisory_downgraded=True)
+    run_summary["skills"][0]["incomplete_scans"] = ["skillspector"]
+    run_summary["enforcement"].update(incomplete="report", incomplete_reported=True)
+
+    def evidence():
+        return archive([("summary.json", run_summary), ("skill-001/skillevaluator-tier1.json", payload)])
+
+    with pytest.raises(publisher.PublicationError, match="failed rubric execution"):
+        publisher.read_artifact(evidence())
+
+    run_summary["enforcement"].update(downgraded=False, incomplete_reported=False)
+    retained_summary, _ = publisher.read_artifact(evidence())
+    assert retained_summary["overall_status"] == "failed"
+
+
 @pytest.mark.parametrize(
     "change",
     [

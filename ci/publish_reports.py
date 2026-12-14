@@ -156,6 +156,19 @@ def scanners_reported(report: dict) -> bool:
     return covered
 
 
+def rubric_execution_failed(report: dict) -> bool:
+    """Whether the rubric judge failed to run rather than returning a score."""
+
+    def failed(rubric: object) -> bool:
+        return isinstance(rubric, dict) and rubric.get("execution_status") == "failed"
+
+    results = report.get("results")
+    return failed(report.get("rubric_eval")) or (
+        isinstance(results, list)
+        and any(isinstance(result, dict) and failed(result.get("rubric_eval")) for result in results)
+    )
+
+
 def advisory_downgraded(summary: dict) -> bool:
     enforcement = summary.get("enforcement")
     return (
@@ -513,6 +526,10 @@ def read_artifact(payload: bytes) -> tuple[dict, dict[str, dict]]:
         # The scan reports an incomplete scan as non-blocking only when the
         # scanner ran. Check the same evidence before publishing a green run.
         raise PublicationError("A reported incomplete scan lacks its scanner's report.")
+    if (advisory_downgraded(summary) or incomplete_reported(summary)) and any(
+        rubric_execution_failed(report) for report in reports.values()
+    ):
+        raise PublicationError("An advisory result includes a failed rubric execution.")
     return summary, reports
 
 

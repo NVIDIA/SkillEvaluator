@@ -45,9 +45,9 @@ except ModuleNotFoundError:
     from ci.native_reports import render_native_reports
 
 try:
-    from publish_reports import PublicationError, scanners_reported, validate_report
+    from publish_reports import PublicationError, rubric_execution_failed, scanners_reported, validate_report
 except ModuleNotFoundError:
-    from ci.publish_reports import PublicationError, scanners_reported, validate_report
+    from ci.publish_reports import PublicationError, rubric_execution_failed, scanners_reported, validate_report
 
 try:
     from report_views import finding_repository_path, render_reports
@@ -772,6 +772,7 @@ def run(
     started: set[int] = set()
     # Skills with an incomplete scan that its scanner's own report accounts for.
     scanner_reported: set[int] = set()
+    failed_rubric_execution = False
     announced: set[int] = set()
     results: dict[int, dict | None] = {}
     logged = 0
@@ -836,8 +837,10 @@ def run(
                         else:
                             rows[index][key] = value
                     results[index] = data
-                    if data is not None and scanners_reported(data):
-                        scanner_reported.add(index)
+                    if data is not None:
+                        if scanners_reported(data):
+                            scanner_reported.add(index)
+                        failed_rubric_execution = failed_rubric_execution or rubric_execution_failed(data)
                     unsaved.append(saved)
             flush_logs()
             if unsaved:
@@ -878,7 +881,7 @@ def run(
     summary["execution"] = context
     # Every skill ran to a validated report: no runtime error and no missing
     # or contradictory evidence. Only then can advisory mode relax anything.
-    evaluated = all(
+    evaluated = not failed_rubric_execution and all(
         row["overall_status"] in {"passed", "failed", "incomplete"}
         and row["exit_code"] in {0, 1}
         and not row.get("error")

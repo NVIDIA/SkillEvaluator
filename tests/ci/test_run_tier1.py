@@ -282,6 +282,20 @@ INCOMPLETE_REPORT_CASES = {
         True,
     ),
     "failed-with-incomplete-scan": ([(1, payload(False, "incomplete", ["semgrep"]))], 0, "failed", True, True),
+    "completed-rubric-with-incomplete-scan": (
+        [(1, {**payload(False, "incomplete", ["skillspector"]), "rubric_eval": {"execution_status": "succeeded"}})],
+        0,
+        "failed",
+        True,
+        True,
+    ),
+    "failed-rubric-with-incomplete-scan": (
+        [(1, {**payload(False, "incomplete", ["skillspector"]), "rubric_eval": {"execution_status": "failed"}})],
+        1,
+        "failed",
+        False,
+        False,
+    ),
     # Nothing below is an incomplete scan alone, so the job still fails.
     "missing-report": ([(1, None)], 1, "incomplete", False, False),
     "incomplete-and-missing-report": (
@@ -366,6 +380,7 @@ INCOMPLETE_REPORT_ERRORS = {
     "malformed-report",
     "crash",
     "contradictory-report",
+    "failed-rubric-with-incomplete-scan",
 }
 
 

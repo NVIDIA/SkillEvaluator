@@ -97,7 +97,10 @@ def _paths(skill, mtime=True):
 
 
 def _llm(monkeypatch, *replies):
-    """Fake the provider: each LLM call takes the next reply and raises it if it is an exception."""
+    """Fake the provider: each LLM call takes the next reply and raises it if it is an exception.
+
+    A reply that is a function is called with the prompt and returns the reply text.
+    """
     pending = list(replies)
 
     def provider():  # A configuration error is raised here, as it is when no provider is configured.
@@ -109,14 +112,27 @@ def _llm(monkeypatch, *replies):
         def __init__(self, **_kwargs):
             pass
 
-        def completions(self, *_args, **_kwargs):
+        def completions(self, *args, **_kwargs):
             reply = pending.pop(0)
             if isinstance(reply, Exception):
                 raise reply
-            return reply
+            return reply(args[-1]) if callable(reply) else reply
 
     monkeypatch.setattr("skillevaluator.provider_config.resolve_llm_provider", provider)
     monkeypatch.setattr("skillevaluator.inference.client.LLMClient", FakeLLMClient)
+
+
+def _echo(change=None):
+    """A refinement reply that returns the cases the prompt gave it, after ``change`` has edited the first one."""
+
+    def reply(prompt):
+        given = prompt[prompt.index("Current eval cases:") + len("Current eval cases:") :]
+        cases, _end = json.JSONDecoder().raw_decode(given.lstrip())
+        if change:
+            change(cases[0])
+        return json.dumps(cases)
+
+    return reply
 
 
 def _run(skill, *args):
@@ -375,6 +391,136 @@ def test_require_llm_counts_a_reply_outcome_only_when_the_saved_case_keeps_it(
         assert result.exit_code == 1
         assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
         assert _paths(skill) == before
+
+
+_NEW_STEP = "The agent reports the reconciled total."
+_NEW_OUTCOME = "The ledger total matches the bank statement."
+# Each starter is the arguments that make the run generate its cases, and the replies its generation step takes.
+_STARTERS = {
+    "template": ([], []),
+    "template-refine": (["--refine"], []),
+    "template-full": (["--full"], []),
+    "llm-generated": (["--grounding", "skill", "--refine"], [_REPLY]),
+    "llm-generated-trace": (["--grounding", "trace"], [_REPLY]),
+}
+# Each change is what the reply does to the first starter case it is given, and whether that refines the case.
+_STARTER_CHANGES = {
+    "unchanged": (None, False),
+    "reworded-prompt": (lambda case: case.update(question="Reconcile every invoice."), False),
+    "fewer-assertions": (lambda case: case.update(expected_behavior=case["expected_behavior"][:1]), False),
+    "padded-outcome": (lambda case: case.update(ground_truth=f" {case['ground_truth']}\n"), False),
+    "new-assertion": (lambda case: case["expected_behavior"].append(_NEW_STEP), True),
+    "new-outcome": (lambda case: case.update(ground_truth=_NEW_OUTCOME), True),
+}
+
+
+@pytest.mark.parametrize("change", _STARTER_CHANGES)
+@pytest.mark.parametrize("starter", _STARTERS)
+def test_require_llm_does_not_count_a_generated_starter_case_returned_unchanged(tmp_path, monkeypatch, starter, change):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1, trajectory=_NO_FINAL_MESSAGE)
+    output.unlink()  # Only SKILL.md and the retained trace are left, so the run generates its starter cases.
+    output.parent.rmdir()
+    before = _paths(skill)
+    args, generation_replies = _STARTERS[starter]
+    edit, refined = _STARTER_CHANGES[change]
+    _llm(monkeypatch, *generation_replies, _echo(edit))
+
+    result = _run(skill, *args, "--require-llm")
+
+    if not refined:
+        assert result.exit_code == 1
+        assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
+        assert _paths(skill) == before
+        return
+    assert result.exit_code == 0, result.output
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    first, *others = dataset["evals"]
+    assert dataset["generation"]["mode"] == "llm"
+    assert _NEW_STEP in first["assertions"] or first["expected_output"] == _NEW_OUTCOME
+    assert "review" not in first
+    # The other starter cases came back unchanged, so each gets the template update and a review flag.
+    assert len(others) == (2 if starter == "template-full" else 0)
+    for case in others:
+        assert case["review"]["status"] == "needs_review"
+        assert "refinement output did not return this case" in case["review"]["reasons"]
+
+
+@pytest.mark.parametrize("change", ["unchanged", "new-outcome"])
+def test_require_llm_does_not_count_a_starter_outcome_that_the_final_message_replaces(tmp_path, monkeypatch, change):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1)  # The retained trace ends with an agent message.
+    output.unlink()
+    output.parent.rmdir()
+    before = _paths(skill)
+    _llm(monkeypatch, _echo(_STARTER_CHANGES[change][0]))
+
+    result = _run(skill, "--require-llm")
+
+    assert result.exit_code == 1
+    assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
+    assert _paths(skill) == before
+
+
+@pytest.mark.parametrize("outcome", ["N/A", "None", " null\n", "-"], ids=["n-a", "none", "padded-null", "dash"])
+@pytest.mark.parametrize("behaviors", [_STANDARD, [_NEW_STEP]], ids=["no-new-assertion", "new-assertion"])
+@pytest.mark.parametrize("args", [["--grounding", "trace"], ["--refine"]], ids=["explicit-trace", "auto-trace"])
+def test_require_llm_neither_counts_nor_saves_a_placeholder_outcome(tmp_path, monkeypatch, args, behaviors, outcome):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1, trajectory=_NO_FINAL_MESSAGE)
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    dataset["evals"][0]["expected_output"] = ""  # Nothing authored and no final message: the reply's outcome is kept.
+    output.write_text(json.dumps(dataset), encoding="utf-8")
+    before = _paths(skill)
+    _llm(monkeypatch, json.dumps([{**_CASE, "ground_truth": outcome, "expected_behavior": behaviors}]))
+
+    result = _run(skill, *args, "--require-llm")
+
+    if behaviors is _STANDARD:
+        assert result.exit_code == 1
+        assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
+        assert _paths(skill) == before
+    else:
+        assert result.exit_code == 0, result.output
+        case = json.loads(output.read_text(encoding="utf-8"))["evals"][0]
+        assert (case["expected_output"], case["assertions"]) == ("", [_NEW_STEP, *_STANDARD])
+
+
+@pytest.mark.parametrize(
+    "unrefined",
+    [{"ground_truth": "N/A"}, {"ground_truth": "Authored answer", "expected_behavior": _STANDARD}],
+    ids=["placeholder-outcome", "unchanged"],
+)
+def test_require_llm_flags_an_unrefined_case_beside_a_refined_one(tmp_path, monkeypatch, unrefined):
+    skill, output = _skill(tmp_path, monkeypatch, authored=2, trajectory=_NO_FINAL_MESSAGE)
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    if unrefined["ground_truth"] == "N/A":
+        dataset["evals"][0]["expected_output"] = ""
+    output.write_text(json.dumps(dataset), encoding="utf-8")
+    authored = dataset["evals"][0]
+    first, second = ({"id": case["id"], "question": "Reconcile"} for case in dataset["evals"])
+    _llm(monkeypatch, json.dumps([first | unrefined, second | {"expected_behavior": [_NEW_STEP]}]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == 0, result.output
+    saved = json.loads(output.read_text(encoding="utf-8"))["evals"]
+    # The refined case is saved; the other keeps what was authored, as a case the reply left out does.
+    assert saved[1]["assertions"] == [_NEW_STEP, *_STANDARD]
+    assert "review" not in saved[1]
+    review = {"status": "needs_review", "reasons": ["refinement output did not return this case"]}
+    assert saved[0] == {**authored, "expected_skill": "sample-skill", "review": review}
+
+
+def test_require_llm_reports_a_repeated_case_as_an_invalid_reply(tmp_path, monkeypatch):
+    skill, _output = _skill(tmp_path, monkeypatch, authored=2)
+    before = _paths(skill)
+    # The first case adds nothing, and the second, which does, is dropped because the reply returns it twice.
+    good = {**_CASE, "id": "sample-skill-002"}
+    _llm(monkeypatch, json.dumps([{**_CASE, "expected_behavior": _STANDARD}, good, good]))
+
+    result = _run(skill, "--grounding", "trace", "--require-llm")
+
+    assert result.exit_code == 1
+    assert _ERROR.format("refinement", _INVALID) in result.output
+    assert _paths(skill) == before
 
 
 @pytest.mark.parametrize(

@@ -1521,9 +1521,11 @@ Return ONLY the refined JSON array. No other text."""
             ignored_behaviors = {_FINAL_RESPONSE_BEHAVIOR, SECURITY_BEHAVIOR}
             case_id = case["id"]
             is_authored = authored_case_ids is None or case_id in authored_case_ids
-            authored = input_by_id[case_id] if is_authored else {}
-            authored_outcome = authored.get("ground_truth")
-            original_behaviors = normalize_expected_behaviors(authored.get("expected_behavior"))
+            # What the case already had is not a refinement, whether an author wrote it or this run generated it.
+            given = input_by_id[case_id]
+            given_outcome = given.get("ground_truth")
+            authored_outcome = given_outcome if is_authored else None
+            original_behaviors = normalize_expected_behaviors(given.get("expected_behavior"))
             if isinstance(original_behaviors, list):
                 ignored_behaviors.update(step for step in original_behaviors if isinstance(step, str))
             outcome = case.get("ground_truth")
@@ -1538,7 +1540,8 @@ Return ONLY the refined JSON array. No other text."""
             final_message = _extract_agent_final_message(trajectory) if trajectory is not None else ""
             new_outcome = (
                 isinstance(outcome, str)
-                and bool(outcome.strip())
+                and bool(normalize_expected_behaviors([outcome]))  # Not blank and not a placeholder such as "N/A".
+                and not (isinstance(given_outcome, str) and outcome.strip() == given_outcome.strip())
                 and _refined_outcome_source(authored_outcome, final_message) == "reply"
             )
             added.append(
@@ -1585,7 +1588,9 @@ Return ONLY the refined JSON array. No other text."""
         if require_llm:
             refined_by_id = {case_id: case for case_id, case in refined_by_id.items() if has_usable_case_fields(case)}
             if not refined_by_id:
-                raise unusable_reply("refinement output returned no usable matching cases")
+                # A case the reply repeats is dropped above, so the reply is invalid whatever its other cases add.
+                error = ValueError if duplicate_ids else unusable_reply
+                raise error("refinement output returned no usable matching cases")
         for case in refined_by_id.values() if require_llm else refined:
             case.pop("should_trigger", None)
             case.pop("bucket", None)
@@ -1638,6 +1643,8 @@ Return ONLY the refined JSON array. No other text."""
             elif outcome_source == "observed":
                 case["ground_truth"] = final_message[:400]
                 _mark_case_for_review(case, "expected outcome taken from an observed run; confirm it is correct")
+            elif require_llm and isinstance(proposed, str) and not normalize_expected_behaviors([proposed]):
+                del case["ground_truth"]  # A blank or placeholder outcome is no expectation, so it is not saved.
             refined_cases.append(case)
 
         return refined_cases

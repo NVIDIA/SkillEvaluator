@@ -199,7 +199,9 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   (`expected_skill`, `expected_script`, `should_trigger`, `acceptable_skills`
   and its legacy alias `acceptable_alternates`); the reply refines
   expectations only, and a case whose expected outcome is authored or taken
-  from the observed run needs a new assertion. Combining the flag with
+  from the observed run needs a new assertion. A case the reply returns as it
+  was given, a generated starter case included, or with only a placeholder
+  outcome such as `"N/A"`, does not count as refined. Combining the flag with
   `--no-llm` is a usage error (exit `2`). Without the flag nothing changes:
   the command still falls back and records
   `generation.mode: template_fallback`.

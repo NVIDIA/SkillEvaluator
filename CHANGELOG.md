@@ -342,6 +342,9 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 
 ### Fixed
 
+- Generated default Docker images allow 120 seconds for a pip socket read
+  during dependency installation. This helps on slow networks and leaves
+  pip settings in custom Dockerfiles and running containers unchanged.
 - Docker runtime preflight reports missing agent output without assuming that
   Docker file sharing failed. Real agent checks still require usable output.
 - The plugin quality score no longer deducts `hooks_file_unwrapped` from a

@@ -1539,9 +1539,14 @@ class _Rule:
             left = cls._eval(node.left, names, strict)
             for op, comparator in zip(node.ops, node.comparators, strict=True):
                 right = cls._eval(comparator, names, strict)
-                # An ordering or a membership test does not hold when either side has no value.
+                # An ordering or a membership test does not hold when either side has no value. One case
+                # does hold: nothing is in a fact that has no value, so ``x not in fact`` is true there,
+                # as ``not x in fact`` is.
                 if (left is None or right is None) and not isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
-                    return False
+                    if not isinstance(op, ast.NotIn) or left is None:
+                        return False
+                    left = right
+                    continue
                 ok = {
                     ast.Eq: lambda a, b: a == b,
                     ast.NotEq: lambda a, b: a != b,

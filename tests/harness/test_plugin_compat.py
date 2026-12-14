@@ -23,7 +23,7 @@ from skillevaluator.harness import (
     plugin_facts,
 )
 from skillevaluator.harness.evaluation import evaluate_target
-from skillevaluator.harness.overlay import _no_target_facts, profile_names, skill_facts
+from skillevaluator.harness.overlay import _no_target_facts, _Rule, profile_names, skill_facts
 from skillevaluator.harness.plugin import _no_target_plugin_facts
 
 AGENT_V1 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
@@ -1099,6 +1099,47 @@ def test_a_profile_that_loads_can_be_evaluated(tmp_path: Path, monkeypatch: pyte
         for argv in (["harness-check", str(path)], ["validate", str(path), "--tiers", "1", "--checks", "harness"]):
             result = CliRunner().invoke(cli, [*argv, "--harness-profiles", str(folder)])
             assert result.exit_code == 0 and "fixture" in result.output, result.output
+
+
+def test_not_in_holds_against_a_fact_with_no_value(tmp_path: Path):
+    names = {"skill_namespace": None}
+    assert _Rule.evaluate("'plug' not in skill_namespace", names)
+    assert _Rule.evaluate("not 'plug' in skill_namespace", names)
+    assert not _Rule.evaluate("'plug' in skill_namespace", names)
+    # A left side with no value still makes the test not hold, as an ordering does.
+    assert not _Rule.evaluate("skill_namespace not in ['a']", names)
+    assert not _Rule.evaluate("skill_namespace < 3", names)
+    # A plugin rule written either way gives the same status on a plugin with no skill namespace.
+    plugin, statuses = _plugin(tmp_path / "plugins" / "p", ".claude-plugin/plugin.json"), []
+    for when in ("'plug' not in skill_namespace", "not 'plug' in skill_namespace"):
+        folder = _profiles(tmp_path / when[:5].strip("' "), _PROFILE.replace("when: not fmt_claude", f'when: "{when}"'))
+        (profile,) = load_profiles("fixture", folder)
+        facts = {**plugin_facts(plugin, harness="fixture"), "skill_namespace": None}
+        statuses.append(evaluate_plugin(profile, facts).status)
+    assert statuses == ["not_loaded", "not_loaded"]
+
+
+def test_harness_check_reports_a_listing_fact_that_has_no_value(tmp_path: Path):
+    listing = "listing: {size_fact: trigger_end, chars_fact: trigger_end}"
+    folder, skill = _profiles(tmp_path, _PROFILE.replace("listing: {cut: 1024}", listing)), _quoted_skill(tmp_path)
+    # A description that names no trigger, so the fact has no value.
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Formats tables.\n---\nBody.\n", encoding="utf-8")
+    (profile,) = load_profiles("fixture", folder)
+    assert facts_for([skill], [profile])[skill]["trigger_end"] is None
+
+    result = CliRunner().invoke(cli, ["harness-check", str(skill), "--harness-profiles", str(folder), "-v"])
+
+    assert result.exit_code == 0, result.output
+    assert "fixture" in result.output
+
+
+def test_a_profile_file_that_cannot_be_opened_is_a_profile_error(tmp_path: Path):
+    folder = _profiles(tmp_path, None)
+    (folder / "fixture.yaml").mkdir()
+
+    with pytest.raises(ProfileError, match=r"fixture\.yaml: cannot read the file"):
+        load_profiles("all", folder)
+    assert profile_names(folder) == ["fixture"]
 
 
 @pytest.mark.parametrize(

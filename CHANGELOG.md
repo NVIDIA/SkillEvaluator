@@ -48,7 +48,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `validate` refuses the profile even when the harness check is not run
   (`--skip harness`, or `--checks` without it). A rule such as
   `3 < trigger_end` no longer fails on a skill where the fact has no value: it
-  does not fire.
+  does not fire. Its negation, `not 3 < trigger_end`, does fire there, and so
+  does `'x' not in` a fact with no value.
 
 ## 1.5.0 - 2026-12-14
 

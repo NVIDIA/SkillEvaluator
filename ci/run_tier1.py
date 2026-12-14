@@ -369,7 +369,7 @@ def execution_context(environ: dict[str, str]) -> dict:
 
 
 def _signal_scan(process: subprocess.Popen, *, kill: bool) -> None:
-    """Signal an evaluator's process group, which also holds the scanner tools it started."""
+    """Signal the evaluator's process group (``ExternalTool.run`` scanners run in their own session)."""
     if os.name != "posix":
         if process.poll() is None:
             if kill:
@@ -393,12 +393,13 @@ def run_scan(
     """Run one evaluator process like subprocess.run, and end it early on timeout or abort.
 
     Scan worker threads never see Ctrl-C, and Docker sends it only to this
-    runner (PID 1), so the runner ends running scans itself. Because the
-    evaluator runs in its own session (``start_new_session=True``), ``SIGKILL``
-    to the runner's process group does not reach it or any scanner tools started
-    via ``ExternalTool.run``. Both timeouts and aborts therefore ask the
-    evaluator's process group to exit with ``SIGTERM`` and wait up to
-    ``STOP_GRACE_SECONDS`` before escalating to ``SIGKILL``.
+    runner (PID 1), so the runner ends running scans itself. Scanners started
+    through ``ExternalTool.run`` run in their own session
+    (``start_new_session=True``), so the evaluator's process group no longer
+    includes them and a ``SIGKILL`` to the evaluator does not reach them. Both
+    timeouts and aborts therefore send ``SIGTERM`` first and wait up to
+    ``STOP_GRACE_SECONDS`` so the evaluator can clean up its scanner sessions
+    before escalating to ``SIGKILL`` on the evaluator's process group.
     """
     process = subprocess.Popen(argv, start_new_session=os.name == "posix", **options)
     deadline = time.monotonic() + timeout
@@ -426,7 +427,7 @@ def run_scan(
                 pass
     finally:
         if process.returncode is None or grace_ends is not None:
-            # Also end scanner tools that outlived an aborted or timed-out evaluator.
+            # Also end any non-isolated descendants left in the evaluator's own process group.
             _signal_scan(process, kill=True)
         if process.returncode is None:
             process.wait()

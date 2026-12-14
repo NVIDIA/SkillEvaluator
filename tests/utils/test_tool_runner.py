@@ -453,9 +453,13 @@ class TestExternalTool:
         parent_ready = tmp_path / "parent.ready"
         scanner_code = (
             "import os, pathlib, subprocess, sys, time;"
-            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp = pathlib.Path({str(scanner_pid_file) + '.tmp'!r});"
+            "s_tmp.write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp.replace({str(scanner_pid_file)!r});"
             "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
-            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp = pathlib.Path({str(child_pid_file) + '.tmp'!r});"
+            "c_tmp.write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp.replace({str(child_pid_file)!r});"
             "time.sleep(60)"
         )
         parent_code = (
@@ -504,9 +508,13 @@ class TestExternalTool:
         child_pid_file = tmp_path / "child.pid"
         scanner_code = (
             "import os, pathlib, subprocess, sys, time;"
-            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp = pathlib.Path({str(scanner_pid_file) + '.tmp'!r});"
+            "s_tmp.write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp.replace({str(scanner_pid_file)!r});"
             "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
-            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp = pathlib.Path({str(child_pid_file) + '.tmp'!r});"
+            "c_tmp.write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp.replace({str(child_pid_file)!r});"
             "time.sleep(60)"
         )
         parent_code = (
@@ -560,9 +568,13 @@ class TestExternalTool:
         child_pid_file = tmp_path / "child.pid"
         scanner_code = (
             "import os, pathlib, subprocess, sys, time;"
-            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp = pathlib.Path({str(scanner_pid_file) + '.tmp'!r});"
+            "s_tmp.write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp.replace({str(scanner_pid_file)!r});"
             "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
-            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp = pathlib.Path({str(child_pid_file) + '.tmp'!r});"
+            "c_tmp.write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp.replace({str(child_pid_file)!r});"
             "time.sleep(60)"
         )
         parent_code = (
@@ -623,9 +635,13 @@ class TestExternalTool:
         child_pid_file = tmp_path / "child.pid"
         scanner_code = (
             "import os, pathlib, subprocess, sys, time;"
-            f"pathlib.Path({str(scanner_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp = pathlib.Path({str(scanner_pid_file) + '.tmp'!r});"
+            "s_tmp.write_text(str(os.getpid()), encoding='utf-8');"
+            f"s_tmp.replace({str(scanner_pid_file)!r});"
             "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']);"
-            f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp = pathlib.Path({str(child_pid_file) + '.tmp'!r});"
+            "c_tmp.write_text(str(child.pid), encoding='utf-8');"
+            f"c_tmp.replace({str(child_pid_file)!r});"
             "time.sleep(60)"
         )
         parent_code = (

@@ -298,7 +298,7 @@ def _signals_raise_keyboard_interrupt(*, reraise_default: bool = False, defer_cr
                 continue
             previous[sig] = orig
             signal.signal(sig, _handler)
-        if sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
+        if defer_creation and sigint is not None and signal.getsignal(sigint) is signal.default_int_handler:
             previous_sigint = signal.default_int_handler
             signal.signal(sigint, _sigint_creation_handler)
         yield scope

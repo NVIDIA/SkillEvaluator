@@ -278,7 +278,10 @@ error, 10 warning, and 10 notice annotations per step; see
     - a scanner that did not start, crashed or timed out, even when another
       run of that scanner on the same skill returned a report;
     - a scanner report that contradicts itself or the scanner's exit code;
-    - an incomplete LLM stage when `llm: true`;
+    - an incomplete LLM stage when `llm: true`, or a rubric that could not be
+      run for a skill. A failed rubric run fails the job in advisory mode with
+      or without `incomplete: report`; a rubric that runs and gives a low score
+      stays advisory;
     - an unpinned, URL, local-path or included requirement in
       `requirements*.txt`. For `pyproject.toml`, this includes URL and
       local-path dependencies and any dependency that applies to the scanner

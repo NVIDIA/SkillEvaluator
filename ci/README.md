@@ -96,8 +96,9 @@ evidence for every one of its incomplete invocations. A scanner that did not
 start, crashed or timed out still fails the job, even if another invocation
 for the same skill returned a report. So do a scanner report that contradicts
 itself or the scanner's exit code, an incomplete LLM stage with `llm: true`,
-an evaluator error, the scan time limit, and missing or contradictory report
-evidence. Unpinned, URL, local-path and included requirements in
+a rubric that could not be run for a skill (advisory mode does not apply to
+it, with or without `incomplete: report`), an evaluator error, the scan time
+limit, and missing or contradictory report evidence. Unpinned, URL, local-path and included requirements in
 `requirements*.txt` also fail the job. In `pyproject.toml`, URL and local-path
 dependencies are unsupported, and dependencies that apply to the scanner
 platform must have exact version pins. A report covering the other dependencies

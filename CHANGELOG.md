@@ -306,6 +306,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   only after their report could be read. Before, a run that crashed without
   a readable report could be listed too.
 
+- With `llm: true` and `enforcement-mode: advisory`, the Tier 1 CI job now
+  fails when the rubric could not be run for a skill (`rubric_eval` records
+  `execution_status: failed`, for example after a rejected API key). Before,
+  the job stayed green as an advisory result. A rubric that runs and gives a
+  low score is still advisory. The report publisher rejects an advisory
+  result that holds a failed rubric execution.
+
 ### Fixed
 
 - `doctor --tier 1`, `health-check --tier 1` and `validate` report the

@@ -35,6 +35,10 @@ All notable changes to SkillEvaluator are documented in this file.
   that runs Codex and Claude Code does not forward the effort to the model.
   [Tier 3 runtime](docs/tier3-runtime.mdx)
 
+- Set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` on compatible NeMo Gym workers
+  to use the verifier's overall score as the rollout reward for generated Tier 3
+  tasks. The pinned worker keeps the existing dataset format by default.
+
 ### Fixed
 
 - The verdict panel under the compact view names a blocking Tier 3 run

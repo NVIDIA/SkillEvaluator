@@ -468,7 +468,9 @@ outcome that the case did not already have, so a case returned as it was given
 counts as left out too, whether an author wrote it or the command generated it
 as a starter case. A placeholder such as `"N/A"`, which loading a dataset
 drops from the assertions, is not a refined expectation and is not saved, as
-an assertion or as the expected outcome. A reply's
+an assertion or as the expected outcome. Neither is text with nothing visible
+in it, such as a no-break space. An assertion that restates an existing one
+with different capitals or punctuation does count as new. A reply's
 expected outcome counts only when the saved case keeps it. A case keeps an
 authored expected outcome, and without one it takes the agent's final message
 from its trajectory when there is one, so in both cases it needs a new usable

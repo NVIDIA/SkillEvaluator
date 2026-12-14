@@ -54,6 +54,7 @@ import re
 import secrets
 import stat
 import sys
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1400,6 +1401,24 @@ def _auto_trace_outcome_review_reason(outcome: Any, skill: dict[str, Any]) -> st
     return None
 
 
+# Characters that show nothing: controls, format characters such as the zero-width space, and separators.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Zs"})
+
+
+def _states_expectation(text: str) -> bool:
+    """Whether a reply's outcome or assertion says something: visible text that is no placeholder such as ``N/A``.
+
+    Dataset loading strips ASCII whitespace only, so text that is blank in any other whitespace, or
+    a placeholder wrapped in it, would otherwise count as a refinement.
+    """
+    start, end = 0, len(text)
+    while start < end and (text[start].isspace() or unicodedata.category(text[start]) in _INVISIBLE_CATEGORIES):
+        start += 1
+    while end > start and (text[end - 1].isspace() or unicodedata.category(text[end - 1]) in _INVISIBLE_CATEGORIES):
+        end -= 1
+    return bool(normalize_expected_behaviors([text[start:end]]))
+
+
 def _refined_outcome_source(authored_outcome: Any, final_message: str) -> str:
     """Name the expected outcome LLM refinement saves for a case.
 
@@ -1552,13 +1571,17 @@ Return ONLY the refined JSON array. No other text."""
             final_message = _extract_agent_final_message(trajectory) if trajectory is not None else ""
             new_outcome = (
                 isinstance(outcome, str)
-                and bool(normalize_expected_behaviors([outcome]))  # Not blank and not a placeholder such as "N/A".
+                and _states_expectation(outcome)  # Not blank and not a placeholder such as "N/A".
                 and not (isinstance(given_outcome, str) and outcome.strip() == given_outcome.strip())
                 and _refined_outcome_source(authored_outcome, final_message) == "reply"
                 and _auto_trace_outcome_review_reason(outcome, skill) is None
             )
             added.append(
-                new_outcome or any(step not in ignored_behaviors for step in normalize_expected_behaviors(behaviors))
+                new_outcome
+                or any(
+                    step not in ignored_behaviors and _states_expectation(step)
+                    for step in normalize_expected_behaviors(behaviors)
+                )
             )
             return added[-1]
 
@@ -1656,7 +1679,7 @@ Return ONLY the refined JSON array. No other text."""
             elif outcome_source == "observed":
                 case["ground_truth"] = final_message[:400]
                 _mark_case_for_review(case, "expected outcome taken from an observed run; confirm it is correct")
-            elif require_llm and isinstance(proposed, str) and not normalize_expected_behaviors([proposed]):
+            elif require_llm and isinstance(proposed, str) and not _states_expectation(proposed):
                 del case["ground_truth"]  # A blank or placeholder outcome is no expectation, so it is not saved.
             refined_cases.append(case)
 

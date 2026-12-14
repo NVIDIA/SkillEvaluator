@@ -280,8 +280,20 @@ def test_require_llm_trace_refinement_grades_a_should_trigger_case_as_before(tmp
 
 @pytest.mark.parametrize(
     "behaviors",
-    [["N/A"], ["  none  ", "null", "-"], [f" {step}\n" for step in _STANDARD]],
-    ids=["one-placeholder", "placeholders", "padded-standard-behaviors"],
+    [
+        ["N/A"],
+        ["  none  ", "null", "-"],
+        [f" {step}\n" for step in _STANDARD],
+        ["\u00a0N/A\u00a0"],
+        ["\u200b"],
+    ],
+    ids=[
+        "one-placeholder",
+        "placeholders",
+        "padded-standard-behaviors",
+        "placeholder-in-no-break-spaces",
+        "zero-width-space",
+    ],
 )
 def test_require_llm_rejects_placeholder_only_assertions(tmp_path, monkeypatch, behaviors):
     skill, _output = _skill(tmp_path, monkeypatch, authored=1)
@@ -488,7 +500,11 @@ def test_require_llm_does_not_count_a_starter_outcome_that_the_final_message_rep
     assert _paths(skill) == before
 
 
-@pytest.mark.parametrize("outcome", ["N/A", "None", " null\n", "-"], ids=["n-a", "none", "padded-null", "dash"])
+@pytest.mark.parametrize(
+    "outcome",
+    ["N/A", "None", " null\n", "-", "\u00a0", "\u00a0N/A\u00a0", "\u2003\u200b\t"],
+    ids=["n-a", "none", "padded-null", "dash", "no-break-space", "n-a-in-no-break-spaces", "invisible"],
+)
 @pytest.mark.parametrize("behaviors", [_STANDARD, [_NEW_STEP]], ids=["no-new-assertion", "new-assertion"])
 @pytest.mark.parametrize("args", [["--grounding", "trace"], ["--refine"]], ids=["explicit-trace", "auto-trace"])
 def test_require_llm_neither_counts_nor_saves_a_placeholder_outcome(tmp_path, monkeypatch, args, behaviors, outcome):

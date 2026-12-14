@@ -4,6 +4,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+## 1.5.0 - 2026-12-14
+
 ### Skill Validator Demo
 
 Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
@@ -80,8 +82,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   HarnessCheck is enabled, preserving individual quality details in JSON and
   retained HTML alongside the aggregate summary. Duplicate member names use
   consistent relative paths across checks and retained reports.
-  Standalone JSON keys now identify source paths; group package rows by
-  `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+  **JSON compatibility:** PyPI 1.4.0 groups standalone plugin results under
+  `<root> (plugin)`. Package results now use the selected source paths as keys.
+  Group `artifact_type: "plugin"` rows by `plugin_root` and keep each harness's
+  verdict. See the [migration example](docs/harness-check.mdx#migrate-plugin-json).
+
+- Installation guides now distinguish PyPI 1.4.0 features and dependency pins
+  from changes available on GitHub main.
 
 - The Tier 1 reusable workflow accepts `incomplete: fail|report` (default
   `fail`). With `enforcement-mode: advisory`, opt-in `report` keeps an
@@ -633,6 +640,10 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   `--url` query before its `#fragment`. They were appended after the
   fragment, so `--url "https://api.example.com/items#top"` with
   `--params '{"limit": 5}'` requested `/items` without `limit=5`.
+- The api-caller reference skill's `call_api.py` reports an unknown
+  `--operation` with its usual JSON error and exit code 1 when the spec's
+  `paths` is `null` or not an object. It stopped with an `AttributeError`
+  traceback. `parse_openapi.py` already lists such a spec with no operations.
 - The api-caller reference skill's `call_api.py` sends `--params` booleans as
   `true`/`false`, a list as one `key=value` pair per item (`tags=a&tags=b`),
   and leaves out `null` values, both for `--url` and for an OpenAPI
@@ -644,6 +655,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   non-ASCII character was reported as a failure with a decode error and no
   body, and a non-UTF-8 error body was dropped. A valid UTF-8 body is still
   decoded as UTF-8 whatever charset it declares.
+- The api-caller reference skill reads a JSON response or OpenAPI spec that
+  starts with a UTF-8 byte order mark. `json.loads` rejects the mark, so
+  `call_api.py` returned such a JSON body as a string and reported
+  `Failed to fetch OpenAPI spec` for such a spec, and `parse_openapi.py`
+  failed with `Unexpected UTF-8 BOM`. The caller also removes a leading
+  UTF-8 byte order mark from plain text and other non-JSON response bodies,
+  including error responses.
 - The Tier 1 SkillSpector LLM security scan forwards
   `SKILL_EVAL_LLM_EXTRA_HEADERS` for the `openai-compatible` provider.
   This lets gateways that require a routing header accept scan requests.
@@ -715,6 +733,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - The text-analyzer reference skill rejects `--file ""` with a usage error
   and exit code 2. An empty path fell through to the inline-text branch and
   stopped with an `AttributeError` traceback.
+- The text-analyzer reference skill ignores a UTF-8 byte order mark at the
+  start of a `--file`, as Windows editors and PowerShell 5 write it. The mark
+  previously split `hello hello world` into two separate entries for `hello`
+  with one occurrence each. It also inflated the character count and average
+  word length.
 - Concurrent Tier 2 verdict requests initialize one shared provider SDK
   client and connection pool. Initialization failures remain retryable, and
   completion requests continue to run concurrently.
@@ -879,6 +902,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   versions reject a report written by this one, so update a separately pinned
   evaluator image and CI tools together.
 
+- The repository link for a report target keeps the port of an HTTPS `origin`
+  that carries credentials, such as
+  `https://user:token@gitlab.example.com:8443/group/repo.git`. It read the URL
+  as an SSH `user@host:path` remote and linked to
+  `https://gitlab.example.com/8443/group/repo`.
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit
@@ -887,6 +915,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
+- Tier 3 runs Codex with `reasoning_effort=high` only for GPT-5 and GPT-6
+  models, chosen from the model name, or with the `openai-compatible` provider
+  from `SKILL_EVAL_LLM_REASONING_MODEL` for the deployment in
+  `SKILL_EVAL_LLM_MODEL`. Every other model, such as Qwen
+  behind an OpenAI-compatible gateway, runs at Codex's default effort, so its
+  Codex results are not comparable with earlier releases. A model that rejects
+  `high` failed every trial before the agent started, so no attempt was scored.
 - A policy overlay that lowers one Bandit finding, such as
   `"BANDIT.B113:request_without_timeout": low`, no longer turns the other
   blocking MEDIUM Bandit findings of that check into warnings. A finding that

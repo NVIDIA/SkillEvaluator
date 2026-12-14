@@ -19,7 +19,11 @@ All notable changes to SkillEvaluator are documented in this file.
   that runs Codex and Claude Code does not forward the effort to the model.
   [Tier 3 runtime](docs/tier3-runtime.mdx)
 - Harbor runtime environment mappings accept `${NAME:-default}` for missing
-  or empty values, including an empty default. [Run policy](docs/eval-datasets.mdx)
+  or empty values, including an empty default. An entry with a credential
+  name takes no default. A reference followed directly by a non-ASCII letter,
+  such as `$OPENAI_API_KEYé`, is checked as a reference to that variable and
+  no longer resolves an operator-owned credential.
+  [Run policy](docs/eval-datasets.mdx)
 
 ### Fixed
 

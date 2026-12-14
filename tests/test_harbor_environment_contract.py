@@ -629,6 +629,8 @@ def test_runtime_env_plain_reference_before_unicode_suffix(monkeypatch: pytest.M
         "${MISSING:-$OPENAI_API_KEY}",
         "${MISSING:-${DATA_PATH}}",
         "${DATA_PATH}",
+        "${DATA_PATH:-x}",
+        "$OPENAI_API_KEYé",
         "$MISSING",
     ],
 )
@@ -639,3 +641,22 @@ def test_runtime_env_defaults_do_not_expand_indirect_references(monkeypatch: pyt
     resolved, errors = runner._resolve_runtime_env({"SOURCE": template}, env_mode="docker")
     assert not resolved and errors
     assert "private-value" not in str(errors)
+
+
+@pytest.mark.parametrize(
+    ("template", "reason"),
+    [
+        ("${SERVICE_API_TOKEN:-literal-secret}", "takes no ${NAME:-default} fallback"),
+        ("${SERVICE_API_TOKEN:-}", "takes no ${NAME:-default} fallback"),
+        ("literal-secret${MISSING:-}", "takes no ${NAME:-default} fallback"),
+        ("literal-secret", "rather than a literal secret"),
+        ("${SERVICE_API_TOKEN}", "references an unset environment variable"),
+    ],
+)
+def test_runtime_env_credential_takes_no_default(monkeypatch: pytest.MonkeyPatch, template: str, reason: str) -> None:
+    monkeypatch.setenv("SKILLEVALUATOR_ALLOWED_MCP_SECRETS", "SERVICE_API_TOKEN")
+    monkeypatch.delenv("SERVICE_API_TOKEN", raising=False)
+    monkeypatch.delenv("MISSING", raising=False)
+    resolved, errors = runner._resolve_runtime_env({"SERVICE_API_TOKEN": template}, env_mode="docker")
+    assert not resolved
+    assert len(errors) == 1 and reason in errors[0] and "literal-secret" not in errors[0]

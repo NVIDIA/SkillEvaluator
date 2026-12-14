@@ -2994,8 +2994,12 @@ def _resolve_runtime_env(
         tokens = list(_RUNTIME_REFERENCE.finditer(template))
         references = {m[1] or m[3] or m[4] for m in tokens}
         references.update(re.findall(r"%([A-Za-z_][A-Za-z0-9_]*)%", template))
-        if is_sensitive_key(name) and (not references or any(m[2] for m in tokens)):
+        # A credential comes from the environment only. A default, even an empty one, would let
+        # literal text stand in for it, or pass an empty credential where the variable is unset.
+        if is_sensitive_key(name) and (not references or any(m[2] is not None for m in tokens)):
             reason = "must reference an environment variable rather than a literal secret"
+            if references:
+                reason = "is a credential, so it takes no ${NAME:-default} fallback"
             errors.append(f"harbor.runtime_env.{name} {reason}")
             continue
         owned_references = sorted(ref for ref in references if _is_operator_owned_runtime_name(ref, env_mode=env_mode))

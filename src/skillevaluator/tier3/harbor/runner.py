@@ -92,6 +92,7 @@ from skillevaluator.tier3.evals_config import (
     encode_environment_kwarg,
     load_evals_config,
     validate_environment_kwargs,
+    workspace_include_path,
 )
 from skillevaluator.tier3.harbor import (
     CONTAINER_AGENT_IMPORT_PATHS,
@@ -3545,15 +3546,7 @@ def _is_skill_dir(path: Path) -> bool:
 def _workspace_skills(skill_path: Path, values: list[str | Path]) -> list[Path]:
     resolved: list[Path] = []
     for raw in values:
-        path = Path(raw).expanduser()
-        candidate = skill_path.parent / path
-        # Preserve documented parent-relative paths. Only a missing ../name
-        # can also denote a single skill next to the target.
-        if path.parent == Path("..") and path.name != ".." and not os.path.lexists(candidate):
-            sibling = skill_path.parent / path.name
-            if not sibling.is_symlink() and _is_skill_dir(sibling) and not (sibling / "SKILL.md").is_symlink():
-                candidate = sibling
-        candidate = candidate.resolve()
+        candidate = workspace_include_path(skill_path, raw).resolve()
         if _is_skill_dir(candidate):
             options = [candidate]
         elif candidate.is_dir():

@@ -891,6 +891,20 @@ def _skill_workspace(value: Any, config_path: Path) -> dict[str, Any]:
     return out
 
 
+def workspace_include_path(source: Path, value: str | Path) -> Path:
+    """Locate an include relative to the authored source before staging it."""
+    path = Path(value).expanduser()
+    candidate = source.parent / path
+    if path.parent != Path("..") or path.name == ".." or os.path.lexists(candidate):
+        return candidate
+
+    sibling = source.parent / path.name
+    manifest = sibling / "SKILL.md"
+    if sibling.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+        return candidate
+    return sibling
+
+
 def _grading(value: Any, config_path: Path) -> dict[str, str]:
     if not isinstance(value, dict):
         raise EvalsConfigError(f"{config_path}: grading must be a mapping")

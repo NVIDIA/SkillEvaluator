@@ -180,7 +180,8 @@ def setup_readiness_rows(skill: Path) -> list[Row]:
         detail = str(exc)
         if private_copy is not None:
             # The error names a file in the private copy, which is gone by now. Name the skill's own file.
-            for copy in {str(private_copy), str(private_copy.resolve())}:
+            # The longer spelling first: on macOS the resolved path only adds a /private prefix.
+            for copy in sorted({str(private_copy), str(private_copy.resolve())}, key=len, reverse=True):
                 detail = detail.replace(copy, str(skill))
         # These errors name the skill's files. Hide credentials and each declared runtime value, and leave
         # host settings such as HOME readable so the path is still a path.

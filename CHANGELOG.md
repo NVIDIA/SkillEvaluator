@@ -874,6 +874,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   versions reject a report written by this one, so update a separately pinned
   evaluator image and CI tools together.
 
+- The repository link for a report target keeps the port of an HTTPS `origin`
+  that carries credentials, such as
+  `https://user:token@gitlab.example.com:8443/group/repo.git`. It read the URL
+  as an SSH `user@host:path` remote and linked to
+  `https://gitlab.example.com/8443/group/repo`.
 - Preserve literal backslashes in POSIX file names in SARIF and JUnit report
   locations, matching GitHub annotations while retaining Windows-style input support.
 - JUnit reports preserve leading and trailing whitespace in filenames. JUnit

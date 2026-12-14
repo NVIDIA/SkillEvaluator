@@ -89,8 +89,8 @@ All notable changes to SkillEvaluator are documented in this file.
 - A Docker image build failure in the runtime preflight is reported as a short
   cause: a failed Dockerfile step with its exit code, a pip or APT download
   failure, a Dockerfile syntax error, a base image that could not be pulled,
-  or a lost engine connection. It showed the start of the Compose log, which
-  ended before the failing step.
+  a registry that could not be reached, or a lost engine connection. It showed
+  the start of the Compose log, which ended before the failing step.
 - Generated default Docker images allow 120 seconds for a pip socket read
   during dependency installation. This helps on slow networks and leaves
   pip settings in custom Dockerfiles and running containers unchanged. The

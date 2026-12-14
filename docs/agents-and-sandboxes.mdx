@@ -691,7 +691,9 @@ or the native Harbor task's health check. A missing check or failed command
 returns a nonzero exit code. Add `--json` for a machine-readable result.
 The temporary task and job files are removed after the check. On a timeout
 or Ctrl+C, the check waits up to 30 seconds for Harbor to remove the container
-it started.
+it started. A second Ctrl+C ends that wait and stops Harbor at once, which can
+leave the container behind. On Windows there is no wait: Harbor is stopped at
+once.
 
 For a case generated from `evals.json` with the default Dockerfile, the setup
 check allows 30 minutes to build the image unless `harbor.timeout_multiplier`

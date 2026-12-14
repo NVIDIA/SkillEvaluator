@@ -910,13 +910,17 @@ def _docker_build_summary(message: str) -> str | None:
         and ("error reading from server: EOF" in failure or "transport is closing" in failure)
     ):
         return "Docker image build failed. Check the Docker engine connection with 'docker info' before retrying."
-    # The setup check deletes its build log, so name the two causes BuildKit states outright.
+    # The setup check deletes its build log, so name the causes BuildKit states outright.
     if "dockerfile parse error" in failure.lower():
         return "Docker image build failed. The Dockerfile has a syntax error, such as a misspelled instruction."
-    if re.search(
-        r"pull access denied|repository does not exist|manifest unknown|failed to resolve source metadata", failure
+    metadata = "failed to resolve source metadata" in failure
+    if re.search(r"pull access denied|repository does not exist|manifest unknown", failure) or (
+        metadata and re.search(r": not found\b", failure)
     ):
         return "Docker image build failed. A base image could not be pulled. Check its name, tag and registry login."
+    if metadata:
+        # The registry did not answer: DNS, a proxy, a timeout. The image name may be fine.
+        return "Docker image build failed. The registry of a base image could not be reached. Check the network."
     return "Docker image build failed. Check the Dockerfile, base image, and build dependencies."
 
 

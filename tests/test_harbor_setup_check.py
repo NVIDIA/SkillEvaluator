@@ -471,6 +471,17 @@ def test_only_a_compose_build_failure_is_summarized():
             "base image could not be pulled",
         ),
         ("failed to solve: docker.io/library/private:9: manifest unknown", "base image could not be pulled"),
+        (
+            "failed to solve: private:9: failed to resolve source metadata for docker.io/library/private:9: "
+            "docker.io/library/private:9: not found",
+            "base image could not be pulled",
+        ),
+        (
+            "failed to solve: private:1: failed to resolve source metadata for docker.io/library/private:1: "
+            'failed to do request: Head "https://registry.example/v2/library/private/manifests/1": '
+            "dial tcp: lookup registry.example: no such host",
+            "registry of a base image could not be reached",
+        ),
     ],
 )
 def test_build_summary_names_a_bad_dockerfile_or_base_image(end, expected):

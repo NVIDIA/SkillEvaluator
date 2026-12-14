@@ -53,3 +53,70 @@ def test_unknown_setup_case_is_rejected(skill, tmp_path):
         config["harbor"]["cases"] = ["unmatched"]
         with pytest.raises(ValueError, match="Unknown case id"):
             setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+
+
+def test_verifies_one_selected_setup_without_provider(skill, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "must-never-be-forwarded")
+    monkeypatch.setattr(runner, "resolve_llm_provider", lambda: pytest.fail("unexpected provider"))
+    launches = []
+
+    def launch(command, *, env, **kwargs):
+        assert "--disable-verification" in command and "--model" not in command
+        assert command[command.index("--agent") + 1] == "nop"
+        assert "OPENAI_API_KEY" not in env
+        assert env["EXAMPLE_SETTING"] == "sample-value"
+        name = command[command.index("--include-task-name") + 1]
+        path = Path(command[command.index("-p") + 1]) / name
+        launches.append(path)
+        job = Path(command[command.index("--jobs-dir") + 1]) / command[command.index("--job-name") + 1]
+        trial = job / "attempt"
+        trial.mkdir(parents=True)
+        stats = dict.fromkeys(
+            ["n_running_trials", "n_cancelled_trials", "n_pending_trials", "n_retries", "n_errored_trials"], 0
+        )
+        stats.update(n_completed_trials=1, evals={"nop": {"n_trials": 0, "n_errors": 0, "reward_stats": {}}})
+        (job / "result.json").write_text(json.dumps({"n_total_trials": 1, "stats": stats}))
+        (trial / "result.json").write_text(json.dumps({"exception_info": None, "agent_result": {}}))
+        return runner._BoundedHarborProcessResult(0, "", False)
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    rows = setup_check.setup_readiness_rows(skill)
+    assert len(launches) == 1 and not launches[0].exists()
+    assert rows[-1][1] == "pass"
+    assert "second" in rows[-1][2]
+
+
+def test_missing_setup_is_not_success(skill):
+    (skill / "evals/config.yml").unlink()
+    row = setup_check.setup_readiness_rows(skill)[-1]
+    assert row[1] == "fail"
+    assert "No setup to verify" in row[2]
+
+
+def test_docker_unavailable_does_not_stage(skill, monkeypatch):
+    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: ["Docker unavailable"])
+    assert setup_check.setup_readiness_rows(skill) == [("Docker prerequisite", "fail", "Docker unavailable")]
+
+
+@pytest.mark.parametrize("failure", ["exception", "output_limit", "no_result", "timeout", "nonzero"])
+def test_fails_closed_and_redacts_failed_setup(skill, failure, monkeypatch):
+    def launch(*args, **kwargs):
+        if failure == "timeout":
+            raise runner._HarborRunTimeoutError("sample-value")
+        return runner._BoundedHarborProcessResult(int(failure == "nonzero"), "sample-value", failure == "output_limit")
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    if failure in ("exception", "nonzero"):
+        monkeypatch.setattr(
+            setup_check,
+            "validate_harbor_agent_only_job_result",
+            lambda *_args, **_kwargs: (
+                (True, "") if failure == "nonzero" else (False, "HealthcheckError private-shell-command")
+            ),
+        )
+    row = setup_check.setup_readiness_rows(skill)[-1]
+    assert row[1] == "fail"
+    assert "sample-value" not in row[2]
+    assert "private-shell-command" not in row[2]
+    if failure == "exception":
+        assert "HealthcheckError" in row[2]

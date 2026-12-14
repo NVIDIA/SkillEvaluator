@@ -5,13 +5,23 @@
 
 from __future__ import annotations
 
+import tempfile
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from skillevaluator.tier3.case_ids import validate_case_ids
 from skillevaluator.tier3.case_selection import match_case_ids
+from skillevaluator.tier3.evals_config import load_evals_config
 from skillevaluator.tier3.harbor import adapter, runner
+from skillevaluator.tier3.harbor.runtime_preflight import (
+    DEFAULT_PREFLIGHT_TIMEOUT_SECONDS,
+    _redact_detail,
+    validate_harbor_agent_only_job_result,
+)
+
+if TYPE_CHECKING:
+    from skillevaluator.doctor import Row
 
 
 def _stage_setup_task(
@@ -54,3 +64,77 @@ def _stage_setup_task(
     if not isinstance(healthcheck, dict) or not healthcheck.get("command"):
         raise ValueError("No setup to verify. Define harbor.pre_agent_setup or a native task health check.")
     return task
+
+
+def _check_task(task: Path, jobs: Path, env: dict[str, str]) -> Row:
+    # The nop agent lets Harbor own sandbox startup, health checks and cleanup.
+    # Never expose it as a selectable agent for a scored evaluation.
+    command = runner.build_harbor_run_command(
+        dataset_path=task.parent,
+        agent="nop",
+        job_name="doctor-setup",
+        env_mode="docker",
+        n_attempts=1,
+        n_concurrent=1,
+        jobs_dir=jobs,
+        disable_verification=True,
+        include_task_names=[task.name],
+    )
+    with runner._harbor_launch_cwd() as cwd:
+        result = runner._run_bounded_harbor_process(
+            command,
+            env=env,
+            cwd=cwd,
+            stdin_text=None,
+            timeout_seconds=DEFAULT_PREFLIGHT_TIMEOUT_SECONDS,
+            max_output_bytes=runner._HARBOR_RUN_OUTPUT_MAX_BYTES,
+            diagnostic_tail_chars=runner._HARBOR_RUN_DIAGNOSTIC_TAIL_CHARS,
+            secret_values=runner._credential_values(env, every_value=True),
+        )
+    if result.output_exceeded:
+        return ("Skill setup", "fail", "Harbor exceeded its output limit.")
+    # A successful Harbor process can still contain a failed health check.
+    # Check every trial counter and exception. No agent output is expected for nop.
+    ok, detail = validate_harbor_agent_only_job_result(jobs / "doctor-setup" / "result.json", expected_trials=1)
+    if not ok or result.returncode:
+        # Harbor includes the entire shell command in a HealthcheckError.
+        # It can contain literals that a credential-based redactor cannot identify.
+        if "HealthcheckError" in detail:
+            reason = "HealthcheckError. Check the setup commands and declared runtime variables."
+        elif result.returncode:
+            reason = f"Harbor exited with code {result.returncode}. Check the Docker build and startup."
+        else:
+            reason = detail
+        return ("Skill setup", "fail", _redact_detail(f"{task.name}: {reason}", env))
+    return ("Skill setup", "pass", f"{task.name} passed its Docker health check. No model or grading ran.")
+
+
+def setup_readiness_rows(skill: Path) -> list[Row]:
+    """Check one staged skill without resolving a provider or starting an evaluation."""
+    if not runner._is_skill_dir(skill):
+        return [("Skill setup", "fail", "Expected a skill directory containing SKILL.md.")]
+    errors = runner._check_prerequisites(env_mode="docker")
+    if errors:
+        return [("Docker prerequisite", "fail", error) for error in errors]
+    rows: list[Row] = [("Docker prerequisite", "pass", "Harbor and Docker are ready.")]
+    env = runner._harbor_host_environment("docker")
+    try:
+        with (
+            adapter.private_evaluator_skill_snapshot(skill) as snapshot,
+            tempfile.TemporaryDirectory(prefix="skillevaluator-setup-") as directory,
+        ):
+            config, _ = load_evals_config(snapshot)
+            runtime, errors = runner._resolve_runtime_env(
+                config.get("harbor", {}).get("runtime_env"), env_mode="docker"
+            )
+            if errors:
+                raise ValueError(" ".join(errors))
+            env.update(runtime)
+            root = Path(directory)
+            task = _stage_setup_task(skill, snapshot, root / "tasks", config, runtime)
+            rows.append(_check_task(task, root / "jobs", env))
+    except runner._HarborRunTimeoutError:
+        rows.append(("Skill setup", "fail", f"Harbor setup timed out after {DEFAULT_PREFLIGHT_TIMEOUT_SECONDS}s."))
+    except (ValueError, OSError, RuntimeError) as exc:
+        rows.append(("Skill setup", "fail", _redact_detail(str(exc), env)))
+    return rows

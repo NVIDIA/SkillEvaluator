@@ -3042,6 +3042,16 @@ def _selected_host_environment(names: set[str] | frozenset[str], source: Mapping
     return {name: source[name] for name in names if source.get(name)}
 
 
+def _harbor_host_environment(env_mode: str) -> dict[str, str]:
+    """Collect the allowed host settings before any provider or runtime credentials."""
+    host_env = os.environ
+    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
+    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
+    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
+        environment[name] = _absolute_host_path(environment[name])
+    return environment
+
+
 def _harbor_subprocess_environment(
     *,
     env_mode: str,
@@ -3054,10 +3064,7 @@ def _harbor_subprocess_environment(
 ) -> dict[str, str]:
     """Build Harbor's minimal host environment without ambient secrets."""
     host_env = os.environ
-    environment = _selected_host_environment(_HARBOR_BASE_ENV_VARS, host_env)
-    environment.update(_selected_host_environment(_env_mode_host_env_vars(env_mode), host_env))
-    for name in _env_mode_host_path_env_vars(env_mode) & environment.keys():
-        environment[name] = _absolute_host_path(environment[name])
+    environment = _harbor_host_environment(env_mode)
     if provider.provider == "bedrock":
         environment.update(_selected_host_environment(_BEDROCK_HOST_ENV_VARS, host_env))
     is_adc = (

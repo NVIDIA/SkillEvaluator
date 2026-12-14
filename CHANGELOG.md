@@ -346,6 +346,21 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   accepts Python 3.12 or 3.13. Checksum and size rejections report the reason without
   suggesting manual installation. Interrupted and invalid HTTP replies are
   reported as failed downloads.
+- The terminal reports show a result stored as passed by its status, as the
+  Markdown report does. A completed Tier 3 run is stored as passed whatever
+  its verdict, so with `--block-on-agent-eval` a run with verdict FAIL printed
+  `[PASS] Validation passed` and an `[OK]` line above `[FAIL] Changes
+  required`, and its table row could read `FAIL` with `1 checks passed`. The
+  full report (`-r cli`) now prints `[FAIL] Validation failed` with the
+  details unmarked, also for an advisory run listed under
+  `Non-blocking Findings`. The compact view closes the Tier 3 block as failed
+  for a FAIL verdict and as incomplete for an inconclusive run or one its
+  budget stopped, instead of with a pass mark. The plain progress line then
+  reads `Tier 3: failed` or `Tier 3: incomplete` instead of
+  `Tier 3: complete`, and an advisory run adds
+  `advisory tier reported findings (see report)` or
+  `advisory tier did not complete (see report)` to the verdict panel. Exit
+  codes do not change.
 - Tier 3 Harbor progress reports each agent's start and result in the order
   they happened. It no longer reports the next agent as running before the
   previous agent's result when the agents run one at a time

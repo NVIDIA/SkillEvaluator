@@ -4,6 +4,8 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+## 1.5.0 - 2026-12-14
+
 ### Skill Validator Demo
 
 Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's

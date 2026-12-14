@@ -4,6 +4,37 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- The verdict panel under the compact view names a blocking Tier 3 run
+  stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
+  NEUTRAL read `Changes required: validation failed`, and an inconclusive run
+  or one its budget stopped after it scored some attempts read
+  `Incomplete: validation failed`, both without the `fix` row. They now read
+  `Changes required: AGENT_EVAL failed in Tier 3` and
+  `Incomplete: AGENT_EVAL was incomplete in Tier 3`, with the `fix` row, as a
+  run whose execution failed does. With a failure in another tier as well,
+  the headline counts both, for example `Tier 1: 1 failed · Tier 3: 1 failed`
+  in place of `SCHEMA failed in Tier 1`.
+- The JUnit report lists an advisory Tier 3 run that did not complete (its
+  budget left planned attempts not run, or the skill never activated) as a
+  skipped test case with the reason, as it does an advisory scanner that did
+  not complete, instead of as a passing test case. `skipped` on the
+  `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
+  `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
+  as before. Exit codes do not change.
+- A multi-step OpenCode trial keeps its cached tokens when one step read
+  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
+  step, and the merged trial lost its cached total, so token usage counted
+  every cached token as uncached and overstated the efficiency tokens of the
+  trial. A left-out count reads as 0 only for OpenCode, when another step of
+  the trial counts cached tokens and the calls of the step show no cache
+  reads; otherwise, and for a resumed step or a step whose count was invalid,
+  the total stays unknown. The fix applies when a run is collected, so re-run
+  a baseline stored by an earlier release to compare its tokens like for like.
+
+## 1.5.0 - 2026-12-14
+
 ### Skill Validator Demo
 
 Watch the 90-second walkthrough to see how to fix a missing heading in Anthropic's
@@ -896,15 +927,6 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - Retain destructive-command findings when a recursive `rm` receives its first
   deletion target through a backtick substitution, while preserving force-only
   cleanup and unrelated command arguments.
-- A multi-step OpenCode trial keeps its cached tokens when one step read
-  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
-  step, and the merged trial lost its cached total, so token usage counted
-  every cached token as uncached and overstated the efficiency tokens of the
-  trial. A left-out count reads as 0 only for OpenCode, when another step of
-  the trial counts cached tokens and the calls of the step show no cache
-  reads; otherwise, and for a resumed step or a step whose count was invalid,
-  the total stays unknown. The fix applies when a run is collected, so re-run
-  a baseline stored by an earlier release to compare its tokens like for like.
 - Tier 3 runs Codex with `reasoning_effort=high` only for GPT-5 and GPT-6
   models, chosen from the model name, or with the `openai-compatible` provider
   from `SKILL_EVAL_LLM_REASONING_MODEL` for the deployment in

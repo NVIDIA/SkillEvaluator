@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """New Harbor features must not silently weaken Gym execution controls."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -273,3 +274,100 @@ def test_gym_rejects_max_agents_below_one_like_harbor(monkeypatch, tmp_path, cli
 def test_gym_dispatch_passes_max_agents(monkeypatch, tmp_path):
     calls = _evaluate(monkeypatch, tmp_path, backend="nemo-gym", max_agents=3)
     assert calls["nemo-gym"]["max_agents"] == 3
+
+
+@pytest.mark.parametrize(("agents", "unknown"), [("Pi", "Pi"), ("pi,bogus", "bogus")])
+def test_gym_unknown_agent_error_lists_the_agents_gym_supports(monkeypatch, tmp_path, agents, unknown):
+    with pytest.raises(ValueError) as gym_error:
+        _evaluate(monkeypatch, tmp_path, backend="nemo-gym", agents=agents)
+    assert str(gym_error.value) == (
+        f"Unknown agent(s): {unknown}. Supported agents: claude-code, codex, hermes, opencode, pi"
+    )
+    # The default backend rejects the same names and keeps its own list.
+    with pytest.raises(ValueError) as harbor_error:
+        _evaluate(monkeypatch, tmp_path, agents=agents)
+    assert str(harbor_error.value) == f"Unknown agent(s): {unknown}. Supported agents: claude-code, codex, opencode"
+
+
+@pytest.fixture
+def gym_worker(tmp_path, monkeypatch):
+    """A tiny worker installation with the same version before and after native skill support."""
+    import venv
+
+    from skillevaluator.tier3.nemo_gym import backend
+
+    env = tmp_path / "worker"
+    builder = venv.EnvBuilder(with_pip=False, symlinks=True)
+    builder.create(env)
+    context = builder.ensure_directories(env)
+    root = Path(context.lib_path)
+    helper = root / "nemo_gym/agents/utils/task_skills.py"
+    helper.parent.mkdir(parents=True)
+    helper.touch()
+    (root / "nemo_gym/__init__.py").write_text(
+        "from pathlib import Path\nPARENT_DIR = Path(__file__).parent.parent\n__version__ = '0.7.0rc0'\n"
+    )
+    for name, value in (("Hermes", "True"), ("Pi", "self.config.enable_tools")):
+        app = root / "responses_api_agents" / f"{name.lower()}_agent" / "app.py"
+        app.parent.mkdir(parents=True)
+        app.write_text(
+            f"class {name}Agent:\n    def supports_task_skills(self):\n        return {value}\n"
+            "raise AssertionError('Do not import optional agent runtimes')\n"
+        )
+    monkeypatch.setattr(backend, "_gym_interpreters", lambda _: [Path(context.env_exe)])
+    return root
+
+
+@pytest.mark.parametrize("missing", ["hermes", "pi", "helper"])
+def test_gym_rejects_incompatible_worker_before_any_agent_starts(tmp_path, monkeypatch, gym_worker, missing):
+    from skillevaluator.tier3 import commands, workflow
+    from skillevaluator.tier3.nemo_gym import backend
+
+    skill, log = _fake_gym_skill(tmp_path, monkeypatch)
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "0")
+    monkeypatch.setattr(commands, "_docker_daemon_error", lambda _: None)
+    if missing == "helper":
+        (gym_worker / "nemo_gym/agents/utils/task_skills.py").unlink()
+    else:
+        app = gym_worker / "responses_api_agents" / f"{missing}_agent" / "app.py"
+        app.write_text(f"class {missing.title()}Agent:\n    def supports_task_skills(self):\n        return False\n")
+        other = "pi" if missing == "hermes" else "hermes"
+        assert backend.nemo_gym_cli_error(backend.nemo_gym_bin(), agents=[other]) is None
+    agents = ["codex", "hermes", "pi"]
+    rows = commands._nemo_gym_doctor_rows(agents, "docker", {})
+    assert any(status == "fail" and "native task skills" in detail for _, status, detail in rows)
+    params = {"agents": ",".join(agents), "env_mode": "docker", "model": "test-model"}
+    assert any("native task skills" in error for error in workflow.nemo_gym_preflight_errors(skill, params))
+    result = _run_fake_gym(skill, tmp_path, agents=agents)
+    assert "SKILL_EVAL_NEMO_GYM_BIN" in result["error"][0] and "#6351" in result["error"][0]
+    assert not log.exists() and not (tmp_path / "results").exists()
+
+
+@pytest.mark.usefixtures("keep_staged_tasks", "gym_worker")
+def test_gym_hermes_and_pi_always_use_native_skills_in_mixed_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", raising=False)
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    agents = {"hermes": "hermes_agent", "pi": "pi_agent", "codex": "codex_agent"}
+    models = {agent: f"{agent}-model" for agent in agents}
+    result = _run_fake_gym(skill, tmp_path, agents=list(agents), agent_models=models, max_cases=1, n_attempts=1)
+
+    assert result["run_config"]["execution_backend"]["native_task_skill_agents"] == ["hermes", "pi"]
+    launches = [json.loads(line)["argv"] for line in env_log.read_text().splitlines()]
+    assert len(launches) == 6
+    for args in launches:
+        arm = Path(args[2])
+        agent = arm.parent.name
+        assert args[args.index("--agent") + 1] == agents[agent]
+        assert args[args.index("--model") + 1] == models[agent]
+        policy = "++pi_agent.responses_api_agents.pi_agent.output_token_policy=remaining_context"
+        assert (policy in args) == (agent == "pi")
+        task = next(arm.glob("*/task.toml"))
+        assert ('skills_dir = "/workspace/skills"' in task.read_text()) == (agent != "codex")
+        environment = task.parent / "environment"
+        assert bool(list((environment / "skills").rglob("SKILL.md"))) == (arm.name == "with")
+        assert ("COPY skills/ /root/.agents/skills/" in (environment / "Dockerfile").read_text()) == (agent == "codex")
+    for agent in agents:
+        assert result["agents"][agent]["num_trials_with"] == 1
+        assert result["agents"][agent]["num_trials_without"] == 1

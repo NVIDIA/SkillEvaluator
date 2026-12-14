@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,7 +30,10 @@ NEMO_GYM_AGENTS = {
     "codex": "codex_agent",
     "claude-code": "claude_code_agent",
     "opencode": "opencode_agent",
+    "hermes": "hermes_agent",
+    "pi": "pi_agent",
 }
+NEMO_GYM_NATIVE_SKILL_AGENTS = frozenset({"hermes", "pi"})
 NEMO_GYM_ENV_MODES = frozenset({"docker"})
 NEMO_GYM_GRADING_MODES = frozenset({"default", "default_plus_custom", "custom_only"})
 
@@ -112,7 +115,68 @@ def nemo_gym_version(gym_bin: str) -> str | None:
 NEMO_GYM_SOURCE = "git+https://github.com/NVIDIA-NeMo/Gym@792fa142f58277aecff05d402061d647e9a92acf"
 
 
-def nemo_gym_cli_error(gym_bin: str) -> str | None:
+# The pinned and native-capable workers share a version string. Before any servers
+# exist, inspect the selected worker's built-in agents without importing their
+# optional runtimes. The base agent's default capability is false.
+_TASK_SKILL_PROBE = """
+import ast
+import sys
+from nemo_gym import PARENT_DIR
+
+def declares_task_skills(agent):
+    source = PARENT_DIR / "responses_api_agents" / agent / "app.py"
+    tree = ast.parse(source.read_bytes())
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef) or cls.name != agent.title().replace("_", ""):
+            continue
+        for method in cls.body:
+            if isinstance(method, ast.FunctionDef) and method.name == "supports_task_skills":
+                # Hermes always opts in. Pi opts in when its read tool is enabled.
+                return any(isinstance(node, ast.Return) and node.value is not None
+                           and ast.unparse(node.value) in ("True", "self.config.enable_tools")
+                           for node in method.body)
+    return False
+
+helper = PARENT_DIR / "nemo_gym" / "agents" / "utils" / "task_skills.py"
+sys.exit(0 if helper.is_file() and all(declares_task_skills(agent) for agent in sys.argv[1:]) else 1)
+"""
+
+
+def _native_skill_error(gym_bin: str, agents: Sequence[str]) -> str | None:
+    required = sorted(NEMO_GYM_NATIVE_SKILL_AGENTS.intersection(agents))
+    if not required:
+        return None
+
+    from skillevaluator.tier3.nemo_gym.runner import gym_launch_environment
+
+    interpreters = _gym_interpreters(gym_bin)
+    if interpreters:
+        # Prefer the actual entry point's interpreter. A sibling Python can belong to a different install.
+        python = interpreters[0]
+        try:
+            # Keep the worker's user site available, while excluding cwd and Python environment overrides.
+            probe = subprocess.run(
+                [str(python), "-E", "-P", "-B", "-c", _TASK_SKILL_PROBE, *(NEMO_GYM_AGENTS[a] for a in required)],
+                cwd=python.parent,
+                env=gym_launch_environment({}),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=_GYM_HELP_TIMEOUT_S,
+                check=False,
+            )
+            if probe.returncode == 0:
+                return None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return (
+        f"Cannot verify native task skills for {', '.join(required)}. "
+        f"Set {NEMO_GYM_BIN_ENV} to a Gym worker with NVIDIA-NeMo/Gym#6351 "
+        "or use codex, claude-code or opencode on the pinned worker."
+    )
+
+
+def nemo_gym_cli_error(gym_bin: str, *, agents: Sequence[str] = ()) -> str | None:
     """Check the task-folder CLI contract without starting servers or passing policy credentials.
 
     A version string alone does not identify this interface: public Gym 0.7.0 uses
@@ -157,7 +221,7 @@ def nemo_gym_cli_error(gym_bin: str) -> str | None:
             f"Public nemo-gym 0.7.0 is incompatible; candidate source {NEMO_GYM_SOURCE} still needs runtime qualification. "
             "No Harbor fallback was started."
         )
-    return None
+    return _native_skill_error(gym_bin, agents)
 
 
 def _declares_task_positional(help_text: str) -> bool:

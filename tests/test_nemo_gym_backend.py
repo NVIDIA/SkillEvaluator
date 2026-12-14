@@ -98,7 +98,7 @@ def test_gym_command_keeps_api_key_out_of_argv(tmp_path: Path, monkeypatch: pyte
     assert "+default_host=172.17.0.1" in command
 
 
-@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode"])
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode", "hermes", "pi"])
 def test_gym_claude_command_configures_model_server_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str
 ) -> None:
@@ -1493,6 +1493,52 @@ def test_version_probe_ignores_the_callers_directory_and_environment(
     assert calls[0]["args"][1] == "-P"
     assert calls[0]["cwd"] == python.parent
     assert "GITHUB_TOKEN" not in calls[0]["env"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX worker shebang and home directory")
+def test_native_skill_probe_can_import_gym_from_the_workers_user_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from skillevaluator.tier3.nemo_gym.backend import _native_skill_error
+    from skillevaluator.tier3.nemo_gym.runner import gym_launch_environment
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    worker_dir = tmp_path / "bin"
+    worker_dir.mkdir()
+    python = worker_dir / "python"
+    python.symlink_to(sys._base_executable)
+    worker = worker_dir / "gym"
+    worker.write_text(f"#!{python}\n", encoding="utf-8")
+    (worker_dir / "nemo_gym.py").write_text("PARENT_DIR = None\n", encoding="utf-8")
+
+    user_site = Path(
+        subprocess.check_output(
+            [str(python), "-E", "-P", "-m", "site", "--user-site"],
+            env=gym_launch_environment({}),
+            text=True,
+        ).strip()
+    )
+    assert user_site.is_relative_to(home)
+    package = user_site / "nemo_gym"
+    helper = package / "agents" / "utils" / "task_skills.py"
+    helper.parent.mkdir(parents=True)
+    helper.touch()
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nPARENT_DIR = Path(__file__).parent.parent\n", encoding="utf-8"
+    )
+    for agent in ("hermes", "pi"):
+        app = user_site / "responses_api_agents" / f"{agent}_agent" / "app.py"
+        app.parent.mkdir(parents=True)
+        app.write_text(
+            f"class {agent.title()}Agent:\n    def supports_task_skills(self):\n        return True\n",
+            encoding="utf-8",
+        )
+
+    assert _native_skill_error(str(worker), ["hermes", "pi"]) is None
 
 
 def test_stage_for_gym_adds_job_level_judge_env(tmp_path: Path) -> None:

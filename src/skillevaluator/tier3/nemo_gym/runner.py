@@ -41,6 +41,7 @@ from skillevaluator.tier3.nemo_gym.backend import (
     NEMO_GYM_AGENTS,
     NEMO_GYM_BACKEND,
     NEMO_GYM_BIN_ENV,
+    NEMO_GYM_NATIVE_SKILL_AGENTS,
     RUN_TIMEOUT_ENV,
     mcp_servers_error,
     model_url_credential_error,
@@ -430,6 +431,10 @@ def gym_eval_command(
             "++claude_code_agent.responses_api_agents.claude_code_agent.claude_code_version="
             + PINNED_RUNTIME_VERSIONS["claude-code"],
         ]
+    if agent == "pi":
+        # Let the model server size each reply. Pi's default 131072-token request
+        # exceeds the output limit of many OpenAI-compatible endpoints.
+        command.append("++pi_agent.responses_api_agents.pi_agent.output_token_policy=remaining_context")
     if inherit_sandbox_environment:
         # Gym's Codex agent starts Codex with only its own variables unless told to keep the sandbox's.
         gym_agent = NEMO_GYM_AGENTS[agent]
@@ -913,7 +918,7 @@ def run_nemo_gym_eval(
         )
     if skip_baseline and skip_with_skill:
         return _config_failure("skip_baseline and skip_with_skill are mutually exclusive (no arm would run)")
-    if cli_error := nemo_gym_cli_error(gym):
+    if cli_error := nemo_gym_cli_error(gym, agents=agents):
         return _config_failure(cli_error)
     try:
         provider = resolve_llm_provider()
@@ -1013,10 +1018,10 @@ def run_nemo_gym_eval(
         if value is not None and value <= 0:
             errors.append(f"--override-{name.replace('_', '-')} must be greater than 0")
     timeout_s = DEFAULT_RUN_TIMEOUT_S
-    native_task_skills = False
+    use_native_by_default = False
     try:
         timeout_s = nemo_gym_timeout_s()
-        native_task_skills = nemo_gym_task_skills_enabled()
+        use_native_by_default = nemo_gym_task_skills_enabled()
     except ValueError as exc:
         errors.append(str(exc))
     if sandbox_error := nemo_gym_sandbox_error():
@@ -1042,8 +1047,9 @@ def run_nemo_gym_eval(
     gym_version = nemo_gym_version(gym)
     sandbox = os.environ.get(SANDBOX_ENV, "docker").strip() or "docker"
     execution_backend: dict[str, Any] = {"name": NEMO_GYM_BACKEND, "version": gym_version, "sandbox": sandbox}
-    if native_task_skills:
-        execution_backend["native_task_skill_agents"] = sorted(agents)
+    native_task_skill_agents = {agent for agent in agents if use_native_by_default or agent in NEMO_GYM_NATIVE_SKILL_AGENTS}
+    if native_task_skill_agents:
+        execution_backend["native_task_skill_agents"] = sorted(native_task_skill_agents)
     resolved_models: dict[str, dict[str, str]] = {}
     endpoints: dict[str, tuple[str, str, str]] = {}
     # _model_endpoint falls back to the provider key exactly when the policy has none of its own.
@@ -1145,18 +1151,20 @@ def run_nemo_gym_eval(
             )
         # Every arm stages the same verified decoy bytes, as on Harbor.
         with (
-            workspace_only_task_skills() if native_task_skills else contextlib.nullcontext(),
-            (
-                _private_decoy_workspace_snapshot(selected_decoys, decoy_manifest)
-                if decoy_manifest is not None
-                else contextlib.nullcontext([])
-            ) as frozen_decoys,
-        ):
+            _private_decoy_workspace_snapshot(selected_decoys, decoy_manifest)
+            if decoy_manifest is not None
+            else contextlib.nullcontext([])
+        ) as frozen_decoys:
             staged_workspace_skills = [*workspace_skills, *frozen_decoys]
             for agent in agents:
+                # Hermes and Pi discover skills only through Gym's per-session registration.
+                # Scope staging to this agent so a mixed run preserves other agents' defaults.
+                native_task_skills = agent in native_task_skill_agents
+                emit_tasks = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
+                if native_task_skills:
+                    emit_tasks = workspace_only_task_skills()(emit_tasks)
                 for arm, with_skill in arms:
                     arm_dir = tasks_root / agent / arm
-                    emit_tasks = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
                     task_paths = emit_tasks(
                         skill_path,
                         arm_dir,

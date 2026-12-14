@@ -10,6 +10,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
   The pinned worker keeps its existing staging behavior by default.
 
+- Tier 3 accepts `--agents hermes` and `--agents pi` with `--backend nemo-gym`
+  on Gym workers that support native task skills for these agents.
+  `tier3 doctor` and evaluation preflight reject incompatible workers
+  before any selected agent starts.
+  [Worker requirements](docs/nemo-gym.mdx#supported-configurations)
+
 - Record each agent's reasoning effort in `run_config.json`. An `agents` entry
   now holds `reasoning_effort` next to the model: the effort SkillEvaluator
   pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5

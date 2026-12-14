@@ -126,6 +126,18 @@ backends are not supported by this adapter.
 | **Claude Code** | Completed with-skill and baseline live runs on the pinned Gym with Claude Sonnet 4.6; its mapping is experimental. |
 | **OpenCode** | Completed with-skill and baseline live runs on the pinned Gym with GPT-5.4-mini. Use the editable checkout below; its wheel installation fails during agent setup. |
 
+**Hermes and Pi** require a Gym worker with [native task skills for both agents](https://github.com/NVIDIA-NeMo/Gym/pull/6351).
+The pinned worker above predates that support. Set `SKILL_EVAL_NEMO_GYM_BIN`
+to the compatible worker’s `gym` executable. Before launching any trials,
+`tier3 doctor` and `tier3 evaluate` check for Gym’s skill staging helper and
+the selected agents’ native skill support in that Python installation.
+If the check fails, the entire selection stops, including mixed runs.
+Use
+`--agents hermes` or `--agents pi` and the corresponding `--agent-model hermes=MODEL`
+or `--agent-model pi=MODEL`. Both agents always use native task skills because
+Gym runs them in isolated sessions. Pi lets the model server size each response
+using its `remaining_context` output policy.
+
 Support for every agent, grading mode, and custom task combination has not
 been qualified. Use the [Harbor walkthrough](/skills/skillevaluator/tier3-live-evaluation)
 for other environments or unsupported run options.
@@ -199,8 +211,9 @@ skill quality or cover every model, grading mode, or custom Dockerfile.
 Set `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` only with a Gym worker that supports
 `environment.skills_dir` for every selected agent. See
 [Gym #6293](https://github.com/NVIDIA-NeMo/Gym/pull/6293) for Codex and Claude Code,
-and [Gym #6351](https://github.com/NVIDIA-NeMo/Gym/pull/6351) for OpenCode.
-Leave it unset or set it to `0` for the pinned `792fa142` worker.
+and [Gym #6351](https://github.com/NVIDIA-NeMo/Gym/pull/6351) for OpenCode, Hermes and Pi.
+Leave it unset or set it to `0` for the pinned `792fa142` worker. Hermes and Pi
+always require native task skills, regardless of this setting.
 
 When enabled, SkillEvaluator keeps `skills_dir = "/workspace/skills"` in the
 task and lets Gym install the skills in each agent session. It skips the extra
@@ -286,7 +299,7 @@ source-shaped Gym rollouts; a live multi-step Gym run has not been recorded yet.
 
 **Agents and grading modes**
 
-The adapter maps `codex`, `claude-code` and `opencode` and accepts `default`,
+The adapter maps `codex`, `claude-code`, `opencode`, `hermes` and `pi` and accepts `default`,
 `default_plus_custom` and `custom_only` grading modes. These are adapter capabilities;
 the live-run status in the table above does not qualify every combination.
 

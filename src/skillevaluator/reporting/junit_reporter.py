@@ -274,6 +274,17 @@ def _incomplete_reason(result: ValidationResult, tool: str) -> str:
     return _xml_text(f"{tool} scan did not complete")
 
 
+def _tier3_run_unfinished(result: ValidationResult) -> bool:
+    """Whether the Tier 3 run itself did not complete: its verdict is incomplete or inconclusive."""
+    metadata = result.metadata if isinstance(result.metadata, dict) else {}
+    payload = metadata.get("agent_eval")
+    payload = payload if isinstance(payload, dict) else {}
+    summary = payload.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
+    verdicts = {str(payload.get("verdict") or "").lower(), str(summary.get("verdict") or "").lower()}
+    return bool(verdicts & {"incomplete", "inconclusive"})
+
+
 def _tier3_incomplete_reason(result: ValidationResult) -> str:
     """Return why a Tier 3 run did not complete, as the terminal's result table words it.
 
@@ -337,14 +348,14 @@ def _cases_for_result(
     advisory = gating is not None and not gating.get("blocking", True)
     # An advisory Tier 3 run that did not complete (its budget left planned attempts
     # not run, or the skill never activated) is skipped like an incomplete scanner,
-    # so its summary is not a passing case. A run made incomplete by an incomplete
-    # scan (a bundle whose prepared package was incomplete) scored as its summary
-    # says, and the scan's own case carries the skip.
+    # so its summary is not a passing case. A run made incomplete only by an
+    # incomplete scan (a bundle whose prepared package was incomplete) scored as its
+    # summary says, and the scan's own case carries the skip.
     unfinished = (
         advisory
         and is_tier3_result(result)
-        and not result.incomplete_scans
         and result_status(result) == Status.INCOMPLETE
+        and (not result.incomplete_scans or _tier3_run_unfinished(result))
     )
     unfinished_reason = _tier3_incomplete_reason(result) if unfinished else ""
     for success in result.success_details:

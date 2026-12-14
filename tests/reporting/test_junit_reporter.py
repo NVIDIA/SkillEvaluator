@@ -530,18 +530,35 @@ def test_advisory_tier3_run_that_did_not_complete_is_skipped(
     _assert_counts_match(root)
 
 
-def test_advisory_bundle_run_with_an_incomplete_package_keeps_its_summary() -> None:
+@pytest.mark.parametrize(
+    ("verdict", "run_reason"),
+    [
+        # The run scored, as its summary says: the package's own case carries the skip.
+        ("pass", None),
+        # The run did not complete either: both skips stay.
+        ("incomplete", "run budget left 1 of 4 planned attempts not run"),
+        ("inconclusive", "Evaluation completed. Skill never activated"),
+    ],
+)
+def test_advisory_bundle_run_with_an_incomplete_package(verdict: str, run_reason: str | None) -> None:
+    result = _scored_tier3(verdict, blocking=False)
+    if verdict == "incomplete":
+        result.metadata["agent_eval"]["verdict_reason"] = run_reason
     # The bundle path marks a run whose prepared package was incomplete this way.
-    result = _scored_tier3("pass", blocking=False)
     result.mark_scan_incomplete("plugin-components")
 
     root = ET.fromstring(JUnitReporter().render_all([result]))
     cases = {case.attrib["name"]: case for case in _cases(root)}
-    # The run scored, as its summary says, and the package's own case carries the skip.
-    assert cases["agent_eval"].find("skipped") is None
-    assert "verdict PASS" in (cases["agent_eval"].findtext("system-out") or "")
+    summary = cases["agent_eval"].find("skipped")
+    if run_reason is None:
+        assert summary is None
+    else:
+        assert summary is not None
+        assert summary.attrib["message"] == run_reason
+    assert f"verdict {verdict.upper()}" in (cases["agent_eval"].findtext("system-out") or "")
     assert cases["incomplete/plugin-components"].find("skipped") is not None
-    assert (int(root.attrib["skipped"]), int(root.attrib["failures"]), int(root.attrib["errors"])) == (1, 0, 0)
+    skipped = 1 if run_reason is None else 2
+    assert (int(root.attrib["skipped"]), int(root.attrib["failures"]), int(root.attrib["errors"])) == (skipped, 0, 0)
     _assert_counts_match(root)
 
 

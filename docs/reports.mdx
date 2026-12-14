@@ -505,7 +505,7 @@ merge-request test reports, Jenkins, Azure Pipelines, CircleCI, and Buildkite.
 | `testcase` | One check, finding, gate failure, or incomplete scanner |
 | `failure` | A blocking finding, with `file:line` when recorded; an independent error on a group whose scanners all completed (schema errors, `No SKILL.md found`) as a case named `error`; or a gate failure, such as a minimum score, a dead local link or a banned package, as a case named `gate_failure` |
 | `error` | An `incomplete/<tool>` case for a scanner that did not complete, with `type="incomplete"` and the scanner's own reason when one was recorded (for example `skillspector not installed`); and, on a group with an incomplete scanner, each independent error that is not a gate failure (a crash or unusable scanner output, such as `Bandit did not return valid JSON; scan did not complete`) as a case named `error` with `type="execution"`. Other checks and findings in that group keep their real passed or failed status |
-| `skipped` | A check group that did not run and does not fail the gate, as one case with its skip reason. A blocking group that was skipped is a `gate_failure` instead |
+| `skipped` | A check group that did not run and does not fail the gate, as one case with its skip reason. A blocking group that was skipped is a `gate_failure` instead. Also an advisory Tier 3 run that ran but did not complete (see below) |
 | `system-out` | Score and threshold when recorded, and non-failing finding text |
 
 Counts on `testsuites` and each `testsuite` (`tests`, `failures`, `errors`,
@@ -529,7 +529,15 @@ the Tier 3 verdict, or the skip reason. An advisory group (Tier 3 without
 `--block-on-agent-eval`, Tier 2 with `--no-block-on-dedup`) never adds a
 `failure` or `error`; its findings, errors, and execution errors are kept in
 `system-out` with an `Advisory, does not gate:` prefix, and its incomplete
-scanners are `skipped`.
+scanners are `skipped`. An advisory Tier 3 run that did not complete, because
+its run budget left planned attempts not run or the skill never activated, is
+`skipped` too: its summary case carries the reason, so `skipped` on its suite
+and on `testsuites` counts it while `tests` stays the same. A run made
+incomplete only by an incomplete scanner (a bundle whose prepared package was
+incomplete) keeps a passing summary case, and the scanner's case is the
+skipped one; when the run did not complete either, both are skipped. Where
+Tier 3 blocks, a run that did not complete fails its `gate_failure` case, or
+the `error` case of its incomplete scanner when it has one.
 
 ## GitHub annotations
 

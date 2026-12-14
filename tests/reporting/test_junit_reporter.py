@@ -273,12 +273,15 @@ def test_independent_error_without_an_incomplete_scan_stays_a_failure() -> None:
 def test_advisory_execution_errors_are_not_errors() -> None:
     result = ValidationResult(validator_name="CONTENT_DEDUP")
     result.add_error("Embedding provider error: connection refused")
+    result.add_success("exact_duplicates", "No exact duplicate sections")
     result.mark_scan_incomplete("embedding-provider")
     result.metadata["gating"] = {"tier": 2, "blocking": False}
 
     root = ET.fromstring(JUnitReporter().render_all([result]))
     cases = {case.attrib["name"]: case for case in _cases(root)}
     assert all(case.find("failure") is None and case.find("error") is None for case in cases.values())
+    # A check that ran keeps its passing case: only a Tier 3 run that did not complete is skipped.
+    assert cases["exact_duplicates"].find("skipped") is None
     out = cases["error"].find("system-out")
     assert out is not None
     assert out.text == "Advisory, does not gate: Embedding provider error: connection refused"
@@ -478,8 +481,84 @@ def test_blocking_tier3_verdict_that_fails_the_gate_is_a_failure() -> None:
 
 def test_advisory_tier3_verdict_is_not_a_failure() -> None:
     root = ET.fromstring(JUnitReporter().render_all([_scored_tier3("fail", blocking=False)]))
-    assert all(case.find("failure") is None for case in _cases(root))
-    assert int(root.attrib["failures"]) == 0
+    # The run completed, so it is not skipped either.
+    assert all(case.find("failure") is None and case.find("skipped") is None for case in _cases(root))
+    assert (int(root.attrib["failures"]), int(root.attrib["skipped"])) == (0, 0)
+    _assert_counts_match(root)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "verdict_reason", "bundle", "reason"),
+    [
+        ("incomplete", "run budget left 1 of 4 planned attempts not run", False, ""),
+        ("incomplete", None, False, "Tier 3 evaluation did not complete"),
+        ("inconclusive", None, False, "Evaluation completed. Skill never activated"),
+        # A bundle run words it as the terminal does.
+        ("inconclusive", None, True, "Evaluation completed. Bundle activation unverified"),
+    ],
+)
+@pytest.mark.parametrize("summary_case", [True, False])
+def test_advisory_tier3_run_that_did_not_complete_is_skipped(
+    verdict: str, verdict_reason: str | None, bundle: bool, reason: str, summary_case: bool
+) -> None:
+    from skillevaluator.subject_wording import bundle_run_wording
+
+    result = _scored_tier3(verdict, blocking=False)
+    if verdict_reason:
+        result.metadata["agent_eval"]["verdict_reason"] = verdict_reason
+    reason = reason or verdict_reason
+    if not summary_case:
+        # A retained report keeps no success details.
+        result.success_details.clear()
+
+    with bundle_run_wording(bundle):
+        root = ET.fromstring(JUnitReporter().render_all([result]))
+    [case] = _cases(root)
+    skipped = case.find("skipped")
+    assert skipped is not None
+    assert skipped.attrib["message"] == skipped.text == reason
+    assert (int(root.attrib["skipped"]), int(root.attrib["failures"]), int(root.attrib["errors"])) == (1, 0, 0)
+    _assert_counts_match(root)
+
+    # Where Tier 3 blocks, the run fails the gate as before.
+    result.metadata["gating"]["blocking"] = True
+    root = ET.fromstring(JUnitReporter().render_all([result]))
+    failure = {case.attrib["name"]: case for case in _cases(root)}["gate_failure"].find("failure")
+    assert failure is not None
+    assert failure.attrib["message"] == f"Tier 3 verdict {verdict.upper()} does not pass the required gate"
+    assert all(case.find("skipped") is None for case in _cases(root))
+    _assert_counts_match(root)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "run_reason"),
+    [
+        # The run scored, as its summary says: the package's own case carries the skip.
+        ("pass", None),
+        # The run did not complete either: both skips stay.
+        ("incomplete", "run budget left 1 of 4 planned attempts not run"),
+        ("inconclusive", "Evaluation completed. Skill never activated"),
+    ],
+)
+def test_advisory_bundle_run_with_an_incomplete_package(verdict: str, run_reason: str | None) -> None:
+    result = _scored_tier3(verdict, blocking=False)
+    if verdict == "incomplete":
+        result.metadata["agent_eval"]["verdict_reason"] = run_reason
+    # The bundle path marks a run whose prepared package was incomplete this way.
+    result.mark_scan_incomplete("plugin-components")
+
+    root = ET.fromstring(JUnitReporter().render_all([result]))
+    cases = {case.attrib["name"]: case for case in _cases(root)}
+    summary = cases["agent_eval"].find("skipped")
+    if run_reason is None:
+        assert summary is None
+    else:
+        assert summary is not None
+        assert summary.attrib["message"] == run_reason
+    assert f"verdict {verdict.upper()}" in (cases["agent_eval"].findtext("system-out") or "")
+    assert cases["incomplete/plugin-components"].find("skipped") is not None
+    skipped = 1 if run_reason is None else 2
+    assert (int(root.attrib["skipped"]), int(root.attrib["failures"]), int(root.attrib["errors"])) == (skipped, 0, 0)
     _assert_counts_match(root)
 
 

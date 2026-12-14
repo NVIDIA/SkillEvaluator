@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from tests.test_nemo_gym_backend import _evaluate, _fake_gym_skill, _run_fake_gym
+from tests.test_nemo_gym_backend import (
+    _evaluate,
+    _fake_gym_skill,
+    _native_task,
+    _run_fake_gym,
+    keep_staged_tasks,  # noqa: F401
+)
 
 
 @pytest.mark.parametrize(
@@ -87,6 +93,70 @@ def test_gym_direct_workflow_rejects_unsupported_options_before_generation(monke
     assert f"--{option}" in result.output, result.output
     assert "not supported" in result.output, result.output
     assert not dataset.exists()
+
+
+@pytest.mark.parametrize(
+    ("agent", "native_harbor"), [("codex", False), ("opencode", False), ("claude-code", False), ("codex", True)]
+)
+@pytest.mark.usefixtures("keep_staged_tasks")
+def test_gym_task_skills_use_only_the_managed_workspace_in_both_arms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str, native_harbor: bool
+) -> None:
+    import tomllib
+
+    from skillevaluator.tier3.harbor.adapter import _runtime_copy_lines
+
+    config = "schema_version: 1\nharbor:\n  task_source: native_harbor\ngrading:\n  mode: custom_only\n"
+    skill, _ = _fake_gym_skill(tmp_path, monkeypatch, config=config if native_harbor else "")
+    if native_harbor:
+        # The evaluator also supplies the hook for native tasks that omit it.
+        task_file = _native_task(skill) / "task.toml"
+        task_file.write_text(task_file.read_text().replace('skills_dir = "/workspace/skills"', ""))
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "1")
+    result = _run_fake_gym(skill, tmp_path, agents=[agent], max_cases=1)
+    assert result["run_config"]["execution_backend"]["native_task_skill_agents"] == [agent]
+    tasks = Path(result["run_dir"]) / "_harbor-tasks" / agent
+    for arm in ("with", "without"):
+        (task,) = (tasks / arm).glob("*/task.toml")
+        assert tomllib.loads(task.read_text())["environment"]["skills_dir"] == "/workspace/skills"
+        environment = task.parent / "environment"
+        dockerfile = (environment / "Dockerfile").read_text()
+        assert "COPY skills/ /workspace/skills/" in dockerfile
+        assert "COPY skills/ /root/" not in dockerfile
+        assert 'COPY ["skills/",' not in dockerfile
+        assert (environment / "skills" / "calc" / "SKILL.md").is_file() == (arm == "with")
+
+    # The Gym setting must not affect a later Harbor export in the same process.
+    assert "COPY skills/ /root/.agents/skills/" in _runtime_copy_lines([], False)
+
+
+def test_gym_task_skills_require_an_explicit_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import nemo_gym_settings_errors, nemo_gym_task_skills_enabled
+
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "0")
+    assert not nemo_gym_task_skills_enabled()
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", " 1 ")
+    assert nemo_gym_task_skills_enabled()
+    # Each bad setting is reported, not only the first one.
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "yes")
+    monkeypatch.setenv("SKILL_EVAL_NEMO_GYM_TIMEOUT_S", "abc")
+    errors = nemo_gym_settings_errors()
+    assert "SKILL_EVAL_NEMO_GYM_TASK_SKILLS must be 0 or 1" in errors
+    assert any("SKILL_EVAL_NEMO_GYM_TIMEOUT_S" in error for error in errors)
+
+
+@pytest.mark.usefixtures("keep_staged_tasks")
+def test_gym_default_run_keeps_agent_skill_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tomllib
+
+    skill, _ = _fake_gym_skill(tmp_path, monkeypatch)
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", raising=False)
+    result = _run_fake_gym(skill, tmp_path, max_cases=1)
+    assert "native_task_skill_agents" not in result["run_config"]["execution_backend"]
+    for arm in ("with", "without"):
+        (task,) = (Path(result["run_dir"]) / "_harbor-tasks" / "codex" / arm).glob("*/task.toml")
+        assert "skills_dir" not in tomllib.loads(task.read_text())["environment"]
+        assert "COPY skills/ /root/.agents/skills/" in (task.parent / "environment" / "Dockerfile").read_text()
 
 
 @pytest.mark.parametrize(

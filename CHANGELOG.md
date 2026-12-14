@@ -6,6 +6,10 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Tier 3 can delegate skill discovery to NeMo Gym with
+  `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
+  The pinned worker keeps its existing staging behavior by default.
+
 - Record each agent's reasoning effort in `run_config.json`. An `agents` entry
   now holds `reasoning_effort` next to the model: the effort SkillEvaluator
   pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5

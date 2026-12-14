@@ -274,6 +274,14 @@ def nemo_gym_timeout_s() -> float:
     return timeout_s
 
 
+def nemo_gym_task_skills_enabled() -> bool:
+    """Enable Gym-owned skill discovery only for workers explicitly selected by the operator."""
+    raw = os.environ.get("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", "").strip()
+    if raw not in {"", "0", "1"}:
+        raise ValueError("SKILL_EVAL_NEMO_GYM_TASK_SKILLS must be 0 or 1")
+    return raw == "1"
+
+
 def nemo_gym_sandbox_error() -> str | None:
     """Return an error when ``SKILL_EVAL_NEMO_GYM_SANDBOX`` names a sandbox the backend does not support."""
     sandbox = os.environ.get("SKILL_EVAL_NEMO_GYM_SANDBOX", "").strip()
@@ -287,6 +295,10 @@ def nemo_gym_settings_errors() -> list[str]:
     errors: list[str] = []
     if sandbox_error := nemo_gym_sandbox_error():
         errors.append(sandbox_error)
+    try:
+        nemo_gym_task_skills_enabled()
+    except ValueError as exc:
+        errors.append(str(exc))
     try:
         nemo_gym_timeout_s()
     except ValueError as exc:

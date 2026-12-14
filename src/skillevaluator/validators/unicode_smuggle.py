@@ -15,7 +15,6 @@ skillevaluator/config/unicode_smuggle_patterns.yaml.
 
 from __future__ import annotations
 
-import mimetypes
 from pathlib import Path
 
 from skillevaluator.config import load_unicode_smuggle_patterns
@@ -25,23 +24,6 @@ from skillevaluator.models.result import Finding, Severity, ValidationResult
 from skillevaluator.validators.base import ValidatorBase, iter_scannable_files
 
 logger = get_logger(__name__)
-
-# MIME types that are textual even when not under text/*
-_TEXTUAL_MIME_TYPES = frozenset(
-    {
-        "application/json",
-        "application/ld+json",
-        "application/x-ndjson",
-        "application/xml",
-        "application/javascript",
-        "application/x-javascript",
-        "application/x-sh",
-        "application/x-yaml",
-        "application/yaml",
-        "application/toml",
-        "image/svg+xml",
-    }
-)
 
 
 class UnicodeSmuggleValidator(ValidatorBase):
@@ -142,41 +124,50 @@ class UnicodeSmuggleValidator(ValidatorBase):
             result.add_warning("No scannable files found for Unicode scan")
             return result
 
-        result.summary.files_scanned = len(files)
+        files_scanned = 0
         smuggle_found = False
 
         for file_path in files:
+            content = self._read_text_for_scan(file_path)
+            if content is None:
+                continue
+
+            files_scanned += 1
             try:
                 relative_path = str(file_path.relative_to(skill_path))
             except ValueError:
                 relative_path = file_path.name
 
-            file_findings = self._scan_file(file_path, relative_path)
+            file_findings = self._scan_text(content, relative_path)
             for finding in file_findings:
                 smuggle_found = True
                 is_error = finding.severity in (Severity.CRITICAL, Severity.HIGH)
                 result.add_structured_finding(finding, is_error=is_error)
 
+        result.summary.files_scanned = files_scanned
+
         if not smuggle_found:
             result.add_success(
                 check_name="unicode_scan",
-                message=f"No invisible Unicode characters detected in {len(files)} file(s)",
-                files_scanned=len(files),
+                message=f"No invisible Unicode characters detected in {files_scanned} file(s)",
+                files_scanned=files_scanned,
             )
 
         return result
 
-    def _scan_file(self, file_path: Path, relative_path: str) -> list[Finding]:
-        """Scan a single file for invisible Unicode characters."""
+    def _read_text_for_scan(self, file_path: Path) -> str | None:
+        """Read a non-binary file as UTF-8 text, returning ``None`` when skipped."""
         if self._is_binary(file_path):
-            return []
+            return None
 
         try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
+            return file_path.read_text(encoding="utf-8", errors="replace")
         except Exception as e:
             logger.warning("Could not read %s: %s", file_path, e)
-            return []
+            return None
 
+    def _scan_text(self, content: str, relative_path: str) -> list[Finding]:
+        """Scan decoded file text for invisible Unicode characters."""
         findings: list[Finding] = []
         lines = content.split("\n")
 
@@ -508,17 +499,7 @@ class UnicodeSmuggleValidator(ValidatorBase):
 
     @staticmethod
     def _is_binary(file_path: Path) -> bool:
-        """Check if a file is likely binary using MIME type and null-byte detection."""
-        mime_type, _ = mimetypes.guess_type(str(file_path))
-        if (
-            mime_type
-            and not mime_type.startswith("text/")
-            and mime_type not in _TEXTUAL_MIME_TYPES
-            and not mime_type.endswith("+json")
-            and not mime_type.endswith("+xml")
-        ):
-            return True
-
+        """Check if a file is binary via NUL bytes in the first 8 KiB."""
         try:
             with file_path.open("rb") as f:
                 chunk = f.read(BINARY_CHECK_CHUNK_SIZE)

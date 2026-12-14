@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from skillevaluator.utils.redaction import contains_credential_value
 
 __all__ = [
+    "SKILLSPECTOR_CLI_PROVIDER_IDS",
     "SKILLSPECTOR_LLM_ANALYZERS",
     "SKILLSPECTOR_LLM_PROVENANCE_CONTROL_ADAPTERS",
     "SKILLSPECTOR_LLM_PROVENANCE_SCHEMA_VERSION",
@@ -76,12 +77,20 @@ SKILLSPECTOR_LLM_PROVENANCE_CONTROL_ADAPTERS = {
         }
     ),
 }
-# SkillEvaluator providers the SkillSpector bridge resolves (``--llm``). They
-# name the SkillEvaluator configuration, which SkillSpector's own adapter label
-# cannot: ``nv_build`` uses the Build registry with OpenAI-compatible transport.
+# SkillSpector provider IDs that select a local agent CLI. The selection
+# is also recorded when the analysis did not start. ``gemini_cli`` is not
+# enabled, so it is omitted like any other unsupported provider.
+SKILLSPECTOR_CLI_PROVIDER_IDS = frozenset({"claude_cli", "opencode_cli"})
+# Providers the SkillSpector bridge resolves (``--llm``): the SkillEvaluator
+# providers and the local CLI providers. The SkillEvaluator ones name its
+# configuration, which SkillSpector's own adapter label cannot: ``nv_build``
+# uses the Build registry with OpenAI-compatible transport.
 # ``openai-compatible`` runs as ``openai_compatible`` when both extra headers and
 # an API key are configured. Otherwise it runs as ``openai``, as ``aimlapi`` does.
-SKILLSPECTOR_PROVIDER_IDS = frozenset({"aimlapi", "anthropic", "bedrock", "nv_build", "openai", "openai-compatible"})
+SKILLSPECTOR_PROVIDER_IDS = (
+    frozenset({"aimlapi", "anthropic", "bedrock", "nv_build", "openai", "openai-compatible"})
+    | SKILLSPECTOR_CLI_PROVIDER_IDS
+)
 SKILLSPECTOR_LLM_PROVENANCE_MIN_SEED = -(1 << 63)
 SKILLSPECTOR_LLM_PROVENANCE_MAX_SEED = (1 << 63) - 1
 
@@ -447,9 +456,11 @@ def skillspector_provenance_records(metadata: object) -> list[dict[str, object]]
     projected = sanitize_skillspector_provenance_metadata(metadata)
     if "skillspector_provider_id" not in projected and "skillspector_llm_provenance" not in projected:
         return []
-    return [
-        {
-            "provider_id": projected.get("skillspector_provider_id"),
-            "provenance": projected.get("skillspector_llm_provenance"),
-        }
-    ]
+    record: dict[str, object] = {
+        "provider_id": projected.get("skillspector_provider_id"),
+        "provenance": projected.get("skillspector_llm_provenance"),
+    }
+    if record["provider_id"] in SKILLSPECTOR_CLI_PROVIDER_IDS:
+        # The report uses this to distinguish the requested provider type.
+        record["local_cli_provider"] = True
+    return [record]

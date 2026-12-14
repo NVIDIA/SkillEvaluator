@@ -2061,7 +2061,7 @@
                             {% for analyzer in provenance.analyzers %}
                             {% set source_revision = analyzer.analyzer_revision.source_revision %}
                             <tr>
-                                <td>{{ record.provider_id or 'not recorded' }}</td>
+                                <td>{{ record.provider_id or 'not recorded' }}{% if record.local_cli_provider %}{% if provenance.provider.effective_adapter == record.provider_id %} (local CLI login, no API key forwarded){% else %} (configured local CLI provider){% endif %}{% endif %}</td>
                                 <td>{{ provenance.provider.effective_adapter }}</td>
                                 <td>{{ analyzer.analyzer_id }}</td>
                                 <td><code>{{ analyzer.model }}</code></td>
@@ -2071,7 +2071,7 @@
                             {% endfor %}
                             {% else %}
                             <tr>
-                                <td>{{ record.provider_id or 'not recorded' }}</td>
+                                <td>{{ record.provider_id or 'not recorded' }}{% if record.local_cli_provider %} (configured local CLI provider){% endif %}</td>
                                 <td colspan="5">No valid LLM provenance was recorded for this scan.</td>
                             </tr>
                             {% endif %}
@@ -3057,7 +3057,7 @@
                 <summary>Pass@{{ t3_max_attempts }} (supporting reliability)</summary>
                 <div class="t3-details-body">
                 <p style="color:var(--text-secondary);font-size:0.85rem;margin:0 0 0.75rem;">
-                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ "%.2f" | format(t3_attempt_policy.pass_threshold) }}{% else %}the configured Overall threshold{% endif %}. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
+                    Pass@{{ t3_max_attempts }} is the share of cases with a passing attempt; an attempt passes at {% if t3_attempt_policy.pass_threshold is not none %}Overall ≥ {{ "%.2f" | format(t3_attempt_policy.pass_threshold) }}{% else %}the configured Overall threshold{% endif %} when no required goal or security check fails. This is supporting reliability; a positive pass-rate difference shows better observed repeatability on these evaluated cases.
                 </p>
                 <div class="table-scroll" tabindex="0" role="region" aria-label="Pass at K summary table">
                 {% macro t3_attempts_passed(branch) %}

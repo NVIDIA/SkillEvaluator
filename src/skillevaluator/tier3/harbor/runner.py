@@ -33,7 +33,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from queue import Empty, SimpleQueue
+from queue import SimpleQueue
 from types import MappingProxyType
 from typing import Any, NoReturn
 from urllib.parse import urlparse
@@ -63,6 +63,8 @@ from skillevaluator.provider_config import (
     effective_reasoning_effort,
     get_adc_token_expiry,
     is_claude_5_5_or_later,
+    is_openai_reasoning_model,
+    reasoning_model_override,
     refresh_host_vertex_adc_environment,
     resolve_llm_provider,
 )
@@ -1458,9 +1460,9 @@ _CODEX_VERSION = PINNED_RUNTIME_VERSIONS["codex"]
 _CLAUDE_CODE_VERSION = PINNED_RUNTIME_VERSIONS["claude-code"]
 OPENCODE_VERSION = PINNED_RUNTIME_VERSIONS["opencode"]
 PI_VERSION = PINNED_RUNTIME_VERSIONS["pi"]
-# Harbor 0.22's Codex agent ran with ``model_reasoning_effort=high``; later
-# releases defer to Codex's own default. Pin the effort SkillEvaluator was
-# validated with so scores and cost stay comparable across Harbor upgrades.
+# Harbor 0.22's Codex ran at ``model_reasoning_effort=high``. Only GPT-5 and GPT-6 keep it, chosen by model
+# name or, for the ``SKILL_EVAL_LLM_MODEL`` deployment, by ``SKILL_EVAL_LLM_REASONING_MODEL``; other models
+# run at Codex's default, so their results differ from earlier releases.
 _HARBOR_AGENT_KWARGS: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
         "codex": MappingProxyType({"reasoning_effort": "high", "version": _CODEX_VERSION}),
@@ -1899,6 +1901,12 @@ def _harbor_agent_kwargs(agent: str, model: str | None, env_mode: str) -> dict[s
         kwargs.pop("version", None)
     if agent == "claude-code" and model and is_claude_5_5_or_later(model):
         kwargs["reasoning_effort"] = _CLAUDE_CODE_REASONING_EFFORT
+    if agent == "codex" and model:
+        identity = model
+        if os.environ.get("SKILL_EVAL_LLM_PROVIDER", "").strip().lower() == "openai-compatible":
+            identity = reasoning_model_override(model) or model
+        if not is_openai_reasoning_model(identity):
+            kwargs.pop("reasoning_effort", None)
     return kwargs
 
 
@@ -7173,12 +7181,12 @@ def _run_harbor_eval_impl(
             )
         )
     errors: list[str] = []
-    started_agents: SimpleQueue[str] = SimpleQueue()
+    # Workers queue each start, then its finish, keyed by submission index: the queue keeps the order they happened in.
+    agent_steps: SimpleQueue[tuple[int, str, bool]] = SimpleQueue()
     # Ctrl+C reaches only this thread; workers observe it through this object.
     cancellation = _HarborRunCancellation()
 
     def _execute_agent(agent: str) -> list[str]:
-        started_agents.put(agent)
         return _run_agent_pair(
             skill_name=skill_path.name,
             agent=agent,
@@ -7217,19 +7225,14 @@ def _run_harbor_eval_impl(
 
     active_agents: set[str] = set()
     unexpected_worker_error: Exception | None = None
+    running_detail = "baseline only" if skip_with_skill else "with-skill" if skip_baseline else "with-skill + baseline"
 
-    def _emit_started_agents() -> None:
-        while True:
-            try:
-                agent = started_agents.get_nowait()
-            except Empty:
-                return
-            active_agents.add(agent)
-            if skip_with_skill:
-                variants = "baseline only"
-            else:
-                variants = "with-skill" if skip_baseline else "with-skill + baseline"
-            reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=variants))
+    def _execute_queued(index: int, agent: str) -> list[str]:
+        agent_steps.put((index, agent, False))
+        try:
+            return _execute_agent(agent)
+        finally:
+            agent_steps.put((index, agent, True))
 
     futures: dict[Future[list[str]], str] = {}
 
@@ -7262,16 +7265,21 @@ def _run_harbor_eval_impl(
 
     with ThreadPoolExecutor(max_workers=min(max_agents, len(agents))) as executor:
         try:
-            futures = {executor.submit(_execute_agent, agent): agent for agent in agents}
+            futures = {executor.submit(_execute_queued, index, agent): agent for index, agent in enumerate(agents)}
+            submitted = list(futures)
             pending = set(futures)
             while pending:
-                _emit_started_agents()
-                done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                _emit_started_agents()
-                for future in done:
-                    agent = futures[future]
+                wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                for index, agent, finished in [agent_steps.get() for _ in range(agent_steps.qsize())]:
+                    if not finished:
+                        active_agents.add(agent)
+                        reporter.emit(ProgressEvent(stage=f"agent:{agent}", state="running", detail=running_detail))
+                        continue
+                    future = submitted[index]
+                    pending.discard(future)
                     active_agents.discard(agent)
                     try:
+                        # The worker queued its finish as it returned, so this waits at most for the result to be set.
                         agent_errors = future.result()
                     except Exception as exc:
                         reporter.emit(

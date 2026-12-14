@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import click
+from tests.changelog_entries import changelog_entry, newer_than_0_9_0
 
 from skillevaluator.cli import cli
 from skillevaluator.cli_plugin_evaluation import BUNDLE_RUN_OPTION_NAMES
@@ -173,3 +174,36 @@ def test_evaluate_plugin_section_documents_the_bundle_run_options() -> None:
     missing = _undocumented_bundle_run_options(cli.commands["tier3"].commands["evaluate-plugin"], section)
 
     assert not missing, f"The tier3 evaluate-plugin section has no flag row for: {missing}"
+
+
+def _flag_row(section: str, option: str) -> str:
+    """The one table row of a section whose first cell names ``option``."""
+    rows = [line for line in section.splitlines() if line.startswith("| `")]
+    (row,) = [line for cell, line in zip(_flag_cells(section), rows, strict=True) if _mentioned(cell, option)]
+    return row
+
+
+def test_validate_section_documents_the_report_only_plugin_quality_score() -> None:
+    # The quality rows were written for skills. A plugin target also gets a score of its own parts.
+    section = _section(REFERENCE.read_text(encoding="utf-8"), "validate")
+
+    checks = _flag_row(section, "--checks")
+    assert "report-only [score for the plugin's own parts]" in checks
+    assert "`plugin_quality`" in checks
+    assert "A plugin's own quality score is report-only" in _flag_row(section, "--min-score")
+    assert "is not gated by it" in _flag_row(section, "--min-score")
+    config = _flag_row(section, "--plugin-quality-config")
+    assert "counts the plugin's own always-on text, not its bundled skills" in config
+    assert "Plugin targets only: for any other target the option is a usage error (exit code 2)" in config
+
+
+def test_changelog_announces_the_plugin_quality_score_and_its_option() -> None:
+    # Found by its opening words in any section, so a release that moves Unreleased into a dated section keeps it valid.
+    release, subsection, entry = changelog_entry("- Tier 1 plugin validation reports a quality score")
+
+    assert subsection == "### Added"
+    assert newer_than_0_9_0(release), release
+    assert "The JSON report has a new `plugin_quality` object" in entry
+    assert "`validate --plugin-quality-config FILE` overlays the packaged `plugin-quality-default.yaml`" in entry
+    assert "leaves out bundled skills and their hooks" in entry
+    assert "as is the option on a target that is not a plugin" in entry

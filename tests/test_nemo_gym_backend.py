@@ -2937,6 +2937,72 @@ def test_second_interrupt_during_stop_still_kills_the_gym_group(tmp_path: Path) 
         pytest.fail("Gym leader survived a second interrupt")
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGINT handling")
+def test_two_real_sigints_still_kill_the_gym_group_without_waiting(tmp_path: Path) -> None:
+    """Two real Ctrl-C (SIGINT) signals skip the Gym shutdown grace and force-kill the group."""
+    import signal
+    import subprocess
+    import sys
+    import time
+    from contextlib import suppress
+
+    pid_file = tmp_path / "leader.pid"
+    child_script = (
+        "import os, pathlib, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"tmp = pathlib.Path({str(pid_file) + '.tmp'!r})\n"
+        "tmp.write_text(str(os.getpid()), encoding='utf-8')\n"
+        f"tmp.replace({str(pid_file)!r})\n"
+        "time.sleep(60)\n"
+    )
+    parent_script = (
+        "import os, pathlib, sys\n"
+        "from skillevaluator.tier3.nemo_gym import runner as gym_runner\n"
+        "gym_runner._GYM_SHUTDOWN_GRACE_SECONDS = 15.0\n"
+        f"log_path = pathlib.Path({str(tmp_path / 'gym.log')!r})\n"
+        "try:\n"
+        "    with log_path.open('w') as log:\n"
+        f"        gym_runner._run_gym([sys.executable, '-c', {child_script!r}], cwd=pathlib.Path({str(tmp_path)!r}), env=dict(os.environ), log=log, timeout_s=60)\n"
+        "except KeyboardInterrupt:\n"
+        "    sys.exit(42)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    parent = subprocess.Popen([sys.executable, "-c", parent_script], env=env)
+    try:
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            assert parent.poll() is None, f"parent exited early with {parent.returncode}"
+            time.sleep(0.02)
+        assert pid_file.exists(), "Gym leader did not start"
+        leader = int(pid_file.read_text(encoding="utf-8").strip())
+
+        started = time.monotonic()
+        os.kill(parent.pid, signal.SIGINT)
+        time.sleep(0.5)
+        os.kill(parent.pid, signal.SIGINT)
+        parent.wait(timeout=8)
+        elapsed = time.monotonic() - started
+        assert parent.returncode == 42
+        assert elapsed < 10.0, f"Second SIGINT waited through grace period ({elapsed:.2f}s)"
+
+        for _ in range(50):
+            try:
+                os.kill(leader, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail("Gym leader survived two real SIGINTs")
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            with suppress(subprocess.TimeoutExpired):
+                parent.wait(timeout=2)
+        if pid_file.exists():
+            with suppress(ValueError, ProcessLookupError):
+                os.kill(int(pid_file.read_text(encoding="utf-8").strip()), signal.SIGKILL)
+
+
 def test_eperm_race_while_stopping_is_treated_as_exited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
 

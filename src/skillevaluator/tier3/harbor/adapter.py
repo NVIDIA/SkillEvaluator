@@ -2370,8 +2370,18 @@ def _pre_agent_setup_command(pre_agent_setup: list[str] | None) -> str:
     commands = [cmd.strip() for cmd in (pre_agent_setup or []) if cmd and cmd.strip()]
     if not commands:
         return ""
-    script = "set -euo pipefail\n" + "\n".join(commands)
-    return "bash -lc " + shlex.quote(script)
+    check = (TEMPLATES_DIR / "setup_venv_pip.sh").read_text(encoding="utf-8")
+    script = "\n".join(commands)
+    # Keep setup failures intact, including a final failed conditional or exit.
+    wrapped = f"""set -euo pipefail
+before=$(type -P python || :)
+(
+{script}
+)
+if [[ -f /.dockerenv ]]; then
+    bash -lc {shlex.quote(check)} setup-venv "$before"
+fi"""
+    return shlex.join(["bash", "-lc", wrapped])
 
 
 def _reject_baseline_pre_agent_setup(*, with_skill: bool, pre_agent_setup: list[str] | None) -> None:
@@ -2388,13 +2398,13 @@ def _pre_agent_setup_healthcheck_toml_block(pre_agent_setup: list[str] | None) -
     command = _pre_agent_setup_command(pre_agent_setup)
     if not command:
         return ""
-    return (
-        "\n[environment.healthcheck]\n"
-        f"command = {_toml_quote(command)}\n"
-        "interval_sec = 5.0\n"
-        "timeout_sec = 120.0\n"
-        "retries = 1\n"
-    )
+    return f"""
+[environment.healthcheck]
+command = {_toml_quote(command)}
+interval_sec = 5.0
+timeout_sec = 120.0
+retries = 1
+"""
 
 
 def _write_entry_json(

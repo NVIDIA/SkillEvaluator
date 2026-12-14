@@ -8,14 +8,18 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from skillevaluator.tier3.harbor.adapter import (
     _VERIFIER_IMPORT_SMOKE,
+    TEMPLATES_DIR,
     _copy_custom_grader,
+    _pre_agent_setup_command,
     _rebase_custom_dockerfile_content,
     _stage_repo_context,
     _toml_value,
@@ -654,3 +658,31 @@ def test_write_task_toml_writes_mcp_servers_json_and_headers(
     assert mcp_json_path.is_file()
     loaded = json.loads(mcp_json_path.read_text(encoding="utf-8"))
     assert loaded == mcp_servers
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash")
+@pytest.mark.parametrize("changed", [True, False])
+def test_setup_repairs_only_new_venv_with_external_pip(tmp_path: Path, changed: bool) -> None:
+    # Simulate the post-setup login in an isolated, pip-free venv.
+    venv = tmp_path / "new env"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    bin_dir = venv / "bin"
+    external = tmp_path / "system"
+    external.mkdir()
+    (external / "pip").write_text("#!/bin/sh\nexit 1\n")
+    (external / "pip").chmod(0o755)
+    env = {"PATH": os.pathsep.join([str(bin_dir), str(external), os.defpath]), "HOME": str(tmp_path)}
+    initial = external if changed else bin_dir
+    script = TEMPLATES_DIR / "setup_venv_pip.sh"
+    subprocess.run(["bash", str(script), str(initial / "python")], check=True, env=env)
+    assert (bin_dir / "pip").exists() is changed
+    if changed:
+        for command in (["python", "-m", "pip"], ["pip"]):
+            assert str(venv) in subprocess.check_output([*command, "--version"], env=env, text=True)
+
+
+def test_pre_agent_setup_preserves_healthcheck_failure() -> None:
+    assert not _pre_agent_setup_command([])
+    assert "ensurepip" in _pre_agent_setup_command(["echo ready"])
+    if shutil.which("bash"):
+        assert subprocess.run(["bash", "-c", _pre_agent_setup_command(["exit 23"])]).returncode == 23

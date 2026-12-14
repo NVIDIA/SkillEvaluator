@@ -28,6 +28,9 @@ def _stage_setup_task(
         raise ValueError("Included skills require skill_workspace.mode=group.")
     if "decoy_manifest" in workspace:
         raise ValueError("Setup verification does not support decoy workspaces.")
+    skill = skill.resolve()
+    # A native task may read a declared runtime variable from [verifier.env], as it may in an evaluation.
+    placeholders = {name: f"${{{name}}}" for name in runtime}
     tasks = emit(
         skill,
         dataset,
@@ -37,8 +40,8 @@ def _stage_setup_task(
         workspace_skill_paths=runner._workspace_skills(skill, workspace.get("include", [])),
         grading_mode=config.get("grading", {}).get("mode", "default"),
         custom_dockerfile_mode=harbor.get("custom_dockerfile_mode", "rebase"),
-        runtime_env={name: f"${{{name}}}" for name in runtime},
-        verifier_env={},
+        runtime_env=placeholders,
+        verifier_env=placeholders,
         pre_agent_setup=harbor.get("pre_agent_setup", []),
         task_resources=harbor.get("resources", {}),
         agent_workdir=harbor.get("agent_workdir"),
@@ -56,5 +59,7 @@ def _stage_setup_task(
         *(step.get("healthcheck") for step in task_config.get("steps", [])),
     ]
     if not any(check and check.get("command", "").strip() for check in healthchecks):
-        raise ValueError("No setup to verify. Define harbor.pre_agent_setup or a native task health check.")
+        raise ValueError(
+            f"No setup to verify for {task.name}. Define harbor.pre_agent_setup or a native task health check."
+        )
     return task

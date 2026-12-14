@@ -6,8 +6,6 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
-- Harbor runtime environment mappings accept `${NAME:-default}` for missing
-  or empty values, including an empty default. [Run policy](docs/eval-datasets.mdx)
 - Record each agent's reasoning effort in `run_config.json`. An `agents` entry
   now holds `reasoning_effort` next to the model: the effort SkillEvaluator
   pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5
@@ -20,6 +18,8 @@ All notable changes to SkillEvaluator are documented in this file.
   evaluator version. With the `nv_build` provider, the NVIDIA Build bridge
   that runs Codex and Claude Code does not forward the effort to the model.
   [Tier 3 runtime](docs/tier3-runtime.mdx)
+- Harbor runtime environment mappings accept `${NAME:-default}` for missing
+  or empty values, including an empty default. [Run policy](docs/eval-datasets.mdx)
 
 ### Fixed
 

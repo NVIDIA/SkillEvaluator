@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """New Harbor features must not silently weaken Gym execution controls."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -252,3 +253,32 @@ def test_gym_rejects_max_agents_below_one_like_harbor(monkeypatch, tmp_path, cli
 def test_gym_dispatch_passes_max_agents(monkeypatch, tmp_path):
     calls = _evaluate(monkeypatch, tmp_path, backend="nemo-gym", max_agents=3)
     assert calls["nemo-gym"]["max_agents"] == 3
+
+
+@pytest.mark.usefixtures("keep_staged_tasks")
+def test_gym_hermes_and_pi_always_use_native_skills_in_mixed_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SKILL_EVAL_NEMO_GYM_TASK_SKILLS", raising=False)
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    agents = {"hermes": "hermes_agent", "pi": "pi_agent", "codex": "codex_agent"}
+    models = {agent: f"{agent}-model" for agent in agents}
+    result = _run_fake_gym(skill, tmp_path, agents=list(agents), agent_models=models, max_cases=1, n_attempts=1)
+
+    launches = [json.loads(line)["argv"] for line in env_log.read_text().splitlines()]
+    assert len(launches) == 6
+    for args in launches:
+        arm = Path(args[2])
+        agent = arm.parent.name
+        assert args[args.index("--agent") + 1] == agents[agent]
+        assert args[args.index("--model") + 1] == models[agent]
+        policy = "++pi_agent.responses_api_agents.pi_agent.output_token_policy=remaining_context"
+        assert (policy in args) == (agent == "pi")
+        task = next(arm.glob("*/task.toml"))
+        assert ('skills_dir = "/workspace/skills"' in task.read_text()) == (agent != "codex")
+        environment = task.parent / "environment"
+        assert bool(list((environment / "skills").rglob("SKILL.md"))) == (arm.name == "with")
+        assert ("COPY skills/ /root/.agents/skills/" in (environment / "Dockerfile").read_text()) == (agent == "codex")
+    for agent in agents:
+        assert result["agents"][agent]["num_trials_with"] == 1
+        assert result["agents"][agent]["num_trials_without"] == 1

@@ -430,6 +430,10 @@ def gym_eval_command(
             "++claude_code_agent.responses_api_agents.claude_code_agent.claude_code_version="
             + PINNED_RUNTIME_VERSIONS["claude-code"],
         ]
+    if agent == "pi":
+        # Let the model server size each reply. Pi's default 131072-token request
+        # exceeds the output limit of many OpenAI-compatible endpoints.
+        command.append("++pi_agent.responses_api_agents.pi_agent.output_token_policy=remaining_context")
     if inherit_sandbox_environment:
         # Gym's Codex agent starts Codex with only its own variables unless told to keep the sandbox's.
         gym_agent = NEMO_GYM_AGENTS[agent]
@@ -1013,10 +1017,10 @@ def run_nemo_gym_eval(
         if value is not None and value <= 0:
             errors.append(f"--override-{name.replace('_', '-')} must be greater than 0")
     timeout_s = DEFAULT_RUN_TIMEOUT_S
-    native_task_skills = False
+    use_native_by_default = False
     try:
         timeout_s = nemo_gym_timeout_s()
-        native_task_skills = nemo_gym_task_skills_enabled()
+        use_native_by_default = nemo_gym_task_skills_enabled()
     except ValueError as exc:
         errors.append(str(exc))
     if sandbox_error := nemo_gym_sandbox_error():
@@ -1143,18 +1147,20 @@ def run_nemo_gym_eval(
             )
         # Every arm stages the same verified decoy bytes, as on Harbor.
         with (
-            workspace_only_task_skills() if native_task_skills else contextlib.nullcontext(),
-            (
-                _private_decoy_workspace_snapshot(selected_decoys, decoy_manifest)
-                if decoy_manifest is not None
-                else contextlib.nullcontext([])
-            ) as frozen_decoys,
-        ):
+            _private_decoy_workspace_snapshot(selected_decoys, decoy_manifest)
+            if decoy_manifest is not None
+            else contextlib.nullcontext([])
+        ) as frozen_decoys:
             staged_workspace_skills = [*workspace_skills, *frozen_decoys]
             for agent in agents:
+                # Hermes and Pi discover skills only through Gym's per-session registration.
+                # Scope staging to this agent so a mixed run preserves other agents' defaults.
+                native_task_skills = use_native_by_default or agent in {"hermes", "pi"}
+                emit_tasks = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
+                if native_task_skills:
+                    emit_tasks = workspace_only_task_skills()(emit_tasks)
                 for arm, with_skill in arms:
                     arm_dir = tasks_root / agent / arm
-                    emit_tasks = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
                     task_paths = emit_tasks(
                         skill_path,
                         arm_dir,

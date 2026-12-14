@@ -98,7 +98,7 @@ def test_gym_command_keeps_api_key_out_of_argv(tmp_path: Path, monkeypatch: pyte
     assert "+default_host=172.17.0.1" in command
 
 
-@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode"])
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "opencode", "hermes", "pi"])
 def test_gym_claude_command_configures_model_server_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str
 ) -> None:

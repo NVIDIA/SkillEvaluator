@@ -30,6 +30,8 @@ NEMO_GYM_AGENTS = {
     "codex": "codex_agent",
     "claude-code": "claude_code_agent",
     "opencode": "opencode_agent",
+    "hermes": "hermes_agent",
+    "pi": "pi_agent",
 }
 NEMO_GYM_ENV_MODES = frozenset({"docker"})
 NEMO_GYM_GRADING_MODES = frozenset({"default", "default_plus_custom", "custom_only"})

@@ -24,6 +24,9 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   not hold back a settled edit in another. A skill that loses its `SKILL.md`
   or whose folder is renamed or removed prints one `gone` line. Ctrl-C exits 0.
   A missing path, or a file outside every skill, is a usage error (exit 2).
+- Tier 3 accepts `--agents hermes` and `--agents pi` with `--backend nemo-gym`
+  on Gym workers that support native task skills for these agents.
+  [Worker requirements](docs/nemo-gym.mdx#supported-configurations)
 - `draft-hook-waivers REPORT.json --output DRAFT.yaml` creates an unapproved
   waiver draft from the packaged plugin's JSON security report. It preserves
   the artifact, manifest, and payload hashes, leaves review fields blank,

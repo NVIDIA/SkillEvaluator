@@ -2674,6 +2674,77 @@ def test_scan_timeout_also_ends_the_scanner_tools(tmp_path, monkeypatch):
 
 
 @posix_only
+def test_scan_timeout_with_external_tool_evaluator_terminates_scanner(tmp_path, monkeypatch):
+    """Timeout sends SIGTERM first so an evaluator using ExternalTool.run kills its own session-isolated scanner."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    output = tmp_path / "out"
+    output.mkdir()
+    scanner_code = (
+        "import os, pathlib, sys, time; "
+        "out = pathlib.Path(sys.argv[1]); "
+        "tmp = out / 'scan.tmp'; "
+        "tmp.write_text(f'{os.getppid()} {os.getpid()}\\n', encoding='utf-8'); "
+        "tmp.replace(out / 'scan.pids'); "
+        "time.sleep(300)"
+    )
+    eval_script = tmp_path / "eval_standin.py"
+    eval_script.write_text(
+        "import pathlib, sys\n"
+        "from skillevaluator.utils.tool_runner import ExternalTool\n"
+        "out = pathlib.Path(sys.argv[-1])\n"
+        "tool = ExternalTool('Python', 'python', override_env='SKILLEVALUATOR_TEST_PYTHON')\n"
+        f"tool.run(['-I', '-c', {scanner_code!r}, str(out)], log_command=False, timeout=300)\n",
+        encoding="utf-8",
+    )
+    shim = bin_dir / "skillevaluator"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{eval_script}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    clock = types.SimpleNamespace(offset=0.0, read=threading.Event())
+
+    def monotonic():
+        now = time.monotonic() + clock.offset
+        clock.read.set()
+        return now
+
+    clock.monotonic = monotonic
+    monkeypatch.setattr(runner, "time", clock)
+    outcome = {}
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+        "SKILLEVALUATOR_TEST_PYTHON": sys.executable,
+    }
+
+    def scan():
+        try:
+            runner.run_scan(
+                ["skillevaluator", "tier1", "skills/a", "-o", str(output)],
+                abort=threading.Event(),
+                timeout=WAIT,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=scan, daemon=True)
+    thread.start()
+    pids = survivors = scan_pids(output, time.monotonic() + WAIT)
+    try:
+        clock.read.clear()
+        assert clock.read.wait(WAIT), "the scan did not read the clock"
+        clock.offset = WAIT
+        thread.join(WAIT)
+        assert not thread.is_alive() and "error" in outcome
+        survivors = still_running(pids)
+        assert not survivors
+    finally:
+        kill_quietly(survivors)
+
+
+@posix_only
 def test_aborted_scan_is_killed_after_the_grace_period(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "STOP_GRACE_SECONDS", 0.5)
     path = scan_shim(tmp_path, ignore_term=True)

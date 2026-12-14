@@ -1597,7 +1597,7 @@ print(json.dumps([finding.metadata["matched_value"] for finding in result.findin
 
         with (
             patch.object(Tools.skillspector, "_path", "/usr/bin/skillspector"),
-            patch("skillevaluator.utils.tool_runner.subprocess.run", side_effect=complete_scan),
+            patch("skillevaluator.utils.tool_runner._run_subprocess", side_effect=complete_scan),
         ):
             result = SecurityValidator(use_llm=use_llm).validate_security_only(sample_skill_dir)
 
@@ -8461,7 +8461,7 @@ class TestSkillspectorLlmStageDirectory:
             report = _skillspector_json_report(llm_requested=llm, llm_available=llm)
             return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(report), stderr="")
 
-        monkeypatch.setattr("skillevaluator.utils.tool_runner.subprocess.run", run)
+        monkeypatch.setattr("skillevaluator.utils.tool_runner._run_subprocess", run)
         with (
             patch.object(Tools.skillspector, "_path", "/usr/bin/skillspector"),
             patch.object(Tools.skillspector, "resolution_source", "automatic"),

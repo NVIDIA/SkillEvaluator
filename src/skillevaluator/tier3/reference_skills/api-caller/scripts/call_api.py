@@ -175,9 +175,9 @@ def build_url_from_spec(
 ) -> str:
     """Build a URL from OpenAPI spec and parameters."""
     if path_item is None:
-        paths = spec.get("paths")
-        if isinstance(paths, dict) and isinstance(paths.get(path), dict):
-            path_item = paths[path]
+        candidate = _spec_paths(spec).get(path)
+        if isinstance(candidate, dict):
+            path_item = candidate
     if operation is None and isinstance(path_item, dict):
         candidates = [
             details

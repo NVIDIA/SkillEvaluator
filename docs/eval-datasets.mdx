@@ -177,6 +177,11 @@ case, as `null` does. Without the check, a nonzero number or a non-empty list
 in `expected_skill` fails late with a `TypeError` while tasks are generated, and
 a whitespace-only name is scored as a positive case that never matches.
 
+`prompt` (legacy `question`) must be a non-empty string. The same checks, and
+`tier3 accept-traces` before it writes the dataset, report an empty,
+whitespace-only or non-string value as an error, because the agent would
+receive no task.
+
 Use JSON `null` when no script is expected. Case-insensitive whole-value
 placeholders such as `"None"`, `"null"`, `"N/A"`, `"-"`, empty strings, and
 whitespace-only values are treated as `null`; exact matching keeps real script

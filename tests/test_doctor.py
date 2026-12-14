@@ -9,12 +9,14 @@ import json
 import os
 import subprocess
 import sys
+from io import StringIO
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 
 from skillevaluator import doctor as readiness
 from skillevaluator.cli import cli
@@ -275,23 +277,31 @@ def test_tier1_reports_an_explicit_executable_override(scanners, monkeypatch, tm
     assert rows["Bandit"] == ("pass", f"1.9.4 at {executable.resolve()} (from SKILLEVALUATOR_BANDIT_PATH)")
 
 
-def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners, monkeypatch, tmp_path) -> None:
+def _managed_scanners(scanners, monkeypatch, tmp_path, *, download_errors=None) -> dict[str, ExternalTool]:
     """No scanner is installed, so SkillSpector runs through uv and Gitleaks is the managed binary."""
+    errors = download_errors or {}
     monkeypatch.setenv("SKILLEVALUATOR_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(
         tool_runner, "resolve_tool_path", lambda command, **_kwargs: "/env/bin/uv" if command == "uv" else None
     )
     monkeypatch.setattr(tool_runner, "gitleaks_platform", lambda: ("linux", "x64"))
-    skillspector = ExternalTool(
-        "skillspector", "skillspector", override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH", managed=True
-    )
-    gitleaks = ExternalTool("Gitleaks", "gitleaks", managed=True)
-    # The wheel and the binary are already in place, so the probes download nothing.
-    monkeypatch.setattr(skillspector, "_ensure", None)
-    monkeypatch.setattr(gitleaks, "_ensure", None)
-    monkeypatch.setattr(Tools, "skillspector", skillspector)
-    monkeypatch.setattr(Tools, "gitleaks", gitleaks)
+    # Without an error, the wheel and the binary are already in place and the probes download nothing.
+    monkeypatch.setattr(tool_runner, "ensure_skillspector_wheel", lambda: errors.get("SkillSpector"))
+    monkeypatch.setattr(tool_runner, "ensure_gitleaks", lambda: errors.get("Gitleaks"))
     scanners.output["uv"] = "SkillSpector v2.13.7\n"
+    tools = {
+        "SkillSpector": ExternalTool(
+            "skillspector", "skillspector", override_env="SKILLEVALUATOR_SKILLSPECTOR_PATH", managed=True
+        ),
+        "Gitleaks": ExternalTool("Gitleaks", "gitleaks", managed=True),
+    }
+    monkeypatch.setattr(Tools, "skillspector", tools["SkillSpector"])
+    monkeypatch.setattr(Tools, "gitleaks", tools["Gitleaks"])
+    return tools
+
+
+def test_tier1_reports_managed_provisioning_without_naming_an_override(scanners, monkeypatch, tmp_path) -> None:
+    gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
 
     rows = _rows(tier="1", checks="security,code")
 
@@ -315,6 +325,85 @@ def test_tier1_reports_source_selected_during_probe(scanners, monkeypatch) -> No
         "pass",
         "2.13.7 at /doctor-tools/uv (uv tool run)",
     )
+
+
+def _validation_scanner_diagnostic(label, path) -> str:
+    from skillevaluator.validators.secrets import SecretsValidator
+    from skillevaluator.validators.security import SecurityValidator
+
+    if label == "SkillSpector":
+        result = SecurityValidator()._run_skillspector_once(path, original_root=path, use_llm=False)
+        assert result.is_incomplete
+        return result.errors[0]
+    result = SecretsValidator()._validate_single_skill(path)
+    assert result.is_incomplete
+    return result.warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("label", "error"),
+    [
+        ("SkillSpector", "couldn't download SkillSpector 2.13.7 (connection refused)"),
+        ("Gitleaks", "couldn't download Gitleaks 8.30.0 (connection refused)"),
+        ("SkillSpector", "SkillSpector install failed: [Errno 13] Permission denied: '/runtime/skillspector'"),
+        ("Gitleaks", "Gitleaks install failed: [Errno 13] Permission denied: '/runtime/gitleaks'"),
+        # The reason of a failed request can repeat the wording of a rejected download.
+        ("Gitleaks", "couldn't download Gitleaks 8.30.0 (download exceeded the size limit)"),
+    ],
+)
+def test_tier1_failed_managed_install_names_the_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
+    """Failed provisioning retains the diagnostic and manual installation command."""
+    tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
+
+    rows = _rows(tier="1", checks="security,code")
+
+    hint = tools[label].get_install_hint()
+    assert hint.startswith("Install with: ")
+    assert rows[label] == ("fail", f"{error}. {hint}")
+    assert _validation_scanner_diagnostic(label, tmp_path) == f"{error}. {hint}"
+    # The download never completed, so nothing was launched for this scanner.
+    assert all(call[0][0] != tools[label].path for call in scanners.calls)
+    other = "Gitleaks" if label == "SkillSpector" else "SkillSpector"
+    assert rows[other][0] == "pass"
+    assert readiness.doctor(tier="1", checks="security,code") == 1
+
+
+@pytest.mark.parametrize(
+    ("label", "error"),
+    [
+        ("SkillSpector", "SkillSpector 2.13.7 download failed checksum verification"),
+        ("Gitleaks", "Gitleaks 8.30.0 download failed checksum verification"),
+        ("SkillSpector", "SkillSpector 2.13.7 download exceeded the size limit"),
+        ("Gitleaks", "Gitleaks 8.30.0 download exceeded the size limit"),
+    ],
+)
+def test_tier1_rejected_download_names_no_manual_install(scanners, monkeypatch, tmp_path, label, error) -> None:
+    """A manual install does not check what it fetches against the pinned checksum."""
+    tools = _managed_scanners(scanners, monkeypatch, tmp_path, download_errors={label: error})
+
+    status, detail = _rows(tier="1", checks="security,code")[label]
+
+    assert status == "fail"
+    assert detail == f"{error}. No manual install is suggested for a download that fails this check. Try again later"
+    assert "Install with" not in detail
+    assert tools[label].get_install_hint() not in detail
+    assert _validation_scanner_diagnostic(label, tmp_path) == error
+    assert readiness.doctor(tier="1", checks="security,code") == 1
+
+
+def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:
+    """Reinstalling does not fix a slow probe of an already installed tool."""
+    gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
+    answer = tool_runner.subprocess.run
+
+    def slow_gitleaks(command, **kwargs):
+        if command[0] == gitleaks.path:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return answer(command, **kwargs)
+
+    monkeypatch.setattr(tool_runner.subprocess, "run", slow_gitleaks)
+
+    assert _rows(tier="1", checks="code", timeout=4)["Gitleaks"] == ("fail", "Gitleaks timed out after 4 seconds")
 
 
 @pytest.mark.parametrize("failure", ["missing", "malformed override", "timeout", "exit status"])
@@ -592,6 +681,19 @@ def test_default_table_output_matches_shared_renderer(scanners, capsys) -> None:
     assert printed == rendered
     assert "SkillEvaluator Doctor (Tier 1)" in printed
     assert "Bandit" in printed
+
+
+def test_readiness_table_keeps_a_long_install_url() -> None:
+    output = StringIO()
+    url = tool_runner.SKILLSPECTOR_WHEEL_URL
+
+    readiness.print_readiness_table(
+        [("SkillSpector", "fail", f'Download failed. Install with: uv tool install --python ">=3.12,<3.14" {url}')],
+        title="Doctor",
+        output=Console(file=output, width=80, color_system=None),
+    )
+
+    assert url in "".join(output.getvalue().split())
 
 
 def test_cli_without_json_prints_the_same_table(scanners, monkeypatch, capsys) -> None:

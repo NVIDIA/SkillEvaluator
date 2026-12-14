@@ -10,11 +10,14 @@ from html import escape
 from html.parser import HTMLParser
 from inspect import signature
 from pathlib import PureWindowsPath
+from typing import NamedTuple
 from unicodedata import category, normalize
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import html_inline
+from markdown_it.rules_block import paragraph
+from markdown_it.rules_block.state_block import StateBlock
+from markdown_it.rules_inline import backtick, html_inline, image, link
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
 
@@ -25,6 +28,16 @@ from skillevaluator.utils.structured_data import (
 from skillevaluator.validators.frontmatter_parser import FRONTMATTER_PATTERN
 
 _MARKDOWN_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False})
+_PROSE_PARSER = MarkdownIt("commonmark", {"html": True, "linkify": False}).enable("table")
+# The table rule gives every row as many cells as the table's header has columns, so a wide
+# header over many short rows costs far more time and memory than its text. A document whose
+# tables would hold more cells than this is read without table structure.
+_MAX_PROSE_TABLE_CELLS = 20_000
+# What stands between two cells of a table row in the text of ``markdown_prose``: the unit
+# separator, which prose does not hold. A pipe would not tell a border from a pipe in a cell.
+TABLE_CELL_BORDER = "\x1f"
+_TABLE_DELIMITER_CHARS = frozenset("|-: \t")
+_INLINE_CODE_TAG_RE = re.compile(r"<(/?)code(?=[\s/>])", re.IGNORECASE | re.ASCII)
 _TEXT_ONLY_HTML_TAGS = frozenset(
     {"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"}
 )
@@ -61,7 +74,59 @@ def _guarded_html_inline(state: StateInline, silent: bool) -> bool:
     return html_inline(state, silent)
 
 
-_MARKDOWN_PARSER.inline.ruler.at("html_inline", _guarded_html_inline)
+def _backtick_with_line_breaks(state: StateInline, silent: bool) -> bool:
+    """Record on each code span how many line breaks its source held: the parser turns them into spaces."""
+    start, pushed = state.pos, len(state.tokens)
+    matched = backtick(state, silent)
+    if matched and len(state.tokens) > pushed and state.tokens[-1].type == "code_inline":
+        state.tokens[-1].meta["line_breaks"] = state.src.count("\n", start, state.pos)
+    return matched
+
+
+def _prose_line_breaks(token: Token) -> int:
+    if token.type in {"softbreak", "hardbreak"}:
+        return 1
+    if token.type == "html_inline":
+        return token.content.count("\n")
+    return token.meta.get("line_breaks", 0)
+
+
+def _link_with_line_breaks(state: StateInline, silent: bool) -> bool:
+    """Keep the physical newlines after the rendered link label."""
+    start, pushed = state.pos, len(state.tokens)
+    matched = link(state, silent)
+    if matched and not silent:
+        visible_breaks = sum(_prose_line_breaks(token) for token in state.tokens[pushed:-1])
+        state.tokens[-1].meta["line_breaks"] = state.src.count("\n", start, state.pos) - visible_breaks
+    return matched
+
+
+def _image_with_line_breaks(state: StateInline, silent: bool) -> bool:
+    """Keep the physical newlines inside the omitted image syntax."""
+    start = state.pos
+    matched = image(state, silent)
+    if matched and not silent:
+        state.tokens[-1].meta["line_breaks"] = state.src.count("\n", start, state.pos)
+    return matched
+
+
+def _paragraph_with_content_line(state: StateBlock, start_line: int, end_line: int, silent: bool) -> bool:
+    """Track leading lines that the paragraph parser trims from its inline content."""
+    matched = paragraph(state, start_line, end_line, silent)
+    if matched and not silent and state.env.get("_track_prose_content_lines"):
+        line = start_line
+        while line < state.line and not state.getLines(line, line + 1, state.blkIndent, False).strip():
+            line += 1
+        state.tokens[-2].meta["content_line"] = line
+    return matched
+
+
+for _parser in (_MARKDOWN_PARSER, _PROSE_PARSER):
+    _parser.block.ruler.at("paragraph", _paragraph_with_content_line)
+    _parser.inline.ruler.at("html_inline", _guarded_html_inline)
+    _parser.inline.ruler.at("backticks", _backtick_with_line_breaks)
+    _parser.inline.ruler.at("link", _link_with_line_breaks)
+    _parser.inline.ruler.at("image", _image_with_line_breaks)
 
 
 def normalized_local_path(href: str, *, allow_directory: bool = False, reject_anchors: bool = False) -> str | None:
@@ -330,6 +395,133 @@ def markdown_atx_sections(content: str, headings: Iterable[str]) -> tuple[dict[s
 def markdown_has_list(content: str) -> bool:
     """Return whether Markdown contains an ordered or unordered list."""
     return any(token.type in {"bullet_list_open", "ordered_list_open"} for token in _MARKDOWN_PARSER.parse(content))
+
+
+class MarkdownProse(NamedTuple):
+    """The prose of one paragraph or table row, as :func:`markdown_prose` returns it."""
+
+    text: str
+    """The paragraph's text with each code span, HTML tag and image replaced by a space.
+    It holds one line break for every line break in the source, so counting them up to
+    an offset gives the line of that offset."""
+    line: int
+    """The 1-based line of the file on which the paragraph starts."""
+    list_items: tuple[int, ...]
+    """One id for each list item the paragraph is inside, outermost first."""
+    section: int = 0
+    """The heading boundary active for this paragraph."""
+
+
+def _prose_text(inline: Token) -> str:
+    """Join a paragraph's text, leaving out code spans, HTML tags and images."""
+    parts: list[str] = []
+    code_depth = 0
+    for child in inline.children or []:
+        if child.type == "html_inline":
+            if code := _INLINE_CODE_TAG_RE.match(child.content):
+                if code[1]:
+                    code_depth = max(0, code_depth - 1)
+                elif not child.content.endswith("/>"):
+                    code_depth += 1
+            parts.append(" " + "\n" * _prose_line_breaks(child))
+        elif code_depth:
+            parts.append("\n" * _prose_line_breaks(child))
+        elif child.type == "text":
+            # Decoded character references can introduce display-only line breaks.
+            parts.append(child.content.replace("\n", " ").replace("\r", " "))
+        elif child.type in {"code_inline", "image"}:
+            parts.append(" " + "\n" * _prose_line_breaks(child))
+        elif child.type in {"softbreak", "hardbreak", "link_close"}:
+            parts.append("\n" * _prose_line_breaks(child))
+    return "".join(parts)
+
+
+def _table_cells_upper_bound(content: str) -> int:
+    """Return at least as many cells as the table rule would create for *content*, in one pass.
+
+    Every line up to the next blank line is taken to hold one cell for each column of the
+    widest delimiter row seen since the last blank line. A table can end and another begin
+    without a blank line between them, so each line is looked at as a delimiter row. That
+    counts lines the rule would leave out of a table, never fewer cells than it creates.
+    """
+    cells = 0
+    columns = 0
+    previous = ""
+    for line in content.split("\n"):
+        stripped = line.lstrip(" \t>")
+        if not stripped:
+            columns = 0
+        else:
+            if "-" in stripped and ("|" in stripped or "|" in previous) and _TABLE_DELIMITER_CHARS.issuperset(stripped):
+                width = stripped.count("|") + 1
+                if width > columns:
+                    # The header row above this delimiter row is as wide.
+                    cells += width - columns
+                    columns = width
+            cells += columns
+        previous = stripped
+    return cells
+
+
+def markdown_prose(content: str) -> list[MarkdownProse]:
+    """Return the prose paragraphs of a Markdown document in document order.
+
+    Frontmatter, headings, fenced and indented code blocks and HTML blocks are left out.
+    A paragraph inside a list item or a block quote is returned like any other.
+    """
+    first_line = 1
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    if frontmatter := FRONTMATTER_PATTERN.match(content):
+        first_line += content.count("\n", 0, frontmatter.start(2))
+        content = frontmatter.group(2)
+
+    prose: list[MarkdownProse] = []
+    list_items: list[int] = []
+    sections = [0]
+    next_section = 0
+    row: list[str] = []
+    row_line = 0
+    # Without table structure a row is a line of its paragraph, as any other text.
+    env = {"_track_prose_content_lines": True}
+    tokens = None
+    if _table_cells_upper_bound(content) <= _MAX_PROSE_TABLE_CELLS:
+        try:
+            # The table rule reads past the end of a document that ends inside a block quote
+            # without a line break, so give it one. Line numbers do not change.
+            tokens = _PROSE_PARSER.parse(content if content.endswith("\n") else f"{content}\n", env)
+        except Exception:
+            # A fault of the table rule must not stop the check: read without table structure.
+            tokens = None
+    if tokens is None:
+        tokens = _MARKDOWN_PARSER.parse(content, env)
+    for index, token in enumerate(tokens):
+        if token.type in {"list_item_open", "blockquote_open"}:
+            sections.append(sections[-1])
+            if token.type == "list_item_open":
+                list_items.append(index)
+        elif token.type in {"list_item_close", "blockquote_close"}:
+            sections.pop()
+            if token.type == "list_item_close":
+                list_items.pop()
+        elif token.type == "heading_open":
+            next_section += 1
+            sections[-1] = next_section
+        elif token.type == "tr_open" and token.map:
+            row_line = first_line + token.map[0]
+        elif token.type == "tr_close":
+            # End the scope of a table's conditions at each physical row.
+            prose.append(MarkdownProse(f" {TABLE_CELL_BORDER} ".join(row), row_line, (), sections[-1]))
+            row.clear()
+            row_line = 0
+        elif token.type == "inline" and token.map:
+            # A unit separator in the document itself is no cell border.
+            text = _prose_text(token).replace(TABLE_CELL_BORDER, " ")
+            if row_line:
+                row.append(text)
+            elif tokens[index - 1].type == "paragraph_open":
+                content_line = token.meta.get("content_line", token.map[0])
+                prose.append(MarkdownProse(text, first_line + content_line, tuple(list_items), sections[-1]))
+    return prose
 
 
 def markdown_link_targets(content: str, *, include_images: bool = False) -> list[str]:

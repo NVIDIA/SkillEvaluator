@@ -472,6 +472,9 @@ def test_blocking_tier3_verdict_that_fails_the_gate_is_a_failure() -> None:
         root = ET.fromstring(JUnitReporter().render_all([_scored_tier3(verdict, blocking=True)]))
         cases = {case.attrib["name"]: case for case in _cases(root)}
         assert cases["agent_eval"].find("failure") is None
+        out = cases["agent_eval"].find("system-out")
+        assert out is not None
+        assert out.text == f"Tier 3 evaluation complete: verdict {verdict.upper()}; best agent demo"
         failure = cases["gate_failure"].find("failure")
         assert failure is not None
         assert failure.attrib["message"] == f"Tier 3 verdict {verdict.upper()} does not pass the required gate"
@@ -479,11 +482,30 @@ def test_blocking_tier3_verdict_that_fails_the_gate_is_a_failure() -> None:
         _assert_counts_match(root)
 
 
-def test_advisory_tier3_verdict_is_not_a_failure() -> None:
-    root = ET.fromstring(JUnitReporter().render_all([_scored_tier3("fail", blocking=False)]))
+@pytest.mark.parametrize(
+    ("verdict", "note"),
+    [
+        # Kept like the other advisory failures.
+        ("fail", "Advisory, does not gate: Tier 3 verdict FAIL"),
+        # The run status counts NEUTRAL as passed.
+        ("neutral", ""),
+        ("pass", ""),
+    ],
+)
+@pytest.mark.parametrize("summary_case", [True, False])
+def test_advisory_tier3_verdict_is_not_a_failure(verdict: str, note: str, summary_case: bool) -> None:
+    result = _scored_tier3(verdict, blocking=False)
+    if not summary_case:
+        result.success_details.clear()
+    root = ET.fromstring(JUnitReporter().render_all([result]))
+    [case] = _cases(root)
     # The run completed, so it is not skipped either.
-    assert all(case.find("failure") is None and case.find("skipped") is None for case in _cases(root))
+    assert case.find("failure") is None and case.find("skipped") is None
     assert (int(root.attrib["failures"]), int(root.attrib["skipped"])) == (0, 0)
+    summary = f"Tier 3 evaluation complete: verdict {verdict.upper()}; best agent demo" if summary_case else ""
+    out = case.find("system-out")
+    assert out is not None
+    assert out.text == ("\n".join(text for text in (note, summary) if text) or "passed")
     _assert_counts_match(root)
 
 

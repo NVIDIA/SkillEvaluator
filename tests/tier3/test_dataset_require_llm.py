@@ -377,6 +377,34 @@ def test_require_llm_counts_a_reply_outcome_only_when_the_saved_case_keeps_it(
         assert _paths(skill) == before
 
 
+@pytest.mark.parametrize("adds_assertion", [False, True], ids=["no-new-assertion", "new-assertion"])
+def test_require_llm_does_not_count_a_discarded_auto_trace_outcome(tmp_path, monkeypatch, adds_assertion):
+    skill, output = _skill(tmp_path, monkeypatch, authored=1, trajectory=_NO_FINAL_MESSAGE)
+    dataset = json.loads(output.read_text(encoding="utf-8"))
+    dataset["evals"][0]["expected_output"] = ""
+    output.write_text(json.dumps(dataset), encoding="utf-8")
+    before = _paths(skill)
+    assertion = "Report the amount of each invoice."
+    behaviors = [*_STANDARD, assertion] if adds_assertion else _STANDARD
+    _llm(
+        monkeypatch,
+        json.dumps([{**_CASE, "ground_truth": "The agent read SKILL.md.", "expected_behavior": behaviors}]),
+    )
+
+    result = _run(skill, "--refine", "--require-llm")
+
+    if adds_assertion:
+        assert result.exit_code == 0, result.output
+        case = json.loads(output.read_text(encoding="utf-8"))["evals"][0]
+        assert case["expected_output"] == ""
+        assert assertion in case["assertions"]
+        assert any("expected output describes skill use" in reason for reason in case["review"]["reasons"])
+    else:
+        assert result.exit_code == 1
+        assert _ERROR.format("refinement", _ADDED_NOTHING) in result.output
+        assert _paths(skill) == before
+
+
 @pytest.mark.parametrize(
     "steps",
     [

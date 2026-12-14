@@ -81,7 +81,7 @@ def scanners(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         name = command[0].rsplit("/", 1)[-1]
         return subprocess.CompletedProcess(command, 0, stdout=output[name], stderr="")
 
-    monkeypatch.setattr(tool_runner.subprocess, "run", run)
+    monkeypatch.setattr(tool_runner, "_run_subprocess", run)
     # Tier 1 readiness is static: it passes with no provider configured.
     for name in _PROVIDER_ENV:
         monkeypatch.delenv(name, raising=False)
@@ -394,14 +394,14 @@ def test_tier1_rejected_download_names_no_manual_install(scanners, monkeypatch, 
 def test_tier1_probe_timeout_of_a_managed_scanner_adds_no_install_command(scanners, monkeypatch, tmp_path) -> None:
     """Reinstalling does not fix a slow probe of an already installed tool."""
     gitleaks = _managed_scanners(scanners, monkeypatch, tmp_path)["Gitleaks"]
-    answer = tool_runner.subprocess.run
+    answer = tool_runner._run_subprocess
 
     def slow_gitleaks(command, **kwargs):
         if command[0] == gitleaks.path:
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
         return answer(command, **kwargs)
 
-    monkeypatch.setattr(tool_runner.subprocess, "run", slow_gitleaks)
+    monkeypatch.setattr(tool_runner, "_run_subprocess", slow_gitleaks)
 
     assert _rows(tier="1", checks="code", timeout=4)["Gitleaks"] == ("fail", "Gitleaks timed out after 4 seconds")
 
@@ -416,7 +416,7 @@ def test_tier1_scanner_failure_does_not_hide_other_scanners(scanners, monkeypatc
             Tools, "bandit", ExternalTool("Bandit", "bandit", override_env="SKILLEVALUATOR_BANDIT_PATH")
         )
     else:
-        answer = tool_runner.subprocess.run
+        answer = tool_runner._run_subprocess
 
         def failing_bandit(command, **kwargs):
             if command[0].endswith("/bandit"):
@@ -425,7 +425,7 @@ def test_tier1_scanner_failure_does_not_hide_other_scanners(scanners, monkeypatc
                 return subprocess.CompletedProcess(command, 2, stdout="secret-canary", stderr="secret-canary")
             return answer(command, **kwargs)
 
-        monkeypatch.setattr(tool_runner.subprocess, "run", failing_bandit)
+        monkeypatch.setattr(tool_runner, "_run_subprocess", failing_bandit)
 
     rows = _rows(tier="1", checks="code", timeout=4)
 

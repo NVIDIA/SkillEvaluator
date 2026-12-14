@@ -6,6 +6,22 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ### Added
 
+- Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
+  generated and native tasks on compatible NeMo Gym workers. Set
+  `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
+  SkillEvaluator checks for conflicting server names before launch.
+  The default remains off for the pinned worker.
+
+- Tier 3 can delegate skill discovery to NeMo Gym with
+  `SKILL_EVAL_NEMO_GYM_TASK_SKILLS=1` on workers that support `skills_dir`.
+  The pinned worker keeps its existing staging behavior by default.
+
+- Tier 3 accepts `--agents hermes` and `--agents pi` with `--backend nemo-gym`
+  on Gym workers that support native task skills for these agents.
+  `tier3 doctor` and evaluation preflight reject incompatible workers
+  before any selected agent starts.
+  [Worker requirements](docs/nemo-gym.mdx#supported-configurations)
+
 - Record each agent's reasoning effort in `run_config.json`. An `agents` entry
   now holds `reasoning_effort` next to the model: the effort SkillEvaluator
   pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5
@@ -19,8 +35,19 @@ All notable changes to SkillEvaluator are documented in this file.
   that runs Codex and Claude Code does not forward the effort to the model.
   [Tier 3 runtime](docs/tier3-runtime.mdx)
 
+- Set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` on compatible NeMo Gym workers
+  to use the verifier's overall score as the rollout reward for generated Tier 3
+  tasks. The pinned worker keeps the existing dataset format by default.
+
 ### Fixed
 
+- Terminate the entire scanner process group or Windows process tree when
+  `ExternalTool.run` times out or is interrupted (`KeyboardInterrupt`,
+  `SIGTERM`, or `SIGHUP`), preventing descendant processes from remaining
+  running or hanging Windows pipe cleanup past the drain timeout; custom and
+  ignored (`SIG_IGN`) `SIGTERM`/`SIGHUP` dispositions are preserved across
+  `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
+  `SIGTERM` before `SIGKILL` on scan timeouts.
 - The verdict panel under the compact view names a blocking Tier 3 run
   stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
   NEUTRAL read `Changes required: validation failed`, and an inconclusive run
@@ -42,6 +69,12 @@ All notable changes to SkillEvaluator are documented in this file.
   `AGENT_EVAL` suite and on `testsuites` goes from 0 to 1 for such a run, and
   `tests` stays the same. Where Tier 3 blocks, the run still fails the gate
   as before. Exit codes do not change.
+- The JUnit report notes an advisory Tier 3 run with verdict FAIL as it does
+  the other advisory failures: the summary case's `system-out` starts with
+  `Advisory, does not gate: Tier 3 verdict FAIL`. It read only
+  `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
+  gets apart from the verdict. The case still passes, and the counts, blocking
+  runs and exit codes do not change.
 - A multi-step OpenCode trial keeps its cached tokens when one step read
   nothing from cache. Harbor's OpenCode leaves the cache count out for such a
   step, and the merged trial lost its cached total, so token usage counted

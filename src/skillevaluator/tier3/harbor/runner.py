@@ -3544,26 +3544,26 @@ def _is_skill_dir(path: Path) -> bool:
 
 def _workspace_skills(skill_path: Path, values: list[str | Path]) -> list[Path]:
     resolved: list[Path] = []
-    seen: set[Path] = set()
     for raw in values:
-        candidate = Path(raw).expanduser()
-        if not candidate.is_absolute():
-            candidate = skill_path.parent / candidate
+        path = Path(raw).expanduser()
+        candidate = skill_path.parent / path
+        # Preserve documented parent-relative paths. Only a missing ../name
+        # can also denote a single skill next to the target.
+        if path.parent == Path("..") and path.name != ".." and not os.path.lexists(candidate):
+            sibling = skill_path.parent / path.name
+            if not sibling.is_symlink() and _is_skill_dir(sibling) and not (sibling / "SKILL.md").is_symlink():
+                candidate = sibling
         candidate = candidate.resolve()
-        options = (
-            [candidate]
-            if _is_skill_dir(candidate)
-            else sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
-            if candidate.is_dir()
-            else []
-        )
+        if _is_skill_dir(candidate):
+            options = [candidate]
+        elif candidate.is_dir():
+            options = sorted(path for path in candidate.iterdir() if _is_skill_dir(path))
+        else:
+            options = []
         if not options:
             raise ValueError(f"Included skill path is not a skill or skill directory: {raw}")
-        for option in options:
-            if option != skill_path and option not in seen:
-                resolved.append(option)
-                seen.add(option)
-    return resolved
+        resolved.extend(option for option in options if option != skill_path)
+    return list(dict.fromkeys(resolved))
 
 
 def _workspace_skill_name(path: Path) -> str:

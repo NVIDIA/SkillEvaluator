@@ -360,3 +360,23 @@ def test_runner_stages_config_and_cli_helpers_with_real_decoy_manifest(tmp_path:
     assert "error" not in result
     assert staged_arms == [True, False]
     assert result["run_config"]["skill_workspace"]["decoy_manifest"] == manifest
+
+
+def test_group_include_accepts_explicit_sibling_and_preserves_parent_lookup(tmp_path: Path) -> None:
+    target = _skill(tmp_path / "skills" / "target")
+    sibling = _skill(target.parent / "shared")
+    _config(target, "  mode: group\n  include: [../shared, shared]\n")
+    config, _ = load_evals_config(target)
+    includes = config["skill_workspace"]["include"]
+    assert runner._workspace_skills(target, includes) == [sibling]
+    original = _skill(tmp_path / "shared")
+    assert runner._workspace_skills(target, includes) == [original, sibling]
+
+
+def test_sibling_fallback_does_not_expand_collections_or_links(tmp_path: Path) -> None:
+    target = _skill(tmp_path / "skills" / "target")
+    other = _skill(target.parent / "group" / "other")
+    (target.parent / "alias").symlink_to(other, target_is_directory=True)
+    for name in ("../group", "../alias", "../group/other", "../missing"):
+        with pytest.raises(ValueError, match="Included skill path"):
+            runner._workspace_skills(target, [name])

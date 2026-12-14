@@ -42,6 +42,10 @@ _NOT_OFFERED = frozenset(
     }
 )
 
+# What the ``--agents`` help of ``tier3 evaluate`` says about ``--backend nemo-gym``. This command does not
+# offer ``--backend``, so its copy of the option leaves the sentence out.
+NEMO_GYM_AGENTS_HELP = "NeMo Gym uses its configured model endpoint. "
+
 # Same values and order as ``skillevaluator.tier3.plugin_native.PLUGIN_LOAD_CHOICES`` and the lift modes
 # ``PluginOptions`` accepts, which this module does not import so the command stays cheap to load; a test keeps
 # them in step.
@@ -668,5 +672,7 @@ def build_evaluate_plugin_command(
             # Keep the path lexical: resolving it would follow a link or turn a manifest file into its target.
             param.type = click.Path(exists=True, path_type=Path)
             param.metavar = "PATH"
+        elif param.name == "agents":
+            param.help = param.help.replace(NEMO_GYM_AGENTS_HELP, "")
     evaluate_plugin.params = shared + evaluate_plugin.params
     return evaluate_plugin

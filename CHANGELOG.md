@@ -215,6 +215,24 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   `statistics.json` under `power_planning` and shown as the "Power Analysis
   (advisory)" table. Scores, verdicts and gates are unchanged.
 
+- `create-eval-dataset --require-llm`, and `require_llm` on `DatasetOptions`,
+  make dataset generation fail instead of falling back to template cases. If
+  the LLM provider is not configured, the request fails, or the reply cannot be
+  used, during generation or refinement, the command exits `1` with the
+  fallback reason. It writes no dataset and leaves an existing
+  `evals/evals.json` as it was. With the flag, trace refinement of an existing
+  dataset keeps each authored case's prompt and routing fields
+  (`expected_skill`, `expected_script`, `should_trigger`, `acceptable_skills`
+  and its legacy alias `acceptable_alternates`); the reply refines
+  expectations only, and a case whose expected outcome is authored or taken
+  from the observed run needs a new assertion. A case the reply returns as it
+  was given, a generated starter case included, or with only a placeholder
+  outcome such as `"N/A"`, does not count as refined. Combining the flag with
+  `--no-llm` is a usage error (exit `2`). Without the flag nothing changes:
+  the command still falls back and records
+  `generation.mode: template_fallback`.
+  See [Generate a dataset](docs/eval-datasets.mdx#generate-a-dataset).
+
 - Add an opt-in `error_handling.unbounded_retry` rule to the `--quality-config`
   file. With points, the quality check reports an instruction in the `SKILL.md`
   body that repeats an action without a bound, such as `Retry until success.`

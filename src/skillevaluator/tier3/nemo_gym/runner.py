@@ -50,6 +50,7 @@ from skillevaluator.tier3.nemo_gym.backend import (
     nemo_gym_cli_error,
     nemo_gym_harbor_only_option_errors,
     nemo_gym_sandbox_error,
+    nemo_gym_task_skills_enabled,
     nemo_gym_timeout_s,
     nemo_gym_version,
     uses_native_harbor_tasks,
@@ -75,15 +76,17 @@ def stage_for_gym(
     verifier_env: dict[str, str] | None = None,
     *,
     agent: str | None = None,
+    native_task_skills: bool = False,
     timeout_multiplier: float = 1.0,
     resource_overrides: dict[str, int] | None = None,
 ) -> None:
     """Adapt Harbor-format tasks for Gym's agents and verifier.
 
-    Drops Harbor's ``skills_dir`` task hook, which Gym's CLI agents reject. The task image
-    already carries the skills at each agent's native location. Claude and OpenCode also get
-    project skills because Gym isolates their user configuration directories. The baseline has
-    no target skill. Adds ``verifier_env`` (``${NAME}`` templates) to ``[verifier.env]``: Harbor
+    By default, use the task image's CLI skill copies and drop the ``skills_dir`` hook
+    for older Gym workers. In native mode Gym stages the declared workspace skills in
+    its private CLI sessions. The baseline has no target skill.
+
+    Adds ``verifier_env`` (``${NAME}`` templates) to ``[verifier.env]``: Harbor
     passes the judge overrides at job level, and Gym has no job-level verifier env. Scales the
     agent, verifier and environment-build timeouts by ``timeout_multiplier``, as Harbor's
     ``--timeout-multiplier`` does, because Gym enforces the task's own timeouts. Writes the
@@ -96,7 +99,7 @@ def stage_for_gym(
         if environment.get("mcp_servers"):
             raise ValueError(f"{task_toml.parent.name}: {NATIVE_MCP_SERVERS_ERROR}")
         project_directory = {"opencode": ".agents", "claude-code": ".claude"}.get(agent or "")
-        if project_directory:
+        if not native_task_skills and project_directory:
             dockerfile = task_toml.parent / "environment" / "Dockerfile"
             if dockerfile.is_file() and (dockerfile.parent / "skills").is_dir():
                 workdir = environment.get("workdir") or "/workspace"
@@ -104,7 +107,7 @@ def stage_for_gym(
                 docker_text = dockerfile.read_text(encoding="utf-8")
                 if not docker_text.rstrip().endswith("\n" + projection):
                     dockerfile.write_text(docker_text.rstrip("\n") + "\n" + projection + "\n", encoding="utf-8")
-        staged = _SKILLS_DIR_LINE.sub("", text)
+        staged = text if native_task_skills else _SKILLS_DIR_LINE.sub("", text)
         existing = set((tomllib.loads(staged).get("verifier") or {}).get("env") or {})
         lines = "".join(
             f"{json.dumps(name)} = {json.dumps(value)}\n"
@@ -859,6 +862,7 @@ def run_nemo_gym_eval(
         find_evals_file,
         generate_harbor_tasks,
         stage_native_harbor_tasks,
+        workspace_only_task_skills,
     )
     from skillevaluator.tier3.harbor.artifact_retention import HarborArtifactLifecycle
     from skillevaluator.tier3.harbor.collector import (
@@ -1009,8 +1013,10 @@ def run_nemo_gym_eval(
         if value is not None and value <= 0:
             errors.append(f"--override-{name.replace('_', '-')} must be greater than 0")
     timeout_s = DEFAULT_RUN_TIMEOUT_S
+    native_task_skills = False
     try:
         timeout_s = nemo_gym_timeout_s()
+        native_task_skills = nemo_gym_task_skills_enabled()
     except ValueError as exc:
         errors.append(str(exc))
     if sandbox_error := nemo_gym_sandbox_error():
@@ -1137,10 +1143,13 @@ def run_nemo_gym_eval(
             )
         # Every arm stages the same verified decoy bytes, as on Harbor.
         with (
-            _private_decoy_workspace_snapshot(selected_decoys, decoy_manifest)
-            if decoy_manifest is not None
-            else contextlib.nullcontext([])
-        ) as frozen_decoys:
+            workspace_only_task_skills() if native_task_skills else contextlib.nullcontext(),
+            (
+                _private_decoy_workspace_snapshot(selected_decoys, decoy_manifest)
+                if decoy_manifest is not None
+                else contextlib.nullcontext([])
+            ) as frozen_decoys,
+        ):
             staged_workspace_skills = [*workspace_skills, *frozen_decoys]
             for agent in agents:
                 for arm, with_skill in arms:
@@ -1178,6 +1187,7 @@ def run_nemo_gym_eval(
                         arm_dir,
                         judge_job_env,
                         agent=agent,
+                        native_task_skills=native_task_skills,
                         timeout_multiplier=effective_timeout,
                         # Generated tasks already carry them; native tasks get Harbor's job-level override.
                         resource_overrides={

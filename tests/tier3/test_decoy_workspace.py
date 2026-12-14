@@ -377,6 +377,26 @@ def test_sibling_fallback_does_not_expand_collections_or_links(tmp_path: Path) -
     target = _skill(tmp_path / "skills" / "target")
     other = _skill(target.parent / "group" / "other")
     (target.parent / "alias").symlink_to(other, target_is_directory=True)
-    for name in ("../group", "../alias", "../group/other", "../missing"):
+    # A sibling with the last name of a deeper path is not that path.
+    _skill(target.parent / "other")
+    linked = target.parent / "linked"
+    linked.mkdir()
+    (linked / "SKILL.md").symlink_to(other / "SKILL.md")
+    for name in ("../group", "../alias", "../group/other", "../linked", "../missing"):
         with pytest.raises(ValueError, match="Included skill path"):
             runner._workspace_skills(target, [name])
+
+
+def test_sibling_fallback_says_which_folder_it_used_and_leaves_out_the_target(tmp_path: Path, caplog) -> None:
+    target = _skill(tmp_path / "skills" / "target")
+    sibling = _skill(target.parent / "shared")
+    with caplog.at_level("WARNING"):
+        assert runner._workspace_skills(target, ["../shared", "../target", "shared"]) == [sibling]
+    notes = [record.getMessage() for record in caplog.records if "../shared" in record.getMessage()]
+    assert len(notes) == 1
+    assert str(tmp_path / "shared") in notes[0] and str(sibling) in notes[0]
+    caplog.clear()
+    _skill(tmp_path / "shared")
+    with caplog.at_level("WARNING"):
+        runner._workspace_skills(target, ["../shared"])
+    assert not caplog.records

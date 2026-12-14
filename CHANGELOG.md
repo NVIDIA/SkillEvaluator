@@ -49,7 +49,8 @@ All notable changes to SkillEvaluator are documented in this file.
   `ExternalTool.run` and Tier 3 NeMo Gym, and the CI Tier 1 runner sends
   `SIGTERM` before `SIGKILL` on scan timeouts.
 - Group workspaces resolve `../name` to a sibling skill
-  when the documented parent-relative path is absent. [Run policy](docs/eval-datasets.mdx)
+  when the documented parent-relative path is absent, and a warning names
+  the folder that was used. [Run policy](docs/eval-datasets.mdx)
 - The verdict panel under the compact view names a blocking Tier 3 run
   stored as passed. With `--block-on-agent-eval`, a run with verdict FAIL or
   NEUTRAL read `Changes required: validation failed`, and an inconclusive run

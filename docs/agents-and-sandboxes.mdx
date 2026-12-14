@@ -692,10 +692,11 @@ returns a nonzero exit code. Add `--json` for a machine-readable result.
 The temporary task and job files are removed after the check.
 
 For the default generated Dockerfile, the setup check allows 30 minutes to
-build the image and 35 minutes for the entire check. An explicit
-`harbor.timeout_multiplier` takes precedence over the build extension.
-The check keeps the usual 15-minute overall limit for native tasks and
-custom Dockerfiles unless the multiplier exceeds one. Regular evaluations
+build the image unless `harbor.timeout_multiplier` is set. An explicit
+multiplier scales Harbor's timeouts. The setup check caps the Harbor run
+at 35 minutes for the default build extension or when the multiplier
+exceeds one. Otherwise the cap is 15 minutes. The overall cap can end the
+setup check before a scaled Harbor timeout expires. Regular evaluations
 keep their existing timeouts.
 
 A pass confirms setup for the named case. It does not check model credentials,

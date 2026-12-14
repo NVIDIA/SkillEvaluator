@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Harbor setup checks with real task staging."""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from skillevaluator.tier3.evals_config import load_evals_config
+from skillevaluator.tier3.harbor import runner, setup_check
+
+
+@pytest.fixture
+def skill(tmp_path: Path, monkeypatch) -> Path:
+    root = tmp_path / "sample"
+    data = root / "evals"
+    data.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: sample\ndescription: Check arithmetic.\n---\n# Sample\n")
+    cases = [
+        {"id": name, "prompt": "Add two and three.", "expected_output": "Five", "assertions": ["Answers five"]}
+        for name in ("first", "second")
+    ]
+    (data / "evals.json").write_text(json.dumps({"skill_name": "sample", "evals": cases}))
+    (data / "config.yml").write_text(
+        "schema_version: 1\nharbor:\n  cases: [second]\n  setup_commands: ['python --version']\n"
+        "  runtime_env: {EXAMPLE_SETTING: sample-value}\n"
+    )
+    monkeypatch.setattr(runner, "_check_prerequisites", lambda **_kwargs: [])
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", lambda *_a, **_kw: pytest.fail("unexpected launch"))
+    return root
+
+
+def test_stage_selected_setup(skill, tmp_path):
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        task = setup_check._stage_setup_task(
+            skill, snapshot, tmp_path / "staged", config, {"EXAMPLE_SETTING": "not-in-the-task"}
+        )
+    cfg = tomllib.loads((task / "task.toml").read_text())
+    assert cfg["metadata"]["entry_id"] == "second"
+    assert "python --version" in cfg["environment"]["healthcheck"]["command"]
+    assert cfg["environment"]["env"]["EXAMPLE_SETTING"] == "${EXAMPLE_SETTING}"
+
+
+def test_unknown_setup_case_is_rejected(skill, tmp_path):
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        config["harbor"]["cases"] = ["unmatched"]
+        with pytest.raises(ValueError, match="Unknown case id"):
+            setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})

@@ -422,13 +422,19 @@ def mcp_servers_error(skill_path: Path, agents: Sequence[str] = ()) -> str | Non
     return task_mcp_error(servers, agents, disabled_error=MCP_SERVERS_ERROR)
 
 
-def native_mcp_servers_error(skill_path: Path, agents: Sequence[str]) -> str | None:
-    """Validate native task grants before the runner stages either arm."""
+def native_mcp_servers_error(skill_path: Path, agents: Sequence[str], max_cases: int | None = None) -> str | None:
+    """Validate the selected native task grants before staging either arm."""
     import tomllib
 
-    for task_toml in sorted((skill_path / "evals" / "harbor").glob("*/task.toml")):
+    from skillevaluator.tier3.harbor.adapter import _NATIVE_SOURCE_IGNORE, _native_task_dirs
+
+    native_dir = skill_path / "evals" / "harbor"
+    if not native_dir.is_dir():
+        return None
+    task_dirs = _native_task_dirs(native_dir, ignore=_NATIVE_SOURCE_IGNORE)
+    for task_dir in task_dirs[:max_cases]:
         try:
-            environment = tomllib.loads(task_toml.read_text(encoding="utf-8")).get("environment") or {}
+            environment = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8")).get("environment") or {}
         except (OSError, ValueError):
             continue
         if isinstance(environment, dict) and (error := task_mcp_error(environment.get("mcp_servers"), agents)):
@@ -436,16 +442,17 @@ def native_mcp_servers_error(skill_path: Path, agents: Sequence[str]) -> str | N
     return None
 
 
-def task_mcp_config_errors(skill_path: Path, agents: Sequence[str], task_source: object) -> list[str]:
+def task_mcp_config_errors(
+    skill_path: Path, agents: Sequence[str], task_source: object, max_cases: int | None = None
+) -> list[str]:
     """Validate task grants against the selected agents and task source."""
-    errors: list[str] = []
-    if error := mcp_servers_error(skill_path, agents):
-        errors.append(error)
-    if uses_native_harbor_tasks(skill_path, task_source) and (
-        error := native_mcp_servers_error(skill_path, agents)
-    ):
-        errors.append(error)
-    return errors
+    if max_cases is not None and (isinstance(max_cases, bool) or not isinstance(max_cases, int) or max_cases < 1):
+        return ["max_cases must be >= 1"]
+    if uses_native_harbor_tasks(skill_path, task_source):
+        error = native_mcp_servers_error(skill_path, agents, max_cases)
+    else:
+        error = mcp_servers_error(skill_path, agents)
+    return [error] if error else []
 
 
 def nemo_gym_config_errors(
@@ -491,7 +498,10 @@ def nemo_gym_config_errors(
     errors.extend(
         f"plugin.{name} is not supported with --backend nemo-gym" for name in sorted(config.get("plugin") or {})
     )
-    errors.extend(task_mcp_config_errors(skill_path, agents, harbor.get("task_source", "auto")))
+    max_cases = (run_options or {}).get("max_cases")
+    if max_cases is None:
+        max_cases = harbor.get("max_cases")
+    errors.extend(task_mcp_config_errors(skill_path, agents, harbor.get("task_source", "auto"), max_cases))
     if "storage_mb" in (harbor.get("resources") or {}):
         errors.append("harbor.resources.storage_mb is not supported with --backend nemo-gym")
     return errors

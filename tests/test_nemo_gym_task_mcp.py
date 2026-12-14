@@ -3,6 +3,7 @@
 """Operator opt-in and paired task-level MCP server grants on NeMo Gym."""
 
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 from tests.test_nemo_gym_backend import (
@@ -47,6 +48,57 @@ def test_opted_in_gym_preserves_mcp_servers_in_both_arms(
         assert tomllib.loads(staged.read_text())["environment"]["mcp_servers"] == [expected]
     assert len(env_log.read_text().splitlines()) == 2
     assert "task_mcp_grants" not in env_log.read_text()
+
+
+@pytest.mark.parametrize("limit_source", ["cli", "config"])
+def test_gym_mcp_checks_only_selected_native_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_source: str
+) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import nemo_gym_config_errors
+
+    configured_limit = 2 if limit_source == "cli" else 1
+    config = (
+        f"schema_version: 1\nharbor:\n  task_source: native_harbor\n  max_cases: {configured_limit}\n"
+        "grading:\n  mode: custom_only\n"
+    )
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch, config=config)
+    monkeypatch.setenv(TASK_MCP_ENV, "1")
+    eligible = _native_task(skill)
+    excluded = eligible.with_name("case-002")
+    copytree(eligible, excluded)
+    declaration = 'name="orders"\ntransport="sse"\nurl="http://orders:8000/sse"\n'
+    excluded_config = eligible.joinpath("task.toml").read_text().replace("case-001", "case-002")
+    (excluded / "task.toml").write_text(excluded_config + "\n[[environment.mcp_servers]]\n" + declaration)
+    shared_config = skill / "evals" / "environment" / "mcp_servers.toml"
+    shared_config.parent.mkdir()
+    shared_config.write_text("[[mcp_servers]]\n" + declaration)
+
+    options = {"max_cases": 1} if limit_source == "cli" else {}
+    assert not nemo_gym_config_errors(skill, agents=["codex"], run_options=options)
+    result = _run_fake_gym(skill, tmp_path, n_attempts=1, **options)
+    assert "error" not in result
+    assert len(env_log.read_text().splitlines()) == 2
+
+    full_options = {"max_cases": 2}
+    errors = nemo_gym_config_errors(skill, agents=["codex"], run_options=full_options)
+    assert any("SSE MCP" in error for error in errors)
+    assert "SSE MCP" in str(_run_fake_gym(skill, tmp_path, n_attempts=1, **full_options)["error"])
+    assert len(env_log.read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("content", ["", "# No servers configured\n"])
+def test_gym_accepts_empty_mcp_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
+    from skillevaluator.tier3.nemo_gym.backend import nemo_gym_config_errors
+
+    skill, env_log = _fake_gym_skill(tmp_path, monkeypatch)
+    monkeypatch.setenv(TASK_MCP_ENV, "1")
+    shared_config = skill / "evals" / "environment" / "mcp_servers.toml"
+    shared_config.parent.mkdir()
+    shared_config.write_text(content)
+
+    assert not nemo_gym_config_errors(skill, agents=["codex"])
+    assert "error" not in _run_fake_gym(skill, tmp_path, max_cases=1, n_attempts=1)
+    assert len(env_log.read_text().splitlines()) == 2
 
 
 @pytest.mark.parametrize(

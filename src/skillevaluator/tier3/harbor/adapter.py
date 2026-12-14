@@ -2214,7 +2214,7 @@ def _load_mcp_servers(
     )
     try:
         data = tomllib.loads(payload.decode("utf-8"))
-        servers = data.get("mcp_servers", None if strict else [])
+        servers = data.get("mcp_servers", None if strict and data else [])
         if not isinstance(servers, list):
             if strict:
                 raise ValueError("Expected an array of MCP servers")

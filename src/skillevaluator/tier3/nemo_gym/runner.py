@@ -41,9 +41,7 @@ from skillevaluator.tier3.nemo_gym.backend import (
     NEMO_GYM_BACKEND,
     NEMO_GYM_BIN_ENV,
     RUN_TIMEOUT_ENV,
-    mcp_servers_error,
     model_url_credential_error,
-    native_mcp_servers_error,
     nemo_gym_bin,
     nemo_gym_capability_errors,
     nemo_gym_cli_error,
@@ -51,6 +49,7 @@ from skillevaluator.tier3.nemo_gym.backend import (
     nemo_gym_sandbox_error,
     nemo_gym_timeout_s,
     nemo_gym_version,
+    task_mcp_config_errors,
     task_mcp_error,
     task_mcp_setting_error,
     uses_native_harbor_tasks,
@@ -966,8 +965,6 @@ def run_nemo_gym_eval(
         errors.append("n_attempts must be >= 1")
     if not _is_positive_int(concurrency):
         errors.append("n_concurrent must be >= 1")
-    if max_cases is not None and not _is_positive_int(max_cases):
-        errors.append("max_cases must be >= 1")
     configured_task_source = harbor_config.get("task_source", "auto")
     if configured_task_source not in ("auto", "evals_json", "native_harbor"):
         errors.append("harbor.task_source must be auto, evals_json, or native_harbor")
@@ -978,10 +975,7 @@ def run_nemo_gym_eval(
         errors.append(_MISSING_EVALS_DATASET_ERROR)
     if setting_error := task_mcp_setting_error():
         errors.append(setting_error)
-    if mcp_error := mcp_servers_error(skill_path, agents):
-        errors.append(mcp_error)
-    if task_source == "native_harbor" and (native_error := native_mcp_servers_error(skill_path, agents)):
-        errors.append(native_error)
+    errors.extend(task_mcp_config_errors(skill_path, agents, task_source, max_cases))
     pre_agent_setup = list(harbor_config.get("pre_agent_setup") or [])
     if pre_agent_setup and not skip_baseline:
         if skip_with_skill:

@@ -211,7 +211,7 @@ def _preflight_options(skill_path: Path, params: dict[str, Any], *, harbor_runti
         from skillevaluator.tier3.nemo_gym.backend import task_mcp_config_errors
 
         # The early Gym preflight cannot check transport compatibility before the default agent is resolved.
-        errors = task_mcp_config_errors(skill_path, agents, harbor.get("task_source", "auto"))
+        errors = task_mcp_config_errors(skill_path, agents, harbor.get("task_source", "auto"), harbor.get("max_cases"))
         if errors:
             raise ValueError("; ".join(errors))
     # The cloned expert callback receives an explicit, canonical selection so

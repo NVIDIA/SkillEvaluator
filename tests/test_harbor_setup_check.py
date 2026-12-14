@@ -116,7 +116,7 @@ def test_docker_unavailable_does_not_stage(skill, monkeypatch):
         ),
         ("rpc error: code = Unavailable desc = error reading from server: EOF", "docker info", 1),
         ("Cannot connect to the Docker daemon at unix://private", "docker info", 0),
-        ("failed to solve: private", "Check the Docker build log", 0),
+        ("failed to solve: private", "Check the Dockerfile, base image, and build dependencies", 0),
     ],
 )
 def test_build_failure_uses_terminal_error_without_printing_commands(skill, monkeypatch, end, expected, returncode):

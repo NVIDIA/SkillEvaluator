@@ -910,7 +910,7 @@ def _docker_build_summary(message: str) -> str | None:
         and ("error reading from server: EOF" in failure or "transport is closing" in failure)
     ):
         return "Docker image build failed. Check the Docker engine connection with 'docker info' before retrying."
-    return "Docker image build failed. Check the Docker build log for the failed step."
+    return "Docker image build failed. Check the Dockerfile, base image, and build dependencies."
 
 
 def _first_trial_exception_detail(job_dir: Path) -> str:

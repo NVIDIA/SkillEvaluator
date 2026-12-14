@@ -1046,8 +1046,9 @@ def run_nemo_gym_eval(
     gym_version = nemo_gym_version(gym)
     sandbox = os.environ.get(SANDBOX_ENV, "docker").strip() or "docker"
     execution_backend: dict[str, Any] = {"name": NEMO_GYM_BACKEND, "version": gym_version, "sandbox": sandbox}
-    if native_task_skills:
-        execution_backend["native_task_skill_agents"] = sorted(agents)
+    native_task_skill_agents = {agent for agent in agents if use_native_by_default or agent in {"hermes", "pi"}}
+    if native_task_skill_agents:
+        execution_backend["native_task_skill_agents"] = sorted(native_task_skill_agents)
     resolved_models: dict[str, dict[str, str]] = {}
     endpoints: dict[str, tuple[str, str, str]] = {}
     # _model_endpoint falls back to the provider key exactly when the policy has none of its own.
@@ -1157,7 +1158,7 @@ def run_nemo_gym_eval(
             for agent in agents:
                 # Hermes and Pi discover skills only through Gym's per-session registration.
                 # Scope staging to this agent so a mixed run preserves other agents' defaults.
-                native_task_skills = use_native_by_default or agent in {"hermes", "pi"}
+                native_task_skills = agent in native_task_skill_agents
                 emit_tasks = stage_native_harbor_tasks if task_source == "native_harbor" else generate_harbor_tasks
                 if native_task_skills:
                     emit_tasks = workspace_only_task_skills()(emit_tasks)

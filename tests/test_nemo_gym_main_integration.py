@@ -266,6 +266,7 @@ def test_gym_hermes_and_pi_always_use_native_skills_in_mixed_runs(
     models = {agent: f"{agent}-model" for agent in agents}
     result = _run_fake_gym(skill, tmp_path, agents=list(agents), agent_models=models, max_cases=1, n_attempts=1)
 
+    assert result["run_config"]["execution_backend"]["native_task_skill_agents"] == ["hermes", "pi"]
     launches = [json.loads(line)["argv"] for line in env_log.read_text().splitlines()]
     assert len(launches) == 6
     for args in launches:

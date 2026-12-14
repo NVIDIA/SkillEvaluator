@@ -4416,7 +4416,8 @@ def _tier2_workflow(
     "--agents",
     default=None,
     help=(
-        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+        "Comma-separated Tier 3 agents (claude aliases claude-code; hermes and pi are experimental). "
+        "Harbor Hermes requires Docker and NVIDIA Build. NeMo Gym uses its configured model endpoint. "
         "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
@@ -5074,7 +5075,8 @@ def _tier3_doctor_options(func):
         "--agents",
         default=None,
         help=(
-            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+            "Comma-separated Tier 3 agents (claude aliases claude-code; hermes and pi are experimental). "
+            "Harbor Hermes requires Docker and NVIDIA Build. NeMo Gym uses its configured model endpoint. "
             "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
         ),
     )(func)

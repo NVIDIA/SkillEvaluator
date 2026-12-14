@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from tests.test_nemo_gym_backend import _fake_gym_skill, _native_task, _run_fake_gym
 
+from skillevaluator.tier3.baseline_store import comparison_identity
 from skillevaluator.tier3.nemo_gym import runner
 from skillevaluator.tier3.nemo_gym.backend import REWARD_KEY_ENV, nemo_gym_settings_errors
 
@@ -33,12 +34,17 @@ def test_reward_key_in_both_staged_arms(tmp_path: Path, monkeypatch, key, native
     def record(arm_dir: Path, *args, **kwargs) -> None:
         original_stage(arm_dir, *args, **kwargs)
         manifest = arm_dir / "dataset.toml"
-        staged[arm_dir.name] = tomllib.loads(manifest.read_text()) if manifest.exists() else {}
+        staged[f"{arm_dir.parent.name}/{arm_dir.name}"] = (
+            tomllib.loads(manifest.read_text()) if manifest.exists() else {}
+        )
 
     monkeypatch.setattr(runner, "stage_for_gym", record)
-    result = _run_fake_gym(skill, tmp_path, max_cases=1)
-    assert result["run_config"]["execution_backend"].get("reward_key") == expected
-    assert set(staged) == {"with", "without"}
+    agents = ["codex", "claude-code"]
+    result = _run_fake_gym(skill, tmp_path, max_cases=1, agents=agents)
+    backend = result["run_config"]["execution_backend"]
+    assert backend.get("reward_key") == expected
+    assert ("reward_key" in backend) is bool(expected)
+    assert set(staged) == {f"{agent}/{arm}" for agent in agents for arm in ("with", "without")}
     for dataset in staged.values():
         if not native:
             assert dataset["tasks"]
@@ -46,6 +52,15 @@ def test_reward_key_in_both_staged_arms(tmp_path: Path, monkeypatch, key, native
             assert dataset["gym"] == {"defaults": {"reward_key": expected}}
         else:
             assert "gym" not in dataset
+
+
+def test_reward_key_does_not_split_history() -> None:
+    backend = {"name": "nemo-gym", "version": "1", "sandbox": "docker"}
+    unset, selected = (
+        comparison_identity({"execution_backend": {**backend, **extra}}, {})
+        for extra in ({}, {"reward_key": "overall"})
+    )
+    assert unset == selected
 
 
 def test_bad_reward_key_rejected_before_launch(tmp_path: Path, monkeypatch) -> None:

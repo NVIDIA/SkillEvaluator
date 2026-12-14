@@ -1184,7 +1184,8 @@ def run_nemo_gym_eval(
                             max_cases=max_cases,
                         )
                     if task_source == "evals_json" and reward_key:
-                        # The generated manifest is fresh per arm. Native verifiers may only emit reward.txt.
+                        # The generated manifest is fresh per arm. A native verifier may only emit reward.txt,
+                        # so native tasks are never changed, even when SkillEvaluator's verifier scores them.
                         with (arm_dir / "dataset.toml").open("a", encoding="utf-8") as manifest:
                             manifest.write(f'\n[gym.defaults]\nreward_key = "{reward_key}"\n')
                     stage_for_gym(

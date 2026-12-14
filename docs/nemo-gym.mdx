@@ -243,7 +243,8 @@ For Gym workers that support [dataset reward selection](https://github.com/NVIDI
 set `SKILL_EVAL_NEMO_GYM_REWARD_KEY=overall` to use the verifier's `overall` as
 Gym's rollout reward. Otherwise Gym can sum the individual metrics and the overall
 score together. This setting applies to both arms of generated `evals.json` tasks.
-Native Harbor tasks keep their own scoring contract. SkillEvaluator still reads
+Native Harbor tasks are left unchanged, even when SkillEvaluator's verifier
+scores them, so Gym can still sum the scores for those tasks. SkillEvaluator still reads
 the verifier files for its reports and lift calculation. The run configuration
 records the selected reward key for generated tasks.
 

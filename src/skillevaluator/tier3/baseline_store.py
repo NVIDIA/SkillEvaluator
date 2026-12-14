@@ -34,6 +34,8 @@ _NON_COMPARISON_FIELDS = frozenset(
         "tolerate_baseline_timeouts",
         "case_selection",
         "max_cases",
+        # Gym's own rollout reward. SkillEvaluator scores come from the verifier files either way.
+        "reward_key",
     }
 )
 _ARM_TASK_NAME_SUFFIX = re.compile(r"(?m)^(\s*name\s*=\s*['\"][^'\"\r\n]*)-(?:with|without)-skill(['\"]\s*(?:#.*)?)$")

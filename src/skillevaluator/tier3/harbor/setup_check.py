@@ -14,6 +14,7 @@ from skillevaluator.tier3.case_ids import validate_case_ids
 from skillevaluator.tier3.case_selection import match_case_ids
 from skillevaluator.tier3.evals_config import load_evals_config
 from skillevaluator.tier3.harbor import adapter, runner
+from skillevaluator.tier3.harbor.progress import redact_progress_detail
 from skillevaluator.tier3.harbor.runtime_preflight import (
     DEFAULT_PREFLIGHT_TIMEOUT_SECONDS,
     _redact_detail,
@@ -99,6 +100,8 @@ def _check_task(task: Path, jobs: Path, env: dict[str, str]) -> Row:
             max_output_bytes=runner._HARBOR_RUN_OUTPUT_MAX_BYTES,
             diagnostic_tail_chars=runner._HARBOR_RUN_DIAGNOSTIC_TAIL_CHARS,
             secret_values=runner._credential_values(env, every_value=True),
+            # On a timeout or Ctrl+C, let Harbor remove the container, image and network it started.
+            cleanup_grace_seconds=runner._HARBOR_RUN_CANCEL_GRACE_SECONDS,
         )
     if result.output_exceeded:
         return ("Skill setup", "fail", "Harbor exceeded its output limit.")
@@ -120,6 +123,7 @@ def _check_task(task: Path, jobs: Path, env: dict[str, str]) -> Row:
 
 def setup_readiness_rows(skill: Path) -> list[Row]:
     """Check one staged skill without resolving a provider or starting an evaluation."""
+    skill = skill.resolve()
     if not runner._is_skill_dir(skill):
         return [("Skill setup", "fail", "Expected a skill directory containing SKILL.md.")]
     errors = runner._check_prerequisites(env_mode="docker")
@@ -127,11 +131,14 @@ def setup_readiness_rows(skill: Path) -> list[Row]:
         return [("Docker prerequisite", "fail", error) for error in errors]
     rows: list[Row] = [("Docker prerequisite", "pass", "Harbor and Docker are ready.")]
     env = runner._harbor_host_environment("docker")
+    private_copy: Path | None = None
+    runtime: dict[str, str] = {}
     try:
         with (
             adapter.private_evaluator_skill_snapshot(skill) as snapshot,
             tempfile.TemporaryDirectory(prefix="skillevaluator-setup-") as directory,
         ):
+            private_copy = snapshot
             config, _ = load_evals_config(snapshot)
             runtime, errors = runner._resolve_runtime_env(
                 config.get("harbor", {}).get("runtime_env"), env_mode="docker"
@@ -145,5 +152,13 @@ def setup_readiness_rows(skill: Path) -> list[Row]:
     except runner._HarborRunTimeoutError:
         rows.append(("Skill setup", "fail", f"Harbor setup timed out after {DEFAULT_PREFLIGHT_TIMEOUT_SECONDS}s."))
     except (ValueError, OSError, RuntimeError) as exc:
-        rows.append(("Skill setup", "fail", _redact_detail(str(exc), env)))
+        detail = str(exc)
+        if private_copy is not None:
+            # The error names a file in the private copy, which is gone by now. Name the skill's own file.
+            for copy in {str(private_copy), str(private_copy.resolve())}:
+                detail = detail.replace(copy, str(skill))
+        # These errors name the skill's files. Hide credentials and each declared runtime value, and leave
+        # host settings such as HOME readable so the path is still a path.
+        secrets = runner._credential_values(env) | runner._credential_values(runtime, every_value=True)
+        rows.append(("Skill setup", "fail", redact_progress_detail(detail, secret_values=secrets)[-2000:]))
     return rows

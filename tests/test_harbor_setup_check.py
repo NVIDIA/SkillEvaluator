@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import tomllib
 from pathlib import Path
 
@@ -232,3 +234,64 @@ def test_native_verifier_may_read_a_declared_runtime_variable(skill, tmp_path):
     staged = tomllib.loads((task / "task.toml").read_text())
     assert staged["verifier"]["env"]["EXAMPLE_SETTING"] == "${EXAMPLE_SETTING}"
     assert "sample-value" not in (task / "task.toml").read_text()
+
+
+def test_stopped_setup_run_gets_time_to_remove_its_container(skill, monkeypatch):
+    seen = {}
+
+    def launch(*_args, **kwargs):
+        seen.update(kwargs)
+        raise runner._HarborRunTimeoutError("stopped")
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    assert setup_check.setup_readiness_rows(skill)[-1][1] == "fail"
+    assert seen["cleanup_grace_seconds"] == runner._HARBOR_RUN_CANCEL_GRACE_SECONDS >= 30
+
+
+def test_staging_error_names_the_skill_and_hides_runtime_values(skill, monkeypatch):
+    def stage(_skill, snapshot, *_args):
+        raise ValueError(f"Broken file {snapshot / 'evals' / 'evals.json'} near sample-value")
+
+    monkeypatch.setattr(setup_check, "_stage_setup_task", stage)
+    _, status, detail = setup_check.setup_readiness_rows(skill)[-1]
+    assert status == "fail"
+    assert str(skill / "evals" / "evals.json") in detail
+    assert "evals-snapshot" not in detail and "sample-value" not in detail
+
+
+def test_relative_skill_path_is_checked(skill, monkeypatch):
+    monkeypatch.chdir(skill)
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("no")))
+    _, status, detail = setup_check.setup_readiness_rows(Path())[-1]
+    assert status == "fail" and detail == "no"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Harbor handles SIGTERM only on POSIX")
+@pytest.mark.parametrize("grace", [None, 30.0])
+def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
+    marker = tmp_path / "cleaned"
+    # Stand in for Harbor removing its containers after SIGTERM. The output overrun stops the process
+    # only once its handler is installed, so the outcome does not depend on how fast it starts.
+    script = (
+        "import pathlib, signal, sys, time\n"
+        "def stop(*_):\n"
+        "    time.sleep(1)\n"
+        f"    pathlib.Path({str(marker)!r}).write_text('done')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "print('x' * 4096, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    result = runner._run_bounded_harbor_process(
+        [sys.executable, "-c", script],
+        env={"PATH": os.environ["PATH"]},
+        cwd=tmp_path,
+        stdin_text=None,
+        timeout_seconds=60,
+        max_output_bytes=16,
+        diagnostic_tail_chars=16,
+        secret_values=set(),
+        **({} if grace is None else {"cleanup_grace_seconds": grace}),
+    )
+    assert result.output_exceeded
+    assert marker.exists() == (grace is not None)

@@ -74,10 +74,9 @@ Direct Tier 2 prints the terminal report and writes JSON and HTML reports to
 `reports/` by default. Use `-r cli` for terminal-only output, or
 `-o/--output-dir` to choose a different report directory.
 
-NVIDIA Build and OpenAI each use one key for chat and embeddings. For NVIDIA
-Build on PyPI 1.2.1, set `SKILL_EVAL_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`
-because the release's default embedding endpoint has retired. GitHub main
-already defaults to that model. [Embedding provider setup](/skills/skillevaluator/configuration#embeddings)
+NVIDIA Build and OpenAI each use one key for chat and embeddings. See
+[embedding provider setup](/skills/skillevaluator/configuration#embeddings)
+for the defaults and the override needed on PyPI 1.2.1.
 
 ## Which check do you need
 
@@ -534,7 +533,7 @@ sharing like any other generated project artifact.
 
 ## Plugin deduplication and catalogs
 
-Use the current GitHub source for these checks. Direct `tier2 PATH` takes a
+PyPI 1.4.0 includes these checks. Direct `tier2 PATH` takes a
 single skill directory. For plugin folders or manifest files, use the commands
 in the [plugin walkthrough](/skills/skillevaluator/tier2-deduplication#check-plugin-overlap).
 
@@ -951,7 +950,7 @@ Inside the combined `validate` pipeline, skill deduplication gates by default. P
 letting those findings change `validate`'s exit code. Use `--no-dedup` only when
 you intend to skip Tier 2 entirely.
 
-To include bundle overlap in a plugin validation on current GitHub source,
+To include bundle overlap in a plugin validation,
 run `validate PLUGIN --tiers 1,2`. The Tier 2 overlap findings are advisory
 for plugins. Unsafe bundle inputs can still fail validation.
 

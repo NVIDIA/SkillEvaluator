@@ -80,8 +80,13 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   HarnessCheck is enabled, preserving individual quality details in JSON and
   retained HTML alongside the aggregate summary. Duplicate member names use
   consistent relative paths across checks and retained reports.
-  Standalone JSON keys now identify source paths; group package rows by
-  `plugin_root` instead of the former synthetic `<root> (plugin)` key.
+  **JSON compatibility:** PyPI 1.4.0 groups standalone plugin results under
+  `<root> (plugin)`. Package results now use the selected source paths as keys.
+  Group `artifact_type: "plugin"` rows by `plugin_root` and keep each harness's
+  verdict. See the [migration example](docs/harness-check.mdx#migrate-plugin-json).
+
+- Installation guides now distinguish PyPI 1.4.0 features and dependency pins
+  from changes available on GitHub main.
 
 - The Tier 1 reusable workflow accepts `incomplete: fail|report` (default
   `fail`). With `enforcement-mode: advisory`, opt-in `report` keeps an

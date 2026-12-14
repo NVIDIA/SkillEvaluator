@@ -253,6 +253,7 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
 - Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
   generated and native tasks on compatible NeMo Gym workers. Set
   `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
+  SkillEvaluator checks for conflicting server names before launch.
   The default remains off for the pinned worker.
 
 ### Changed

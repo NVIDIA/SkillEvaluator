@@ -147,6 +147,10 @@ def test_gym_task_mcp_checks_all_agents_and_server_names(monkeypatch: pytest.Mon
 @pytest.mark.parametrize(
     ("agent", "first", "second", "usable"),
     [
+        ("hermes", "orders-history", "orders_history", False),
+        ("hermes", "orders.history", "orders_history", False),
+        ("hermes", "orders.history", "orders-history", False),
+        ("hermes", "orders", "orders_history", True),
         ("opencode", "orders", "orders_history", False),
         ("opencode", "orders.history", "orders_history", False),
         ("opencode", "orders", "orders-history", True),
@@ -166,4 +170,4 @@ def test_gym_task_mcp_checks_agent_tool_names(
     if usable:
         assert error is None
     else:
-        assert error and "OpenCode and Pi" in error
+        assert error and agent in error.lower()

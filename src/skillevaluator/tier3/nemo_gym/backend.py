@@ -393,6 +393,8 @@ def task_mcp_error(
     except ValueError:
         # Schema errors can include URLs, arguments and unredacted credentials.
         return "Invalid NeMo Gym MCP server declaration. Check transport, endpoint and credential policy."
+    if "hermes" in agents and len({re.sub(r"[^A-Za-z0-9_]", "_", name) for name in names}) != len(names):
+        return "Hermes MCP server names must remain distinct after replacing dots and hyphens with underscores."
     if {"opencode", "pi"}.intersection(agents):
         # Gym separates the grant and tool names with an underscore. OpenCode also normalizes dots.
         keys = {name.replace(".", "_") for name in names}

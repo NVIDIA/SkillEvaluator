@@ -285,8 +285,9 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         nemo_gym_settings_errors,
     )
 
+    agents = parse_agents(params.get("agents"))
     errors = nemo_gym_capability_errors(
-        agents=parse_agents(params["agents"]) if params.get("agents") else [],
+        agents=agents,
         env_mode=params["env_mode"],
         grading_mode=params.get("grading_mode"),
         harbor_keep_jobs=bool(params.get("harbor_keep_jobs")),
@@ -300,6 +301,7 @@ def nemo_gym_preflight_errors(skill_path: Path, params: dict[str, Any]) -> list[
         run_options=params,
     ) + nemo_gym_config_errors(
         skill_path,
+        agents=agents,
         stop_on_pass=params.get("stop_on_pass"),
         timeout_multiplier=params.get("timeout_multiplier"),
         agent_runtime_preflight=params.get("agent_runtime_preflight"),

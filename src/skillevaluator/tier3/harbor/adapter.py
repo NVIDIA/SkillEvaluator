@@ -2189,8 +2189,9 @@ def _load_mcp_servers(
     skill_path: Path,
     *,
     allowed_runtime_env: Mapping[str, str] | None = None,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
-    """Load MCP server declarations from evals/environment/mcp_servers.toml."""
+    """Load task MCP declarations. Strict callers require every declared server to be granted."""
     if allowed_runtime_env is None:
         from skillevaluator.tier3.evals_config import load_allowed_runtime_env
 
@@ -2205,10 +2206,6 @@ def _load_mcp_servers(
     if not os.path.lexists(mcp_file):
         _validate_evaluator_parent_snapshot(parent_snapshot, label="MCP server configuration")
         return []
-    try:
-        import tomllib
-    except ImportError:
-        import tomli as tomllib  # type: ignore[no-redef]
     payload = _read_regular_evals_file(
         mcp_file,
         label="MCP server configuration",
@@ -2217,34 +2214,35 @@ def _load_mcp_servers(
     )
     try:
         data = tomllib.loads(payload.decode("utf-8"))
-        if not isinstance(data, dict):
-            logger.warning("mcp_servers.toml: expected a TOML table, got %s", type(data).__name__)
-            return []
-        servers = data.get("mcp_servers", [])
+        servers = data.get("mcp_servers", None if strict else [])
         if not isinstance(servers, list):
+            if strict:
+                raise ValueError("Expected an array of MCP servers")
             logger.warning("mcp_servers.toml: expected [[mcp_servers]] array, got %s", type(servers).__name__)
             return []
         valid = []
         for s in servers:
             if not isinstance(s, dict) or "name" not in s:
+                if strict:
+                    raise ValueError("Expected an MCP server table with a name")
                 logger.warning("mcp_servers.toml: skipping entry missing 'name': %s", s)
                 continue
             if "url" not in s and "command" not in s:
+                if strict:
+                    raise ValueError("Expected an MCP server endpoint or command")
                 logger.warning("mcp_servers.toml: entry '%s' needs 'url' or 'command'", s.get("name"))
                 continue
             if "command" in s and "transport" not in s:
                 s = {**s, "transport": "stdio"}
                 logger.debug("mcp_servers.toml: inferred transport=stdio for '%s'", s["name"])
             valid.append(s)
-        validate_mcp_server_declarations(
-            valid,
-            allowed_runtime_env=allowed_runtime_env,
-            source_label=str(mcp_file),
-        )
+        validate_mcp_server_declarations(valid, allowed_runtime_env=allowed_runtime_env, source_label=str(mcp_file))
         if valid:
             logger.debug("Loaded %d MCP server(s) from %s", len(valid), mcp_file)
         return valid
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        if strict:
+            raise
         logger.warning("Failed to parse %s: %s", mcp_file, e)
         return []
 

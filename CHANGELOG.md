@@ -250,6 +250,11 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   its digest.
   [Tier 1 reference](docs/tier1-reference.mdx#the-checks)
 
+- Add opt-in [task MCP servers](docs/nemo-gym.mdx#task-mcp-servers) for
+  generated and native tasks on compatible NeMo Gym workers. Set
+  `SKILL_EVAL_NEMO_GYM_TASK_MCP=1` to give both arms the same servers.
+  The default remains off for the pinned worker.
+
 ### Changed
 
 - The Markdown report's Finding Reconciliation table shows the source location

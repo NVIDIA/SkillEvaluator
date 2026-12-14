@@ -37,14 +37,13 @@ from skillevaluator.tier3.nemo_gym.backend import (
     DEFAULT_RUN_TIMEOUT_S,
     MODEL_API_KEY_ENV,
     MODEL_URL_ENV,
-    NATIVE_MCP_SERVERS_ERROR,
     NEMO_GYM_AGENTS,
     NEMO_GYM_BACKEND,
     NEMO_GYM_BIN_ENV,
     RUN_TIMEOUT_ENV,
     mcp_servers_error,
     model_url_credential_error,
-    native_mcp_servers_declared,
+    native_mcp_servers_error,
     nemo_gym_bin,
     nemo_gym_capability_errors,
     nemo_gym_cli_error,
@@ -52,6 +51,8 @@ from skillevaluator.tier3.nemo_gym.backend import (
     nemo_gym_sandbox_error,
     nemo_gym_timeout_s,
     nemo_gym_version,
+    task_mcp_error,
+    task_mcp_setting_error,
     uses_native_harbor_tasks,
 )
 from skillevaluator.tier3.nemo_gym.results import (
@@ -88,13 +89,13 @@ def stage_for_gym(
     agent, verifier and environment-build timeouts by ``timeout_multiplier``, as Harbor's
     ``--timeout-multiplier`` does, because Gym enforces the task's own timeouts. Writes the
     ``--override-cpus``/``--override-memory-mb`` values into ``[environment]``, which Harbor
-    applies at job level. Raises ``ValueError`` for a task that declares MCP servers.
+    applies at job level. Only opted-in, supported MCP declarations reach the Gym worker.
     """
     for task_toml in arm_dir.glob("*/task.toml"):
         text = task_toml.read_text(encoding="utf-8")
         environment = tomllib.loads(text).get("environment") or {}
-        if environment.get("mcp_servers"):
-            raise ValueError(f"{task_toml.parent.name}: {NATIVE_MCP_SERVERS_ERROR}")
+        if error := task_mcp_error(environment.get("mcp_servers"), [agent] if agent else []):
+            raise ValueError(f"{task_toml.parent.name}: {error}")
         project_directory = {"opencode": ".agents", "claude-code": ".claude"}.get(agent or "")
         if project_directory:
             dockerfile = task_toml.parent / "environment" / "Dockerfile"
@@ -975,10 +976,12 @@ def run_nemo_gym_eval(
         errors.append("No native Harbor task source found at evals/harbor.")
     if task_source == "evals_json" and find_evals_file(skill_path) is None:
         errors.append(_MISSING_EVALS_DATASET_ERROR)
-    if mcp_error := mcp_servers_error(skill_path):
+    if setting_error := task_mcp_setting_error():
+        errors.append(setting_error)
+    if mcp_error := mcp_servers_error(skill_path, agents):
         errors.append(mcp_error)
-    if task_source == "native_harbor" and native_mcp_servers_declared(skill_path):
-        errors.append(NATIVE_MCP_SERVERS_ERROR)
+    if task_source == "native_harbor" and (native_error := native_mcp_servers_error(skill_path, agents)):
+        errors.append(native_error)
     pre_agent_setup = list(harbor_config.get("pre_agent_setup") or [])
     if pre_agent_setup and not skip_baseline:
         if skip_with_skill:

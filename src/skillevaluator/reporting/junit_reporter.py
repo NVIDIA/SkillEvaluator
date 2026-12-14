@@ -45,6 +45,7 @@ from skillevaluator.reporting.sarif_reporter import (
     _resolve_for_reporting,
     _workspace_relative_path,
 )
+from skillevaluator.subject_wording import reword
 
 if TYPE_CHECKING:
     from skillevaluator.models import Finding, ValidationResult
@@ -274,15 +275,19 @@ def _incomplete_reason(result: ValidationResult, tool: str) -> str:
 
 
 def _tier3_incomplete_reason(result: ValidationResult) -> str:
-    """Return why a Tier 3 run did not complete: its budget stopped it, or the skill never activated."""
+    """Return why a Tier 3 run did not complete, as the terminal's result table words it.
+
+    The skill never activated, or the run budget left planned attempts not run.
+    """
     metadata = result.metadata if isinstance(result.metadata, dict) else {}
     payload = metadata.get("agent_eval")
     payload = payload if isinstance(payload, dict) else {}
+    if payload.get("verdict") == "inconclusive":
+        # A bundle run reads "Bundle activation unverified", as in the terminal.
+        return reword("Evaluation completed. Skill never activated")
     reason = payload.get("verdict_reason")
     if isinstance(reason, str) and reason.strip():
         return _xml_text(reason)
-    if payload.get("verdict") == "inconclusive":
-        return "Evaluation completed. Skill never activated"
     return "Tier 3 evaluation did not complete"
 
 
@@ -332,8 +337,15 @@ def _cases_for_result(
     advisory = gating is not None and not gating.get("blocking", True)
     # An advisory Tier 3 run that did not complete (its budget left planned attempts
     # not run, or the skill never activated) is skipped like an incomplete scanner,
-    # so its summary is not a passing case.
-    unfinished = advisory and is_tier3_result(result) and result_status(result) == Status.INCOMPLETE
+    # so its summary is not a passing case. A run made incomplete by an incomplete
+    # scan (a bundle whose prepared package was incomplete) scored as its summary
+    # says, and the scan's own case carries the skip.
+    unfinished = (
+        advisory
+        and is_tier3_result(result)
+        and not result.incomplete_scans
+        and result_status(result) == Status.INCOMPLETE
+    )
     unfinished_reason = _tier3_incomplete_reason(result) if unfinished else ""
     for success in result.success_details:
         cases.append(

@@ -255,6 +255,7 @@ def test_compact_view_closes_the_tier3_block_by_the_run_status(tmp_path, monkeyp
     ("verdict", "headline"),
     [
         ("fail", "Changes required: AGENT_EVAL failed in Tier 3"),
+        ("neutral", "Changes required: AGENT_EVAL failed in Tier 3"),
         ("inconclusive", "Incomplete: AGENT_EVAL was incomplete in Tier 3"),
         ("incomplete", "Incomplete: AGENT_EVAL was incomplete in Tier 3"),
     ],

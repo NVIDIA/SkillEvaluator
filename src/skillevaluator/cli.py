@@ -2368,8 +2368,8 @@ def _finish_pipeline_view(
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
-    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL
-    # verdict, or when its budget stopped it.
+    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL or
+    # NEUTRAL verdict, or when its budget stopped it.
     failed = [result for result in tier_gate_results if not passes_required_gate(result) and not _is_skipped(result)]
     if len(failed) == 1:
         only = failed[0]

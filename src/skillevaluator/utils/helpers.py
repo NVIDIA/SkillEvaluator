@@ -245,7 +245,7 @@ def _ssh_to_https(remote_url: str) -> str | None:
     url = url.removesuffix(".git")
 
     # ssh://git@host:port/path
-    match = re.match(r"ssh://[^@]+@([^:/]+)(?::\d+)?(/.*)", url)
+    match = re.match(r"ssh://[^@]+@([^:/]+)(?::\d*)?(/.*)", url)
     if match:
         return f"https://{match.group(1)}{match.group(2)}"
 

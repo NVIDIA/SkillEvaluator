@@ -152,6 +152,11 @@ class TestSshToHttps:
                 "ssh://git@github.com/example/project.git",
                 "https://github.com/example/project",
             ),
+            # Git accepts an empty SSH port. Both forms link to the same web path.
+            ("ssh://git@host:/group/repo.git", "https://host/group/repo"),
+            ("ssh://git@host:2222/group/repo.git", "https://host/group/repo"),
+            ("ssh://git@host:bad/group/repo.git", None),
+            ("me@box/dir:x", None),
             # git@ shorthand
             (
                 "git@github.com:example/project.git",

@@ -879,7 +879,7 @@ No other fields."""
         expected_count = 4 if full else 1
         required_fields = {"id", "question", "expected_skill", "expected_script", "ground_truth", "expected_behavior"}
 
-        def is_valid_dataset(value: Any, unique: bool = False) -> bool:
+        def is_valid_dataset(value: Any) -> bool:
             if not isinstance(value, list) or len(value) != expected_count:
                 return False
             try:
@@ -889,8 +889,8 @@ No other fields."""
                             case["expected_script"] = normalize_optional_reference(case["expected_script"])
                         if isinstance(case.get("expected_behavior"), list):
                             case["expected_behavior"] = normalize_expected_behaviors(case["expected_behavior"])
-                if unique:  # Tier 3 rejects repeated or colliding ids, so such a fenced list cannot be the answer
-                    validate_case_ids(case.get("id") for case in value if isinstance(case, dict))
+                # Tier 3 rejects these ids, so a reply that uses them is invalid.
+                validate_case_ids(case.get("id") for case in value if isinstance(case, dict))
             except (TypeError, ValueError):  # bad expected_script or ids; reported like any other invalid dataset
                 return False
             return not any(
@@ -907,7 +907,7 @@ No other fields."""
                 for case in value
             )
 
-        cases = _parse_reply_json(text, lambda value: is_valid_dataset(value, unique=True))
+        cases = _parse_reply_json(text, is_valid_dataset)
         if not is_valid_dataset(cases):
             raise ValueError(
                 "provider returned an invalid one-case dataset"

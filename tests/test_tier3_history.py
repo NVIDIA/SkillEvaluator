@@ -35,7 +35,7 @@ def _run(
     revision="a",
     status="succeeded",
     baseline="fresh",
-    effort=None,
+    effort="absent",
 ):
     name = f"20260101_{hour:02d}0000"
     directory = root / name
@@ -45,7 +45,7 @@ def _run(
         "judge": {"model": "judge-a"},
         "evaluated_source": {"commit": revision * 40},
     }
-    if effort:
+    if effort != "absent":
         config["agents"]["opencode"]["reasoning_effort"] = effort
     condition = {
         "execution_status": "succeeded",
@@ -123,9 +123,11 @@ def test_history_trend_continues_from_a_run_recorded_before_the_effort(tmp_path)
     _run(root, 1)
     _run(root, 2, effort="high")
     _run(root, 3, effort="medium")
+    _run(root, 4, effort=None)
     rows = collect_history(skill)["rows"]
-    assert [row["segment"] for row in rows] == [1, 1, 2]
+    assert [row["segment"] for row in rows] == [1, 1, 2, 3]
     assert "model changed for opencode" in str(rows[2]["comparison_mismatches"])
+    assert "model changed for opencode" in str(rows[3]["comparison_mismatches"])
 
 
 @pytest.mark.parametrize(

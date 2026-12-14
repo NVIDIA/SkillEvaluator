@@ -269,14 +269,37 @@ def test_version_compatibility_uses_shared_identity(evaluation, changed):
         )
 
 
-def test_compare_to_accepts_a_prior_run_recorded_before_the_effort(evaluation):
+@pytest.mark.parametrize(
+    ("prior_effort", "current_effort", "matches"),
+    [
+        ("absent", "high", True),  # The prior run was recorded before the effort was stored.
+        (None, None, True),
+        (None, "high", False),
+    ],
+)
+def test_compare_to_matches_the_pinned_effort_unless_the_prior_run_predates_it(
+    evaluation, prior_effort, current_effort, matches
+):
     prior = evaluation()
-    identity = copy.deepcopy(prior["comparison_identity"])
-    identity["config"]["agents"]["opencode"]["reasoning_effort"] = "high"
     root = Path(prior["run_dir"]).parent
+    identity = copy.deepcopy(prior["comparison_identity"])
+    identity["config"]["agents"]["opencode"]["reasoning_effort"] = current_effort
+    for name in ("run_config.json", "result.json"):
+        path = Path(prior["run_dir"]) / name
+        record = json.loads(path.read_text(encoding="utf-8"))
+        configs = (
+            [record] if name == "run_config.json" else [record["run_config"], record["comparison_identity"]["config"]]
+        )
+        for config in configs:
+            entry = config["agents"]["opencode"]
+            entry.pop("reasoning_effort") if prior_effort == "absent" else entry.update(reasoning_effort=prior_effort)
+        path.write_text(json.dumps(record), encoding="utf-8")
 
+    if not matches:
+        with pytest.raises(ValueError, match="model changed for opencode"):
+            select_prior_version(root, prior["run_id"], identity, current_run_dir=root / "new")
+        return
     selection = select_prior_version(root, prior["run_id"], identity, current_run_dir=root / "new")
-
     assert selection["status"] == "available"
 
 

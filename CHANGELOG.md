@@ -4,6 +4,21 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Record each agent's reasoning effort in `run_config.json`. An `agents` entry
+  now holds `reasoning_effort` next to the model: the effort SkillEvaluator
+  pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5
+  and later, or `null` for an agent that runs at its CLI's default effort, so
+  two runs can be compared by hand. Baseline reuse, `--compare-to`,
+  `tier3 compare-versions` and `tier3 history` now compare the effort with the
+  model, so runs with different efforts, or a pinned and an unpinned run, no
+  longer match. A run recorded before this change has no `reasoning_effort`
+  key and still matches on its model when both runs come from the same
+  evaluator version. With the `nv_build` provider, the NVIDIA Build bridge
+  that runs Codex and Claude Code does not forward the effort to the model.
+  [Tier 3 runtime](docs/tier3-runtime.mdx)
+
 ## 1.5.0 - 2026-12-14
 
 ### Skill Validator Demo
@@ -221,17 +236,6 @@ https://github.com/user-attachments/assets/9836b961-b3a1-4ed4-a435-0b94fd8b1153
   target lift would need at the observed spread. It is written to
   `statistics.json` under `power_planning` and shown as the "Power Analysis
   (advisory)" table. Scores, verdicts and gates are unchanged.
-- Record each agent's pinned reasoning effort in `run_config.json`. An
-  `agents` entry now holds `reasoning_effort` next to the model when
-  SkillEvaluator pins one, such as `high` for Codex and `medium` for Claude
-  Code on Claude 5.5 and later, so two reports can be compared by hand. An
-  agent that runs at its CLI's default effort has no such key. Baseline reuse,
-  `--compare-to` and `tier3 history` now compare the effort with the model, so
-  runs with different pinned efforts no longer match. An entry recorded before
-  this change has no effort and still matches on its model. With the `nv_build`
-  provider, the NVIDIA Build bridge that runs Codex and Claude Code does not
-  forward the effort to the model.
-  [Tier 3 runtime](docs/tier3-runtime.mdx)
 
 - `create-eval-dataset --require-llm`, and `require_llm` on `DatasetOptions`,
   make dataset generation fail instead of falling back to template cases. If

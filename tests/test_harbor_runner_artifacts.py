@@ -851,4 +851,4 @@ def test_run_config_records_each_agents_pinned_reasoning_effort(
         "claude-code": claude_effort,
         "opencode": None,
     }
-    assert "reasoning_effort" not in run_config["agents"]["opencode"]
+    assert all("reasoning_effort" in entry for entry in run_config["agents"].values())

@@ -635,9 +635,9 @@ skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR
 skillevaluator tier3 compare-versions ./my-skill --current CURRENT --prior PRIOR --json
 ```
 
-Both runs must have compatible datasets/cases, agents and resolved models,
-environment, judge/scoring policy, attempts, evaluator version, and workspace
-configuration. The prior with-skill arm must have complete successful scored
+Both runs must have compatible datasets/cases, agents and resolved models
+(including pinned reasoning efforts), environment, judge/scoring policy,
+attempts, evaluator version, and workspace configuration. The prior with-skill arm must have complete successful scored
 evidence; it may itself have reused a no-skill baseline. An incompatible
 explicit id is refused before agent execution. `--compare-to latest` searches
 newest first for an eligible different skill revision, records bounded rejected

@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import tomllib
 from pathlib import Path
 
@@ -231,3 +233,138 @@ def test_stage_native_healthcheck(skill, tmp_path, location, command, has_setup)
         else:
             with pytest.raises(ValueError, match="No setup to verify"):
                 setup_check._stage_setup_task(skill, snapshot, tmp_path / "native-staged", config, {})
+
+
+def _native_task(skill: Path, body: str) -> Path:
+    native = skill / "evals" / "harbor" / "native-case"
+    (native / "environment").mkdir(parents=True)
+    (native / "environment" / "Dockerfile").write_text("FROM python:3.13-slim\n")
+    (native / "instruction.md").write_text("Read the fixture.\n")
+    (native / "tests").mkdir()
+    (native / "tests" / "test.sh").write_text("#!/bin/sh\nexit 0\n")
+    (native / "task.toml").write_text('schema_version = "1.3"\n[task]\nname = "fixture/example"\n' + body)
+    return native
+
+
+def test_first_selected_case_is_staged(skill, tmp_path):
+    (skill / "evals/config.yml").write_text("schema_version: 1\nharbor:\n  setup_commands: ['python --version']\n")
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+    assert tomllib.loads((task / "task.toml").read_text())["metadata"]["entry_id"] == "first"
+
+
+def test_missing_setup_names_the_selected_case(skill, tmp_path):
+    (skill / "evals/config.yml").write_text("schema_version: 1\nharbor:\n  cases: [second]\n")
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        with pytest.raises(ValueError, match=r"No setup to verify for .*second"):
+            setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+
+
+@pytest.mark.parametrize(
+    ("workspace", "message"),
+    [
+        ({"mode": "isolated", "include": ["../other"]}, "require skill_workspace.mode=group"),
+        ({"mode": "group", "decoy_manifest": {}}, "does not support decoy workspaces"),
+    ],
+)
+def test_unsupported_workspaces_are_rejected_before_staging(skill, tmp_path, workspace, message):
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        config["skill_workspace"] = workspace
+        with pytest.raises(ValueError, match=message):
+            setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+    assert not (tmp_path / "staged").exists()
+
+
+def test_native_source_is_found_without_evals_json(skill, tmp_path):
+    (skill / "evals/evals.json").unlink()
+    native = _native_task(skill, '[environment]\n[environment.healthcheck]\ncommand = "true"\n')
+    (skill / "evals/config.yml").write_text(
+        "schema_version: 1\nharbor:\n  custom_dockerfile_mode: preserve\ngrading:\n  mode: custom_only\n"
+    )
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, {})
+    assert task.name == native.name
+
+
+def test_native_verifier_may_read_a_declared_runtime_variable(skill, tmp_path):
+    _native_task(
+        skill,
+        '[environment]\n[environment.healthcheck]\ncommand = "true"\n'
+        '[verifier.env]\nEXAMPLE_SETTING = "${EXAMPLE_SETTING}"\n',
+    )
+    (skill / "evals/config.yml").write_text(
+        "schema_version: 1\nharbor:\n  task_source: native_harbor\n  custom_dockerfile_mode: preserve\n"
+        "  runtime_env: {EXAMPLE_SETTING: sample-value}\ngrading:\n  mode: custom_only\n"
+    )
+    with setup_check.adapter.private_evaluator_skill_snapshot(skill) as snapshot:
+        config, _ = load_evals_config(snapshot)
+        runtime = {"EXAMPLE_SETTING": "sample-value"}
+        task = setup_check._stage_setup_task(skill, snapshot, tmp_path / "staged", config, runtime)
+    staged = tomllib.loads((task / "task.toml").read_text())
+    assert staged["verifier"]["env"]["EXAMPLE_SETTING"] == "${EXAMPLE_SETTING}"
+    assert "sample-value" not in (task / "task.toml").read_text()
+
+
+def test_stopped_setup_run_gets_time_to_remove_its_container(skill, monkeypatch):
+    seen = {}
+
+    def launch(*_args, **kwargs):
+        seen.update(kwargs)
+        raise runner._HarborRunTimeoutError("stopped")
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    assert setup_check.setup_readiness_rows(skill)[-1][1] == "fail"
+    assert seen["cleanup_grace_seconds"] == runner._HARBOR_RUN_CANCEL_GRACE_SECONDS >= 30
+
+
+def test_staging_error_names_the_skill_and_hides_runtime_values(skill, monkeypatch):
+    def stage(_skill, snapshot, *_args):
+        raise ValueError(f"Broken file {snapshot / 'evals' / 'evals.json'} near sample-value")
+
+    monkeypatch.setattr(setup_check, "_stage_setup_task", stage)
+    _, status, detail = setup_check.setup_readiness_rows(skill)[-1]
+    assert status == "fail"
+    assert str(skill / "evals" / "evals.json") in detail
+    assert "evals-snapshot" not in detail and "sample-value" not in detail
+
+
+def test_relative_skill_path_is_checked(skill, monkeypatch):
+    monkeypatch.chdir(skill)
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("no")))
+    _, status, detail = setup_check.setup_readiness_rows(Path())[-1]
+    assert status == "fail" and detail == "no"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Harbor handles SIGTERM only on POSIX")
+@pytest.mark.parametrize("grace", [None, 30.0])
+def test_cleanup_grace_lets_a_stopped_process_finish(tmp_path, grace):
+    marker = tmp_path / "cleaned"
+    # Stand in for Harbor removing its containers after SIGTERM. The output overrun stops the process
+    # only once its handler is installed, so the outcome does not depend on how fast it starts.
+    script = (
+        "import pathlib, signal, sys, time\n"
+        "def stop(*_):\n"
+        "    time.sleep(1)\n"
+        f"    pathlib.Path({str(marker)!r}).write_text('done')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "print('x' * 4096, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    result = runner._run_bounded_harbor_process(
+        [sys.executable, "-c", script],
+        env={"PATH": os.environ["PATH"]},
+        cwd=tmp_path,
+        stdin_text=None,
+        timeout_seconds=60,
+        max_output_bytes=16,
+        diagnostic_tail_chars=16,
+        secret_values=set(),
+        **({} if grace is None else {"cleanup_grace_seconds": grace}),
+    )
+    assert result.output_exceeded
+    assert marker.exists() == (grace is not None)

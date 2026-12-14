@@ -4214,6 +4214,7 @@ def _run_bounded_harbor_process(
     diagnostic_tail_chars: int,
     secret_values: set[str],
     cancellation: _HarborRunCancellation | None = None,
+    cleanup_grace_seconds: float = _HARBOR_RUN_TERMINATE_SECONDS,
 ) -> _BoundedHarborProcessResult:
     """Run Harbor with bounded merged output and optional cleanup deadline.
 
@@ -4221,6 +4222,11 @@ def _run_bounded_harbor_process(
     process tree, and then raises :class:`_HarborRunCancelledError`. A running
     job gets SIGTERM and up to ``_HARBOR_RUN_CANCEL_GRACE_SECONDS`` to stop its
     environments before the group is killed, unless the cancellation is forced.
+
+    Any other stop (a timeout, an output overrun, an interrupt of the calling
+    thread) sends SIGTERM and kills the group after ``cleanup_grace_seconds``.
+    The default leaves Harbor no time to remove its containers, so a caller
+    with no cancellation of its own passes a longer grace.
     """
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise ValueError("Harbor run timeout must be positive")
@@ -4343,7 +4349,7 @@ def _run_bounded_harbor_process(
             reader_done.wait(min(_HARBOR_RUN_POLL_SECONDS, remaining))
 
         if timed_out or output_exceeded.is_set() or reader_error or stdin_error:
-            _terminate_harbor_process_tree(process)
+            _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
         else:
             process.wait()
         reader.join(timeout=_HARBOR_RUN_REAP_SECONDS)
@@ -4381,7 +4387,7 @@ def _run_bounded_harbor_process(
                         end_grace=cancellation.forced,
                     )
                 else:
-                    _terminate_harbor_process_tree(process)
+                    _terminate_harbor_process_tree(process, grace_seconds=cleanup_grace_seconds)
             except BaseException as exc:
                 cleanup_error = exc
         if not reader_started:
@@ -6155,7 +6161,7 @@ def _run_harbor_eval_impl(
 
     agent_models_config = harbor_config.get("agents", {})
     agent_models = agent_models or {}
-    model_resolution: dict[str, dict[str, str]] = {}
+    model_resolution: dict[str, dict[str, str | None]] = {}
     for agent in agents:
         override = agent_models.get(agent)
         if isinstance(override, list):
@@ -6166,7 +6172,13 @@ def _run_harbor_eval_impl(
             config_agents=agent_models_config,
             provider=provider,
         )
-        model_resolution[agent] = {"agent": agent, "model": selected, "source": source}
+        model_resolution[agent] = {
+            "agent": agent,
+            "model": selected,
+            "source": source,
+            # None records an agent that runs at its CLI's default effort.
+            "reasoning_effort": _harbor_agent_kwargs(agent, selected, env_mode).get("reasoning_effort"),
+        }
 
     provider_env = _provider_environment(provider)
     configured_runtime_env, runtime_errors = _resolve_runtime_env(

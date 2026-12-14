@@ -22,6 +22,7 @@ import click
 from skillevaluator import __version__
 from skillevaluator.cli_help import GroupedOption, RichGroup
 from skillevaluator.cli_plugin_evaluation import (
+    NEMO_GYM_AGENTS_HELP,
     BundleTier3,
     build_evaluate_plugin_command,
     bundle_rows,
@@ -2327,6 +2328,7 @@ def _finish_pipeline_view(
     presentation_context: FinalRenderContext | None = None,
 ) -> None:
     """Render the quiet-mode verdict panel and report footer."""
+    from skillevaluator.reporting.base import passes_required_gate
     from skillevaluator.reporting.console_ui import MUTED, Verdict, _is_skipped, first_fix
     from skillevaluator.reporting.harbor_viewer import harbor_job_links
     from skillevaluator.reporting.presentation import build_final_render_context
@@ -2368,7 +2370,9 @@ def _finish_pipeline_view(
         view.finish(Verdict(passed=True, headline=context.command_label, details=details), links)
         return
 
-    failed = [result for result in tier_gate_results if not result.passed and not _is_skipped(result)]
+    # The same rule as the gate: a Tier 3 run stored as passed fails it on a FAIL or
+    # NEUTRAL verdict, or when its budget stopped it.
+    failed = [result for result in tier_gate_results if not passes_required_gate(result) and not _is_skipped(result)]
     if len(failed) == 1:
         only = failed[0]
         tier_no = (only.metadata.get("gating") or {}).get("tier")
@@ -4424,7 +4428,8 @@ def _tier2_workflow(
     "--agents",
     default=None,
     help=(
-        "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+        "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
+        f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
         "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
     ),
 )
@@ -5092,7 +5097,8 @@ def _tier3_doctor_options(func):
         "--agents",
         default=None,
         help=(
-            "Comma-separated Harbor agents (claude aliases claude-code; hermes is experimental, Docker/NVIDIA Build only; pi is experimental). "
+            "Comma-separated Tier 3 agents (claude aliases claude-code; hermes is experimental; pi is experimental). "
+            f"Harbor Hermes requires Docker and NVIDIA Build. {NEMO_GYM_AGENTS_HELP}"
             "Default follows the provider: NVIDIA Build=opencode, OpenAI=codex, Anthropic=claude-code."
         ),
     )(func)

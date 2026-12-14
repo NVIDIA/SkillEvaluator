@@ -14,6 +14,7 @@ from skillevaluator.tier3.case_ids import validate_case_ids
 from skillevaluator.tier3.case_selection import match_case_ids
 from skillevaluator.tier3.evals_config import load_evals_config
 from skillevaluator.tier3.harbor import adapter, runner
+from skillevaluator.tier3.harbor.progress import redact_progress_detail
 from skillevaluator.tier3.harbor.runtime_preflight import (
     DEFAULT_PREFLIGHT_TIMEOUT_SECONDS,
     _redact_detail,
@@ -42,6 +43,9 @@ def _stage_setup_task(
         raise ValueError("Included skills require skill_workspace.mode=group.")
     if "decoy_manifest" in workspace:
         raise ValueError("Setup verification does not support decoy workspaces.")
+    skill = skill.resolve()
+    # A native task may read a declared runtime variable from [verifier.env], as it may in an evaluation.
+    placeholders = {name: f"${{{name}}}" for name in runtime}
     tasks = emit(
         skill,
         dataset,
@@ -51,8 +55,8 @@ def _stage_setup_task(
         workspace_skill_paths=runner._workspace_skills(skill, workspace.get("include", [])),
         grading_mode=config.get("grading", {}).get("mode", "default"),
         custom_dockerfile_mode=harbor.get("custom_dockerfile_mode", "rebase"),
-        runtime_env={name: f"${{{name}}}" for name in runtime},
-        verifier_env={},
+        runtime_env=placeholders,
+        verifier_env=placeholders,
         pre_agent_setup=harbor.get("pre_agent_setup", []),
         task_resources=harbor.get("resources", {}),
         agent_workdir=harbor.get("agent_workdir"),
@@ -70,7 +74,9 @@ def _stage_setup_task(
         *(step.get("healthcheck") for step in task_config.get("steps", [])),
     ]
     if not any(check and check.get("command", "").strip() for check in healthchecks):
-        raise ValueError("No setup to verify. Define harbor.pre_agent_setup or a native task health check.")
+        raise ValueError(
+            f"No setup to verify for {task.name}. Define harbor.pre_agent_setup or a native task health check."
+        )
     return task
 
 
@@ -105,6 +111,8 @@ def _check_task(task: Path, jobs: Path, env: dict[str, str], *, extend_build: bo
                 max_output_bytes=runner._HARBOR_RUN_OUTPUT_MAX_BYTES,
                 diagnostic_tail_chars=runner._HARBOR_RUN_DIAGNOSTIC_TAIL_CHARS,
                 secret_values=runner._credential_values(env, every_value=True),
+                # On a timeout or Ctrl+C, let Harbor remove the container, image and network it started.
+                cleanup_grace_seconds=runner._HARBOR_RUN_CANCEL_GRACE_SECONDS,
             )
     except runner._HarborRunTimeoutError:
         return ("Skill setup", "fail", f"Harbor setup timed out after {timeout}s.")
@@ -130,6 +138,7 @@ def _check_task(task: Path, jobs: Path, env: dict[str, str], *, extend_build: bo
 
 def setup_readiness_rows(skill: Path) -> list[Row]:
     """Check one staged skill without resolving a provider or starting an evaluation."""
+    skill = skill.resolve()
     if not runner._is_skill_dir(skill):
         return [("Skill setup", "fail", "Expected a skill directory containing SKILL.md.")]
     errors = runner._check_prerequisites(env_mode="docker")
@@ -137,11 +146,14 @@ def setup_readiness_rows(skill: Path) -> list[Row]:
         return [("Docker prerequisite", "fail", error) for error in errors]
     rows: list[Row] = [("Docker prerequisite", "pass", "Harbor and Docker are ready.")]
     env = runner._harbor_host_environment("docker")
+    private_copy: Path | None = None
+    runtime: dict[str, str] = {}
     try:
         with (
             adapter.private_evaluator_skill_snapshot(skill) as snapshot,
             tempfile.TemporaryDirectory(prefix="skillevaluator-setup-") as directory,
         ):
+            private_copy = snapshot
             config, _ = load_evals_config(snapshot)
             harbor = config.get("harbor", {})
             runtime, errors = runner._resolve_runtime_env(harbor.get("runtime_env"), env_mode="docker")
@@ -165,5 +177,13 @@ def setup_readiness_rows(skill: Path) -> list[Row]:
                 )
             )
     except (ValueError, OSError, RuntimeError) as exc:
-        rows.append(("Skill setup", "fail", _redact_detail(str(exc), env)))
+        detail = str(exc)
+        if private_copy is not None:
+            # The error names a file in the private copy, which is gone by now. Name the skill's own file.
+            for copy in {str(private_copy), str(private_copy.resolve())}:
+                detail = detail.replace(copy, str(skill))
+        # These errors name the skill's files. Hide credentials and each declared runtime value, and leave
+        # host settings such as HOME readable so the path is still a path.
+        secrets = runner._credential_values(env) | runner._credential_values(runtime, every_value=True)
+        rows.append(("Skill setup", "fail", redact_progress_detail(detail, secret_values=secrets)[-2000:]))
     return rows

@@ -4,6 +4,21 @@ All notable changes to SkillEvaluator are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Record each agent's reasoning effort in `run_config.json`. An `agents` entry
+  now holds `reasoning_effort` next to the model: the effort SkillEvaluator
+  pins, such as `high` for Codex and `medium` for Claude Code on Claude 5.5
+  and later, or `null` for an agent that runs at its CLI's default effort, so
+  two runs can be compared by hand. Baseline reuse, `--compare-to`,
+  `tier3 compare-versions` and `tier3 history` now compare the effort with the
+  model, so runs with different efforts, or a pinned and an unpinned run, no
+  longer match. A run recorded before this change has no `reasoning_effort`
+  key and still matches on its model when both runs come from the same
+  evaluator version. With the `nv_build` provider, the NVIDIA Build bridge
+  that runs Codex and Claude Code does not forward the effort to the model.
+  [Tier 3 runtime](docs/tier3-runtime.mdx)
+
 ### Fixed
 
 - The verdict panel under the compact view names a blocking Tier 3 run

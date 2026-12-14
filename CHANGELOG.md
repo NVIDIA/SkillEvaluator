@@ -29,6 +29,15 @@ All notable changes to SkillEvaluator are documented in this file.
   `Tier 3 evaluation complete: verdict FAIL`, the same line a passing run
   gets apart from the verdict. The case still passes, and the counts, blocking
   runs and exit codes do not change.
+- A multi-step OpenCode trial keeps its cached tokens when one step read
+  nothing from cache. Harbor's OpenCode leaves the cache count out for such a
+  step, and the merged trial lost its cached total, so token usage counted
+  every cached token as uncached and overstated the efficiency tokens of the
+  trial. A left-out count reads as 0 only for OpenCode, when another step of
+  the trial counts cached tokens and the calls of the step show no cache
+  reads; otherwise, and for a resumed step or a step whose count was invalid,
+  the total stays unknown. The fix applies when a run is collected, so re-run
+  a baseline stored by an earlier release to compare its tokens like for like.
 
 ## 1.5.0 - 2026-12-14
 

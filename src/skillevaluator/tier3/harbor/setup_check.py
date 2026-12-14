@@ -24,14 +24,18 @@ if TYPE_CHECKING:
     from skillevaluator.doctor import Row
 
 
+def _uses_generated_tasks(snapshot: Path, harbor: dict[str, Any]) -> bool:
+    source = harbor.get("task_source", "auto")
+    return source == "evals_json" or (source == "auto" and adapter.find_evals_file(snapshot) is not None)
+
+
 def _stage_setup_task(
     skill: Path, snapshot: Path, dataset: Path, config: dict[str, Any], runtime: dict[str, str]
 ) -> Path:
     harbor = config.get("harbor", {})
-    source = harbor.get("task_source", "auto")
-    if source == "auto":
-        source = "evals_json" if adapter.find_evals_file(snapshot) else "native_harbor"
-    emit = adapter.generate_harbor_tasks if source == "evals_json" else adapter.stage_native_harbor_tasks
+    emit = (
+        adapter.generate_harbor_tasks if _uses_generated_tasks(snapshot, harbor) else adapter.stage_native_harbor_tasks
+    )
     workspace = config.get("skill_workspace", {})
     mode = workspace.get("mode", "isolated")
     if workspace.get("include") and mode != "group":
@@ -70,7 +74,7 @@ def _stage_setup_task(
     return task
 
 
-def _check_task(task: Path, jobs: Path, env: dict[str, str]) -> Row:
+def _check_task(task: Path, jobs: Path, env: dict[str, str], *, extend_build: bool, timeout_multiplier: float) -> Row:
     # The nop agent lets Harbor own sandbox startup, health checks and cleanup.
     # Never expose it as a selectable agent for a scored evaluation.
     command = runner.build_harbor_run_command(
@@ -80,21 +84,30 @@ def _check_task(task: Path, jobs: Path, env: dict[str, str]) -> Row:
         env_mode="docker",
         n_attempts=1,
         n_concurrent=1,
+        timeout_multiplier=timeout_multiplier,
         jobs_dir=jobs,
         disable_verification=True,
         include_task_names=[task.name],
     )
-    with runner._harbor_launch_cwd() as cwd:
-        result = runner._run_bounded_harbor_process(
-            command,
-            env=env,
-            cwd=cwd,
-            stdin_text=None,
-            timeout_seconds=DEFAULT_PREFLIGHT_TIMEOUT_SECONDS,
-            max_output_bytes=runner._HARBOR_RUN_OUTPUT_MAX_BYTES,
-            diagnostic_tail_chars=runner._HARBOR_RUN_DIAGNOSTIC_TAIL_CHARS,
-            secret_values=runner._credential_values(env, every_value=True),
-        )
+    # Harbor's default ten minutes can expire while downloading verifier
+    # wheels. Extend only the build phase, leaving the health check unchanged.
+    if extend_build:
+        command.extend(["--environment-build-timeout-multiplier", "3"])
+    timeout = 35 * 60 if extend_build or timeout_multiplier > 1 else DEFAULT_PREFLIGHT_TIMEOUT_SECONDS
+    try:
+        with runner._harbor_launch_cwd() as cwd:
+            result = runner._run_bounded_harbor_process(
+                command,
+                env=env,
+                cwd=cwd,
+                stdin_text=None,
+                timeout_seconds=timeout,
+                max_output_bytes=runner._HARBOR_RUN_OUTPUT_MAX_BYTES,
+                diagnostic_tail_chars=runner._HARBOR_RUN_DIAGNOSTIC_TAIL_CHARS,
+                secret_values=runner._credential_values(env, every_value=True),
+            )
+    except runner._HarborRunTimeoutError:
+        return ("Skill setup", "fail", f"Harbor setup timed out after {timeout}s.")
     if result.output_exceeded:
         return ("Skill setup", "fail", "Harbor exceeded its output limit.")
     # A successful Harbor process can still contain a failed health check.
@@ -130,17 +143,27 @@ def setup_readiness_rows(skill: Path) -> list[Row]:
             tempfile.TemporaryDirectory(prefix="skillevaluator-setup-") as directory,
         ):
             config, _ = load_evals_config(snapshot)
-            runtime, errors = runner._resolve_runtime_env(
-                config.get("harbor", {}).get("runtime_env"), env_mode="docker"
-            )
+            harbor = config.get("harbor", {})
+            runtime, errors = runner._resolve_runtime_env(harbor.get("runtime_env"), env_mode="docker")
             if errors:
                 raise ValueError(" ".join(errors))
             env.update(runtime)
             root = Path(directory)
             task = _stage_setup_task(skill, snapshot, root / "tasks", config, runtime)
-            rows.append(_check_task(task, root / "jobs", env))
-    except runner._HarborRunTimeoutError:
-        rows.append(("Skill setup", "fail", f"Harbor setup timed out after {DEFAULT_PREFLIGHT_TIMEOUT_SECONDS}s."))
+            extend_build = (
+                "timeout_multiplier" not in harbor
+                and _uses_generated_tasks(snapshot, harbor)
+                and not (snapshot / "evals" / "environment" / "Dockerfile").is_file()
+            )
+            rows.append(
+                _check_task(
+                    task,
+                    root / "jobs",
+                    env,
+                    extend_build=extend_build,
+                    timeout_multiplier=harbor.get("timeout_multiplier", 1.0),
+                )
+            )
     except (ValueError, OSError, RuntimeError) as exc:
         rows.append(("Skill setup", "fail", _redact_detail(str(exc), env)))
     return rows

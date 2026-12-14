@@ -691,6 +691,13 @@ or the native Harbor task's health check. A missing check or failed command
 returns a nonzero exit code. Add `--json` for a machine-readable result.
 The temporary task and job files are removed after the check.
 
+For the default generated Dockerfile, the setup check allows 30 minutes to
+build the image and 35 minutes for the entire check. An explicit
+`harbor.timeout_multiplier` takes precedence over the build extension.
+The check keeps the usual 15-minute overall limit for native tasks and
+custom Dockerfiles unless the multiplier exceeds one. Regular evaluations
+keep their existing timeouts.
+
 A pass confirms setup for the named case. It does not check model credentials,
 run an evaluation agent or grader, or establish that a later shell will use
 the same Python interpreter. Run plain `doctor` separately for provider

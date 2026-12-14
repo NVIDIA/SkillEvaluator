@@ -62,6 +62,8 @@ def test_verifies_one_selected_setup_without_provider(skill, monkeypatch):
 
     def launch(command, *, env, **kwargs):
         assert "--disable-verification" in command and "--model" not in command
+        assert command[command.index("--environment-build-timeout-multiplier") + 1] == "3"
+        assert "--timeout-multiplier" not in command and kwargs["timeout_seconds"] == 2100
         assert command[command.index("--agent") + 1] == "nop"
         assert "OPENAI_API_KEY" not in env
         assert env["EXAMPLE_SETTING"] == "sample-value"
@@ -84,6 +86,30 @@ def test_verifies_one_selected_setup_without_provider(skill, monkeypatch):
     assert len(launches) == 1 and not launches[0].exists()
     assert rows[-1][1] == "pass"
     assert "second" in rows[-1][2]
+
+
+@pytest.mark.parametrize("setting", ["custom", "explicit"])
+def test_generated_build_timeout_respects_authored_settings(skill, monkeypatch, setting):
+    if setting == "custom":
+        environment = skill / "evals/environment"
+        environment.mkdir()
+        (environment / "Dockerfile").write_text("FROM python:3.12-slim\n")
+    else:
+        with (skill / "evals/config.yml").open("a") as stream:
+            stream.write("  timeout_multiplier: 2.5\n")
+
+    def launch(command, *, timeout_seconds, **kwargs):
+        assert "--environment-build-timeout-multiplier" not in command
+        if setting == "explicit":
+            assert command[command.index("--timeout-multiplier") + 1] == "2.5"
+        else:
+            assert "--timeout-multiplier" not in command
+        raise runner._HarborRunTimeoutError("private")
+
+    monkeypatch.setattr(runner, "_run_bounded_harbor_process", launch)
+    _, status, detail = setup_check.setup_readiness_rows(skill)[-1]
+    limit = 2100 if setting == "explicit" else 900
+    assert status == "fail" and detail == f"Harbor setup timed out after {limit}s."
 
 
 def test_missing_setup_is_not_success(skill):
